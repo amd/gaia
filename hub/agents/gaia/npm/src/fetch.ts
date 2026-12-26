@@ -103,11 +103,8 @@ function recordGaiacpp(lock: BinaryLock, outDir: string, sha256: string): Promis
 /**
  * Record a completed install the way `gaia.hub.installer` does.
  *
- * Staging a verified binary is only half the job the CLI claims to do. Without
- * this file the daemon's `_hub_installed_binary` sees no install, and the TUI
- * treats `gaia-agent` as its own stdio child — spawning our REST sidecar over
- * stdio and filling the chat with uvicorn's startup log. With it, the TUI uses
- * daemon transport and the daemon supervises the process and mints its token.
+ * Hub clients use this record to discover the optional compatibility wrapper.
+ * Native terminal sessions use the separate gaiacpp record.
  *
  * Field names and `artifact_kind`/`executable`/`artifact_sha256` are a
  * cross-repo contract with `InstalledAgent.to_dict()`; the daemon re-hashes the
@@ -478,23 +475,22 @@ export interface FetchAllOptions extends Omit<FetchOptions, "component" | "outDi
 }
 
 export interface FetchAllResult {
+  gaiacpp: FetchResult;
   sidecar: FetchResult;
   tui: FetchResult;
   lock: BinaryLock;
 }
 
 /**
- * Fetch + verify the Python sidecar and the TUI, for an app that starts the
- * sidecar itself. `fetchForRun` is what `gaia` uses. Sequential on purpose: the sidecar is the large
- * download and a failure there should not race a half-finished TUI download.
- *
- * The sidecar lands in the daemon's own cache dir so the daemon — which owns
- * spawning it — finds it already verified instead of downloading it again.
+ * Fetch the engine, its optional Python wrapper and the TUI in order.
+ * A wrapper on its own cannot run a turn. Keep the native install record
+ * shared with the daemon and stage foreign builds away from that record.
  */
 export async function fetchAll(opts: FetchAllOptions = {}): Promise<FetchAllResult> {
   const lock = opts.lock ?? loadLock(opts.lockPath ?? defaultLockPath());
   const platformKey = opts.platformKey ?? currentPlatformKey();
   const common = { ...opts, lock, platformKey };
+  const gaiacpp = await fetchEngine(common, opts.tuiDir ?? defaultCacheDir(lock.agentVersion));
   const sidecar = await fetchBinary({
     ...common,
     component: "sidecar",
@@ -505,7 +501,7 @@ export async function fetchAll(opts: FetchAllOptions = {}): Promise<FetchAllResu
     component: "tui",
     outDir: opts.tuiDir ?? defaultCacheDir(lock.agentVersion),
   });
-  return { sidecar, tui, lock };
+  return { gaiacpp, sidecar, tui, lock };
 }
 
 /**
@@ -564,8 +560,17 @@ export async function fetchGaiacpp(
   );
 }
 
+function fetchEngine(
+  opts: FetchAllOptions & { platformKey: string },
+  stagingDir: string,
+): Promise<FetchResult> {
+  return opts.platformKey === currentPlatformKey()
+    ? fetchGaiacpp(opts)
+    : fetchBinary({ ...opts, component: "gaiacpp", outDir: stagingDir });
+}
+
 export interface FetchForRunResult {
-  /** The agent program the daemon starts here, by GAIA's name for it. */
+  /** GAIA's configured program, with legacy gaiapy normalized to gaiacpp. */
   program: string;
   /** Its binary, or null when this package does not ship that program. */
   agent: FetchResult | null;
@@ -574,29 +579,18 @@ export interface FetchForRunResult {
 }
 
 /**
- * Fetch + verify what `gaia` launches: the agent program the daemon will start,
- * and the TUI. For another platform the default program is staged beside the TUI.
+ * Fetch and verify the TUI and native engine. For another platform the
+ * engine is staged beside the TUI.
  */
 export async function fetchForRun(opts: FetchAllOptions = {}): Promise<FetchForRunResult> {
   const lock = opts.lock ?? loadLock(opts.lockPath ?? defaultLockPath());
   const platformKey = opts.platformKey ?? currentPlatformKey();
   const forThisHost = platformKey === currentPlatformKey();
   const tuiDir = opts.tuiDir ?? defaultCacheDir(lock.agentVersion);
-  const program = agentProgramFor(lock, platformKey, forThisHost ? savedAgentProgram() : undefined);
+  const program = agentProgramFor(forThisHost ? savedAgentProgram() : undefined);
   const common = { ...opts, lock, platformKey };
 
-  let agent: FetchResult | null = null;
-  if (program === "gaiacpp") {
-    agent = forThisHost
-      ? await fetchGaiacpp(common)
-      : await fetchBinary({ ...common, component: "gaiacpp", outDir: tuiDir });
-  } else if (program === "gaiapy") {
-    agent = await fetchBinary({
-      ...common,
-      component: "sidecar",
-      outDir: opts.sidecarDir ?? daemonSidecarCacheDir(),
-    });
-  }
+  const agent = program === "gaiacpp" ? await fetchEngine(common, tuiDir) : null;
   const tui = await fetchBinary({ ...common, component: "tui", outDir: tuiDir });
   return { program, agent, tui, lock };
 }

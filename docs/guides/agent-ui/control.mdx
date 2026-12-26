@@ -69,19 +69,17 @@ On this PC, GAIA offers the two ways to run a model it has tested: the graphics 
 
 ### What each model can do
 
-The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or the NPU, and Qwen3.5 4B and 2B) leave out the features they haven't passed GAIA's tests with. Ask for one and GAIA says the model can't do it and that a larger model can; pick one in the model list.
+GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.
 
-| Feature | Large model (Qwen4) or a cloud model | Gemma 4 E4B, Qwen3.5 4B and 2B |
-|---|---|---|
-| Chat, documents, files, web, memory, reading pictures, skills | Yes | Yes |
-| Creating pictures | Yes | No |
-| Mail and calendar | Yes | No |
-| Tables you build up across a chat | Yes | No |
-| Installing skills from the skill library | Yes | No |
+| Task | What to check |
+|---|---|
+| Create pictures | On a smaller model, select an image model to enable image creation. |
+| Generate music or sound effects | Choose a larger chat model and set up audio generation. |
+| Read mail | Connect a mailbox and give GAIA read access. |
+| Install a skill | Use an interactive chat with web access and the skill service available. |
+| Save skill corrections | Choose a larger model and enable learning in a saved chat. |
 
-Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
-
-Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music or read your mail on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
+Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see [Settings](/guides/agent-ui/settings).
 
 ### The model in use
 
@@ -113,12 +111,12 @@ chat's session panel, where a smaller size checks the chat's history first; see
 off by default, so each model gets its full window where memory allows. A cap lowers
 a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
 so it uses less memory and resends less with each message. A model that is already loaded with a larger
-window isn't reloaded, but chats on it keep to the cap from the next message. The cap holds between messages
-and during a long task on both agent programs: older file contents and tool results are cleared to stay under
-it, and GAIA can read them again. When clearing isn't enough the request is still sent; on gaiacpp, the default,
-the chat also shows a warning with its size. It never takes a local
-model below its smallest window: the card says so when your cap is below it, and the
-model keeps that smallest window. A **Context size** you pick for one model wins over
+window stays loaded. GAIA applies the cap from your next message and during long tasks.
+As the chat fills up, gaiacpp clears older file contents and tool results to make room.
+It can read them again. If the request still exceeds the cap, GAIA sends it and shows a
+warning in the chat with the request size. When the cap falls below the smallest window
+a local model supports, the card tells you and the model
+keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
 Some models can think more or less before they answer. For those the card also
@@ -633,8 +631,9 @@ questions inside the chat's folders only. Add at least one folder to the chat
 first; Workspace covers the folders listed in the session panel and follows
 you as you add or remove them.
 
-Workspace needs the **Full-featured** agent. With **Fast and light** in use it
-isn't listed; switch agents in **Settings → Models → Agent** to use it.
+On Linux, automatic commands require the GAIA workspace guard and bubblewrap.
+When the guard is unavailable, commands follow the usual approval rules.
+Each sandboxed command starts a new shell.
 
 Workspace and Auto stop different questions. Auto asks the chat's model about
 each action, wherever it reaches, and stops before risky ones. Workspace asks
@@ -678,12 +677,10 @@ you later run or push from them yourself. Workspace is set per chat; new chats s
 or Full access. The activity shows one **Workspace** chip listing the actions
 that ran without a question.
 
-A Hub-installed GAIA, which runs as its own process, takes Workspace from
-agent contract 2.35. The chat's folders travel with each message, so the
-first command of a reply is already covered, and a folder you add while a
-reply is running reaches it from its next tool. An older agent, and the native
-(C++) agent, don't have Workspace yet: the shield refuses it and says how to
-get it (update GAIA, or switch to the Python agent in **Settings → Models → Agent**).
+The native agent supports [Workspace edits](/reference/harnesses#workspace-edits).
+On Linux, shell commands also need the workspace guard and its sandbox
+dependencies. If the shield reports an older agent contract, update GAIA
+and restart the chat.
 
 </Accordion>
 

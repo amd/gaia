@@ -139,12 +139,10 @@ interface ReadyProps {
     plan: SetupPlan | null;
     chatModel: string | null;
     gpu: GpuMemoryStatus | null;
-    /** The agent setup leaves in use (`gaiapy`, `gaiacpp`); null until known. */
-    agent: string | null;
 }
 
 /** What setup left on this PC: chat, vision, documents, what was skipped, and the GPU share. */
-export function ReadySummary({ plan, chatModel, gpu, agent }: ReadyProps) {
+export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
     const t = useT();
     if (!plan?.catalog) return null;
     const catalog = plan.catalog;
@@ -167,7 +165,7 @@ export function ReadySummary({ plan, chatModel, gpu, agent }: ReadyProps) {
             {docs && (
                 <div>
                     <dt>{t('setup.ready.documents')}</dt>
-                    <dd><bdi>{docs.name}</bdi>{agent === 'gaiacpp' && <>{' · '}{t('setup.ready.documentsWordsNote')}</>}</dd>
+                    <dd><bdi>{docs.name}</bdi>{' · '}{t('setup.ready.documentsSearchNote')}</dd>
                 </div>
             )}
             {skipped.length > 0 && (

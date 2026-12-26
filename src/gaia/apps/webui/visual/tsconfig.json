@@ -1,8 +1,8 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
-    "lib": ["ES2020", "DOM"],
+    "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": ["./*.ts"]
+  "include": ["./*.ts", "../src/types/agent.ts"]
 }

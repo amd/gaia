@@ -281,14 +281,15 @@ def test_acquire_mode_from_env_override(monkeypatch):
     monkeypatch.setattr(daemon_client_module, "start_or_attach", lambda **k: inst)
     recorder = _RecordingPost(_FakeResponse(200, {**ENSURE_PAYLOAD, "mode": "dev"}))
     monkeypatch.setattr(daemon_client_module.requests, "post", recorder)
-    fake_dev_src_dir = _patch_dev_src_dir_resolution(monkeypatch)
+    monkeypatch.setattr(
+        daemon_client_module,
+        "resolve_caller_dev_src_dir",
+        lambda *_: pytest.fail("the native flagship does not need Python source"),
+    )
 
     handle = daemon_client_module.acquire_handle("gaia")
 
-    assert recorder.calls[0]["json"] == {
-        "mode": "dev",
-        "dev_src_dir": str(fake_dev_src_dir),
-    }
+    assert recorder.calls[0]["json"] == {"mode": "dev"}
     assert handle.mode == "dev"
 
 

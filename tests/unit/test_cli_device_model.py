@@ -44,14 +44,11 @@ def lemonade(monkeypatch):
 def relay_calls(monkeypatch):
     seen = []
 
-    class _Outcome:
-        exit_code = 0
+    def run_chat(args):
+        seen.append(vars(args))
+        return 0
 
-    def run_query(agent_id, query, **kwargs):
-        seen.append(kwargs)
-        return _Outcome()
-
-    monkeypatch.setattr("gaia.daemon.agent_query.run_query", run_query)
+    monkeypatch.setattr("gaia.harness_cli.run_chat", run_chat)
     return seen
 
 
@@ -69,21 +66,21 @@ def test_device_runs_this_pcs_model(
     lemonade, relay_calls, default_model, device, expected
 ):
     _save_config(default_model=default_model)
-    assert cli._gaia_chat_relay({"query": "hi", "device": device}) == 0
+    assert cli._run_flagship_chat({"query": "hi", "device": device}) == 0
     [kwargs] = relay_calls
     assert kwargs["model"] == expected
 
 
 def test_explicit_model_wins_over_device(lemonade, relay_calls):
     _save_config(default_model="Qwen4-35B-A3B-GGUF")
-    assert cli._gaia_chat_relay({"query": "hi", "device": "npu", "model": "m"}) == 0
+    assert cli._run_flagship_chat({"query": "hi", "device": "npu", "model": "m"}) == 0
     assert relay_calls[0]["model"] == "m"
 
 
 def test_relay_npu_missing_fails_loudly(lemonade, relay_calls, capsys):
     lemonade["devices"] = GPU_ONLY
     with pytest.raises(SystemExit) as exc:
-        cli._gaia_chat_relay({"query": "hi", "device": "npu"})
+        cli._run_flagship_chat({"query": "hi", "device": "npu"})
     assert exc.value.code == 1
     assert "NPU not available" in capsys.readouterr().err
     assert relay_calls == []

@@ -3,6 +3,8 @@
 """No credential reaches an agent, and none survives into anything a run writes."""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -89,6 +91,44 @@ def test_scrubbed_json_stays_valid(tmp_path):
     assert data == {"stdout": "LEMONADE_API_KEY=[REDACTED:known-secret]"}
 
 
+def test_git_overrides_do_not_leak_or_break_status_in_a_task(tmp_path):
+    fixture = tmp_path / "task"
+    fixture.mkdir()
+    other = tmp_path / "outside"
+    base = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_DIR": str(other / ".git"),
+        "GIT_INDEX_FILE": str(other / "index"),
+        "GIT_WORK_TREE": str(other),
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "http.extraHeader",
+        "GIT_CONFIG_VALUE_0": "Authorization: " + FAKE_GITHUB,
+        "GIT_CONFIG_KEY_1": "core.editor",
+        "GIT_CONFIG_VALUE_1": "host-editor",
+        "git_config_value_2": "stale-value",
+        "GIT_CONFIG_PARAMETERS": "'http.extraHeader=private'",
+    }
+    env = leaks.agent_env(base)
+    assert not any(
+        name.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+        or name.upper() in {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+        for name in env
+    )
+    assert FAKE_GITHUB not in "".join(env.values())
+    assert {"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"}.isdisjoint(env)
+    subprocess.run(
+        ["git", "init", "-q", "--template="], cwd=fixture, env=env, check=True
+    )
+    subprocess.run(["git", "status", "--short"], cwd=fixture, env=env, check=True)
+    root = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=fixture, env=env, text=True
+    )
+    assert Path(root.strip()).resolve() == fixture.resolve()
+    assert not other.exists()
+
+
 def test_agent_env_puts_the_stand_in_and_toolchain_first():
     env = leaks.agent_env(
         {"PATH": "/usr/bin", "API_TOKEN": "x" * 20, "HOME": "/h"},
@@ -96,7 +136,7 @@ def test_agent_env_puts_the_stand_in_and_toolchain_first():
         extra={"GH_CONFIG_DIR": "/empty"},
     )
     assert env == {
-        "PATH": f"/stub{__import__('os').pathsep}/venv/bin{__import__('os').pathsep}/usr/bin",
+        "PATH": f"/stub{os.pathsep}/venv/bin{os.pathsep}/usr/bin",
         "HOME": "/h",
         "GH_CONFIG_DIR": "/empty",
     }

@@ -1,11 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""``gaia api`` in the frozen gaia, where the flagship can never be imported.
-
-v0.26.0-rc18's frozen gaia started the server, listed the 'gaia' model, then
-answered every chat completion with 404 "No module named 'gaiapy'" and a
-remedy spliced from two messages. It now refuses at startup with one message.
-"""
+"""A packaged GAIA can serve the OpenAI API with a separate native executable."""
 
 from __future__ import annotations
 
@@ -25,8 +20,7 @@ def frozen(monkeypatch):
 
 @pytest.fixture
 def no_flagship(monkeypatch):
-    for name in ("gaiapy", "gaiapy.agent"):
-        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setattr("gaia.daemon.sidecars.fetch.native_flagship", lambda: None)
 
 
 def _start_args(**overrides):
@@ -45,11 +39,9 @@ def _start_args(**overrides):
 
 
 def _assert_one_honest_message(text: str) -> None:
-    assert "gaia -p" in text
-    assert "source install" in text
+    assert "gaiacpp" in text
+    assert "gaia agent-program download" in text
     assert "pip install" not in text
-    assert "install it from source" not in text
-    assert "Python packages can't be installed" not in text
 
 
 def test_reason_only_for_a_frozen_build_without_the_agent(monkeypatch, no_flagship):
@@ -59,9 +51,53 @@ def test_reason_only_for_a_frozen_build_without_the_agent(monkeypatch, no_flagsh
     _assert_one_honest_message(FROZEN_API_UNAVAILABLE)
 
 
-def test_reason_is_none_when_the_agent_imports(frozen):
-    pytest.importorskip("gaiapy")
+@pytest.mark.parametrize("packaged", [True, False])
+def test_old_binary_is_rejected_before_api_startup(packaged, monkeypatch, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    monkeypatch.setattr(sys, "frozen", packaged, raising=False)
+    old = tmp_path / "gaiacpp"
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: old)
+    monkeypatch.setattr(fetch, "native_flagship_flags", lambda binary: {"--stdio"})
+    reason = api_unavailable_reason()
+    _assert_one_honest_message(reason)
+    assert str(old) in reason
+    assert "--api-request" in reason
+
+
+def test_unverified_agent_is_never_probed(frozen, monkeypatch):
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+
+    def corrupt():
+        raise IntegrityError("checksum mismatch")
+
+    monkeypatch.setattr(fetch, "verified_native_flagship", corrupt)
+    monkeypatch.setattr(
+        fetch, "native_flagship_flags", lambda _: pytest.fail("unverified process")
+    )
+    reason = api_unavailable_reason()
+    _assert_one_honest_message(reason)
+    assert "checksum mismatch" in reason
+
+
+def test_a_frozen_build_needs_no_python_agent(frozen, monkeypatch, tmp_path):
+    from gaia.api.agent_registry import AgentRegistry
+    from gaia.api.native_agent import NativeApiAgent
+
+    monkeypatch.setitem(sys.modules, "gaiapy", None)
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.verified_native_flagship",
+        lambda: tmp_path / "gaiacpp",
+    )
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.native_flagship_flags",
+        lambda _: {"--stdio", "--api-request"},
+    )
     assert api_unavailable_reason() is None
+    agent = AgentRegistry().get_agent("gaia")
+    assert isinstance(agent, NativeApiAgent)
+    agent.close()
 
 
 def test_start_refuses_before_touching_lemonade_or_binding(
@@ -103,7 +139,7 @@ def test_start_server_refuses_too(frozen, no_flagship, monkeypatch):
 
     run = MagicMock()
     monkeypatch.setattr(uvicorn, "run", run)
-    with pytest.raises(RuntimeError, match="can't run in this GAIA install"):
+    with pytest.raises(RuntimeError, match="requires gaiacpp"):
         app.start_server("127.0.0.1", 8080)
     run.assert_not_called()
 

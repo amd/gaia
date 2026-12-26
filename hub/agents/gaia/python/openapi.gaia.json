@@ -1,6 +1,64 @@
 {
   "components": {
     "schemas": {
+      "AgentEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "payload": {
+            "title": "Payload",
+            "type": "string"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "source",
+          "payload"
+        ],
+        "title": "AgentEvent",
+        "type": "object"
+      },
+      "AgentVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "const": "gaia",
+            "title": "Agent",
+            "type": "string"
+          },
+          "apiVersion": {
+            "title": "Apiversion",
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "harness_settings": {
+            "$ref": "#/components/schemas/HarnessSettings"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "capabilities",
+          "harness_settings",
+          "version",
+          "agent"
+        ],
+        "title": "AgentVersion",
+        "type": "object"
+      },
       "BypassRequest": {
         "additionalProperties": false,
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/bypass``.",
@@ -33,6 +91,99 @@
           "enabled"
         ],
         "title": "BypassResponse",
+        "type": "object"
+      },
+      "Capabilities": {
+        "additionalProperties": true,
+        "properties": {
+          "ctx_size": {
+            "title": "Ctx Size",
+            "type": "boolean"
+          },
+          "end_session": {
+            "title": "End Session",
+            "type": "boolean"
+          },
+          "one_shot_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "One Shot Fields",
+            "type": "array"
+          },
+          "reasoning_effort": {
+            "title": "Reasoning Effort",
+            "type": "boolean"
+          },
+          "turns_complete": {
+            "title": "Turns Complete",
+            "type": "boolean"
+          },
+          "vision_model": {
+            "title": "Vision Model",
+            "type": "boolean"
+          },
+          "workspace_commands_ask": {
+            "anyOf": [
+              {
+                "enum": [
+                  "blocked",
+                  "not_installed",
+                  "unsupported_os"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Commands Ask"
+          },
+          "workspace_folders": {
+            "title": "Workspace Folders",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "one_shot_fields",
+          "vision_model",
+          "reasoning_effort",
+          "ctx_size",
+          "workspace_folders",
+          "workspace_commands_ask",
+          "turns_complete",
+          "end_session"
+        ],
+        "title": "Capabilities",
+        "type": "object"
+      },
+      "EventReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery": {
+            "enum": [
+              "running",
+              "next_turn"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "queued": {
+            "const": true,
+            "title": "Queued",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "queued",
+          "delivery"
+        ],
+        "title": "EventReceipt",
         "type": "object"
       },
       "GrantView": {
@@ -92,6 +243,150 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HarnessSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "audio_generation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Generation"
+          },
+          "browser": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Browser"
+          },
+          "ctx_size": {
+            "title": "Ctx Size",
+            "type": "integer"
+          },
+          "documents": {
+            "title": "Documents",
+            "type": "boolean"
+          },
+          "file_tools": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Tools"
+          },
+          "image_editing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Editing"
+          },
+          "image_generation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Generation"
+          },
+          "max_helpers": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Helpers"
+          },
+          "media": {
+            "title": "Media",
+            "type": "boolean"
+          },
+          "memory": {
+            "title": "Memory",
+            "type": "boolean"
+          },
+          "mesh_generation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mesh Generation"
+          },
+          "scratchpad": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scratchpad"
+          },
+          "skills": {
+            "title": "Skills",
+            "type": "boolean"
+          },
+          "step_list": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step List"
+          },
+          "vision": {
+            "title": "Vision",
+            "type": "boolean"
+          },
+          "web": {
+            "title": "Web",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "memory",
+          "web",
+          "skills",
+          "documents",
+          "vision",
+          "media",
+          "max_helpers",
+          "ctx_size"
+        ],
+        "title": "HarnessSettings",
+        "type": "object"
+      },
       "InternetRequest": {
         "additionalProperties": false,
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/internet``.",
@@ -124,6 +419,92 @@
           "internet_off"
         ],
         "title": "InternetResponse",
+        "type": "object"
+      },
+      "MemoryChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "updated",
+              "deleted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "MemoryChange",
+        "type": "object"
+      },
+      "MemoryEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "MemoryEdit",
+        "type": "object"
+      },
+      "NewMemory": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "default": "fact",
+            "title": "Category",
+            "type": "string"
+          },
+          "content": {
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "entity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity"
+          },
+          "sensitive": {
+            "default": false,
+            "title": "Sensitive",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "NewMemory",
         "type": "object"
       },
       "QueryCancelResponse": {
@@ -203,18 +584,23 @@
           "run_id": {
             "title": "Run Id",
             "type": "string"
+          },
+          "tracks_taken": {
+            "const": true,
+            "title": "Tracks Taken",
+            "type": "boolean"
           }
         },
         "required": [
           "run_id",
-          "delivered"
+          "delivered",
+          "tracks_taken"
         ],
         "title": "QueryFollowUpResponse",
         "type": "object"
       },
       "QueryRequest": {
         "additionalProperties": false,
-        "description": "``POST /v1/gaia/query`` body (frozen #2015 contract, spec §2.2).",
         "properties": {
           "allowed_paths": {
             "anyOf": [
@@ -230,6 +616,22 @@
             ],
             "description": "The conversation's file scope as the caller computed it (contract >= 2.18), so the agent works where the caller's UI says it does. Absolute paths. Builds a new session with exactly this scope; a retained session gains any entry it lacks and keeps what the user granted. GAIA_ALLOWED_PATHS still narrows it. This is an access allowlist, not a relative-path working directory. Omit for the agent's default scope.",
             "title": "Allowed Paths"
+          },
+          "allowed_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only offer tools matching these globs for this one-shot request. Normal permission checks still apply.",
+            "title": "Allowed Tools"
           },
           "can_answer_questions": {
             "anyOf": [
@@ -264,6 +666,20 @@
             "title": "Context",
             "type": "array"
           },
+          "ctx_size": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1024.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model context window for this turn, in tokens.",
+            "title": "Ctx Size"
+          },
           "disallowed_tools": {
             "anyOf": [
               {
@@ -276,7 +692,7 @@
                 "type": "null"
               }
             ],
-            "description": "Tool-name globs this one-shot run never offers or runs (contract >= 2.32), as `gaia -p --disallowed-tools`. A glob that matches no tool is a 400. `final.withheld_tools` lists what was withheld. Needs a request with no session_id.",
+            "description": "Tool-name globs this one-shot run never offers or runs (contract >= 2.32). A glob that matches no tool is a 400. `final.withheld_tools` lists what was withheld. Needs a request with no session_id.",
             "title": "Disallowed Tools"
           },
           "documents": {
@@ -296,7 +712,7 @@
           },
           "full_access": {
             "default": false,
-            "description": "Full access for this one-shot run (contract >= 2.32), as `gaia -p --full-access`: gated tools run without asking, the shell guardrails are off, and paths outside the run's scope are granted. Applies to this run only; needs a request with no session_id. A chat's full access is /sessions/{id}/bypass.",
+            "description": "Full access for this one-shot run (contract >= 2.32). Gated tools run without asking, the shell guardrails are off, and paths outside the run's scope are granted. Applies to this run only; needs a request with no session_id. A chat's full access is /sessions/{id}/bypass.",
             "title": "Full Access",
             "type": "boolean"
           },
@@ -309,7 +725,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether this turn may reach the internet (contract >= 2.23). True refuses web search, page fetches, the browser, connector, mailbox and Agent Hub tools and commands that contact another host, with a plain message the model relays; false allows them. Send it every turn: a retained session keeps the last value. Omit it to leave the agent as it is.",
+            "description": "Whether this turn may reach the internet (contract >= 2.23). True refuses web search, page fetches, the browser, connector, mailbox and third-party tools and commands that contact another host, with a plain message the model relays; false allows them. Send it every turn: a retained session keeps the last value. Omit it to leave the agent as it is.",
             "title": "Internet Off"
           },
           "max_steps": {
@@ -351,31 +767,35 @@
                 "type": "null"
               }
             ],
-            "description": "Model id for this turn. A Claude model id implies provider 'claude' when provider is omitted; otherwise it is served by the local Lemonade backend. Omit to keep a retained session's current model, or to use the backend's default on a new session.",
+            "description": "Model ID on the configured server for this turn.",
             "title": "Model"
           },
           "no_skills": {
             "default": false,
-            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned, and tell the model skills are off (contract >= 2.32), as `gaia -p --no-skills`. Needs a request with no session_id.",
+            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned, and tell the model skills are off (contract >= 2.32). Needs a request with no session_id.",
             "title": "No Skills",
             "type": "boolean"
           },
           "no_web": {
             "default": false,
-            "description": "Withhold GAIA's web search, fetch, browser and download tools for this one-shot run and tell the model web access is off (contract >= 2.32), as `gaia -p --no-web`. Needs a request with no session_id.",
+            "description": "Withhold GAIA's web search, fetch, browser and download tools for this one-shot run and tell the model web access is off (contract >= 2.32). Needs a request with no session_id.",
             "title": "No Web",
             "type": "boolean"
           },
           "provider": {
             "anyOf": [
               {
+                "enum": [
+                  "lemonade",
+                  "local"
+                ],
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Inference backend for this turn: 'lemonade' (local) or 'claude' (Anthropic's API). Omit to leave a retained session on its current backend, or to infer it from 'model' on a new session.",
+            "description": "Use the configured Lemonade backend.",
             "title": "Provider"
           },
           "query": {
@@ -390,8 +810,22 @@
             "title": "Reasoning",
             "type": "boolean"
           },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model-specific effort such as low or high. Omit or send null to use the launch setting.",
+            "title": "Reasoning Effort"
+          },
           "run_id": {
-            "description": "Host-minted UUIDv4 run handle. Cancellation (POST /v1/gaia/query/{run_id}/cancel) keys off it, so the client must mint it before the request rather than learn it from the stream.",
+            "description": "Unique run identifier. Use a UUID for compatibility with older clients.",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
             "title": "Run Id",
             "type": "string"
           },
@@ -409,7 +843,7 @@
           },
           "skip_permissions": {
             "default": false,
-            "description": "Run confirmation-gated tools in this one-shot run without asking (contract >= 2.32), as `gaia -p --dangerously-skip-permissions`. The shell guardrails stay on and paths outside the run's scope are still refused. Applies to this run only; needs a request with no session_id.",
+            "description": "Run confirmation-gated tools in this one-shot run without asking (contract >= 2.32). The shell guardrails stay on and paths outside the run's scope are still refused. Applies to this run only; needs a request with no session_id.",
             "title": "Skip Permissions",
             "type": "boolean"
           },
@@ -440,7 +874,7 @@
                 "type": "null"
               }
             ],
-            "description": "Seconds this one-shot run may take (contract >= 2.32), as `gaia -p --time-limit`: the agent wraps up before it, a stop ends the turn at it, and a model call still running a few seconds later is abandoned. `final.time_limit_reached` is true when it stopped the turn. Needs a request with no session_id.",
+            "description": "Seconds this one-shot run may take (contract >= 2.32). The agent wraps up before it, a stop ends the turn at it, and a model call still running a few seconds later is abandoned. `final.time_limit_reached` is true when it stopped the turn. Needs a request with no session_id.",
             "title": "Time Limit"
           },
           "turns": {
@@ -467,6 +901,32 @@
             "description": "`turns` is the whole chat, its first turn first, not a window of it (contract >= 2.34). With chat summaries on (the default), the agent then summarizes older turns that no longer fit instead of dropping them, and keeps that summary for later turns. Needs `turns` and `session_id`, else 422.",
             "title": "Turns Complete",
             "type": "boolean"
+          },
+          "vision_model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model ID for image analysis this turn.",
+            "title": "Vision Model"
+          },
+          "vision_unavailable": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reason image analysis is unavailable, in place of vision_model.",
+            "title": "Vision Unavailable"
           },
           "working_directory": {
             "anyOf": [
@@ -506,40 +966,24 @@
       },
       "QueryRespondRequest": {
         "additionalProperties": false,
-        "description": "Body of ``POST /v1/gaia/query/{run_id}/respond`` (spec §5.1).",
         "properties": {
           "request_id": {
-            "description": "The 'request_id' from the needs_input event being answered. An answer for a question that is no longer pending is rejected rather than silently dropped.",
+            "minLength": 1,
             "title": "Request Id",
             "type": "string"
           },
-          "response": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deprecated spelling of 'value'. Send exactly one of the two.",
-            "title": "Response"
-          },
           "value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the Agent UI and the TUI.",
-            "title": "Value"
+            "description": "Non-sensitive answer to the pending question, up to 8192 UTF-8 bytes.",
+            "maxLength": 8192,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Value",
+            "type": "string"
           }
         },
         "required": [
-          "request_id"
+          "request_id",
+          "value"
         ],
         "title": "QueryRespondRequest",
         "type": "object"
@@ -568,6 +1012,33 @@
         "title": "QueryRespondResponse",
         "type": "object"
       },
+      "ServerVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "agentVersion": {
+            "title": "Agentversion",
+            "type": "string"
+          },
+          "apiVersion": {
+            "title": "Apiversion",
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "harness_settings": {
+            "$ref": "#/components/schemas/HarnessSettings"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "capabilities",
+          "harness_settings",
+          "agentVersion"
+        ],
+        "title": "ServerVersion",
+        "type": "object"
+      },
       "SessionDeletedResponse": {
         "additionalProperties": false,
         "description": "``DELETE /sessions/{id}`` (contract >= 2.30).",
@@ -590,7 +1061,6 @@
       },
       "ToolDecisionRequest": {
         "additionalProperties": false,
-        "description": "Body of ``POST /v1/gaia/query/{run_id}/tool_decision``.\n\nThe HTTP twin of the stdio transport's ``tool_decision`` control message —\nthe seam that lets a remote surface answer a confirmation while the agent\nthread is still parked on it.",
         "properties": {
           "confirm_id": {
             "anyOf": [
@@ -601,11 +1071,18 @@
                 "type": "null"
               }
             ],
-            "description": "The 'confirm_id' from the needs_confirmation event being answered. Without it a late answer resolves whichever confirmation replaced the one it was typed against.",
+            "description": "Repeat the pending confirmation's id to reject stale answers.",
             "title": "Confirm Id"
           },
           "decision": {
-            "description": "One of 'allow', 'deny', 'always', 'timeout'. 'always' grants the pending call's scope for the rest of the session. 'timeout' denies because nobody answered, and the agent reports it as a timeout.",
+            "description": "Use always only for the advertised always_scope. Use always_changes only for an explicitly selected changes_scope. Send timeout if nobody answered.",
+            "enum": [
+              "allow",
+              "deny",
+              "always",
+              "always_changes",
+              "timeout"
+            ],
             "title": "Decision",
             "type": "string"
           }
@@ -801,9 +1278,9 @@
     }
   },
   "info": {
-    "description": "REST surface for the GAIA flagship agent sidecar (/v1/gaia/*). Cross-implementation contract for embedders and typed clients.",
+    "description": "GAIA native agent HTTP API. The version is the minimum complete contract. Use /version capabilities to discover additional features.",
     "title": "GAIA Agent API",
-    "version": "2.35"
+    "version": "2.27"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -828,9 +1305,62 @@
         "summary": "Health"
       }
     },
+    "/v1/gaia/events": {
+      "post": {
+        "description": "Queue input for an existing session without starting a turn.",
+        "operationId": "post_event_v1_gaia_events_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid event"
+          },
+          "404": {
+            "description": "Unknown session"
+          },
+          "409": {
+            "description": "Inbox full"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Post Event"
+      }
+    },
     "/v1/gaia/init": {
       "get": {
-        "description": "Readiness preflight — the row data the TUI's preflight screen renders.\n\nUnlike ``/health`` (liveness only, never touches the model server) this\nprobes Lemonade, checks its version against the floor, and confirms the\ndefault model is downloaded, so a host can distinguish \"process up\" from\n\"ready to answer\". Read-only: no pull, no load.",
+        "description": "Readiness preflight — the row data the TUI's preflight screen renders.",
         "operationId": "init_v1_gaia_init_get",
         "responses": {
           "200": {
@@ -851,16 +1381,51 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Init",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Init"
       }
     },
     "/v1/gaia/memory": {
       "get": {
-        "description": "The ``/memory`` view's snapshot, for the daemon transport.\n\nSame payload as the stdio ``MEMORY_DUMP_QUERY`` sentinel\n(``gaiapy.stdio._memory_dump_event`` -> ``build_memory_dump``), just\nwithout that path's JSON-in-a-final-event wrapping — this is a plain GET,\nso the dict is the whole response body. ``*SSEClient.FetchMemory`` decodes\nit straight into ``client.MemoryDump`` (``tui/internal/client/memory.go``).\nA one-shot agent is enough: the memory store lives at ``~/.gaia/memory.db``\nregardless of which agent instance opens it.",
+        "description": "The ``/memory`` view's snapshot, for the daemon transport.",
         "operationId": "memory_v1_gaia_memory_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 300,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Keyword search",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Keyword search",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only include this memory category",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Only include this memory category",
+              "title": "Category",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -873,6 +1438,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -880,10 +1455,153 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Memory",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Memory"
+      },
+      "post": {
+        "description": "Remember one item in the local store.",
+        "operationId": "create_memory_v1_gaia_memory_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewMemory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryChange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create Memory"
+      }
+    },
+    "/v1/gaia/memory/{id}": {
+      "delete": {
+        "description": "Remove a saved memory.",
+        "operationId": "forget_memory_v1_gaia_memory__id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryChange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Unknown memory"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Forget Memory"
+      },
+      "put": {
+        "description": "Replace the text of a saved memory.",
+        "operationId": "update_memory_v1_gaia_memory__id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryChange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Unknown memory"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Update Memory"
       }
     },
     "/v1/gaia/query": {
@@ -910,7 +1628,7 @@
                 }
               }
             },
-            "description": "Server-Sent Events stream (text/event-stream). Each `data:` line is one canonical event discriminated on `type`: status {message, level?, phase?, queue?, retracts_answer?, key?, params?} | token {delta} | reasoning {delta, retracts_answer?} | tool_call {tool, args} | tool_result {tool, data, render?} | context_usage {window, used, ...} | speed {tokens, ms} | needs_confirmation {run_id, action, summary, confirm_id?, always_scope?, risk?, tool_label?, args?, args_truncated?, prompt_context?, rerun_question?, needs_person?} | needs_input {run_id, request_id, question, options, allow_free_text, sensitive, respond_url, timeout_seconds?} | final {answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, time_limit_reached?, withheld_tools?, skipped_tools?} | error {detail, status}. A needs_confirmation's `args` are exactly the arguments the model sent for the gated call, each value capped at 64,000 characters (`args_truncated: true` when one was cut); what the agent adds to its prompt is in `prompt_context` {working_directory?, risk_note?, file_path?, script?}, never in `args`. A warning status (`level: \"warning\"`) may carry `key` (a locale message key) and string-valued `params` so a client renders it in its own language, falling back to `message` for an unknown key. The stream ends with exactly one `final` or `error`. `:`-prefixed heartbeat comments carry no payload."
+            "description": "Server-Sent Events stream (text/event-stream). Each `data:` line is one canonical event discriminated on `type`: status {message, level?, phase?, queue?, retracts_answer?, key?, params?} | token {delta} | reasoning {delta, retracts_answer?} | tool_call {tool, args} | tool_result {tool, data, render?} | context_usage {window, used, ...} | speed {tokens, ms} | needs_confirmation {run_id, action, summary, confirm_id?, always_scope?, changes_scope?, full_summary?, risk?, tool_label?, args?, args_truncated?, prompt_context?, rerun_question?, needs_person?} | needs_input {run_id, request_id, question, options, allow_free_text, sensitive, respond_url, timeout_seconds?} | final {answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, time_limit_reached?, withheld_tools?, skipped_tools?} | error {detail, status}. A needs_confirmation's `args` are exactly the arguments the model sent for the gated call, each value capped at 64,000 characters (`args_truncated: true` when one was cut); what the agent adds to its prompt is in `prompt_context` {working_directory?, risk_note?, file_path?, script?}, never in `args`. A warning status (`level: \"warning\"`) may carry `key` (a locale message key) and string-valued `params` so a client renders it in its own language, falling back to `message` for an unknown key. The stream ends with exactly one `final` or `error`. `:`-prefixed heartbeat comments carry no payload."
           },
           "422": {
             "content": {
@@ -928,15 +1646,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Query",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Query"
       }
     },
     "/v1/gaia/query/{run_id}/cancel": {
       "post": {
-        "description": "Ask a live run to stop.\n\nUnknown ids report ``cancelled=False``, not 404 — a cancel racing the run's\nown completion is normal, and reporting it stopped something would be a lie.\nThe id is still remembered, so a run that registers *after* this call starts\ncancelled: the caller mints ``run_id`` before it POSTs ``/query``, which\nmakes cancel-arrives-first a real ordering, not a hypothetical one.",
+        "description": "Ask a live run to stop.",
         "operationId": "cancel_query_v1_gaia_query__run_id__cancel_post",
         "parameters": [
           {
@@ -976,15 +1691,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Cancel Query",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Cancel Query"
       }
     },
     "/v1/gaia/query/{run_id}/followup": {
       "post": {
-        "description": "Hand a live run something the user typed after it started.\n\nThe run keeps going on its existing SSE stream — this neither interrupts it\nnor starts a second turn. The agent folds the text in at its next agent-loop\nstep boundary, so a follow-up sent during a five-minute turn is answered in\nthat turn instead of waiting it out.\n\nAn unknown run is a loud 404, not a quiet accept: the caller has to know the\nmessage did not land so it can hold it for the next turn instead of showing\nthe user a message that went nowhere.",
+        "description": "Hand a live run something the user typed after it started.",
         "operationId": "followup_to_query_v1_gaia_query__run_id__followup_post",
         "parameters": [
           {
@@ -1034,15 +1746,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Followup To Query",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Followup To Query"
       }
     },
     "/v1/gaia/query/{run_id}/respond": {
       "post": {
-        "description": "Deliver a user's answer to a mid-run ``needs_input`` question.\n\nThe run continues on its existing SSE stream — this does not open a new one.\nAn unknown run or a question that is no longer pending is a loud 404/409\nrather than a quiet no-op: silently dropping the answer would leave the\nagent blocked until its own timeout, which the user reads as a hang.",
+        "description": "Deliver a user's answer to a mid-run ``needs_input`` question.",
         "operationId": "respond_to_query_v1_gaia_query__run_id__respond_post",
         "parameters": [
           {
@@ -1092,15 +1801,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Respond To Query",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Respond To Query"
       }
     },
     "/v1/gaia/query/{run_id}/tool_decision": {
       "post": {
-        "description": "Answer a ``needs_confirmation`` while the agent is still parked on it.\n\nThe HTTP twin of the stdio transport's ``tool_decision`` control message.\nWithout this the daemon transport could not run a gated tool at all — the\nstream refused the confirmation and cancelled the run, because there was\nnowhere for an answer to come from.\n\nA decision for a prompt that is no longer pending is rejected rather than\nsilently dropped: dropping it would leave the caller believing it approved\nsomething that never ran.",
+        "description": "Answer a ``needs_confirmation`` while the agent is still parked on it.",
         "operationId": "tool_decision_v1_gaia_query__run_id__tool_decision_post",
         "parameters": [
           {
@@ -1150,15 +1856,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Tool Decision",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Tool Decision"
       }
     },
     "/v1/gaia/sessions/{session_id}": {
       "delete": {
-        "description": "End a session and close its agent, stopping its MCP servers.\n\nA session running a turn is a 409, not a quiet success: its agent and\nservers are still alive, so the caller must not believe they are gone.",
+        "description": "End a session and close its agent, stopping its MCP servers.",
         "operationId": "delete_session_v1_gaia_sessions__session_id__delete",
         "parameters": [
           {
@@ -1198,15 +1901,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Delete Session",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Delete Session"
       }
     },
     "/v1/gaia/sessions/{session_id}/bypass": {
       "post": {
-        "description": "Turn full access on or off for a session.\n\nOn, gated tools run unasked, the shell runs any command and Python runs any\ncode, as with the stdio transport's ``--full-access``.\n\nSession-scoped rather than run-scoped because it must outlive any one turn —\nthat is the whole point of bypass — and it takes effect on the very next\ngated tool, including one in a turn already running.\n\nOnly an EXISTING session is accepted: creating one here would build a whole\nagent as a side effect of a settings toggle, and would silently succeed\nagainst a typo'd session id.",
+        "description": "Turn full access on or off for a session.",
         "operationId": "set_bypass_v1_gaia_sessions__session_id__bypass_post",
         "parameters": [
           {
@@ -1256,15 +1956,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Set Bypass",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Set Bypass"
       }
     },
     "/v1/gaia/sessions/{session_id}/grants": {
       "delete": {
-        "description": "Revoke one \"always\" answer (``?key=``), or all of them.\n\nApplies from the very next gated call, including one in a running turn.\nAn unknown key is a 404 rather than a quiet success: a caller that thinks\nit revoked something must not be left believing it.",
+        "description": "Revoke one \"always\" answer (``?key=``), or all of them.",
         "operationId": "revoke_grants_v1_gaia_sessions__session_id__grants_delete",
         "parameters": [
           {
@@ -1320,13 +2017,10 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Revoke Grants",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Revoke Grants"
       },
       "get": {
-        "description": "The calls the user answered \"always\" to in this session, so far.\n\nIncludes answers given in a turn still running, which is where a caller\nshows the user what it may now do without asking.",
+        "description": "The calls the user answered \"always\" to in this session, so far.",
         "operationId": "list_grants_v1_gaia_sessions__session_id__grants_get",
         "parameters": [
           {
@@ -1366,15 +2060,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "List Grants",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "List Grants"
       }
     },
     "/v1/gaia/sessions/{session_id}/internet": {
       "post": {
-        "description": "Turn a session's internet on or off from its agent's next tool call.\n\n``/query``'s ``internet_off`` covers the turns that start after a change;\nthis reaches a turn already running, so a switch flipped mid-turn stops the\nnext web search rather than the one after the turn ends. An unknown session\nis a 404, as for bypass.",
+        "description": "Turn a session's internet on or off from its agent's next tool call.",
         "operationId": "set_internet_v1_gaia_sessions__session_id__internet_post",
         "parameters": [
           {
@@ -1424,15 +2115,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Set Internet",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Set Internet"
       }
     },
     "/v1/gaia/sessions/{session_id}/tools": {
       "get": {
-        "description": "The tools the session's agent can call now, skills loaded so far included.\n\nRead from the session's own agent, so it is what the next turn is offered.\nAn unknown session is a 404: building an agent just to list tools would\ndescribe a different agent than the one the chat talks to.",
+        "description": "The tools the session's agent can call now, skills loaded so far included.",
         "operationId": "list_tools_v1_gaia_sessions__session_id__tools_get",
         "parameters": [
           {
@@ -1472,15 +2160,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "List Tools",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "List Tools"
       }
     },
     "/v1/gaia/sessions/{session_id}/workspace": {
       "post": {
-        "description": "Turn workspace access on or off for a session.\n\nOn, file edits in *folders* run unasked, and so do shell commands that start\nthere, inside the OS sandbox that lets them write only those folders.\nEverything else asks. Like bypass, it outlives the turn and takes effect on\nthe very next gated tool; only an existing session is accepted.",
+        "description": "Turn workspace access on or off for a session.",
         "operationId": "set_workspace_v1_gaia_sessions__session_id__workspace_post",
         "parameters": [
           {
@@ -1530,15 +2215,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Set Workspace",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Set Workspace"
       }
     },
     "/v1/gaia/skills": {
       "get": {
-        "description": "The skills this agent can load, for the Agent UI's Skills settings.\n\nThe bundled skills live inside the frozen binary, so a UI that does not\nhave the agent package installed beside it can only list them from here.",
+        "description": "The skills this agent can load, for the Agent UI's Skills settings.",
         "operationId": "skills_v1_gaia_skills_get",
         "responses": {
           "200": {
@@ -1559,10 +2241,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Skills",
-        "tags": [
-          "gaia-query"
-        ]
+        "summary": "Skills"
       }
     },
     "/v1/gaia/version": {
@@ -1573,11 +2252,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Agent Version V1 Gaia Version Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AgentVersion"
                 }
               }
             },
@@ -1596,11 +2271,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Version Version Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ServerVersion"
                 }
               }
             },

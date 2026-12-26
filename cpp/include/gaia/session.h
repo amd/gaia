@@ -71,6 +71,11 @@ public:
     /// @throws std::invalid_argument if the session ID contains invalid characters.
     std::vector<Message> load(const std::string& id) const;
 
+    /// Read a session for continuation. For a legacy Python text chat, saveId
+    /// receives a fresh id so subsequent native saves leave the original intact.
+    /// Legacy documents, watched paths and permissions are never restored.
+    std::vector<Message> loadForResume(const std::string& id, std::string& saveId) const;
+
     /// Check whether a session exists.
     /// @param id Session identifier.
     /// @return true if a session file exists for the given ID.

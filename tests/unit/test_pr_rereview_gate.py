@@ -310,6 +310,44 @@ def test_preflight_continues_to_git_for_skippable_verdicts(tmp_path, verdict):
 
 
 @_needs_posix_bash
+@pytest.mark.parametrize(
+    "history, needs_git",
+    [
+        (["Request changes", "clear"], "false"),
+        (["Request changes", "clear", "clear"], "false"),
+        (["Request changes", "Unreadable", "clear"], "false"),
+        (["Request changes", "Approve", "clear"], "true"),
+        (["Approve with suggestions", "clear"], "true"),
+        (["Approve", "Request changes", "clear"], "false"),
+        (["Request changes"] + ["clear"] * 20, "false"),
+    ],
+)
+def test_preflight_keeps_the_last_spoken_verdict_on_a_silent_head(
+    tmp_path, history, needs_git
+):
+    # A pure merge can skip review only if the merge check can pass as well.
+    # The newest silent review covers the previous head, not the earlier SHA.
+    before = "a" * 40
+    records = {
+        i: {
+            "pr": 42,
+            "sha": before if i == len(history) else "c" * 40,
+            "verdict": verdict,
+        }
+        for i, verdict in enumerate(history, 1)
+    }
+    actual, stdout = _run_preflight(
+        tmp_path,
+        before=before,
+        after="b" * 40,
+        runs=[_run(i, f"2026-12-26T00:00:{i:02d}Z") for i in records],
+        artifacts={i: [False] for i in records},
+        verdicts=records,
+    )
+    assert actual == needs_git, stdout
+
+
+@_needs_posix_bash
 @pytest.mark.parametrize("verdict", ["Request changes", "", "Unknown"])
 def test_preflight_runs_rereview_for_blocking_or_unknown_verdict(tmp_path, verdict):
     before = "a" * 40

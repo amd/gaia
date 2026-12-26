@@ -192,6 +192,9 @@ private:
     std::function<void()>* previous_;
 };
 
+/// Publish a complete download without replacing an existing file.
+GAIA_API void saveDownload(const std::string& path, const std::string& bytes);
+
 /// Pre-built file I/O tool callbacks for agents.
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///

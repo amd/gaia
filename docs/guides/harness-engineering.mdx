@@ -29,9 +29,7 @@ The engineering MCP server also refuses startup without its own explicit
 
 ## Start GAIA in developer mode
 
-Developer mode runs only on `fireworks.deepseek-v4p1-flash-1214`, with the
-Full-featured agent (`gaiapy`). A chat started on any other model leaves the
-engineering skill and tools out, and both apps say which model the chat is on.
+The native agent runs developer mode with `fireworks.deepseek-v4p1-flash-1214`. Engineering calls require that model and web access.
 A chat that switches away from that model mid-way keeps the tools listed, but
 each one refuses until the chat is back on it.
 

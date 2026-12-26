@@ -45,11 +45,11 @@ text anywhere in the messages, such as the instructions for a command.
 The rule's ``tool_calls`` are the reply to the user's message; once their
 results are in the conversation the reply is ``then``, followed by what the
 tools returned (without its JSON punctuation) when ``echo_results`` is true, so
-a test reads what the model was told. A rule's ``reasoning`` comes before its
-answer as ``reasoning_content``. A rule with no ``tool_calls`` answers ``then``
-straight away (an empty one stops at the length limit, as a model that spent its
-limit thinking does), and ``delay`` seconds pass before each of a rule's
-replies.
+a test reads what the model was told. Use ``tool_sequence`` for one call per
+model round, advancing after each result. A rule's ``reasoning`` comes before its
+answer as ``reasoning_content``. With neither field the rule answers ``then``
+immediately (an empty one stops at the length limit, as a model that spent its
+limit thinking does). Each reply waits ``delay`` seconds when specified.
 
 With --catalog it plays a Lemonade on a PC that has downloaded nothing, for the
 first-run setup journey. Only --model ids start downloaded. /pull streams
@@ -532,6 +532,9 @@ _NEEDS_A_DOWNLOADED_MODEL = frozenset(
         "/audio/transcriptions",
         "/audio/speech",
         "/images/generations",
+        "/images/edits",
+        "/images/upscale",
+        "/3d/generations",
     }
 )
 
@@ -636,6 +639,10 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if m.get("role") == "tool"
     ]
     delay = float(rule.get("delay") or 0)
+    # One call per model round lets the next request see an older result.
+    sequence = rule.get("tool_sequence", [])
+    if len(results) < len(sequence):
+        return {"tool_calls": [sequence[len(results)]], "delay": delay}
     if rule.get("tool_calls") and not results:
         return {
             "tool_calls": rule["tool_calls"],
@@ -1160,7 +1167,28 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/audio/speech":
             _remember(_catalog_id(model))
             self._pcm()
-        elif path == "/images/generations":
+        elif path == "/3d/generations":
+            if model != "TRELLIS-3D" or not body.get("image"):
+                self._refuse(400, "A TRELLIS model and image are required", body)
+                return
+            _remember(_catalog_id(model))
+            # GLB 2.0 container with a single padded JSON chunk.
+            asset = b'{"asset":{"version":"2.0"}} '
+            header = struct.pack(
+                "<4sIII4s", b"glTF", 2, 20 + len(asset), len(asset), b"JSON"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "model/gltf-binary")
+            self.send_header("Content-Length", str(len(header) + len(asset)))
+            self.end_headers()
+            self.wfile.write(header + asset)
+        elif path in ("/images/generations", "/images/edits", "/images/upscale"):
+            if path != "/images/generations" and not body.get("image"):
+                self._refuse(400, "missing source image", body)
+                return
+            if path == "/images/edits" and not body.get("prompt"):
+                self._refuse(400, "missing edit prompt", body)
+                return
             _remember(_catalog_id(model))
             image = base64.b64encode(_fake_png()).decode("ascii")
             self._json(
@@ -1506,6 +1534,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     _lemonade_version = version
     if args.catalog:
         _catalog.update(CATALOG)
+        for name, labels in (
+            ("Flux-2-Klein-4B", ["image"]),
+            ("RealESRGAN-x4plus", ["image", "upscaling"]),
+        ):
+            if name in args.model:
+                _catalog[name] = {
+                    "size": None,
+                    "labels": labels,
+                    "recipe": "sd-cpp",
+                    "checkpoint": "test/" + name,
+                }
+        if "TRELLIS-3D" in args.model:
+            _catalog["TRELLIS-3D"] = {
+                "size": None,
+                "labels": ["3d"],
+                "recipe": "trellis",
+                "checkpoint": "test/trellis",
+            }
         for m_id in args.model:
             _finish_pull(m_id, {"embedding": "embed" in m_id.lower()})
     else:

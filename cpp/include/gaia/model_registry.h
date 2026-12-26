@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -110,9 +111,7 @@ GAIA_API bool isCompactModel(const std::string& modelId);
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
 
-/// Tools a skill can require that only the Python agent (gaiapy) has: audio, speech, music,
-/// the live browser and the mailbox. gaiacpp has nothing to run them with.
-GAIA_API const std::vector<std::string>& fullFeaturedOnlyTools();
+using ToolAvailable = std::function<bool(const std::string&)>;
 
 /// Why gaiacpp can't run a skill that requires `toolsRequired`, as the model is to tell the
 /// user, or "" when it can. `compact` is the model's feature tier; `imageModelSet` gives a
@@ -120,14 +119,10 @@ GAIA_API const std::vector<std::string>& fullFeaturedOnlyTools();
 GAIA_API std::string skillUnavailableReason(const std::string& skillName,
                                             const std::vector<std::string>& toolsRequired,
                                             const std::string& modelId, bool compact,
-                                            bool imageModelSet);
+                                            bool imageModelSet, const ToolAvailable& available = {});
 
-/// The system-prompt block naming what the user may ask for that gaiacpp can't do: the
-/// Full-featured-only features on any model, and image creation on a compact one. A
-/// transcription model, a connected mail tool or the browser pane's tools take their line out.
+/// Describe only capabilities missing from the current session.
 GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
-                                               bool imageModelSet, bool canTranscribe = false,
-                                               bool hasMailTools = false,
-                                               bool hasBrowserPane = false);
+                                               bool imageModelSet, const ToolAvailable& available);
 
 } // namespace gaia

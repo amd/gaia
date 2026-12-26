@@ -5,7 +5,7 @@ icon: "wrench"
 ---
 
 <Info>
-  **Source Code:** [`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
+  **Source Code:** [`src/gaia/gaiacpp_client/`](https://github.com/amd/gaia/tree/main/src/gaia/gaiacpp_client) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
 </Info>
 
 <Badge text="development" color="orange" />
@@ -143,60 +143,23 @@ Add file system monitoring to automatically reindex documents when they change.
 
 <CodeGroup>
 ```python step5_with_monitoring.py
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy import GaiaAgent
 
-# The full ChatAgent includes file monitoring!
-config = ChatAgentConfig(
+# The finished GAIA agent watches folders for you
+with GaiaAgent(
     rag_documents=["./manual.pdf"],
     watch_directories=["./documents"],  # Monitor this folder
-    chunk_size=500,
-    max_chunks=5
-)
-
-agent = ChatAgent(config)
-
-# Now:
-# 1. Manual.pdf is indexed
-# 2. ./documents folder is being watched
-# 3. If you add a new PDF to documents/ → Auto-indexed!
-# 4. If you modify an existing PDF → Auto-reindexed!
-
-agent.process_query("What's in the manual?")
-# Add a new file to ./documents/new_report.pdf
-# Agent automatically indexes it in the background!
+) as agent:
+    # 1. manual.pdf is indexed
+    # 2. ./documents is watched while the agent is open
+    # 3. A new or changed file in ./documents is indexed again
+    result = agent.process_query("What's in the manual?")
+    print(result["result"])
 ```
 </CodeGroup>
 
-<Accordion title="Under the Hood: File Watching">
-**Watchdog library implementation:**
-
-```python
-# Simplified file monitoring logic
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
-
-class FileChangeHandler(FileSystemEventHandler):
-    def on_created(self, event):
-        if event.src_path.endswith('.pdf'):
-            agent.rag.index_document(event.src_path)
-
-    def on_modified(self, event):
-        if event.src_path.endswith('.pdf'):
-            agent.rag.reindex_document(event.src_path)
-
-# Observer runs in separate thread
-observer = Observer()
-observer.schedule(handler, "./documents", recursive=True)
-observer.start()
-```
-
-**Implementation details:**
-- File events are async (non-blocking)
-- Detection latency: ~1 second
-- Runs in dedicated thread
-- Debouncing: 2-second window per file
-- Memory: LRU eviction at 1000 tracked files
-- Supported types: .pdf, .txt, .md, .py, .json, etc.
+<Accordion title="Watching from your own agent">
+An agent you build on `Agent` gets the same feature from `FileToolsMixin`, added in Step 4: call `register_file_tools()` and the `add_watch_directory` tool watches a folder with the `watchdog` library.
 </Accordion>
 
 <Check>
@@ -205,162 +168,97 @@ observer.start()
 
 ---
 
-### Step 6: Add Session Persistence
+### Step 6: Keep a Conversation Across Restarts
 
-Implement session persistence to avoid re-indexing on every restart.
+Give the agent a history file to continue the same conversation next time.
 
-<CodeGroup>
-```python step6_create_session.py
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+```python step6_history.py
+from gaiapy import GaiaAgent
 
-config = ChatAgentConfig(
-    rag_documents=["./manual.pdf"]
-)
-agent = ChatAgent(config)
+options = dict(rag_documents=["./manual.pdf"], history_file="./manual-chat.json")
 
-# Use the agent
-result = agent.process_query("What does the manual say about installation?")
-print(result)
+with GaiaAgent(**options) as agent:
+    agent.process_query("What does the manual say about installation?")
 
-# Save session (includes indexed documents, conversation history)
-if agent.save_current_session():
-    print(f"✓ Session saved! ID: {agent.current_session.session_id}")
+# Later, in a new process: the conversation continues
+with GaiaAgent(**options) as agent:
+    print(agent.process_query("And what comes after that step?")["result"])
 ```
 
-```python step6_load_session.py
-from gaiapy.chat_agent import ChatAgent
-
-agent = ChatAgent()
-
-# Replace with the session ID you want to load
-agent.load_session("session_20241211_143000")
-# All indexed documents and conversation history are restored!
-agent.process_query("What are the current indexed files")
-# Agent knows the context!
-```
-</CodeGroup>
-
-<Accordion title="Under the Hood: Session Persistence">
-**Data structure:**
-```python
-@dataclass
-class ChatSession:
-    session_id: str
-    created_at: str
-    indexed_documents: List[str]
-    watched_directories: List[str]
-    chat_history: List[Dict]
-```
-
-**Save process:**
-```python
-save_current_session()
-  → Serialize to JSON
-  → Write atomically to ~/.gaia/sessions/{id}.json (temp file + rename)
-  → Include metadata (timestamp, version)
-```
-
-Sessions live under `~/.gaia/sessions` (or `$GAIA_CONFIG_DIR/sessions`) no matter which directory you start from. A session id must be 1–128 characters from `A-Z a-z 0-9 . _ -`; anything else raises `ValueError`.
-
-**Load process:**
-```python
-load_session(session_id)
-  → Read JSON from disk (SessionCorruptError if the file is truncated or invalid;
-    the file is left untouched)
-  → Restore indexed documents (call rag.index_document() for each)
-  → Restore watched directories (start observers)
-  → Restore conversation history
-```
-
-**Use cases:**
-- Avoid re-indexing large document collections
-- Maintain conversation context across restarts
-- Share pre-indexed state with team (requires file permissions)
-- Support long-running research sessions
-</Accordion>
+The history file holds the conversation, not the documents. Pass `rag_documents` again each time.
 
 <Check>
-**What you have:** Persistent sessions via JSON serialization. State (indexed docs, conversation) survives restarts.
+**What you have:** A conversation that survives restarts.
 </Check>
 
 ---
 
 ## The Complete Agent
 
-The `ChatAgent` class combines all components. Here's how to configure and use it:
+`GaiaAgent` combines all of this. Here's how to configure and use it:
 
 <Tabs>
   <Tab title="Full Configuration">
     ```python title="complete_agent.py"
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
     from pathlib import Path
 
-    # Complete configuration
-    config = ChatAgentConfig(
-    # Documents to index on startup
+    from gaiapy import GaiaAgent, GaiaAgentConfig
+
+    config = GaiaAgentConfig(
+        # Documents to index on startup
         rag_documents=[
             "./manuals/user_guide.pdf",
-            "./manuals/technical_spec.pdf"
+            "./manuals/technical_spec.pdf",
         ],
-
         # Directories to monitor
         watch_directories=["./documents"],
-
-        # RAG configuration
+        # Retrieval
         chunk_size=500,
         chunk_overlap=100,
         max_chunks=5,
-        use_llm_chunking=False,
-
-        # LLM settings (AMD-optimized models)
-        model_id="Qwen4-35B-A3B-GGUF",  # Runs on Ryzen AI
+        # Model and limits
+        model_id="Qwen4-35B-A3B-GGUF",
         max_steps=10,
-
-        # Output
-        show_stats=True,
-        debug=True,
-        silent_mode=False,
-
-        # Security
+        # Folders the agent may read
         allowed_paths=[
-            str(Path.home() / "Documents"),
-            str(Path.home() / "Work"),
-            str(Path.cwd())
-        ]
+            Path.home() / "Documents",
+            Path.home() / "Work",
+            Path.cwd(),
+        ],
     )
 
-    agent = ChatAgent(config)
-    agent.save_current_session()
+    with GaiaAgent(config) as agent:
+        print(agent.process_query("What documents are indexed?")["result"])
     ```
   </Tab>
 
   <Tab title="Usage">
     ```python
-    # Query examples
     examples = [
         "What documents are indexed?",
         "Find the safety manual and tell me about emergency procedures",
         "What are the system requirements?",
-        "Index all PDFs in my Downloads folder",
     ]
 
-    for question in examples:
-        result = agent.process_query(question)
-        print(f"Q: {question}")
-        print(f"A: {result.get('answer')}\n")
+    with GaiaAgent(config) as agent:
+        for question in examples:
+            result = agent.process_query(question)
+            print(f"Q: {question}")
+            print(f"A: {result['result']}\n")
     ```
   </Tab>
 
   <Tab title="Configuration Reference">
-    | Parameter | Default | Purpose |
-    |-----------|---------|---------|
-    | `chunk_size` | 500 | Tokens per chunk |
-    | `chunk_overlap` | 100 | Boundary context |
-    | `max_chunks` | 5 | Top-k retrieval |
-    | `use_llm_chunking` | False | Semantic vs structural |
-    | `max_steps` | 10 | Reasoning iterations |
-    | `show_stats` | False | Token usage display |
-    | `debug` | False | Retrieval details |
+    | Parameter | Purpose |
+    |-----------|---------|
+    | `chunk_size` | Tokens per chunk |
+    | `chunk_overlap` | Context shared by neighbouring chunks |
+    | `max_chunks` | Chunks retrieved per question |
+    | `max_steps` | Reasoning steps per question |
+    | `history_file` | Where the conversation is kept |
+    | `debug` | Engine details on stderr |
+
+    An option you leave out uses the engine's setting. See [the native SDK](/reference/harnesses#stateful-sdk) for every option.
   </Tab>
 </Tabs>
 
@@ -369,83 +267,24 @@ The `ChatAgent` class combines all components. Here's how to configure and use i
 python complete_agent.py
 ```
 
-<Accordion title="Under the Hood: Complete System Flow">
-**Full execution sequence:**
-
-1. **Initialization (Startup):**
-   ```
-   Load config
-   → Create RAG SDK (vector index)
-   → Index initial documents (extract, chunk, embed)
-   → Start file watchers on ./documents
-   → Create session for persistence
-   → Agent ready!
-   ```
-
-2. **First Query: "What documents are indexed?"**
-   ```
-   User input
-   → Agent analyzes
-   → Calls list_indexed_documents tool
-   → Returns: ["user_guide.pdf", "technical_spec.pdf"]
-   → Agent formats answer
-   → User sees list
-   ```
-
-3. **Second Query: "Find safety manual..."**
-   ```
-   User input
-   → Agent thinks: "Need to find + search file"
-   → Call search_file("safety manual")
-     ├─ Search Documents folder
-     ├─ Search Downloads folder
-     └─ Returns: ["Safety-Manual.pdf"]
-   → Call index_document("Safety-Manual.pdf")
-     ├─ Extract text from PDF
-     ├─ Split into chunks
-     ├─ Generate embeddings
-     └─ Add to vector index
-   → Call query_documents("emergency procedures")
-     ├─ Generate query embedding
-     ├─ Search vector index (cosine similarity)
-     ├─ Retrieve top 5 chunks
-     └─ Return chunks
-   → Agent reads chunks
-   → Agent formulates answer
-   → User sees: "According to Safety-Manual.pdf, emergency procedures are..."
-   ```
-
-4. **Background: File Added to ./documents/**
-   ```
-   File watcher detects new PDF
-   → Check if .pdf extension
-   → Debounce (wait 2 seconds for more changes)
-   → Auto-index the file
-   → Update agent's system prompt
-   → Ready for queries on new file!
-   ```
-
-The file watcher handles this automatically. Note that initial indexing still requires manual setup.
-</Accordion>
-
 ---
 
 ## Making It Your Own (Extensibility)
 
-The agent uses Python class inheritance, so you can override methods or add new tools.
+`GaiaAgent` is a finished program: its tools and prompt are built in, and extending it raises an error. For your own Python tools or prompt, extend `Agent` with the mixins you need, as in Step 4. To give the finished agent new abilities, write a [skill](/guides/building-skills) or connect an MCP server.
 
 ### Add Custom Tools
 
-Extend the agent by adding domain-specific tools.
+Extend the `FullFeaturedAgent` from Step 4 with domain-specific tools.
 
 <Tabs>
   <Tab title="Custom Tools">
     ```python title="custom_tools.py"
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
     from gaia.agents.base.tools import tool
+    from step4_with_mixins import FullFeaturedAgent
 
-    class CustomDocAgent(ChatAgent):
-        """Chat agent with custom domain tools."""
+    class CustomDocAgent(FullFeaturedAgent):
+        """Document agent with custom domain tools."""
 
         def _register_tools(self):
             # Register all standard tools first
@@ -518,8 +357,8 @@ Extend the agent by adding domain-specific tools.
     `chunk_size` tops out at 500: the embedder reads at most 2,000 characters of a chunk, so larger values are capped there. Add context with `max_chunks` instead.
 
     ```python
-    # Technical documentation
-    config = ChatAgentConfig(
+    # In your own agent (Step 4)
+    rag_config = RAGConfig(
         chunk_size=500,
         max_chunks=5,
         use_llm_chunking=False  # Fast structural chunking
@@ -529,7 +368,7 @@ Extend the agent by adding domain-specific tools.
 
   <Tab title="Advanced Config">
     ```python title="advanced_config.py"
-    config = ChatAgentConfig(
+    rag_config = RAGConfig(
         # Chunking strategy
         chunk_size=500,
         chunk_overlap=100,
@@ -542,12 +381,10 @@ Extend the agent by adding domain-specific tools.
             "/home/user/research"
         ]
     )
-
-    agent = ChatAgent(config)
     ```
 
     <Note>
-    `ChatAgentConfig` does not take an `embedding_model` field — the embedding model is selected automatically based on your device (EmbeddingGemma 300M on Ryzen AI). To override it, construct a `RAGSDK` with a custom `RAGConfig(embedding_model=...)` directly.
+    `GaiaAgentConfig` takes `chunk_size`, `chunk_overlap`, `max_chunks`, `allowed_paths` and `embedding_model`, but not `use_llm_chunking`.
     </Note>
   </Tab>
 
@@ -575,9 +412,9 @@ Override system prompts to create domain-specific behavior.
 <Tabs>
   <Tab title="Research Agent">
     ```python title="research_agent.py"
-    from gaiapy.chat_agent import ChatAgent
+    from step4_with_mixins import FullFeaturedAgent
 
-    class ResearchAgent(ChatAgent):
+    class ResearchAgent(FullFeaturedAgent):
         """Academic research specialist."""
 
         def _get_system_prompt(self) -> str:
@@ -598,9 +435,9 @@ Override system prompts to create domain-specific behavior.
 
   <Tab title="Support Agent">
     ```python title="support_agent.py"
-    from gaiapy.chat_agent import ChatAgent
+    from step4_with_mixins import FullFeaturedAgent
 
-    class CustomerSupportAgent(ChatAgent):
+    class CustomerSupportAgent(FullFeaturedAgent):
         """Customer support specialist."""
 
         def _get_system_prompt(self) -> str:
@@ -621,7 +458,7 @@ Override system prompts to create domain-specific behavior.
 
   <Tab title="Pattern">
     **Specialization via prompt engineering:**
-    - Inherit from `ChatAgent` (gets all tools)
+    - Inherit from your own agent class (gets all its tools)
     - Override `_get_system_prompt()` only
     - Add domain-specific instructions
     - No need to reimplement tools
@@ -644,32 +481,27 @@ Override system prompts to create domain-specific behavior.
 <Tabs>
   <Tab title="Implementation">
     ```python title="research_assistant.py"
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
     from pathlib import Path
+
+    from gaiapy import GaiaAgent
 
     research_folder = Path.home() / "Research" / "AI-Papers"
 
-    config = ChatAgentConfig(
-        watch_directories=[str(research_folder)],
-        chunk_size=500,    # Largest chunks (500 is the maximum)
-        max_chunks=7,      # More chunks for comprehensive synthesis
-        show_stats=True
-    )
-
-    agent = ChatAgent(config)
-
-    # Example queries
     queries = [
         "What papers discuss transformer architectures?",
         "Compare attention mechanism approaches across papers",
         "What are common limitations mentioned?",
-        "Find papers citing 'Attention Is All You Need'"
+        "Find papers citing 'Attention Is All You Need'",
     ]
 
-    for query in queries:
-        result = agent.process_query(query)
-        print(f"Q: {query}")
-        print(f"A: {result.get('answer')}\n")
+    with GaiaAgent(
+        watch_directories=[research_folder],
+        chunk_size=500,  # Largest chunks (500 is the maximum)
+        max_chunks=7,    # More chunks for comprehensive synthesis
+    ) as agent:
+        for query in queries:
+            print(f"Q: {query}")
+            print(f"A: {agent.process_query(query)['result']}\n")
     ```
   </Tab>
 
@@ -691,40 +523,20 @@ Override system prompts to create domain-specific behavior.
 <Tabs>
   <Tab title="Setup">
     ```python title="knowledge_base.py"
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
-    import os
+    from gaiapy import GaiaAgent
 
     docs_root = "/company/shared/documentation"
 
-    config = ChatAgentConfig(
+    with GaiaAgent(
         watch_directories=[
             f"{docs_root}/policies",
             f"{docs_root}/procedures",
-            f"{docs_root}/guides"
+            f"{docs_root}/guides",
         ],
-        show_stats=False,
-        silent_mode=False,
-        allowed_paths=[docs_root]  # Restrict to company docs
-    )
-
-    agent = ChatAgent(config)
-    agent.save_current_session()
-
-    print(f"Session ID: {agent.current_session.session_id}")
-    ```
-  </Tab>
-
-  <Tab title="Team Usage">
-    ```python title="load_shared_session.py"
-    from gaiapy.chat_agent import ChatAgent
-
-    # Team member loads shared session
-    agent = ChatAgent()
-    agent.load_session("session-2024-12-11-abc123")
-
-    # Indexed documents are restored
-    # No re-indexing required
-    result = agent.process_query("What's our remote work policy?")
+        allowed_paths=[docs_root],  # Restrict to company docs
+    ) as agent:
+        result = agent.process_query("What's our remote work policy?")
+        print(result["result"])
     ```
   </Tab>
 
@@ -733,7 +545,6 @@ Override system prompts to create domain-specific behavior.
     - `allowed_paths` limits file access
     - Prevents access outside company docs
     - Validates on every file operation
-    - Session sharing requires appropriate file permissions
   </Tab>
 </Tabs>
 
@@ -746,34 +557,24 @@ Override system prompts to create domain-specific behavior.
 <Tabs>
   <Tab title="Implementation">
     ```python title="personal_assistant.py"
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
     from pathlib import Path
 
-    config = ChatAgentConfig(
-        watch_directories=[
-            str(Path.home() / "Documents"),
-            str(Path.home() / "Downloads"),
-        ],
-        chunk_size=400,
-        max_chunks=4,
-        debug=False,
-        show_stats=True
-    )
-
-    agent = ChatAgent(config)
+    from gaiapy import GaiaAgent
 
     print("Document Q&A Agent")
     print("Type 'quit' to exit\n")
 
-    while True:
-        question = input("You: ")
-        if question.lower() in ['quit', 'exit']:
-            agent.save_current_session()
-            print(f"Session saved: {agent.current_session.session_id}")
-            break
-
-        result = agent.process_query(question)
-        print(f"Agent: {result.get('answer', result)}\n")
+    with GaiaAgent(
+        watch_directories=[Path.home() / "Documents", Path.home() / "Downloads"],
+        chunk_size=400,
+        max_chunks=4,
+        history_file=Path.home() / "document-chat.json",
+    ) as agent:
+        while True:
+            question = input("You: ")
+            if question.lower() in ("quit", "exit"):
+                break
+            print(f"Agent: {agent.process_query(question)['result']}\n")
     ```
   </Tab>
 
@@ -799,7 +600,7 @@ Override system prompts to create domain-specific behavior.
     - `chunk_size=400` - Balanced for mixed document types
     - `max_chunks=4` - Faster responses, good for personal use
     - `watch_directories` - Monitors common locations
-    - `show_stats=True` - Track token usage
+    - `history_file` - Continues the conversation next time
   </Tab>
 </Tabs>
 

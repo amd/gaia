@@ -50,10 +50,9 @@ def gaia_home() -> Path:
     return default_gaia_home()
 
 
-def default_gaia_home() -> Path:
-    """``~/.gaia``: the home of a process with no ``GAIA_HOME``, and so of the
-    machine's default daemon and its Lemonade Server."""
-    return Path.home() / ".gaia"
+def default_gaia_home(user_home: Optional[Path] = None) -> Path:
+    """Return the default GAIA directory under this user's or a child process's home."""
+    return (Path.home() if user_home is None else user_home) / ".gaia"
 
 
 def tui_home() -> Path:

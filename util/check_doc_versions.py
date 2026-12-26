@@ -77,6 +77,7 @@ BARE_VERSION_PIN_FILES = {
 
 # Files to exclude from scanning (relative to PROJECT_ROOT)
 EXCLUDE_PATTERNS = [
+    "cpp/build/*",  # Generated installers can contain copies of historical release notes
     "docs/releases/*",  # Release notes are historical, versions are intentional
     "docs/plans/*",  # Planning docs may reference old versions
 ]

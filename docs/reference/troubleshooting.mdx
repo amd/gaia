@@ -241,14 +241,19 @@ icon: "bug"
   </Accordion>
 
   <Accordion title="gaia init can't install the GAIA agent" icon="store">
-    `gaia init` installs the GAIA agent from GAIA's download server (`https://hub.amd-gaia.ai`, or
-    `GAIA_HUB_URL`). If the server can't be reached, setup finishes everything else, then
-    reports the setup incomplete and exits with code 1. The Agent UI setup shows the same
-    error instead of "GAIA is ready".
+    The `gaia` and `npu` profiles check the native `gaiacpp` engine. Packaged
+    builds can download the matching binary and checksums from
+    [GAIA releases](https://github.com/amd/gaia/releases). A missing Python
+    launcher does not prevent a native chat.
 
-    - **`CERTIFICATE_VERIFY_FAILED`**: your network inspects HTTPS. Install the proxy's
-      root certificate in the system certificate store (IT usually can).
-    - **Anything else**: check your internet connection, proxy settings, or `GAIA_HUB_URL`.
+    - For a download error, check access to GitHub releases and any configured
+      `GAIA_GAIACPP_ASSETS_URL` mirror. If your network inspects HTTPS, ask IT
+      to install the proxy's root certificate in the system trust store.
+    - For a checksum error, reinstall the matching engine with
+      `gaia agent-program download`. For a local build, rebuild the executable
+      and check `GAIA_GAIACPP_PATH`.
+    - If there is no build for this platform, setup reports that chat is
+      unavailable. Other installed features remain usable.
 
     Then run `gaia init` again. The full error is in `~/.gaia/gaia.log`.
   </Accordion>

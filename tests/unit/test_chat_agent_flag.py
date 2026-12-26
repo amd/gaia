@@ -255,6 +255,7 @@ class TestFailsLoudly:
         "flag",
         [
             ["--index", "doc.pdf"],
+            ["--library-document", "doc.pdf"],
             ["--watch", "."],
             ["--chunk-size", "600"],
             ["--max-chunks", "5"],
@@ -285,7 +286,20 @@ class TestFailsLoudly:
 
 
 class TestFlagshipPathUnchanged:
-    @pytest.mark.parametrize("agent", [None, "gaia"])
+    @pytest.mark.parametrize(
+        "agent",
+        [
+            None,
+            "gaia",
+            "chat",
+            "chat-lite",
+            "doc",
+            "file",
+            "gaia-lite",
+            "doc-lite",
+            "file-lite",
+        ],
+    )
     def test_default_and_gaia_skip_the_registry_runner(self, monkeypatch, agent):
         import asyncio
 
@@ -296,7 +310,9 @@ class TestFlagshipPathUnchanged:
         monkeypatch.setattr(cli, "_registry_with_agent", lambda *a: called.append(a))
         monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
         relayed = []
-        monkeypatch.setattr(cli, "_gaia_chat_relay", lambda kw: relayed.append(kw) or 0)
+        monkeypatch.setattr(
+            "gaia.harness_cli.run_chat", lambda args: relayed.append(vars(args)) or 0
+        )
         kwargs = {"no_lemonade_check": True, "query": "hi"}
         if agent:
             kwargs["agent"] = agent
@@ -304,6 +320,10 @@ class TestFlagshipPathUnchanged:
         # Without the flagship in-process, chat goes to its binary, not the registry.
         assert called == []
         assert [kw["query"] for kw in relayed] == ["hi"]
+        if (agent or "").endswith("-lite"):
+            from gaia.agents.registry import lite_models
+
+            assert relayed[0]["model"] == lite_models()[0]
 
     def test_gaia_with_flagship_flags_is_not_rejected(self):
         import argparse

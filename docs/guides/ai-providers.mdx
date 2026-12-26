@@ -190,9 +190,11 @@ model list. Paste its link and GAIA checks it before saving anything:
 - **GGUF weights** and a **chat model** — the repo needs GGUF files and a chat
   template; a base model without one can't hold a conversation.
 - **Supported architecture** — the model's architecture must be in the llama.cpp
-  release your Lemonade runs. GAIA reads that release's own architecture table, so
+  release your Lemonade runs. GAIA checks that release's own architecture table, so
   a model that needs a newer llama.cpp is refused with the release it was checked
-  against. Update Lemonade, then add it again.
+  against. Update Lemonade, then add it again. The table for the Lemonade that
+  `gaia init` installs comes with GAIA; for any other version GAIA reads it from
+  GitHub once.
 - **Fits this PC** — the download plus working room must fit this PC's memory
   and free disk. GAIA picks a quantization that fits: a 4-bit one such as Q4_K_M
   first, else the largest that fits. Choose another from the list if you prefer.

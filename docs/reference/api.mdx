@@ -72,9 +72,10 @@ The server exposes one model, `gaia` — the flagship agent. Capability that use
     uv pip install -e ".[api]"
     ```
 
-    Installs FastAPI and Uvicorn required for the API server. The `gaia` the
-    GAIA installer ships can't run it: it runs the agent as a separate
-    program, so `gaia api start` says so and exits.
+    This installs FastAPI and Uvicorn. The HTTP server runs the flagship in
+    a fresh `gaiacpp` process for each completion. Install the engine with
+    `gaia agent-program download`. A packaged GAIA with the API server and
+    a matching native engine can also serve requests.
   </Card>
 
   <Card title="Lemonade Server" icon="server">

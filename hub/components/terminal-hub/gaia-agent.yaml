@@ -25,9 +25,7 @@ icon: terminal
 tools_count: 0
 models: []
 
-# Needs daemon host API v1.1; released 0.22.0 ships v1, so the first core that
-# can serve this binary is the next release. util/check_component_core_api.py
-# enforces it and blocks a publish under an older core.
+# The daemon must route the flagship to the native engine.
 min_gaia_version: "0.28.3"
 
 requirements:

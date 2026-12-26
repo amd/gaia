@@ -168,7 +168,9 @@ const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
 
 /** Why a chat has no context measurement, in the chosen language; an unknown reason stays as sent. */
 export function localizeContextReason(t: Translate, reason: string): string {
-    return reason === "Not available yet: gaiacpp doesn't report what fills its context."
+    // Older sidecars described this per-turn result as a limitation of the whole agent.
+    return reason === 'No context usage measurement was available for this turn.'
+        || reason === "Not available yet: gaiacpp doesn't report what fills its context."
         ? t('ctx.nativeUnavailable')
         : reason;
 }

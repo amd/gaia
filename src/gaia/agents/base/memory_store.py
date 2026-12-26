@@ -30,6 +30,7 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -666,6 +667,7 @@ _PLAIN_STEMS = (
 _COMMON_CAPS = frozenset("AM PM OK TV ID IT US UK EU".split())
 
 _TERM_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
+_CLOCK_SUFFIX_RE = re.compile(r"(?<=\d)\s*([ap])\.?\s*m\b", re.IGNORECASE)
 _FIGURE_RE = re.compile(r"(?<![\w.,])\d{1,3}(?:[.,]\d{3})+(?![\w,])|(?<!\w)\d+(?!\w)")
 
 
@@ -729,7 +731,8 @@ def _fact_terms(text: str) -> _Terms:
         if len(digits) > 4 or (len(digits) == 4 and not 1900 <= int(digits) <= 2100):
             figures.add(digits)
     order, key, people = [], set(), set()
-    for raw in _TERM_RE.findall(plain):
+    # A clock suffix belongs to the number even when written separately.
+    for raw in _TERM_RE.findall(_CLOCK_SUFFIX_RE.sub(r"\1m", plain)):
         word = re.sub(r"['’]s$", "", raw.lower())
         if word[0].isdigit():
             order.append(word)
@@ -843,12 +846,29 @@ CONFIDENCE_BUMP_PER_RECALL: float = 0.02
 LOW_CONFIDENCE_PRUNE_THRESHOLD: float = 0.1
 
 
-_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[a-z0-9]+", re.IGNORECASE)
+_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[^\W_]+", re.IGNORECASE)
+_DEDUP_TOKEN_RE = re.compile(
+    r"(?:(?<![a-z0-9_])[+-])?\d[\d.,:/-]*\d(?:[ap]m\b)?|"
+    + _MEMORY_SYMBOL_RE.pattern
+    + r"|\w+"
+)
+
+
+def _identity_words(pattern: re.Pattern[str], text: str) -> list[str]:
+    """Keep combining marks, including vowel signs that distinguish names."""
+    if text.isascii():
+        return pattern.findall(text)
+    text = unicodedata.normalize("NFC", text).replace("−", "-")
+    # Python's \w excludes marks. Match word boundaries on a same-length mask.
+    mask = "".join(
+        "x" if unicodedata.category(ch).startswith("M") else ch for ch in text
+    )
+    return [text[m.start() : m.end()] for m in pattern.finditer(mask)]
 
 
 def _same_words(text: str) -> str:
     """*text*'s words in order, ignoring case and punctuation but not signs."""
-    return " ".join(_SAME_WORDS_RE.findall(text.lower()))
+    return " ".join(_identity_words(_SAME_WORDS_RE, text.lower()))
 
 
 def _word_overlap(text1: str, text2: str) -> float:
@@ -891,7 +911,9 @@ def _dedup_tokens(text: str) -> List[str]:
 
     A number keeps its inner punctuation, so "10" is not a prefix of "10:30".
     """
-    words = re.findall(r"\d[\d.,:/-]*\d|\w+", text.lower())
+    # Keep "8 am" together before dropping the verb in "I am".
+    text = _CLOCK_SUFFIX_RE.sub(r"\1m", text.lower())
+    words = _identity_words(_DEDUP_TOKEN_RE, text)
     return [w for w in words if w not in _DEDUP_FILLER_WORDS]
 
 
@@ -952,12 +974,24 @@ class _Relation(NamedTuple):
 _UNRELATED = _Relation("", None, False, False)
 
 
+def _copy_qualifiers(text: str) -> list[str]:
+    """Names, signs and suffixes the ASCII stems can miss in a sensitive fact."""
+    return [
+        word
+        for word in _plain_fact_words(text)
+        if not word.isascii()
+        or word.startswith(("-", "+"))
+        or word.endswith(("+", "#"))
+    ]
+
+
 def _apart(a: str, b: str) -> bool:
     """Whether two texts with shared words are still two facts: one denies
     what the other says, or they are about different people."""
     shared = fact_key(a) & fact_key(b)
     return (
-        _negates(a, shared) != _negates(b, shared)
+        _copy_qualifiers(a) != _copy_qualifiers(b)
+        or _negates(a, shared) != _negates(b, shared)
         or _fact_terms(a).people != _fact_terms(b).people
     )
 
@@ -1263,6 +1297,13 @@ CREATE INDEX IF NOT EXISTS idx_proc_enabled ON procedures(enabled)
 CREATE INDEX IF NOT EXISTS idx_proc_superseded ON procedures(superseded_by)
     WHERE superseded_by IS NOT NULL;
 
+-- Source request vectors are for recall only. Keep rowids for gaia repair memory.
+CREATE TABLE IF NOT EXISTS procedure_goals (
+    procedure_id TEXT NOT NULL,
+    embedding    BLOB NOT NULL,
+    PRIMARY KEY (procedure_id, embedding)
+);
+
 -- Learned overlay on an AUTHORED skill (v4 — adaptive skills, #2674).
 -- A sibling of `procedures`, not a subtype: a procedure is standalone and
 -- recallable, a delta is an *attachment* keyed by (base identity, section
@@ -1330,7 +1371,7 @@ CREATE TABLE IF NOT EXISTS deleted_sessions (
 );
 """
 
-# Sync triggers for conversations_fts (external-content FTS5 table).
+# The first two triggers sync conversations_fts (external-content FTS5 table).
 # Only INSERT and DELETE triggers are defined because conversation turns are
 # append-only — store_turn() only ever INSERTs, never UPDATEs existing rows.
 # If UPDATE support is added in the future, a corresponding AFTER UPDATE
@@ -1345,6 +1386,17 @@ _TRIGGER_SQL = [
     CREATE TRIGGER IF NOT EXISTS conv_fts_ad AFTER DELETE ON conversations BEGIN
         INSERT INTO conversations_fts(conversations_fts, rowid, content)
         VALUES ('delete', old.id, old.content);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS proc_goals_ad AFTER DELETE ON procedures BEGIN
+        DELETE FROM procedure_goals WHERE procedure_id = old.id;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS proc_goals_au AFTER UPDATE OF embedding ON procedures
+    WHEN old.embedding IS NOT new.embedding BEGIN
+        DELETE FROM procedure_goals WHERE procedure_id = old.id;
     END
     """,
 ]
@@ -2341,7 +2393,7 @@ class MemoryStore:
                 )
                 words = _same_words(content)
                 for existing_id, existing_content in cursor.fetchall():
-                    if _same_words(existing_content) == words:
+                    if words and _same_words(existing_content) == words:
                         logger.debug(
                             "[MemoryStore] dedup match across categories: id=%s",
                             existing_id,
@@ -5076,6 +5128,7 @@ class MemoryStore:
         embedding: bytes | None = None,
         skill_id: str | None = None,
         *,
+        goal_embeddings: Sequence[bytes] = (),
         erase_count: int | None = None,
     ) -> str | None:
         """Insert or update a procedure row (procedural memory).
@@ -5101,6 +5154,9 @@ class MemoryStore:
             enabled: False disables recall without deleting the row.
             embedding: 768-float32 BLOB over ``when_to_use`` (its own vector index).
             skill_id: existing procedure id to update; None inserts a new row.
+            goal_embeddings: Source request vectors from the same embedder.
+                An unchanged trigger vector retains earlier requests. Replacing or
+                clearing the trigger vector drops them.
             erase_count: :meth:`erase_count` when the work producing this
                 procedure began; if all memory was erased since, nothing is
                 written.
@@ -5207,6 +5263,12 @@ class MemoryStore:
                         ),
                     )
                     action = "stored"
+                if embedding and goal_embeddings:
+                    self._conn.executemany(
+                        "INSERT INTO procedure_goals (procedure_id, embedding) "
+                        "VALUES (?, ?) ON CONFLICT DO NOTHING",
+                        ((result_id, blob) for blob in goal_embeddings),
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -5294,6 +5356,28 @@ class MemoryStore:
         ):
             yield self._row_to_procedure_dict_with_embedding(row)
 
+    def iter_procedure_goals(self, batch_size: int = 500) -> Iterator[Dict]:
+        """Stream distinct source vectors for active procedures in bounded batches."""
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        # A live cursor between batches would prevent an erasure from scrubbing the file.
+        last = ("", b"")
+        while True:
+            with self._locked():
+                rows = self._conn.execute(
+                    "SELECT g.procedure_id, g.embedding FROM procedure_goals g "
+                    "WHERE (g.procedure_id, g.embedding) > (?, ?) "
+                    "AND EXISTS (SELECT 1 FROM procedures p WHERE p.id = g.procedure_id "
+                    "AND p.enabled = 1 AND p.superseded_by IS NULL AND p.embedding <> g.embedding) "
+                    "ORDER BY g.procedure_id, g.embedding LIMIT ?",
+                    (*last, batch_size),
+                ).fetchall()
+            for procedure_id, blob in rows:
+                yield {"id": procedure_id, "embedding": blob}
+            if len(rows) < batch_size:
+                return
+            last = rows[-1]
+
     def supersede_skill(self, skill_id: str, superseded_by: str) -> bool:
         """Mark ``skill_id`` as superseded by ``superseded_by`` (Zep-style lineage).
 
@@ -5309,6 +5393,13 @@ class MemoryStore:
                     "UPDATE procedures SET superseded_by = ? WHERE id = ?",
                     (superseded_by, skill_id),
                 ).rowcount
+                # Move the lineage's request vectors once, coalescing repeats.
+                self._conn.execute(
+                    "UPDATE OR REPLACE procedure_goals SET procedure_id = ? "
+                    "WHERE procedure_id = ? AND EXISTS "
+                    "(SELECT 1 FROM procedures WHERE id = ? AND embedding IS NOT NULL)",
+                    (superseded_by, skill_id, superseded_by),
+                )
                 self._conn.commit()
                 return rowcount > 0
             except Exception:
@@ -6403,6 +6494,9 @@ class MemoryStore:
                 self._conn.execute(
                     "UPDATE synthesis_marks SET goal = NULL, detail = NULL"
                 )
+                # Also erase the vectors derived from those messages. Learned
+                # procedures remain searchable by their descriptions.
+                self._conn.execute("DELETE FROM procedure_goals")
                 # Work begun before this must not refill memory.
                 self._conn.execute(
                     "INSERT INTO meta (key, value) VALUES (?, ?) "

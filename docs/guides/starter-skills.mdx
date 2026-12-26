@@ -131,16 +131,16 @@ In chat, ask the agent to use a skill by name. From code, load it with
 ```python
 from gaiapy import GaiaAgent, GaiaAgentConfig
 
-agent = GaiaAgent(GaiaAgentConfig())
-agent.load_skill("research-report")     # body joins the prompt
-
-print(agent.process_query("What's the current state of NPU support in llama.cpp?"))
+with GaiaAgent(GaiaAgentConfig()) as agent:
+    agent.load_skill("research-report")
+    result = agent.process_query("What's the current state of NPU support in llama.cpp?")
+    print(result["result"])
+    agent.unload_skill("research-report")
 ```
 
-`load_skill` resolves the name across the discovery roots, validates the
-manifest, registers any tools the skill provides under `<skill-name>/<tool>`,
-bridges its permissions to connector requirements, and injects the procedure
-into the session context at the start of the first user message. `unload_skill(name)` reverses all of it.
+The native agent looks up an installed skill and updates the session prompt.
+A disabled or unknown skill raises an error. Unloading a skill removes it from
+the prompt. Skills required by the current role stay loaded.
 
 On most agents a loaded body then renders in the prompt on every turn. The
 flagship `gaia` agent is the exception: it selects per turn which loaded
@@ -419,11 +419,10 @@ duplicates, ranks by severity × reach, and posts the reply once you approve it.
   an "always" scoped to that one command class for the session. Commands that
   print a credential (`gh auth token`) or run arbitrary code (`gh alias`,
   `gh extension`) are never pre-approved: each shows its exact text and runs only
-  on a one-time yes, with no "always". `gh api -X POST` is an unbounded write:
-  Full-featured (`gaiapy`) asks for the same one-time yes, and Fast and light
-  (`gaiacpp`) refuses it while this skill is loaded. Routine calls the skill
-  doesn't grant, such as `gh pr checkout`, ask too: once each time on
-  Full-featured, with an "always" on Fast and light. Anything that ends or deletes
+  on a one-time yes, with no "always". The skill blocks unbounded writes such
+  as `gh api -X POST`. For routine commands outside the skill's grants, such as
+  `gh pr checkout`, you can approve once or choose "always" for the session.
+  Anything that ends or deletes
   someone else's work (`gh issue close`, `gh pr close`, `gh pr merge`,
   `gh repo delete`, `gh api -X DELETE`) is refused outright while this skill is
   loaded, with no prompt. GAIA tells you so and gives you the command to run

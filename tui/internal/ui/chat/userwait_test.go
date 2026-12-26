@@ -14,6 +14,25 @@ import (
 	"github.com/muesli/termenv"
 )
 
+func TestTurnDurationRunsThroughTheFinalEvent(t *testing.T) {
+	for _, tail := range []time.Duration{0, 3 * time.Second} {
+		t.Run(tail.String(), func(t *testing.T) {
+			m, now := frameChat(t, 100, 24)
+			startTurn(m, *now, "Read my inbox")
+			at(t, m, now, 5*time.Second, say("All caught up."))
+			// Older agents measure elapsed when the answer is ready, before saving it.
+			at(t, m, now, tail, event.CanonicalFinalEvent{
+				Type: "final", Answer: "All caught up.", Usage: []byte(`{"elapsed":5}`),
+			})
+			want := 5*time.Second + tail
+			last := m.messages[len(m.messages)-1]
+			if last.Duration != want || m.recapLine(&last) != humanDuration(want) {
+				t.Errorf("answer took %v, recap %q, want %v", last.Duration, m.recapLine(&last), want)
+			}
+		})
+	}
+}
+
 // An answer's timing leaves out the time a permission prompt sat waiting on the
 // user, so their pause is not reported as the agent being slow.
 func TestTurnElapsedExcludesTimeWaitingOnTheUser(t *testing.T) {

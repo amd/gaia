@@ -10,8 +10,8 @@ data your app hands it stays there unless you choose a cloud model.
 
 Start with **`gaiacpp`**, GAIA's native agent. It is one binary with no Python
 runtime, so it adds little to your app's download and almost nothing to the
-user's memory. The Python agent and the SDKs are there for what `gaiacpp` does not
-do yet.
+user's memory. The Python client calls the same executable. Optional tools can
+use Python services for specific tasks, such as spreadsheet analysis.
 
 ## Pick a route
 
@@ -21,7 +21,8 @@ do yet.
 | A script, a CI job, a cron task | [`gaiacpp -p`](#one-headless-run) | A command, stdout and an exit code |
 | Another agent or an MCP client: Claude Code, Cursor, VS Code | [`gaiacpp --mcp`](#mcp) | The Model Context Protocol, over stdio |
 | A C++ app | [The C++ library](#the-c-library) | A CMake target |
-| A Node or Electron app whose own interface must answer approval prompts, or that needs a tool only the Python agent has | [The Python agent as a sidecar](#the-python-agent-as-a-sidecar) | HTTP on `127.0.0.1`, streamed events |
+| A Node or Electron app that answers approval prompts | [The native agent as a sidecar](#the-native-agent-as-a-sidecar) | HTTP on `127.0.0.1` and Server-Sent Events |
+| A Python app using GAIA | [The Python client](/reference/harnesses#stateful-sdk) | A native session over stdio |
 | A Python app that builds its own agent | [The Python SDK](#the-python-sdk) | A class in your own process |
 
 Working in Claude Code? The [`gaia-embed` plugin](/integrations/claude-code) gives it this
@@ -29,7 +30,7 @@ page's decisions and commands, so you can ask it to do the integration.
 
 ## Why gaiacpp
 
-| | `gaiacpp` | The Python agent (`gaia-agent`) |
+| | `gaiacpp` | Previous Python agent (historical baseline) |
 |---|---|---|
 | Download | 4.8 to 7.1 MB compressed; 11 MB (Windows), 14 MB (macOS), 19 MB (Linux) unpacked | 156 to 169 MB |
 | Peak memory on real tasks | 17 MB at the median and 47 MB at most, over 388 multi-step coding tasks | About 190 MB after its first turn, 208 MB after 40 |
@@ -60,10 +61,9 @@ page's decisions and commands, so you can ask it to do the integration.
   - No figure includes the model, which the model server holds.
 </Accordion>
 
-What `gaiacpp` does not have yet: document-to-speech, the Claude provider, and
-saved sessions. It has builds for Windows x64, Linux x64 and macOS on Apple Silicon;
-there is no arm64 Linux, arm64 Windows or Intel Mac build. See
-[the two harnesses](/reference/harnesses).
+`gaiacpp` supports saved sessions and [direct Claude access](/reference/harnesses#direct-claude-sessions).
+[Document-to-speech](/guides/dictation) works on Windows and Linux. Release builds target Windows x64, Linux x64 and macOS on Apple silicon and Intel. See
+[the engine and its Python client](/reference/harnesses).
 
 ## Get gaiacpp
 
@@ -82,8 +82,14 @@ curl -L https://github.com/amd/gaia/releases/latest/download/gaiacpp-linux-x64.t
 ./gaiacpp --version
 ```
 
-```bash macOS
+```bash macOS (Apple silicon)
 curl -L https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-arm64.tar.gz | tar xz
+./gaiacpp --version
+```
+
+```bash macOS (Intel)
+# Select a release containing this asset, 0.28.3 or later.
+curl -fL https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-x64.tar.gz | tar xz
 ./gaiacpp --version
 ```
 </CodeGroup>
@@ -181,8 +187,7 @@ Any MCP client takes the same command:
 - Tool results and error text are masked for credentials before your agent reads them.
 - GAIA is also an MCP client: `gaiacpp --mcp-config mcp.json` gives the agent other
   MCP servers' tools. See [MCP servers](/cpp/gaia-agent#mcp-servers).
-- The Python agent has its own HTTP bridge, `gaia mcp start`, which exposes whole
-  agents rather than tools. See [MCP](/integrations/mcp).
+- `gaia mcp start` exposes whole agents through the [MCP bridge](/integrations/mcp).
 
 ## The C++ library
 
@@ -210,75 +215,74 @@ target_link_libraries(my_app PRIVATE gaia::gaia_core)
 - See [Integration](/cpp/integration) for submodule, `find_package` and shared
   library builds.
 
-## The Python agent as a sidecar
+## The native agent as a sidecar
 
-The Python agent, every tool included, as a program your app starts and talks
-to over HTTP. This is the route the GAIA desktop app uses. Choose it over
-`gaiacpp serve` when your own interface has to answer approval prompts, or when
-you need a tool only the Python agent has.
+The desktop app talks to `gaiacpp` through the daemon. Use the
+[sidecar protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse)
+when your app needs to show approval prompts and return the user's decisions.
+The npm `serve` command verifies and launches `gaiacpp` directly. Use
+`--sidecar-dir` only if you need a compatibility wrapper in a particular folder.
 
 ```bash
 npx @amd-gaia/gaia serve --port 8141
 curl http://127.0.0.1:8141/health
 ```
 
-From Node, the same package downloads the agent, checks its SHA-256 against a
-manifest shipped in the package, starts it and hands you its address and token:
+From Node, use `fetchGaiacpp` to verify the native binary. Use the returned
+address and token for requests to the local server. This example reads
+a complete response to a question without approvals.
 
 ```ts
 import { randomUUID } from "node:crypto";
-import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
+import { fetchGaiacpp, startSidecar, shutdown } from "@amd-gaia/gaia";
 
-const { sidecar } = await fetchAll();
-const proc = await startSidecar({ binaryPath: sidecar.binaryPath });
+const { binaryPath } = await fetchGaiacpp();
+const proc = await startSidecar({ binaryPath });
 
-const res = await fetch(`${proc.baseUrl}/v1/gaia/query`, {
-  method: "POST",
-  headers: {
-    "content-type": "application/json",
-    authorization: `Bearer ${proc.authToken}`,
-  },
-  body: JSON.stringify({
-    query: "summarize my notes",
-    run_id: randomUUID(),
-    session_id: randomUUID(), // reuse it for every turn of one conversation
-    context: [],
-  }),
-});
-
-await shutdown(proc);
+try {
+  const res = await fetch(`${proc.baseUrl}/v1/gaia/query`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${proc.authToken}`,
+    },
+    body: JSON.stringify({
+      query: "Explain how a rainbow forms.",
+      run_id: randomUUID(),
+      session_id: randomUUID(), // reuse this ID for the conversation
+      context: [],
+      can_answer_questions: false,
+    }),
+  });
+  if (!res.ok) throw new Error(`GAIA returned ${res.status}`);
+  console.log(await res.text());
+} finally {
+  await shutdown(proc);
+}
 ```
 
 The answer is a stream of Server-Sent Events that ends with exactly one `final` or
-`error` event. Tool calls that need the user's approval arrive as events your app
-answers, so your UI decides how to ask.
+`error` event. For interactive use, set `can_answer_questions` to true, consume
+the stream as events arrive and send approval decisions to `/tool_decision`.
+Send non-sensitive answers to clarification questions through `/respond`.
 
 **What to know**
 
-- The agent it downloads is 156 to 169 MB, and uses about 190 MB of memory once
-  running.
-- It binds to `127.0.0.1`, and every `/v1/gaia/*` request needs a bearer token
-  minted fresh at each start.
+- The optional wrapper also runs the native engine. Intel Macs need a package pinned to a release that includes `gaiacpp-darwin-x64`.
+- The sidecar binds to `127.0.0.1`. Except for health and version probes,
+  requests require a bearer token minted at startup.
 - The contract is versioned. `GET /version` reports it; a change in the major
   number is a breaking change, and a higher minor only adds things. See
   [Releases and stability](/reference/stability#the-sidecar-contract).
 - Needs Node.js 18 or newer.
-- The agent has builds for Windows x64, macOS (Apple Silicon and Intel) and Linux
-  x64 (glibc 2.34 or newer; GAIA's model server needs 2.38, so a local model
-  means Ubuntu 24.04 or newer). **There is no arm64 Linux or arm64 Windows build.**
+- The native engine has builds for Windows x64, Linux x64 and macOS on Apple silicon and Intel.
 
-The package's
-[README](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/README.md) and
-[SPEC](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md) hold the
-full endpoint and event reference.
+See the [npm package](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/README.md)
+and the [sidecar endpoint reference](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse).
 
-The Python agent also has an OpenAI-compatible server, `gaia api start`, which
-refuses tools that need approval instead of running them. It needs a source
-install of GAIA; see [API Server](/sdk/infrastructure/api-server). For headless
-runs it has `gaiapy -p`, or `gaia -p --harness gaiapy`; plain `gaia -p` runs
-`gaiacpp`. If `--harness gaiapy` is refused because GAIA's background service
-is set to `gaiacpp`, choose the Python agent first with
-`gaia config set flagship_agent gaiapy`. See the [CLI reference](/reference/cli).
+For Python applications, [`gaiapy.run` and `gaiapy.Session`](/reference/harnesses)
+start the native engine. For scripts, `gaiapy -p` and `gaia -p --harness gaiapy`
+deny gated calls by default. Plain `gaia -p` runs with full access.
 
 ## The Python SDK
 
@@ -327,7 +331,7 @@ print(agent.process_query("Hello! What can you help me with?")["result"])
   and tested.
 - The agent must stay small: `gaiacpp` adds a few megabytes to your download and
   tens of megabytes of memory.
-- Your users are on Windows, macOS (Apple Silicon) or Linux PCs, and all the more
+- Your users are on Windows, macOS or Linux PCs, and all the more
   so on AMD Ryzen AI hardware, where the models run on the integrated GPU, or on
   the NPU when the user chooses it.
 - You need a permissive licence. GAIA is MIT.

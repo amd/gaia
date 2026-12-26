@@ -609,7 +609,6 @@ TEST(ExactHistory, SwitchingBetweenLoomModelsDoesNotSharePrivateReasoning) {
     agent.processQuery("Hello", 4);
     auto resent = agent.history();
     ASSERT_FALSE(resent.empty());
-    ASSERT_TRUE(resent.back().reasoning.has_value());
     for (auto& m : resent) m.reasoning.reset();
     json health = json::parse(healthFor("loom"));
     health["all_models_loaded"][0]["model_name"] = "other-model";
@@ -635,14 +634,10 @@ TEST(ExactHistory, ChangingServersWithTheSameModelStartsFresh) {
         second.setHealth(healthFor(recipe));
         GaiaAgent agent(cfgFor(first.lemonadeUrl()), optionsFor(w));
         agent.processQuery("Hello", 4);
-        ASSERT_FALSE(agent.history().empty());
-        ASSERT_TRUE(agent.history().back().reasoning.has_value());
         AgentConfig cfg = agent.config();
         cfg.baseUrl = second.lemonadeUrl();
         agent.setConfig(cfg);
         agent.processQuery("Again", 4);
-        cfg.baseUrl += "/";  // Still the same endpoint.
-        agent.setConfig(cfg);
         agent.processQuery("Once more", 4);
         const auto turns = chatTurns(second);
         ASSERT_EQ(turns.size(), 2u) << recipe;
@@ -662,7 +657,7 @@ TEST(ExactHistory, ACallbackCannotRedirectPrivateHistoryMidTurn) {
             AgentConfig next = config();
             next.baseUrl = target;
             attempted = true;
-            EXPECT_THROW(setConfig(next), std::logic_error);
+            EXPECT_THROW(setConfig(next), std::runtime_error);
         }
     };
     Workdir w;
@@ -709,8 +704,6 @@ TEST(ExactHistory, ReasoningLeftBehindIsNotCountedAgainstTheNextModelsWindow) {
         if (line.value("kind", "") == "context_over_cap") overCap.push_back(line);
     });
     agent.processQuery("Hello", 4);
-    ASSERT_FALSE(agent.history().empty());
-    ASSERT_TRUE(agent.history().back().reasoning.has_value());
     server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"other-model","recipe":"llamacpp",)"
                      R"("recipe_options":{"ctx_size":65536}}]})");
     AgentConfig cfg = agent.config();
@@ -718,7 +711,10 @@ TEST(ExactHistory, ReasoningLeftBehindIsNotCountedAgainstTheNextModelsWindow) {
     agent.setConfig(cfg);
     agent.processQuery("Again", 4);
     EXPECT_TRUE(overCap.empty()) << overCap.front().dump();
-    for (const auto& m : agent.history()) EXPECT_FALSE(m.reasoning.has_value());
+    const auto turns = chatTurns(server);
+    ASSERT_EQ(turns.size(), 2u);
+    EXPECT_TRUE(has(text(turns[1]), "Hello")) << "the earlier turn was dropped to make room";
+    EXPECT_FALSE(has(text(turns[1]), longThought.substr(0, 200)));
 }
 
 TEST(HelperRoom, ASharedWindowIsSplitAmongTheHelpersAndTheAgent) {

@@ -330,13 +330,31 @@ func (c *Client) Providers(ctx context.Context) ([]Provider, error) {
 }
 func (c *Client) Models(ctx context.Context, provider string) ([]Model, error) {
 	var reply struct {
-		Data []Model `json:"data"`
+		Data []struct {
+			Model
+			Downloaded *bool  `json:"downloaded"`
+			Owner      string `json:"owned_by"`
+			Meta       struct {
+				Context int `json:"n_ctx"`
+			} `json:"meta"`
+		} `json:"data"`
 	}
 	if err := c.request(ctx, "GET", "/models?show_all=true", nil, &reply); err != nil {
 		return nil, err
 	}
 	var out []Model
-	for _, m := range reply.Data {
+	for _, entry := range reply.Data {
+		m := entry.Model
+		if entry.Downloaded != nil {
+			m.Downloaded = *entry.Downloaded
+		} else if entry.Owner == "llamacpp" && entry.Meta.Context > 0 {
+			// A standalone llama.cpp server describes its loaded model instead
+			// of reporting Lemonade's download state. Explicit false still wins.
+			m.Downloaded = true
+			if m.ContextLength == 0 {
+				m.ContextLength = entry.Meta.Context
+			}
+		}
 		labeledChat, other := false, false
 		for _, label := range m.Labels {
 			switch label {

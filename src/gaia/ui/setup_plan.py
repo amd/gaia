@@ -309,6 +309,26 @@ def _llamacpp_component(system_info: Optional[Dict[str, Any]]) -> Dict[str, Any]
     }
 
 
+def _native_agent_source() -> str:
+    """Show the actual download host without exposing mirror credentials."""
+    from urllib.parse import urlsplit
+
+    from gaia.daemon.sidecars import gaiacpp_fetch
+    from gaia.daemon.sidecars.errors import PlatformError
+
+    base = os.environ.get(gaiacpp_fetch.ASSETS_URL_ENV, "").strip()
+    if base:
+        try:
+            return urlsplit(base).hostname or "local files"
+        except ValueError as exc:
+            raise SetupPlanError("Check the URL in GAIA_GAIACPP_ASSETS_URL.") from exc
+    try:
+        tag = gaiacpp_fetch.release_tag()
+    except PlatformError:
+        return "local build"
+    return f"github.com/amd/gaia/releases/tag/{tag}"
+
+
 def _components(
     lemonade: Dict[str, Any],
     skip_models: bool,
@@ -317,8 +337,7 @@ def _components(
     """Everything besides the models that setup fetches, so the screen can say
     what comes to this PC, how big it is and from where. ``size_gb`` is None
     when nothing here can know it before the download starts."""
-    from gaia.hub import installer as hub_installer
-    from gaia.hub.prerelease import flagship_origin
+    from gaia.daemon.sidecars import gaiacpp_fetch
     from gaia.llm.lemonade_embedded import (
         BUNDLED_ARCHIVE_DIR_ENV,
         GITHUB_RELEASE_BASE,
@@ -346,13 +365,14 @@ def _components(
         )
     if not skip_models:
         components.append(_llamacpp_component(system_info))
+    agent_version = gaiacpp_fetch.ready_version()
     components.append(
         {
             "id": "agent",
-            "version": None,
+            "version": agent_version,
             "size_gb": None,
-            "source": flagship_origin(),
-            "installed": hub_installer.read_sentinel("gaia") is not None,
+            "source": _native_agent_source(),
+            "installed": agent_version is not None,
         }
     )
     return components
@@ -382,20 +402,20 @@ def _devices(system_info: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def _system_summary(system_info: Optional[Dict[str, Any]], client) -> Dict[str, Any]:
     """What setup found across the stack, for the user to check: GAIA, the
     model server, this PC. None where nothing here could find out."""
+    from gaia.daemon.sidecars import gaiacpp_fetch
     from gaia.home import gaia_home
-    from gaia.hub import installer as hub_installer
     from gaia.llm.lemonade_client import lemonade_server_version
     from gaia.version import build_info
 
     info = system_info or {}
-    agent = hub_installer.read_sentinel("gaia")
+    agent_version = gaiacpp_fetch.ready_version()
     return {
         # A release, a release candidate, or a build from a checkout, and which.
         "gaia_build": build_info(),
         "gaia_version": build_info()["version"],
         # Settings, chats, logs and GAIA's own Lemonade all live here.
         "gaia_home": str(gaia_home()),
-        "agent_version": agent.version if agent else None,
+        "agent_version": agent_version,
         "lemonade_version": lemonade_server_version(client) if client else None,
         "os": info.get("OS Version"),
         "processor": info.get("Processor"),
