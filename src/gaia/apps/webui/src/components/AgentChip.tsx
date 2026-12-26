@@ -73,7 +73,7 @@ export function AgentChip() {
     if (!agent) return null;
     const fast = agent.id === 'gaiacpp';
     const Icon = fast ? Feather : Sparkles;
-    const modeName = mode && t(`features.mode.${mode}.name`);
+    const features = mode && t('agentMenu.features', { mode: ref(`features.mode.${mode}.name`) });
     return (
         <div className="composer-chip-wrap">
             <button
@@ -85,13 +85,13 @@ export function AgentChip() {
                 aria-expanded={open}
                 title={[
                     t(fast ? 'composer.agentFastTitle' : 'composer.agentFullTitle'),
-                    mode && t('agentMenu.features', { mode: ref(`features.mode.${mode}.name`) }),
+                    features,
                 ].filter(Boolean).join('\n')}
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{t(agent.label)}</span>
                 {/* The title carries it for a screen reader. */}
-                {modeName && <span className="composer-chip-detail" aria-hidden="true">{modeName}</span>}
+                {features && <span className="composer-chip-detail" aria-hidden="true">{features}</span>}
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('agentMenu.label')} align="end" className="agent-menu">
@@ -131,7 +131,7 @@ export function AgentChip() {
                     >
                         <span className="popover-item-check" />
                         <span className="popover-item-body">
-                            <span className="popover-item-title">{t('agentMenu.features', { mode: ref(`features.mode.${mode}.name`) })}</span>
+                            <span className="popover-item-title">{features}</span>
                             <span className="popover-item-note">{t('agentMenu.featuresNote')}</span>
                         </span>
                     </button>
