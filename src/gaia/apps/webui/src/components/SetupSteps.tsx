@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import type { GpuMemoryStatus, SetupPlan } from '../types';
@@ -34,6 +34,7 @@ interface ModelsStepProps {
     error: string | null;
     /** GB of a picked agent that isn't on this PC yet; setup downloads it first. */
     agentGb?: number;
+    gpuOption?: ReactNode;
 }
 
 /**
@@ -42,7 +43,7 @@ interface ModelsStepProps {
  */
 export function ModelsStep({
     plan, planError, onRetryPlan, onUseRecommended, selection, onSelection, cloud, keepTrying, onKeepTrying,
-    onBack, onContinue, busy, error, agentGb = 0,
+    onBack, onContinue, busy, error, agentGb = 0, gpuOption,
 }: ModelsStepProps) {
     const t = useT();
     const listRef = useRef<HTMLDivElement>(null);
@@ -101,7 +102,14 @@ export function ModelsStep({
 
     return (
         <div className="setup-models" ref={listRef}>
-            <JobModels plan={plan} selection={selection} onSelection={onSelection} disabled={busy} />
+            <JobModels
+                plan={plan}
+                selection={selection}
+                onSelection={onSelection}
+                disabled={busy}
+                onRecheck={onRetryPlan}
+                gpuOption={gpuOption}
+            />
             {!cloud && (
                 <button type="button" className="link-btn setup-reset" onClick={() => onSelection(recommendedSelection(plan))} disabled={busy}>
                     {t('setup.models.resetRecommended')}

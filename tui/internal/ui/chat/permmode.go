@@ -319,13 +319,15 @@ func (m ChatModel) trustProject() (tea.Model, tea.Cmd) {
 		m = m.StartUnasked()
 	}
 	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
-	switch m.permissionMode() {
+	switch mode := m.permissionMode(); mode {
 	case modeAsk:
 		note += "It still asks before saving files (Shift+Tab to change)."
 	case modeAcceptEdits:
-		note += "It saves files here without asking; commands still ask."
-	default:
-		note += "It saves files here without asking."
+		note += "It saves files here without asking. Commands still ask."
+	case modeAuto:
+		note += "It does routine work without asking and stops before anything that could do lasting harm."
+	case modeWorkspace, modeFullAccess:
+		note += "This session stays in " + mode.label() + " mode."
 	}
 	return m.statusNote(note + " gaia trust forget undoes it."), nil
 }

@@ -8,6 +8,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { describeFailedTurn, retryWontHelp } from '../../utils/failedTurn';
 import type { AgentStep, Message } from '../../types';
 import { stripIsolates } from '../../i18n/registry';
+import { translator } from '../../i18n/translator';
 
 vi.mock('../../services/api');
 
@@ -20,6 +21,42 @@ const errorStep = (detail: string): AgentStep => (
 );
 const renderFailed = (content: string, props: Partial<Parameters<typeof MessageBubble>[0]> = {}) =>
     render(<MessageBubble message={{ ...baseMessage, content }} agentSteps={[errorStep(content)]} {...props} />);
+
+describe('a provider refusal saved with the failed turn', () => {
+    const stats = { model: 'fireworks.gpt-oss-120b', input_tokens: 0, output_tokens: 0, time_to_first_token: 0 };
+    const id = 'GF-20261207-102853-eaee';
+    const content = "Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model from the model menu next to the Send button."
+        + "\n\nThe earlier edits were kept.\n\nA problem report for this was saved on this PC as " + id + "; nothing was sent anywhere.";
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it.each(['en', 'de', 'es-419', 'pt-BR', 'ar'] as const)('translates all three reasons and the report in %s', (locale) => {
+        useChatStore.setState({ locale });
+        const t = translator(locale);
+        for (const [failure, key] of [
+            ['provider_model_missing', 'failedTurn.providerMissing'],
+            ['provider_refused', 'failedTurn.providerRefused'],
+            ['provider_rate_limited', 'failedTurn.providerRate'],
+        ] as const) {
+            const { container, unmount } = render(<MessageBubble message={{ ...baseMessage, failed: true, stats, failure, content }} />);
+            const text = stripIsolates(container.querySelector('.msg-failed-lead')!.textContent!);
+            expect(text).toContain(stripIsolates(t(key, { provider: 'Fireworks AI', model: 'gpt-oss-120b' })));
+            expect(text).toContain('The earlier edits were kept.');
+            expect(text).toContain(stripIsolates(t('chatError.savedReport', { id })));
+            expect(text).not.toContain('the Send button');
+            expect(container.textContent?.includes(t('failedTurn.modelUnavailable.title'))).toBe(failure === 'provider_model_missing');
+            unmount();
+        }
+    });
+
+    it('never translates an answer quoting the same words, or invents a provider from a missing id', () => {
+        useChatStore.setState({ locale: 'de' });
+        for (const extra of [{ failed: false, stats }, { failed: true }]) {
+            const { container, unmount } = render(<MessageBubble message={{ ...baseMessage, content, failure: 'provider_model_missing', ...extra }} />);
+            expect(container.textContent).toContain("Fireworks AI doesn't offer");
+            unmount();
+        }
+    });
+});
 
 const RAW = "Failed to start the query run: Failed to preload Lemonade model 'no-such-model-xyz-123' with ctx_size=65536 "
     + "on idle server at http://localhost:64679/api/v1: Failed to auto-download 'no-such-model-xyz-123': Download failed: "

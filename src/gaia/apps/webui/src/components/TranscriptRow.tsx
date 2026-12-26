@@ -11,7 +11,7 @@ import { ChatAgentRecovery } from './ChatAgentRecovery';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
 import { DISK_FULL } from '../utils/diskFull.core';
-import { retryWontHelp } from '../utils/failedTurn';
+import { PROVIDER_FAILURES, retryWontHelp } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -50,7 +50,7 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL]);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL, ...PROVIDER_FAILURES]);
 
 /** One message in the transcript; memoised so a streaming reply redraws only itself. */
 export const TranscriptRow = memo(function TranscriptRow({
