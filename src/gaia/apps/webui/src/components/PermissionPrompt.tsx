@@ -569,7 +569,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {autoReason && (
                         <p className="perm-card-detail perm-card-auto" data-testid="perm-auto-reason" role="note">
                             {autoKey ? (
-                                <bdi>{visibleText(autoReason, false)}</bdi>
+                                <bdi><MarkedText text={autoReason} /></bdi>
                             ) : (
                                 <>{t('prompt.autoReason')} <bdi>{visibleText(autoReason, false)}</bdi></>
                             )}
