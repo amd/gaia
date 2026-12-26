@@ -1,6 +1,6 @@
 ---
 name: "gaia-release"
-description: "Cut a GAIA release end-to-end: draft notes, open release PR, run pre-tag verification, push the tag, monitor the publish pipeline, and produce the Discord announcement. Also cuts release candidates (vX.Y.Z-rcN) for testing before the final. Use when the user asks to 'cut a release', 'cut a release candidate', 'release vX.Y.Z', 'tag a release', or 'publish v...'. Pauses at every irreversible step for user approval."
+description: "Cut a GAIA release end-to-end: draft notes, open release PR, run pre-tag verification, push the tag, monitor the publish pipeline, and produce the matching Discord and Teams announcements. Also cuts release candidates (vX.Y.Z-rcN) for testing before the final. Use when the user asks to 'cut a release', 'cut a release candidate', 'release vX.Y.Z', 'tag a release', or 'publish v...'. Pauses at every irreversible step for user approval."
 ---
 
 # GAIA Release
@@ -58,10 +58,10 @@ at the phase the table gives.
 
 These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill runs.
 
-- **Plain language first, in every artifact** — the release notes, PR body, Discord post, and your own between-phase status updates all follow [CLAUDE.md → How You Communicate](../../../CLAUDE.md#how-you-communicate): lead with what a user can now do, layer version numbers, SHAs, and pipeline mechanics underneath. Say each point once — don't restate a highlight in the changelog and again in the announcement.
+- **Plain language first, in every artifact** — the release notes, PR body, Discord post, and your own between-phase status updates all follow [CLAUDE.md → How You Communicate](../../../CLAUDE.md#how-you-communicate): lead with what a user can now do, layer version numbers, SHAs, and pipeline mechanics underneath. Say each point once. The announcement reuses the notes' `## Summary` word for word, so it is not a second version to write.
 - **No Claude attribution anywhere** — not in PR titles, PR bodies, commit messages (no `Co-Authored-By: Claude ...` trailer), release notes, code comments, or the Discord announcement.
 - **No silent fallbacks** — if a validator fails, a step times out, or a workflow run isn't found, stop with an actionable error. Do not retry blindly. Do not "proceed anyway."
-- **Release notes are bulleted, plain, and short** — see *Notes format* in Phase 1. Every entry is one bullet, never a prose block; no narrative overview paragraph; no emoji; a hard word budget that is checked, not eyeballed. Sections in order: `## Summary`, `## Breaking Changes` (only if any), `## What's New`, `## Bug Fixes`, `## Known Issues` (only if any), `## Contributors`, `## Full Changelog`. Patch releases do **not** include a `pip install` block.
+- **Release notes are bulleted, plain, and short** — see *Notes format* in Phase 1. Every entry is one bullet, never a prose block; the one paragraph is the stats line that opens `## Summary`; no emoji; a hard word budget that is checked, not eyeballed. Sections in order: `## Summary`, `## Breaking Changes` (only if any), `## What's New`, `## Bug Fixes`, `## Known Issues` (only if any), `## Contributors`, `## Full Changelog`. Patch releases do **not** include a `pip install` block.
 - **Match the previous release PR body shape exactly** — read the most recent merged `Release vX.Y.Z` PR (e.g. `gh pr list --repo amd/gaia --state merged --search "Release v in:title" --limit 3`). Open with `# GAIA vX.Y.Z Release Notes` (no MDX frontmatter in the PR body), end with a `Release checklist` section. Style drift here costs review cycles.
 - **The `version.py` bump and its notes land in the same commit.** `docs.yml` and `tests/unit/test_docs_json_release.py` both resolve `docs/releases/v<version>.mdx` and the `docs.json` navbar label from the *declared* `__version__`, so bumping ahead of the notes (the old `0.17.3` → "bump to 0.17.4 for development" pattern) turns every later docs and unit run red, not just the release PR. Never bump on its own.
 - **Bulletproof commits only** — every change made by this skill must satisfy the four criteria in CLAUDE.md (validated, critiqued, scope-clean, no half-finished work) before being committed.
@@ -117,9 +117,11 @@ These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill r
 
    ## Summary
 
-   - <highest-impact user-visible outcome, in plain words>
-   - <the next one; 3–5 bullets in all>
-   - <N> contributors merged <M> PRs since v<previous>.
+   <the paragraph `release_stats.py --opening` prints>
+
+   - **<highest-impact outcome, 2–5 words>** — <what the user gets, in plain words, with a
+     measured number where one exists>.
+   - **<the next one; six bullets for most releases>** — <…>
 
    ## Breaking Changes
 
@@ -149,16 +151,26 @@ These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill r
    Full Changelog: [v<previous>...v<version>](https://github.com/amd/gaia/compare/v<previous>...v<version>)
    ```
 
-   **`## Summary` comes first — high signal, low noise.** 3–5 short bullets, each one
-   user-visible outcome of *this* release in plain words: no implementation detail, no
-   PR/issue numbers or file names, no sub-bullets. Then one stats bullet: the line
-   `python util/release_stats.py v<previous> HEAD --bullet` prints (each person counted
-   once; re-run it against the tag commit before tagging). Release-window figures only: no
-   stars, downloads, or growth, and no eval data (scores, cost, token or time figures, task
-   counts or traces). The notes are public.
+   **`## Summary` comes first, and it is the announcement.** It opens with the paragraph
+   `python util/release_stats.py v<previous> HEAD --opening` prints (each person counted
+   once; HEAD has no version, so the release-candidate count appears once you re-run it
+   against the tag). Then about six bullets, most important first: a bold name of
+   2–5 words, a dash, and one plain sentence on what the user gets. No PR numbers, file names
+   or sub-bullets. The Phase 6 post reuses this text word for word, so write it once, here.
 
-   > - Ask about a PDF longer than 100 pages and get a complete answer.
-   > - 42 contributors merged 310 PRs since v0.25.4.
+   **Put real numbers in, before and after** ("long chats open 3.5x faster (3.3 s to
+   0.9 s)"), with the hardware and model where they matter. Take each from the PR or CI run
+   that measured it, against the previous release, and leave out what nobody measured. Still
+   no agent eval scores, task counts, costs or traces, and no stars or downloads: the notes
+   are public.
+
+   > 470 PRs merged in 9 days: 319 bug fixes, 42 new features and 9 speed-ups, closing 218
+   > issues, across 16 release candidates. 95 of those PRs came from 11 community contributors.
+   >
+   > - **Auto permission mode** — GAIA asks only before risky actions, and "Always allow" now
+   >   lasts across chats and restarts.
+   > - **Steadier chats** — a message sent right after Stop is answered, and a model restart no
+   >   longer loses your message.
 
    Omit `## Breaking Changes` and `## Known Issues` when empty — no "None" placeholder. Drop
    the `---` rules between sections; the headings already separate them.
@@ -558,7 +570,7 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
 
 ## Phase 6 — Post-release verification + announcement
 
-**Goal:** confirm artifacts are live, draft the Discord announcement.
+**Goal:** confirm artifacts are live, draft the announcement for Discord and Teams.
 
 ### Steps
 
@@ -577,17 +589,18 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
 
    **Then bring the Full Changelog up to the tag.** The notes are written before the tag, so they cannot list the notes commit itself or anything merged after it. `claude.yml`'s `release-notes` job runs once the final publishes and only reads: it fails, and files one issue keyed `release-notes/v<version>`, when `docs/releases/v<version>.mdx` is missing at the tag or the published body's `**N commits**` (or its listed lines) disagrees with `git log <previous-final>..v<version>`. It never writes notes, bumps `version.py`, pushes, or edits the release. To clear it: regenerate the list against the tag with the Phase 1 recipe, merge that in a PR, run `gh release edit v<version> --repo amd/gaia --notes-file <body>` with the corrected body, and re-run the job; a green run closes the issue.
 
-3. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
+3. **Draft the announcement, for Discord and Teams.** Both carry the same words; only the
+   formatting differs. Re-run `python util/release_stats.py v<previous> v<version> --opening`
+   against the tag, update the notes if the numbers moved, then reuse the notes' `## Summary`
+   word for word.
 
    **The template and format rules live in**
-   [`reference/discord-announcement.md`](reference/discord-announcement.md) — read it and
-   copy the template verbatim. Every element in it is load-bearing (the `@gaia` role
-   mention, the backticked version, the fenced install block, the fixed boilerplate
-   sentences); do not improvise the shape.
+   [`reference/discord-announcement.md`](reference/discord-announcement.md): read it and keep
+   its shape.
 
 ### Gate 6 — present, do not auto-post
 
-Show the user the smoke-test output, the artifact list, and the drafted Discord announcement in a fenced markdown block. Ask: **"Post the announcement to Discord?"** Wait for explicit yes — Discord posting is human-only (Claude does not have Discord access here, and announcements are visible to all users).
+Show the user the smoke-test output, the artifact list, and both announcements, each in its own fenced block. The maintainer posts them: posting is human-only.
 
 ---
 

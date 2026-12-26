@@ -7,15 +7,22 @@ description: "A redesigned desktop app, undo on Fast and light, a sooner first w
 
 ## Summary
 
-- The desktop app has a new look, clearer first-run setup, and Settings grouped into eight pages with every option kept.
-- Fast and light can undo and review the file changes an answer made.
-- Fast and light's instructions are about 20% shorter, so the first word comes sooner on local models.
-- Fast and light can browse in the desktop app's side browser, and on macOS the GAIA Browser can bring in your existing sign-ins.
-- New desktop chats start in Auto: routine work runs, and GAIA still asks before risky steps.
-- A long task shows its stages as a checklist, with one live line for the current step.
-- Long Telegram answers arrive, and Slack and Discord recover after the agent crashes.
-- `gaia chat --device` runs the model setup picked for this PC.
-- 18 contributors merged 319 PRs and closed 156 issues since v0.28.1.
+319 PRs merged in seven days: 211 bug fixes, 20 new features and 6 speed-ups, closing 156 issues, across 23 release candidates. 58 of those PRs came from 17 community contributors.
+
+- **Redesigned desktop app** — clearer chats, simpler first-run setup, and Settings grouped into eight pages with every option kept.
+- **Fewer interruptions** — new desktop chats start in Auto: routine work runs, and GAIA still asks before risky steps.
+- **Faster replies** — on a Strix Halo with Qwen4, the first word comes in about 16 s instead of 21 s, and the next step after GAIA opens a file outside the chat's folder in 0.4 s instead of 17 s.
+- **A lighter app** — Memory, Usage, Documents and other pages open about ten times faster the first time (0.33 s to 0.03 s), and an idle app uses almost no processor.
+- **Check and undo** — see the files an answer changed and put them back, even after a restart. Long tasks show their stages as a checklist.
+- **GAIA browses beside your chat** — the default agent opens, reads and clicks through pages in the app's own browser.
+
+<Frame caption="GAIA builds a coffee shop's website from a folder of notes, then clicks through it like a customer and fixes what's missing. Qwen4 on a Strix Halo PC; waiting is sped up and labelled.">
+  <video controls muted playsInline preload="metadata" src="https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4"></video>
+</Frame>
+
+<Frame caption="One message builds a solar system you can fly through, music included. GAIA then watches its own tour and fixes the timing. Qwen4 on Loom on a Strix Halo PC, 11 minutes; waiting is sped up and labelled.">
+  <video controls playsInline preload="metadata" src="https://assets.amd-gaia.ai/videos/solar-system.mp4"></video>
+</Frame>
 
 ## What's New
 

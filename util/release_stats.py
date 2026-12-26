@@ -6,11 +6,12 @@
 Usage:
     python util/release_stats.py <prev_tag> <release_ref> [--repo amd/gaia]
         [--maintainers kovtcharov,kovtcharov-amd,"Kalin Ovtcharov"]
-        [--no-github] [--bullet]
+        [--no-github] [--bullet | --opening]
 
 The first line printed is the single stats bullet for the release notes'
 summary section; the rest is detail for picking the highest-impact changes.
-``--bullet`` prints only that line.
+``--bullet`` prints only that line. ``--opening`` prints only the paragraph that
+opens the notes' summary and the announcement.
 
 Contributors are counted per person, not per git identity: the repo's
 .mailmap is honoured, identities that share a name or an email are one
@@ -157,6 +158,13 @@ def _tree_counts(ref, cwd=None):
     return {"test_files": len(test_files), "skills": len(skill_files)}
 
 
+def _release_candidates(ref, cwd=None):
+    """RC tags cut for the release ``ref`` names, or 0 when it is not a version tag."""
+    if not re.fullmatch(r"v\d+(\.\d+)+", ref):
+        return 0
+    return len(_git(["tag", "--list", f"{ref}-rc*"], cwd).split())
+
+
 def collect(prev, ref, maintainers, cwd=None):
     """Git-only stats for prev..ref."""
     _require_ref(prev, cwd)
@@ -169,6 +177,7 @@ def collect(prev, ref, maintainers, cwd=None):
 
     prs = {}
     commits = Counter()
+    pr_commits = Counter()
     for line in log.splitlines():
         if not line.strip():
             continue
@@ -179,20 +188,29 @@ def collect(prev, ref, maintainers, cwd=None):
         if "[bot]" in name or "[bot]" in email:
             continue
         commits[(name, email)] += 1
+        if m:
+            pr_commits[(name, email)] += 1
 
     root_of = _people(list(commits), maintainers)
     per_person = Counter()
+    per_person_prs = Counter()
     names = {}
     maintainer_roots = set()
     for ident, n in commits.items():
         root = root_of[ident]
         per_person[root] += n
+        per_person_prs[root] += pr_commits[ident]
         names.setdefault(root, Counter())[ident[0]] += n
         if _is_maintainer(*ident, maintainers):
             maintainer_roots.add(root)
-    top = [
-        (names[root].most_common(1)[0][0], n)
-        for root, n in per_person.most_common(TOP_AUTHORS)
+    ranked = [
+        (root, names[root].most_common(1)[0][0], n)
+        for root, n in per_person.most_common()
+    ]
+    community = [
+        (name, per_person_prs[root])
+        for root, name, _ in ranked
+        if root not in maintainer_roots and per_person_prs[root]
     ]
 
     types = Counter()
@@ -206,12 +224,14 @@ def collect(prev, ref, maintainers, cwd=None):
         "ref": ref,
         "start": start,
         "end": end,
-        "days": (end - start).days,
+        "days": round((end - start).total_seconds() / 86400),
         "prs": len(prs),
         "types": {k: types.get(k, 0) for k in (*COMMIT_TYPES, "other")},
         "contributors": len(per_person),
         "outside_contributors": len(set(per_person) - maintainer_roots),
-        "top_authors": top,
+        "community": community,
+        "release_candidates": _release_candidates(ref, cwd),
+        "top_authors": [(name, n) for _, name, n in ranked[:TOP_AUTHORS]],
         "diff_total": _shortstat(prev, ref, cwd),
         "diff_areas": {a: _shortstat(prev, ref, cwd, a) for a in AREAS},
         "trees": {prev: _tree_counts(prev, cwd), ref: _tree_counts(ref, cwd)},
@@ -248,7 +268,8 @@ def github_stats(repo, start, end):
             "gh (GitHub CLI) is not on PATH. Install it from https://cli.github.com "
             "and run `gh auth login`, or pass --no-github for git-only stats."
         )
-    window = f"{start.date().isoformat()}..{end.date().isoformat()}"
+    # Whole dates would count the previous release's own day twice.
+    window = f"{start.isoformat()}..{end.isoformat()}"
 
     def count(query):
         data = _gh_json(["-X", "GET", "search/issues", "-f", f"q=repo:{repo} {query}"])
@@ -273,6 +294,44 @@ def stats_bullet(stats, gh=None):
     )
 
 
+def opening(stats, gh=None):
+    """The paragraph that opens the notes' summary and the announcement."""
+
+    def some(n, one, many):
+        return f"{n:,} {one if n == 1 else many}"
+
+    kinds = [
+        some(stats["types"][kind], one, many)
+        for kind, one, many in (
+            ("fix", "bug fix", "bug fixes"),
+            ("feat", "new feature", "new features"),
+            ("perf", "speed-up", "speed-ups"),
+        )
+        if stats["types"][kind]
+    ]
+    days = some(max(stats["days"], 1), "day", "days")
+    text = f"{some(stats['prs'], 'PR', 'PRs')} merged in {days}"
+    if kinds:
+        text += ": " + " and ".join(filter(None, [", ".join(kinds[:-1]), kinds[-1]]))
+    if gh is not None:
+        text += f", closing {some(gh['closed'], 'issue', 'issues')}"
+    if stats["release_candidates"]:
+        candidates = some(
+            stats["release_candidates"], "release candidate", "release candidates"
+        )
+        text += f", across {candidates}"
+    text += "."
+    if stats["community"]:
+        prs = sum(n for _, n in stats["community"])
+        people = some(
+            len(stats["community"]),
+            "community contributor",
+            "community contributors",
+        )
+        text += f" {prs:,} of those PRs came from {people}."
+    return text
+
+
 def render(stats, gh=None, repo=DEFAULT_REPO):
     prev, ref = stats["prev"], stats["ref"]
     lines = [
@@ -288,6 +347,8 @@ def render(stats, gh=None, repo=DEFAULT_REPO):
         f"{stats['outside_contributors']} beyond the maintainers",
         "- Top authors: "
         + ", ".join(f"{name} ({n})" for name, n in stats["top_authors"]),
+        "- Community PRs: "
+        + (", ".join(f"{name} ({n})" for name, n in stats["community"]) or "none"),
         "",
         "## Diff",
         "",
@@ -326,8 +387,14 @@ def main(argv=None):
         "maintainer; every identity that matches counts as one contributor",
     )
     parser.add_argument("--no-github", action="store_true", help="git-only stats")
-    parser.add_argument(
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument(
         "--bullet", action="store_true", help="print only the release-notes bullet"
+    )
+    only.add_argument(
+        "--opening",
+        action="store_true",
+        help="print only the paragraph that opens the summary and the announcement",
     )
     args = parser.parse_args(argv)
 
@@ -341,7 +408,12 @@ def main(argv=None):
     except ReleaseStatsError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(stats_bullet(stats, gh) if args.bullet else render(stats, gh, args.repo))
+    if args.opening:
+        print(opening(stats, gh))
+    elif args.bullet:
+        print(stats_bullet(stats, gh))
+    else:
+        print(render(stats, gh, args.repo))
     return 0
 
 
