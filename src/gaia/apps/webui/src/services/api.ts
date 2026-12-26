@@ -365,8 +365,8 @@ export async function exportSession(sessionId: string): Promise<{ content: strin
     return apiFetch('GET', `/sessions/${sessionId}/export?format=markdown`);
 }
 
-export async function deleteMessage(sessionId: string, messageId: number): Promise<void> {
-    return apiFetch('DELETE', `/sessions/${sessionId}/messages/${messageId}`);
+export async function deleteMessage(sessionId: string, messageId: number, options?: { keepalive?: boolean }): Promise<void> {
+    return apiFetch('DELETE', `/sessions/${sessionId}/messages/${messageId}`, undefined, undefined, undefined, options?.keepalive);
 }
 
 // -- Chat (Streaming with Agent Events) ----------------------------------------

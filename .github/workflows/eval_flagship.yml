@@ -1867,24 +1867,13 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py - the gaia_* web and skill-hub scenarios depend on it."
               exit 1
             }
-            # The provider fault proxy fronts Lemonade for the gaia_resilience
-            # scenarios, which arm it per scenario (src/gaia/eval/provider_fault.py).
-            # Forwarding is transparent until armed, so pointing this lane's
-            # backend at it changes nothing for the other gaia_* scenarios.
-            $lemonadeUpstream = $env:LEMONADE_BASE_URL
-            $env:LEMONADE_BASE_URL = "http://127.0.0.1:13306"
-            $env:GAIA_PROVIDER_FAULT_URL = "http://127.0.0.1:13306"
-            $providerFault = Start-Isolated @("src/gaia/eval/provider_fault.py","--port","13306","--upstream","$lemonadeUpstream") "$PWD" `
-              (Join-Path $PWD "eval-out\provider-fault.log") (Join-Path $PWD "eval-out\provider-fault.err.log")
-            if (-not $providerFault) {
-              Write-Host "::error::Could not start src/gaia/eval/provider_fault.py - the gaia_resilience provider fault scenarios depend on it."
-              exit 1
-            }
             # live: hits a real external service.
             $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {
+            $providerFault = & .\util\start_eval_proxy.ps1
+            if (-not $providerFault) { exit 1 }
             if ($fixture) {
               $served = $false
               foreach ($attempt in 1..6) {
@@ -1898,20 +1887,6 @@ jobs:
                 exit 1
               }
               Write-Host "Fixture server healthy."
-            }
-            if ($providerFault) {
-              $faultServed = $false
-              foreach ($attempt in 1..6) {
-                if ($providerFault.HasExited) { break }
-                try { Invoke-RestMethod -Uri "http://127.0.0.1:13306/__provider_fault__/state" -TimeoutSec 10 | Out-Null; $faultServed = $true; break }
-                catch { Start-Sleep -Seconds 5 }
-              }
-              if (-not $faultServed) {
-                Write-Host "::error::Provider fault proxy not serving on port 13306 - see eval-out\provider-fault*.log. The gaia_resilience provider fault scenarios depend on it."
-                Get-Content (Join-Path $PWD "eval-out\provider-fault.err.log") -ErrorAction SilentlyContinue
-                exit 1
-              }
-              Write-Host "Provider fault proxy healthy."
             }
 
             # Deliberately not asserting a literal "gaia": the id is read from
@@ -2376,16 +2351,6 @@ jobs:
             Write-Host "${category}: $runDir"
           }
 
-          # Lemonade writes outside the workspace, so it is not swept up by the
-          # upload path. Without this the only record of a model that would not
-          # load dies with the machine.
-          $lemonadeLogs = "C:\ProgramData\GaiaLemonadeServer"
-          if (Test-Path $lemonadeLogs) {
-            New-Item -ItemType Directory -Force -Path "eval-out\lemonade" | Out-Null
-            Get-ChildItem -Path $lemonadeLogs -Filter "lemonade-task-*.log" -ErrorAction SilentlyContinue |
-              ForEach-Object { Copy-Item $_.FullName "eval-out\lemonade\$($_.Name)" -Force }
-          }
-
       - name: Integrity gate — did we actually measure?
         if: ${{ !cancelled() }}
         run: |
@@ -2448,7 +2413,7 @@ jobs:
           & $env:VENV_PY -m gaia.eval.integrity_gate @gateArgs
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Write-Host "::error::Integrity gate failed (exit $code) with enforce=$env:ENFORCE for lane '$env:EVAL_LANE'. Download this run's 'eval-$env:EVAL_LANE' artifact: it carries the traces, the backend logs (backend-<category>.err.log) and the Lemonade task logs from this machine, which no longer exists."
+            Write-Host "::error::Integrity gate failed (exit $code) with enforce=$env:ENFORCE for lane '$env:EVAL_LANE'. Download this run's 'eval-$env:EVAL_LANE' artifact: it carries the traces, the backend logs (backend-<category>.err.log) and per-scenario model diagnostics."
             exit 1
           }
 
@@ -2956,7 +2921,7 @@ jobs:
     needs: [eval-gate, lanes, agent-eval, flagship-tasks, aggregate, verify-final]
     if: >-
       always() && github.event_name == 'push' && github.ref_type == 'tag' &&
-      needs.eval-gate.outputs.run == 'true'
+      needs.eval-gate.outputs.run != 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2996,6 +2961,7 @@ jobs:
           TIER: ${{ needs.eval-gate.outputs.tier }}
           MATRIX: ${{ needs.lanes.outputs.matrix }}
           BASELINE_DIR: ${{ needs.lanes.outputs.baseline_dir }}
+          GATE_JOB: ${{ needs.eval-gate.result }}
           LANES_JOB: ${{ needs.lanes.result }}
           LANES_RESULT: ${{ needs.agent-eval.result }}
           OUTCOMES_RESULT: ${{ needs.flagship-tasks.result }}
@@ -3008,7 +2974,7 @@ jobs:
           [ -n "$MATRIX" ] || MATRIX='{"include": []}'
           args=(--target flagship --tier "$TIER" --ref "$REF" --run-url "$RUN_URL"
             --matrix-json "$MATRIX" --artifacts-dir lane-artifacts
-            --job "lanes=$LANES_JOB" --job "scenarios=$LANES_RESULT"
+            --job "gate=$GATE_JOB" --job "lanes=$LANES_JOB" --job "scenarios=$LANES_RESULT"
             --job "outcomes=$OUTCOMES_RESULT" --job "verify=$VERIFY_RESULT"
             --outcomes-failed "$OUTCOMES_FAILED"
             --out-dir notice --github-output "$GITHUB_OUTPUT"

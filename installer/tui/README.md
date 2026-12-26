@@ -105,6 +105,11 @@ python util/check_pe_resources.py bin/gaia-win-x64.exe
 
 ## Building
 
+For each GitHub release, including release candidates, `publish.yml` builds the
+six terminal binaries once. The installers use those same files under platform
+names. For example, Windows setup installs `gaia-cli-windows-amd64.exe` as
+`gaia-cli.exe`. Its SHA-256 matches the entry in `gaia-tui-SHA256SUMS.txt`.
+
 CI builds the macOS and Linux packages in `.github/workflows/tui_installers.yml`
 and the Windows setup in `.github/workflows/windows_setup.yml`; both smoke-test on
 a runner that did not build them, on PRs (via `build_tui.yml`) and on release

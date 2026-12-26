@@ -920,6 +920,7 @@ export async function withDesktopBridges(
                 tray: withStubs({ getConfig: async () => ({ tray, host }), setConfig: async () => ({ tray, host }) }),
                 backend: { getState: async () => running, restart: async () => running, onState: () => () => {} },
             }),
+            gaiaWindow: { titleBar: 'native', setColors: async () => true, quit: async () => {} },
             gaiaUpdater: {
                 getStatus: readError ? async () => { throw new Error(readError); } : same, check: same, onStatusChange: () => () => {}, listReleases: async () => [], installVersion: same,
                 resumeUpdates: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
