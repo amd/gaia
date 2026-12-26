@@ -4366,7 +4366,7 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
                    std::find(labels->begin(), labels->end(), want) != labels->end();
         };
         ServerModelInfo info;
-        info.cloud = model.value("recipe", "") == "cloud" || hasLabel("cloud");
+        info.cloud = catalogModelIsCloud(model);
         if (info.cloud) {
             info.cloudProvider = model.value("cloud_provider", "");
             if (info.cloudProvider.empty()) {

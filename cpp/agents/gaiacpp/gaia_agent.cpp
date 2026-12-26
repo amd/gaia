@@ -9391,7 +9391,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         }
         req["temperature"] = 0.2;
 
-        const bool isCloud = (lemonade().recipeOf(cfg.modelId) == "cloud");
+        const bool isCloud = hostedRequest(cfg);
         const bool isLocalEndpoint = endsWithApiV1(cfg.baseUrl) || endsWithApiV1(lemonade().baseUrl());
         if (!isCloud &&
             (isCompactModel(cfg.modelId) || knownThinking(cfg.modelId).has_value() || isLocalEndpoint)) {

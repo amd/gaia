@@ -1017,7 +1017,7 @@ bool hostedModel(gaia::LemonadeClient& client, const gaia::AgentConfig& cfg, con
     if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl) ||
         !gaia::cloudServerName(cfg.baseUrl).empty()) return true;
     const std::optional<gaia::json> entry = gaia::catalogEntry(client, cfg.modelId);  // any other cloud provider
-    return entry && entry->is_object() && entry->value("recipe", "") == "cloud";
+    return entry && gaia::catalogModelIsCloud(*entry);
 }
 
 Settings buildSettings(const Cli& cli) {
@@ -1912,7 +1912,13 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
                {"content", "JSON Schema:\n" + schema.dump(2) + "\n\nAnswer:\n" + answer +
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
     // GAIA's level for hosted models isn't for a side call, and this one couldn't ask again without it.
-    if (!cfg.reasoningEffort.empty() && !cfg.reasoningEffortOptional) body["reasoning_effort"] = cfg.reasoningEffort;
+    // buildSettings confirms the launch target before accepting an explicit
+    // switch. A shared settings file may still contain one on a hosted run.
+    const bool localSwitch = cfg.thinking != "auto" && !cfg.matchesHostedTarget();
+    if (localSwitch) body["chat_template_kwargs"] = {{"enable_thinking", cfg.thinking == "on"}};
+    if (!cfg.reasoningEffort.empty() && !cfg.reasoningEffortOptional && !(localSwitch && cfg.thinking == "off")) {
+        body["reasoning_effort"] = cfg.reasoningEffort;
+    }
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
     client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.

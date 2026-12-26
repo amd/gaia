@@ -480,6 +480,18 @@ int loadedContextSize(const json& entry) {
     return 0;
 }
 
+bool catalogModelIsCloud(const json& entry) {
+    if (!entry.is_object()) return false;
+    if (entry.contains("recipe") && entry["recipe"] == "cloud") return true;
+    const auto provider = entry.find("cloud_provider");
+    if (provider != entry.end() && provider->is_string() && !provider->get_ref<const std::string&>().empty()) {
+        return true;
+    }
+    const auto labels = entry.find("labels");
+    return labels != entry.end() && labels->is_array() &&
+           std::find(labels->begin(), labels->end(), "cloud") != labels->end();
+}
+
 int catalogContextWindow(const json& entry) {
     if (!entry.is_object()) return 0;
     const auto field = [&](const char* key) {

@@ -1307,12 +1307,18 @@ TEST_F(GaiacppCli, ThinkingIsRefusedWhereItCannotWork) {
 }
 
 TEST_F(GaiacppCli, ThinkingIsRefusedForAProviderIdentifiedByTheCatalogue) {
-    bench::MockLlmServer mock;
-    mock.setModelsList(R"({"data":[{"id":"venice.some-model","recipe":"cloud","cloud_provider":"venice"}]})");
-    const auto r = run(mock, "", " -m venice.some-model --thinking on --ctx-size 16384");
-    EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
-    EXPECT_NE(r.stderr_output.find("--thinking applies to local models"), std::string::npos) << r.stderr_output;
-    EXPECT_EQ(mock.requestCount(), 0);
+    for (const auto& entry : {json{{"recipe", "cloud"}}, json{{"cloud_provider", "venice"}},
+                              json{{"labels", json::array({"chat", "cloud"})}}}) {
+        SCOPED_TRACE(entry.dump());
+        bench::MockLlmServer mock;
+        auto model = entry;
+        model["id"] = "venice.some-model";
+        mock.setModelsList(json{{"data", json::array({model})}}.dump());
+        const auto r = run(mock, "", " -m venice.some-model --thinking on --ctx-size 16384");
+        EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--thinking applies to local models"), std::string::npos) << r.stderr_output;
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
 }
 
 TEST_F(GaiacppCli, SavedThinkingWarnsOnHostedModelsUnlessOverridden) {
@@ -1841,6 +1847,50 @@ TEST_F(GaiacppCli, AnAnswerThatMissesTheSchemaGetsOneRepairWithoutTools) {
     const std::string asked = repair["messages"].back()["content"].get<std::string>();
     EXPECT_NE(asked.find("The TODOs are: fix the parser."), std::string::npos) << asked;
     EXPECT_NE(asked.find("not a JSON value"), std::string::npos) << asked;
+}
+
+TEST_F(GaiacppCli, SchemaRepairKeepsTheLocalThinkingChoiceAndTheHostedEffort) {
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    for (const std::string mode : {"off", "on", "auto", "hosted", "label"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+        std::string args = " --effort high --json-schema \"" + schema.string() + "\"";
+        if (mode == "hosted" || mode == "label") {
+            std::ofstream(dir_ / "work" / "settings.json") << json{{"thinking", "off"}}.dump();
+            args += " --config settings.json";
+            if (mode == "hosted") {
+                args += " --provider fireworks";
+            } else {
+                mock.setModelsList(R"({"data":[{"id":"venice.some-model","labels":["cloud"]}]})");
+                args += " -m venice.some-model";
+            }
+        } else {
+            args += " --thinking " + mode;
+        }
+        const auto r = run(mock, "", args, {{"FIREWORKS_API_KEY", "test-only-key"}});
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (mode == "hosted" || mode == "label") {
+            EXPECT_NE(r.stderr_output.find("thinking applies to local models"), std::string::npos);
+        }
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        for (const auto& body : bodies) {
+            const auto request = json::parse(body);
+            if (mode == "on" || mode == "off") {
+                EXPECT_EQ(request.at("chat_template_kwargs"), (json{{"enable_thinking", mode == "on"}}));
+            } else {
+                EXPECT_FALSE(request.contains("chat_template_kwargs"));
+            }
+            if (mode == "off") {
+                EXPECT_FALSE(request.contains("reasoning_effort"));
+            } else {
+                EXPECT_EQ(request.value("reasoning_effort", ""), "high");
+            }
+        }
+    }
 }
 
 TEST_F(GaiacppCli, AnAnswerStillOffTheSchemaAfterTheRepairFailsTheRunNeverFreeText) {
