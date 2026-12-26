@@ -407,7 +407,8 @@ When GAIA writes a Markdown or text document, it opens in a pane beside the chat
   model is still writing it, with either agent. Otherwise the pane opens as
   soon as the file is saved.
 - **A page under the answer reopens it.** Each document an answer wrote gets a
-  small page with its first lines. The document button in the chat's title bar
+  small page with its first lines, as in
+  [Files under an answer](#the-document-pane). The document button in the chat's title bar
   and **Open here** under **Outputs** in the session panel do the same.
 - **You can edit it.** Switch from **Preview** to **Edit**, type, and the
   change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at
@@ -427,23 +428,42 @@ When GAIA writes a Markdown or text document, it opens in a pane beside the chat
 
 </Accordion>
 
-<Accordion title="When an answer writes three or more documents">
+<Accordion title="Files under an answer: pictures, workbooks and everything else">
 
-Three or more documents fold into one stack under the answer, such as
-**8 documents**, with the first names beside it. Select it, or press Enter or
-Space, to spread the pages into a grid; select it again to fold them. It stays
-the way you left it until you close GAIA.
+Every file an answer creates or changes gets a card under it. Selecting a card
+does what suits the file:
 
-- **Folded, it still tells you what matters:** which document GAIA is writing and
+| File | Its card shows | Selecting it |
+| --- | --- | --- |
+| Markdown and text | Its first lines | Opens it in the document pane |
+| Pictures: SVG, PNG, JPG, GIF, WebP | The picture and its size | Opens it full size; the arrow keys step through the answer's other pictures |
+| Spreadsheets, Word, PowerPoint, PDF, data, audio | An icon for the type, and its size | Offers **Open** and **Show in folder** |
+| Code, web pages, video, archives and other types | An icon for the type, and its size | Offers **Show in folder**, and **Open** for the few types that can't run code |
+
+- **A file that was deleted** since then says **No longer on disk**.
+- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels)
+  gets the icon and **Show in folder** instead.
+- **A file made by a command or script** GAIA ran may have no card. Ask GAIA where
+  it was saved.
+- **A picture or track GAIA generated** is already shown in the answer, so it
+  isn't repeated as a card.
+
+</Accordion>
+
+<Accordion title="When an answer makes three or more files">
+
+Three or more files fold into one stack under the answer, such as **8 images**,
+**5 documents**, or **8 files** when they are mixed, with the first names beside
+it. Select it, or press Enter or Space, to spread the cards into a grid; select it
+again to fold them. It stays the way you left it until you close GAIA.
+
+- **Folded, it still tells you what matters:** which file GAIA is writing and
   how many are ready, that **One is open beside the chat**, and how many were
   deleted, declined or not finished.
 - **Long names fade at the end.** Point at a page to see the full path.
-- **Many documents scroll inside the group,** so the chat stays short.
-- **Pages show plain text.** GAIA reads only the start of each file for them, and
-  nothing in a file is run.
-
-Other files, such as code, pictures and sound, aren't in the stack. Open them from
-the links in the answer or from **Outputs**.
+- **Many files scroll inside the group,** so the chat stays short.
+- **Nothing in a file is run.** A document's page shows plain text from the start
+  of the file, and an SVG is only ever drawn as a picture.
 
 </Accordion>
 

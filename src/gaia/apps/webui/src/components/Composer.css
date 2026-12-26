@@ -193,9 +193,11 @@
     .run-mode-customize-word { display: none; }
 }
 
-/* The model menu ends in Customize too, so a phone keeps only that one. */
-@container composer-status (max-width: 540px) {
+/* The model menu ends in Customize too, so where this one would cost a second line it goes. */
+@container composer-status (max-width: 480px) {
     .composer-chip.run-mode-customize { display: none; }
+}
+@container composer-status (max-width: 540px) {
     .composer-meters { margin-inline-start: 0; }
 }
 

@@ -1,6 +1,7 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The document pane's endpoints: list, read, save and watch a chat's documents."""
+"""The document pane's endpoints: list, read, save and watch a chat's documents,
+and serve the pictures it made for the cards under an answer."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -20,6 +21,7 @@ from ..database import ChatDatabase
 from ..dependencies import get_db, get_document_locks, require_session
 from ..run_manager import run_manager
 from ..security import require_local_pc
+from ..utils import harden_served_file
 
 logger = get_logger(__name__)
 
@@ -39,9 +41,21 @@ class ArtifactItem(BaseModel):
     created_at: Optional[str] = None
 
 
+class ArtifactFile(BaseModel):
+    path: str
+    name: str
+    message_id: Optional[int] = None
+    change: Optional[str] = None
+    created_at: Optional[str] = None
+
+
 class ArtifactList(BaseModel):
     session_id: str
     items: List[ArtifactItem]
+    files: List[ArtifactFile] = Field(
+        default_factory=list,
+        description="The other files this chat wrote, which the pane doesn't show.",
+    )
 
 
 class ArtifactContent(BaseModel):
@@ -59,8 +73,14 @@ class ArtifactContent(BaseModel):
 
 class ArtifactPreview(BaseModel):
     path: str
-    status: str = Field(..., description="'ok', or why there is no text.")
-    text: str = Field("", description="The file's first lines.")
+    status: str = Field(..., description="'ok', or why the file can't be shown.")
+    text: str = Field("", description="A document's first lines.")
+    size: Optional[int] = Field(None, description="Bytes on disk.")
+    modified: Optional[float] = None
+    openable: bool = Field(
+        False, description="Its own app may open it: not a script or web page."
+    )
+    picture: bool = Field(False, description="The image route serves it.")
 
 
 class ArtifactPreviews(BaseModel):
@@ -106,15 +126,19 @@ async def _run(call, *args, failure: str = "Could not complete this request") ->
 
 @router.get("/api/sessions/{session_id}/artifacts", response_model=ArtifactList)
 async def list_artifacts(session_id: str, db: ChatDatabase = Depends(get_db)):
-    """The documents this chat wrote that the pane can show."""
+    """The documents this chat wrote that the pane can show, and its other files."""
     require_session(db, session_id)
-    items = await _run(
+    found = await _run(
         artifacts.list_artifacts,
         db,
         session_id,
         failure="Could not list this chat's documents",
     )
-    return {"session_id": session_id, "items": items}
+    return {
+        "session_id": session_id,
+        "items": [f for f in found if f["kind"] is not None],
+        "files": [f for f in found if f["kind"] is None],
+    }
 
 
 @router.get(
@@ -140,16 +164,42 @@ async def preview_artifacts(
     path: List[str] = Query(...),
     db: ChatDatabase = Depends(get_db),
 ):
-    """The first lines of several of the chat's documents."""
+    """The size of several of the chat's files, and a document's first lines."""
     require_session(db, session_id)
     items = await _run(
         artifacts.preview_artifacts,
         db,
         session_id,
         path,
-        failure="Could not read these documents",
+        failure="Could not read these files",
     )
     return {"items": items}
+
+
+#: On top of the sandbox: opened on its own, a picture may load nothing at all.
+_IMAGE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+
+
+@router.get(
+    "/api/sessions/{session_id}/artifacts/image",
+    response_class=Response,
+    responses={200: {"content": {"image/*": {}}, "description": "The picture."}},
+)
+async def read_image(session_id: str, path: str, db: ChatDatabase = Depends(get_db)):
+    """One of the pictures this chat made, for an ``<img>`` in the page."""
+    require_session(db, session_id)
+    data, media_type = await _run(
+        artifacts.read_image,
+        db,
+        session_id,
+        path,
+        failure="Could not open this picture",
+    )
+    response = harden_served_file(Response(data, media_type=media_type), path)
+    response.headers["Content-Security-Policy"] = _IMAGE_CSP
+    # Another program may change or delete the file at any time.
+    response.headers["Cache-Control"] = "private, no-cache"
+    return response
 
 
 @router.put(

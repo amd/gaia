@@ -746,9 +746,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 See what an answer made",
-     "Documents an answer wrote sit under it as small pages with their first lines. Three or more fold into one stack that opens into a grid.\n"
+     "Every file an answer made sits under it as a card: pictures as themselves, documents with their first lines, workbooks and the rest with an icon and their size. Three or more fold into one stack, such as **8 images**, that opens into a grid.\n"
          "\n"
-         "**Try:** *\"Write a one-page brief for each of our four projects.\"* \302\267 The document pane",
+         "**Try:** *\"Draw eight small SVG weather icons.\"* \302\267 The document pane",
      "",
      ""},
     {"agent_ui",
@@ -1905,7 +1905,8 @@ constexpr SectionEntry kSections[] = {
          "  model is still writing it, with either agent. Otherwise the pane opens as\n"
          "  soon as the file is saved.\n"
          "- **A page under the answer reopens it.** Each document an answer wrote gets a\n"
-         "  small page with its first lines. The document button in the chat's title bar\n"
+         "  small page with its first lines, as in\n"
+         "  Files under an answer. The document button in the chat's title bar\n"
          "  and **Open here** under **Outputs** in the session panel do the same.\n"
          "- **You can edit it.** Switch from **Preview** to **Edit**, type, and the\n"
          "  change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at\n"
@@ -1925,22 +1926,40 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
-     "Documents, files and history \342\200\272 The document pane \342\200\272 When an answer writes three or more documents",
-     "Three or more documents fold into one stack under the answer, such as\n"
-         "**8 documents**, with the first names beside it. Select it, or press Enter or\n"
-         "Space, to spread the pages into a grid; select it again to fold them. It stays\n"
-         "the way you left it until you close GAIA.\n"
+     "Documents, files and history \342\200\272 The document pane \342\200\272 Files under an answer: pictures, workbooks and everything else",
+     "Every file an answer creates or changes gets a card under it. Selecting a card\n"
+         "does what suits the file:\n"
          "\n"
-         "- **Folded, it still tells you what matters:** which document GAIA is writing and\n"
+         "| File | Its card shows | Selecting it |\n"
+         "| --- | --- | --- |\n"
+         "| Markdown and text | Its first lines | Opens it in the document pane |\n"
+         "| Pictures: SVG, PNG, JPG, GIF, WebP | The picture and its size | Opens it full size; the arrow keys step through the answer's other pictures |\n"
+         "| Spreadsheets, Word, PowerPoint, PDF, data, audio | An icon for the type, and its size | Offers **Open** and **Show in folder** |\n"
+         "| Code, web pages, video, archives and other types | An icon for the type, and its size | Offers **Show in folder**, and **Open** for the few types that can't run code |\n"
+         "\n"
+         "- **A file that was deleted** since then says **No longer on disk**.\n"
+         "- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels)\n"
+         "  gets the icon and **Show in folder** instead.\n"
+         "- **A file made by a command or script** GAIA ran may have no card. Ask GAIA where\n"
+         "  it was saved.\n"
+         "- **A picture or track GAIA generated** is already shown in the answer, so it\n"
+         "  isn't repeated as a card.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 The document pane \342\200\272 When an answer makes three or more files",
+     "Three or more files fold into one stack under the answer, such as **8 images**,\n"
+         "**5 documents**, or **8 files** when they are mixed, with the first names beside\n"
+         "it. Select it, or press Enter or Space, to spread the cards into a grid; select it\n"
+         "again to fold them. It stays the way you left it until you close GAIA.\n"
+         "\n"
+         "- **Folded, it still tells you what matters:** which file GAIA is writing and\n"
          "  how many are ready, that **One is open beside the chat**, and how many were\n"
          "  deleted, declined or not finished.\n"
          "- **Long names fade at the end.** Point at a page to see the full path.\n"
-         "- **Many documents scroll inside the group,** so the chat stays short.\n"
-         "- **Pages show plain text.** GAIA reads only the start of each file for them, and\n"
-         "  nothing in a file is run.\n"
-         "\n"
-         "Other files, such as code, pictures and sound, aren't in the stack. Open them from\n"
-         "the links in the answer or from **Outputs**.",
+         "- **Many files scroll inside the group,** so the chat stays short.\n"
+         "- **Nothing in a file is run.** A document's page shows plain text from the start\n"
+         "  of the file, and an SVG is only ever drawn as a picture.",
      "",
      ""},
     {"agent_ui",

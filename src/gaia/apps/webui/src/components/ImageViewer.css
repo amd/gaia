@@ -40,6 +40,17 @@
     box-shadow: var(--shadow-lg);
 }
 
+/* On paper, as its card is: a dark line would vanish on the dark theme's own ground. */
+.image-viewer-img.is-drawing {
+    box-sizing: border-box;
+    inline-size: min(720px, 100%);
+    aspect-ratio: 1;
+    max-block-size: 100%;
+    object-fit: contain;
+    padding: 24px;
+    background: var(--paper-bg);
+}
+
 .image-viewer-btn {
     position: absolute;
     display: inline-flex;

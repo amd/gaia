@@ -15,9 +15,14 @@ export interface DocumentItem {
     created_at: string | null;
 }
 
+/** A file a chat wrote that the pane doesn't show: a picture, a workbook, a script. */
+export type OtherFile = Omit<DocumentItem, 'kind'>;
+
 export interface DocumentList {
     session_id: string;
     items: DocumentItem[];
+    /** Absent from a server that lists only documents. */
+    files?: OtherFile[];
 }
 
 export interface DocumentContent {
@@ -36,10 +41,17 @@ export interface DocumentContent {
 
 export interface DocumentPreview {
     path: string;
-    /** `ok`, `gone`, or the reason the document can't be shown. */
+    /** `ok`, `gone`, or the reason the file can't be shown. */
     status: string;
-    /** At most the file's first 2 KB. */
+    /** At most the first 2 KB of a document; empty for any other file. */
     text: string;
+    /** Bytes on disk. */
+    size?: number | null;
+    modified?: number | null;
+    /** Its own app may open it: not a script, a program or a web page. */
+    openable?: boolean;
+    /** `documentImageUrl` serves it. */
+    picture?: boolean;
 }
 
 export interface DocumentPreviews {

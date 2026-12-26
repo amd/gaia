@@ -5,7 +5,7 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Circle } from 'lucide-react';
 import { RadioGroup } from './RadioGroup';
-import { useMenuPlacement } from './SessionRowMenu';
+import { useMenuPlacement } from './FloatingMenu';
 import { useEscapeLayer } from '../hooks/useEscapeToClose';
 import { useT } from '../i18n/useT';
 import { CHAT_HUES, CHAT_ICONS, CHAT_ICON_NAMES, chatHue, chatIconName, type ChatHue, type ChatIconName } from '../utils/chatIcons';

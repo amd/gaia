@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FILE_RECHECK_MS, ThisAnswer, liveDataFailed } from '../SideRail';
+import { FILES_SHOWN, FILE_RECHECK_MS, ThisAnswer, liveDataFailed } from '../SideRail';
 import type { Message, TurnSummary } from '../../types';
 import * as api from '../../services/api';
 
@@ -268,5 +268,18 @@ describe('ThisAnswer marks hidden characters in names', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Open' }));
         expect(mockedApi.openFileInApp).toHaveBeenCalledWith('C:/out/invoice\u202Etxt.md', 'session-1');
+    });
+});
+
+describe('an answer that made many files', () => {
+    it('lists the first of them and the rest on request, so the panel and the answer agree', () => {
+        const files = Array.from({ length: 45 }, (_, i) => ({ path: `/w/icon-${i}.svg`, name: `icon-${i}.svg`, openable: false, mtime: 1 }));
+        render(<Host messages={turn(summary({ files }))} />);
+        const rows = () => within(rail()).getAllByText(/^icon-/).length;
+        expect(rows()).toBe(FILES_SHOWN);
+        fireEvent.click(within(rail()).getByRole('button', { name: `Show ${45 - FILES_SHOWN} more` }));
+        expect(rows()).toBe(45);
+        fireEvent.click(within(rail()).getByRole('button', { name: 'Show fewer' }));
+        expect(rows()).toBe(FILES_SHOWN);
     });
 });

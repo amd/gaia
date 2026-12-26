@@ -2001,13 +2001,18 @@ agent at once, so they take effect on its next step.
       "items": [
         {"path": "C:\\work\\plan.md", "name": "plan.md", "kind": "markdown",
          "message_id": 47, "change": "created", "created_at": "2026-10-16 20:01:12"}
+      ],
+      "files": [
+        {"path": "C:\\work\\sun.svg", "name": "sun.svg", "message_id": 47,
+         "change": "created", "created_at": "2026-10-16 20:01:12"}
       ]
     }
     ```
 
-    `kind` is `markdown` or `text`. `message_id` is null while the turn that is
-    writing the file is still running. Only a path in this list is served by the
-    two routes below; any other path is a **404** with `detail.status`
+    `files` are the chat's other files, which the pane doesn't show, under the
+    same rules. `kind` is `markdown` or `text`. `message_id` is null while the turn that is
+    writing the file is still running. Only a path in `items` is served by the
+    content routes below; any other path is a **404** with `detail.status`
     `not_in_chat`.
   </Accordion>
 
@@ -2038,16 +2043,32 @@ agent at once, so they take effect on its next step.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/artifacts/previews">
-    The first lines of several of the chat's documents, for the small pages in a
-    file group. Query: `path`, repeated, at most 50.
+    What the cards under an answer show of several files the chat wrote, of any
+    type. Query: `path`, repeated, at most 50.
 
     ```json
-    {"items": [{"path": "C:\\work\\plan.md", "status": "ok", "text": "# Plan\n..."}]}
+    {"items": [
+      {"path": "C:\\work\\plan.md", "status": "ok", "text": "# Plan\n...",
+       "size": 412, "modified": 1760644872.4, "openable": true, "picture": false}
+    ]}
     ```
 
-    At most the first 2 KB of each file is read. A file that can't be shown has an
+    `text` is at most the first 2 KB of a document, and empty for every other
+    type. `openable` says its own app may open it (never a script, a program or a
+    web page). `picture` says the image route below serves it. A file that can't be shown has an
     empty `text` and, in `status`, `gone`, `not_in_chat`, or the reason
     `artifacts/content` would give; it never fails the others.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/image">
+    A picture the chat made, as its bytes: `.png`, `.jpg`, `.gif`, `.webp` or
+    `.svg`. Query: `path`, from `items` or `files` above. Show it only in an
+    `<img>`; the response also carries a sandboxing policy, so an SVG opened on
+    its own runs no script and loads nothing.
+
+    Refusals carry `detail.status` as `artifacts/content` does: `too_large`
+    (**413**, over 20 MB, 2 MB for an SVG, or 50 megapixels) and `not_image`
+    (**415**, another type, or a file that isn't the picture its name says).
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
