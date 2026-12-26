@@ -2106,6 +2106,92 @@ TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
     EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
 }
 
+std::string noteRef(const std::string& kind, int id) {
+    return "<w:r><w:" + kind + "Reference w:id=\"" + std::to_string(id) + "\"/></w:r>";
+}
+
+std::string wordRun(const std::string& text) { return "<w:r><w:t>" + text + "</w:t></w:r>"; }
+
+// A notes part the way Word writes it: a separator, then a numbered note per text.
+std::string notesPart(const std::string& kind, const std::vector<std::string>& runs) {
+    std::string xml = "<w:" + kind + "s><w:" + kind + R"( w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:)" +
+                      kind + ">";
+    for (size_t i = 0; i < runs.size(); ++i) {
+        xml += "<w:" + kind + " w:id=\"" + std::to_string(i + 1) + "\"><w:p><w:r><w:" + kind + "Ref/></w:r>" + runs[i] +
+               "</w:p></w:" + kind + ">";
+    }
+    return xml + "</w:" + kind + "s>";
+}
+
+// The parts are not named footnotes.xml and endnotes.xml, so they are found only by their relationships.
+std::string docxNotesText(const TempDir& d, const std::string& body, const std::vector<std::string>& footnotes,
+                          const std::vector<std::string>& endnotes = {}) {
+    const std::string type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    const std::string file = writeBinary(
+        d.path / "notes.docx",
+        buildStoredZip({{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"},
+                        {"word/_rels/document.xml.rels",
+                         "<Relationships><Relationship Id=\"rId1\" Type=\"" + type + "footnotes\" Target=\"notes1.xml\"/>" +
+                             "<Relationship Id=\"rId2\" Type=\"" + type + "endnotes\" Target=\"/word/notes2.xml\"/></Relationships>"},
+                        {"word/notes1.xml", notesPart("footnote", footnotes)},
+                        {"word/notes2.xml", notesPart("endnote", endnotes)}}));
+    std::vector<std::pair<int, std::string>> pages;
+    EXPECT_EQ(extractError(file, &pages), "");
+    return pages.empty() ? "" : pages[0].second;
+}
+
+TEST(DocxTextTest, NotesFollowTheirParagraph) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("The fee is 5%") + noteRef("footnote", 1) + wordRun(" of sales.") +
+                                   noteRef("endnote", 1) + "</w:p><w:p>" + wordRun("End.") + "</w:p>",
+                            {wordRun(" Except in January &amp; May.")}, {wordRun(" See the 2024 report.")}),
+              "The fee is 5% of sales.\nFootnote: Except in January & May.\nEndnote: See the 2024 report.\nEnd.");
+}
+
+TEST(DocxTextTest, ANoteWithTwoParagraphsStaysInItsTableRow) {
+    TempDir d;
+    const auto cell = [](const std::string& runs) { return "<w:tc><w:p>" + runs + "</w:p></w:tc>"; };
+    EXPECT_EQ(docxNotesText(d, "<w:tbl><w:tr>" + cell(wordRun("Rent")) + cell(wordRun("900") + noteRef("footnote", 1)) +
+                                   cell(wordRun("Due")) + "</w:tr></w:tbl>",
+                            {wordRun("First.") + "</w:p><w:p>" + wordRun("Second.")}),
+              "Rent | 900 Footnote: First. Second. | Due");
+}
+
+TEST(DocxTextTest, ANoteInATextboxFollowsTheOuterParagraph) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Before.") + "<w:r><w:txbxContent><w:p>" + wordRun("Boxed.") +
+                                   noteRef("footnote", 1) + "</w:p></w:txbxContent></w:r>" + wordRun("After.") + "</w:p>",
+                            {wordRun("Note.")}),
+              "Before.Boxed.After.\nFootnote: Note.");
+}
+
+TEST(DocxTextTest, ADeletedNoteIsNotRead) {
+    TempDir d;
+    // Track Changes keeps the reference of a deleted note.
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Kept.") + R"(<w:del w:id="9" w:author="me">)" + noteRef("footnote", 1) +
+                                   "</w:del></w:p>",
+                            {wordRun("Old note.")}),
+              "Kept.");
+}
+
+TEST(DocxTextTest, NotesThatReferToEachOtherAreReadOnce) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Body") + noteRef("footnote", 1) + noteRef("footnote", 1) + "</w:p>",
+                            {wordRun("One.") + noteRef("footnote", 2), wordRun("Two.") + noteRef("footnote", 1)}),
+              "Body\nFootnote: One.");
+}
+
+TEST(DocxTextTest, AMissingNotesPartIsReported) {
+    TempDir d;
+    const std::string file = writeBinary(
+        d.path / "lost.docx",
+        buildStoredZip({{"word/document.xml", "<w:document><w:body><w:p>" + wordRun("Body") + "</w:p></w:body></w:document>"},
+                        {"word/_rels/document.xml.rels",
+                         R"(<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/)"
+                         R"(officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>)"}}));
+    EXPECT_EQ(extractError(file), "Can't read Word file lost.docx: its footnotes are missing.");
+}
+
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
     TempDir d;
     std::string sheets;
