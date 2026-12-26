@@ -21,6 +21,7 @@ const FIXTURES = path.resolve(__dirname, "..", "fixtures", "browser_pane", "brid
 const { BRIDGE_PROTOCOL, LIMITS, PARSERS, createHandlers, devServerOrigins, discoveryPath, parseRequest, startBridge } = require(path.join(PANE, "bridge-server.cjs"));
 const { BridgeError, PaneHost, inScope } = require(path.join(PANE, "pane-host.cjs"));
 const { isLocalPageHost } = require(path.join(PANE, "navigation-policy.cjs"));
+const { PageFiles, loadPageKey } = require(path.join(PANE, "page-files.cjs"));
 const { Ring, TabCdp } = require(path.join(PANE, "cdp-session.cjs"));
 
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
@@ -470,6 +471,63 @@ describe("parsing", () => {
     expect(await refusal("http://name.example:4321/")).toBe("");
     expect(deps.lookup).not.toHaveBeenCalled();
     expect(deps.onShowRequest).not.toHaveBeenCalled();
+  });
+
+  test("pageFile takes full paths and the names a page may not have", async () => {
+    const handlers = createHandlers({ getHost: () => null, devServers: { list: () => [] }, appVersion: "x", pageFiles: new PageFiles(Buffer.alloc(32)) });
+    const secrets = { names: [".env"], extensions: [".pem"] };
+    const file = path.resolve("Site #1", "index.html");
+    const page = parseRequest("pageFile", { root: path.resolve("."), file, secrets }).req;
+    expect((await handlers.pageFile(page)).url).toMatch(/^gaia-page:\/\/[0-9a-f]{32}\/Site%20%231\/index\.html$/);
+    expect(() => parseRequest("pageFile", { root: ".", file, secrets })).toThrow(/full paths/);
+    expect(() => parseRequest("pageFile", { root: file, file })).toThrow(/may not have/);
+  });
+
+  test("a page keeps its address, and so what it saved, across restarts", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-page-key-"));
+    try {
+      const key = path.join(dir, "key");
+      const page = { root: path.resolve("."), file: path.resolve("todo.html"), secrets: { names: [], extensions: [] }, offline: false };
+      const open = (changes) => new PageFiles(loadPageKey(key)).urlFor({ ...page, ...changes });
+      const first = open();
+      expect(open()).toBe(first);
+      expect(open({ secrets: { names: [".env"], extensions: [] } })).toBe(first);
+      expect(open({ offline: true })).not.toBe(first);
+      fs.writeFileSync(key, "short");
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      const renewed = open();
+      expect(renewed).not.toBe(first);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("damaged"));
+      log.mockRestore();
+      expect(open()).toBe(renewed);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a page gets files in its folder only, whatever a link, a case or a hidden name says", async () => {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-page-files-"));
+    try {
+      const root = path.join(top, "chat");
+      for (const name of ["chat/site/a.css", "chat/up.txt", "chat/KEY.PEM", "chat/.git/config", "out/s.txt"]) {
+        fs.mkdirSync(path.dirname(path.join(top, name)), { recursive: true });
+        fs.writeFileSync(path.join(top, name), "x");
+      }
+      fs.symlinkSync(path.join(top, "out"), path.join(root, "link"), "junction");
+      const files = new PageFiles(Buffer.alloc(32));
+      const secrets = { names: [], extensions: [".pem"] };
+      const found = async (from, ...parts) => (await files.find({ root: from, secrets }, root, parts)) !== null;
+      expect(await found(root, "site", "a.css")).toBe(true);
+      expect(await found(root, "up.txt")).toBe(true);
+      for (const parts of [["link", "s.txt"], ["..", "out", "s.txt"], ["KEY.PEM"], [".git", "config"], ["site"], ["none"]]) {
+        expect([parts, await found(root, ...parts)]).toEqual([parts, false]);
+      }
+      const alone = path.join(root, "up.txt");
+      expect(await found(alone, "up.txt")).toBe(true);
+      expect(await found(alone, "site", "a.css")).toBe(false);
+    } finally {
+      fs.rmSync(top, { recursive: true, force: true });
+    }
   });
 
   test("attach says not_in_desktop while no window is open", async () => {

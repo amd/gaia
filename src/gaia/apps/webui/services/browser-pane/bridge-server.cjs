@@ -20,6 +20,7 @@ const http = require("http");
 const path = require("path");
 const { BridgeError } = require("./bridge-error.cjs");
 const { KEYS } = require("./input.cjs");
+const { siteOrigin } = require("./navigation-policy.cjs");
 const { appendBrowserTrace } = require("./trace-log.cjs");
 
 const TRACED_OPS = new Set(["tabs", "navigate", "act", "evaluate", "screenshot", "dialog", "script"]);
@@ -103,18 +104,12 @@ function oneOf(body, key, values) {
   return body[key];
 }
 
-/** Origins exactly as URL.origin spells them; anything looser could widen the scope. */
+/** Origins exactly as siteOrigin() spells them; anything looser could widen the scope. */
 function origins(body) {
   const v = body.allowedOrigins;
   if (!Array.isArray(v)) throw bad('"allowedOrigins" must be a list of origins.');
   for (const o of v) {
-    let parsed = null;
-    try {
-      parsed = typeof o === "string" ? new URL(o) : null;
-    } catch {
-      parsed = null;
-    }
-    if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.origin !== o) {
+    if (typeof o !== "string" || siteOrigin(o) !== o) {
       throw bad(`"allowedOrigins" holds ${JSON.stringify(o)}, which is not an http(s) origin like https://example.com.`);
     }
   }
@@ -248,6 +243,14 @@ const PARSERS = {
   hello: () => ({}),
   attach: (b) => ({ sessionId: str(b, "sessionId", { max: 200 }) }),
   checkUrl: (b) => ({ url: str(b, "url") }),
+  pageFile: (b) => {
+    const list = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+    const { names, extensions } = b.secrets || {};
+    if (!list(names) || !list(extensions)) throw bad('"secrets" must name the files a page may not have.');
+    const [root, file] = ["root", "file"].map((key) => path.normalize(str(b, key)));
+    if (!path.isAbsolute(root) || !path.isAbsolute(file)) throw bad('"root" and "file" must be full paths.');
+    return { root, file, secrets: { names, extensions }, offline: b.offline === true };
+  },
   tabs: (b) => {
     const sessionId = session(b);
     const op = oneOf(b, "op", ["list", "open", "select", "show", "pause_for_login"]);
@@ -383,7 +386,7 @@ function devServerOrigins(port) {
   return ["localhost", "127.0.0.1", "[::1]"].map((host) => `http://${host}:${port}`);
 }
 
-function createHandlers({ getHost, devServers, appVersion, getTerminals = () => null }) {
+function createHandlers({ getHost, devServers, appVersion, pageFiles, getTerminals = () => null }) {
   // The chat's own running dev servers need no approval; any other page, localhost included, does.
   const scope = (req) => [
     ...req.allowedOrigins,
@@ -407,6 +410,7 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
       const h = getHost();
       return { refusal: h ? h.urlRefusal(url) : "" };
     },
+    pageFile: async (page) => ({ url: pageFiles.urlFor(page) }),
     tabs: async (req) => {
       const h = host(req.sessionId);
       if (req.op === "open") return h.agentOpen(req.sessionId, req.url, scope(req));

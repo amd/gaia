@@ -877,7 +877,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 A browser beside the chat",
-     "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there.\n"
+     "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there. A page GAIA builds opens straight from its file.\n"
          "\n"
          "**Good for:** asking about the page you're looking at. \302\267 Browser pane",
      "",
@@ -3395,18 +3395,21 @@ constexpr SectionEntry kSections[] = {
          "  to open the window.\n"
          "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
+         "- **A page file in this chat's folders needs no approval.** Ask GAIA to open a\n"
+         "  web page it built and it shows in the pane straight away. See\n"
+         "  Pages saved on this PC.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
          "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
-         "  programs on this PC listen on `localhost` too, so a local page is not\n"
-         "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
-         "  page moves to another site while GAIA is reading it,",
+         "  programs on this PC listen on `localhost` too, so a local page is not",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  the move is stopped, and if it moves on its own later, you still see it but\n"
+     "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
+         "  page moves to another site while GAIA is reading it,\n"
+         "  the move is stopped, and if it moves on its own later, you still see it but\n"
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
@@ -3439,6 +3442,37 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Pages saved on this PC",
+     "Ask \"build a one-page website and open it\", or \"open report.html in the browser pane\". A page in a folder this chat may use opens without a question and without a server. For a page anywhere else, GAIA asks once for that file. After GAIA edits a page, it opens it again to show the change.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Pages saved on this PC \342\200\272 What a page file can and can't load",
+     "- **Files in the chat's folder load:** styles, scripts, images and data, also\n"
+         "  from folders above the page's own. A page outside that folder gets the files\n"
+         "  in its own folder. Hidden files, passwords and keys (`.env`, `.git`, `*.pem`)\n"
+         "  never load. A page saved right in your home folder or at the top of a drive,\n"
+         "  or one you allowed as a single file, gets nothing beside it.\n"
+         "- **Libraries and fonts load** from jsDelivr, cdnjs, unpkg, Tailwind and Google\n"
+         "  Fonts, unless this chat's internet is off.\n"
+         "- **Requests to every other website are blocked.** A picture linked from another\n"
+         "  site shows as missing: ask GAIA to save it next to the page. Links open as\n"
+         "  usual. Open only pages you trust.\n"
+         "- **What a page saves stays on this PC**, such as the tasks in a to-do list, also\n"
+         "  after GAIA restarts. **Clear browsing data** or moving the file loses it. A\n"
+         "  chat with another folder, or with its internet off, keeps its own copy.\n"
+         "- **If the file goes away**, by Undo or by deleting it, the pane keeps showing\n"
+         "  the page until you reload it, and then says the file isn't there any more.\n"
+         "- **Its address works only in GAIA's browser pane.** Share the file, not the\n"
+         "  address.\n"
+         "- **`.html` and `.htm` files only.** An app with its own dev command needs a\n"
+         "  dev server.\n"
+         "\n"
+         "This works with GAIA's default agent program, gaiacpp. The Python agent, gaiapy,\n"
+         "starts a dev server for the folder instead.",
+     "",
+     ""},
+    {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers",
      "If you build web projects, GAIA can start your project's dev server and show it in the pane. Ask \"start the dev server and show me the home page\". GAIA asks before it runs the server, then opens it in a pane tab. The settings below are for developers.",
      "",
@@ -3447,8 +3481,8 @@ constexpr SectionEntry kSections[] = {
      "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: plain HTML folders and .gaia/launch.json",
      "GAIA runs the server, waits for its port to answer, and opens it in a pane tab.\n"
          "\n"
-         "**A folder of plain HTML needs no setup.** Ask GAIA to build a page and show\n"
-         "it, and it serves the folder on `127.0.0.1` and `::1`, so nothing else on your\n"
+         "**A folder of plain HTML needs no setup.** A single page opens from its file,\n"
+         "without a server. When GAIA does serve a folder, it serves it on `127.0.0.1` and `::1`, so nothing else on your\n"
          "network can reach it. The server answers only requests addressed to\n"
          "`127.0.0.1`, `[::1]` or `localhost` on its port, lists no folders, and serves no dotfiles (`.env`,\n"
          "`.git`) and nothing a link leads to outside the folder. Its port is picked at\n"
@@ -3521,8 +3555,8 @@ constexpr SectionEntry kSections[] = {
          "  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n"
          "  is refused, because those tools wait for the command to finish and would\n"
          "  hang the turn. GAIA is told to use the dev server instead, or, outside the\n"
-         "  desktop app, to ask you to run it in your own terminal. The browser does not\n"
-         "  open `file://` pages; GAIA serves the file's folder instead.\n"
+         "  desktop app, to ask you to run it in your own terminal. A page file\n"
+         "  needs no server: GAIA opens it directly.\n"
          "- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n"
          "  running server. **Dev servers** names the chat that started each one, and\n"
          "  deleting a chat stops the servers no other chat has asked for. GAIA in one\n"

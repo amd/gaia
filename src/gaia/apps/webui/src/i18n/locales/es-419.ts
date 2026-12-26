@@ -5597,6 +5597,7 @@ const messages: Messages = {
     'browserPane.newTabEmpty': 'Las páginas que abras aquí aparecen en esta lista. Escribe una dirección arriba para empezar.',
     'browserPane.recent': 'Páginas recientes',
     'browserPane.notice.loadFailed': 'No se pudo cargar {url}: {message}',
+    'browserPane.notice.pageGone': 'El archivo de esta página ya no está. Es posible que se haya movido o eliminado.',
     'browserPane.notice.permissionDenied': 'Se bloqueó {what} para {origin}. El panel del navegador no comparte dispositivos ni alertas con las páginas.',
     'browserPane.notice.googleSigninRejected': 'Google bloquea el inicio de sesión en navegadores integrados — usa correo/contraseña, GitHub o llave de acceso aquí',
     'browserPane.notice.thisPage': 'esta página',

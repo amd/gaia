@@ -42,8 +42,18 @@ async function run() {
   }
 }
 
-test("GAIA never asks to open an address the pane refuses, and still asks for one it opens", async () => {
-  const got = await run();
+const got = await run();
+
+test("a page GAIA built opens from its file, with no question and no server", () => {
+  assert.deepEqual(got.local.asked, []);
+  assert.deepEqual(got.local.page, {
+    lib: 1, planets: 8, work: 5, red: 255, css: "rgb(1, 2, 3)", h1: "S\u00f8lar", data: '{"moons":1}',
+    env: "404", pem: "404", beyond: "404", climb: "404", site: "blocked", framed: "blocked",
+    title: "second", askedAgain: [], appWindow: "none",
+  }, got.local.said.join());
+});
+
+test("GAIA never asks to open an address the pane refuses, and still asks for one it opens", () => {
   for (const [route, { asked, said }] of Object.entries(got.refused)) {
     assert.deepEqual(asked, [], `${route} asked for approval`);
     assert.match(said.join(), new RegExp(`port ${got.gaiaPort}\\. Use another port`), route);

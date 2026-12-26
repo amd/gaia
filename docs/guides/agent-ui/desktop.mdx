@@ -259,6 +259,9 @@ browser tool result says which browser answered.
   to open the window.
 - **GAIA doesn't ask about an address the pane can't open,** such as the port
   one of GAIA's own services uses. It is told why and what to use instead.
+- **A page file in this chat's folders needs no approval.** Ask GAIA to open a
+  web page it built and it shows in the pane straight away. See
+  [Pages saved on this PC](#pages-saved-on-this-pc).
 - **Dev servers GAIA started need no approval.** A server GAIA started for
   this chat is read straight away, so previewing what it built just works.
 - **Any other site asks first, `localhost` included,** with **Allow once**,
@@ -302,6 +305,41 @@ browser tool result says which browser answered.
 
 </AccordionGroup>
 
+### Pages saved on this PC
+
+Ask "build a one-page website and open it", or "open report.html in the browser pane". A page in a folder this chat may use opens without a question and without a server. For a page anywhere else, GAIA asks once for that file. After GAIA edits a page, it opens it again to show the change.
+
+<AccordionGroup>
+
+<Accordion title="What a page file can and can't load">
+
+- **Files in the chat's folder load:** styles, scripts, images and data, also
+  from folders above the page's own. A page outside that folder gets the files
+  in its own folder. Hidden files, passwords and keys (`.env`, `.git`, `*.pem`)
+  never load. A page saved right in your home folder or at the top of a drive,
+  or one you allowed as a single file, gets nothing beside it.
+- **Libraries and fonts load** from jsDelivr, cdnjs, unpkg, Tailwind and Google
+  Fonts, unless this chat's internet is off.
+- **Requests to every other website are blocked.** A picture linked from another
+  site shows as missing: ask GAIA to save it next to the page. Links open as
+  usual. Open only pages you trust.
+- **What a page saves stays on this PC**, such as the tasks in a to-do list, also
+  after GAIA restarts. **Clear browsing data** or moving the file loses it. A
+  chat with another folder, or with its internet off, keeps its own copy.
+- **If the file goes away**, by Undo or by deleting it, the pane keeps showing
+  the page until you reload it, and then says the file isn't there any more.
+- **Its address works only in GAIA's browser pane.** Share the file, not the
+  address.
+- **`.html` and `.htm` files only.** An app with its own dev command needs a
+  [dev server](#dev-servers).
+
+This works with GAIA's default agent program, gaiacpp. The Python agent, gaiapy,
+starts a [dev server](#dev-servers) for the folder instead.
+
+</Accordion>
+
+</AccordionGroup>
+
 ### Dev servers
 
 If you build web projects, GAIA can start your project's dev server and show it in the pane. Ask "start the dev server and show me the home page". GAIA asks before it runs the server, then opens it in a pane tab. The settings below are for developers.
@@ -312,8 +350,8 @@ If you build web projects, GAIA can start your project's dev server and show it 
 
 GAIA runs the server, waits for its port to answer, and opens it in a pane tab.
 
-**A folder of plain HTML needs no setup.** Ask GAIA to build a page and show
-it, and it serves the folder on `127.0.0.1` and `::1`, so nothing else on your
+**A folder of plain HTML needs no setup.** A single page opens from its file,
+without a server. When GAIA does serve a folder, it serves it on `127.0.0.1` and `::1`, so nothing else on your
 network can reach it. The server answers only requests addressed to
 `127.0.0.1`, `[::1]` or `localhost` on its port, lists no folders, and serves no dotfiles (`.env`,
 `.git`) and nothing a link leads to outside the folder. Its port is picked at
@@ -385,8 +423,8 @@ the top of the project. When that file exists, GAIA uses it:
   starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)
   is refused, because those tools wait for the command to finish and would
   hang the turn. GAIA is told to use the dev server instead, or, outside the
-  desktop app, to ask you to run it in your own terminal. The browser does not
-  open `file://` pages; GAIA serves the file's folder instead.
+  desktop app, to ask you to run it in your own terminal. A page file
+  needs no server: GAIA opens it directly.
 - **Servers belong to the app, not one chat.** Any chat's GAIA can use a
   running server. **Dev servers** names the chat that started each one, and
   deleting a chat stops the servers no other chat has asked for. GAIA in one

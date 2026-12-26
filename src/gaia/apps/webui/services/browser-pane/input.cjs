@@ -15,6 +15,7 @@
 
 const fs = require("fs");
 const { BridgeError } = require("./bridge-error.cjs");
+const { siteOrigin } = require("./navigation-policy.cjs");
 
 /** @typedef {import("./contract").ActAction} ActAction */
 /** @typedef {import("./contract").ActTarget} ActTarget */
@@ -296,19 +297,14 @@ function frameFor(wc, frameId) {
 }
 
 /**
- * The http(s) origin a frame acts as, or null. An about:blank or srcdoc frame
+ * The site a frame acts as, or null. An about:blank or srcdoc frame
  * acts as the frame that made it, and Chromium reports that origin; a
  * sandboxed or data: frame has an opaque origin, which no approval covers.
  */
 function frameOrigin(frame) {
   const origin = frame.origin;
-  if (typeof origin === "string") return /^https?:\/\/[^/]+$/.test(origin) ? origin : null;
-  try {
-    const url = new URL(frame.url);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
-  } catch {
-    return null;
-  }
+  if (typeof origin === "string") return siteOrigin(origin) === origin ? origin : null;
+  return siteOrigin(frame.url);
 }
 
 function withTimeout(promise, what) {
@@ -533,18 +529,7 @@ function findFrameInTree(tree, frameId) {
 
 function originFromCdpFrame(cdpFrame) {
   if (!cdpFrame) return null;
-  if (typeof cdpFrame.securityOrigin === "string" && /^https?:\/\/[^/]+$/.test(cdpFrame.securityOrigin)) {
-    return cdpFrame.securityOrigin;
-  }
-  if (typeof cdpFrame.url === "string") {
-    try {
-      const u = new URL(cdpFrame.url);
-      return u.protocol === "http:" || u.protocol === "https:" ? u.origin : null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return siteOrigin(cdpFrame.securityOrigin) || siteOrigin(cdpFrame.url);
 }
 
 async function cleanupCdp(ctx, method, params, sessionId) {

@@ -265,6 +265,8 @@ function noticeText(notice: PaneNotice, t: Translate): string {
             return notice.message;
         case 'load-failed':
             return t('browserPane.notice.loadFailed', { url: notice.url, message: notice.message });
+        case 'page-gone':
+            return t('browserPane.notice.pageGone');
         case 'permission-denied': {
             const known = PERMISSION_NAMES[notice.permission];
             return t('browserPane.notice.permissionDenied', {
@@ -287,7 +289,7 @@ function NoticeBar({
     onOpenChromeImport?: () => void;
 }) {
     return (
-        <div className={`bp-notice is-${notice.kind}`} role={notice.kind === 'load-failed' ? 'alert' : 'status'}>
+        <div className={`bp-notice is-${notice.kind}`} role={notice.kind === 'load-failed' || notice.kind === 'page-gone' ? 'alert' : 'status'}>
             <span>{noticeText(notice, t)}</span>
             {notice.kind === 'auth-blocked' && onOpenChromeImport && (
                 <button type="button" className="bp-chip" onClick={onOpenChromeImport}>

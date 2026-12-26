@@ -1557,7 +1557,8 @@ void GaiaAgent::registerTools() {
             const std::string url = detail::trimAllSpace(
                 tool.name == "browser_click" ? browserPane_->linkTarget(detail::trimAllSpace(args.value("ref", "")))
                                              : args.value(tool.name == "browser_browse" ? "start_url" : "url", ""));
-            if (const std::string why = url.empty() ? "" : browserPane_->openRefusal(url); !why.empty()) {
+            if (const std::string why = url.empty() ? "" : browserPane_->openRefusal(url, tool.name == "browser_open");
+                !why.empty()) {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
@@ -1983,6 +1984,9 @@ void GaiaAgent::registerTools() {
             if (!settlesOutsideFile(tool, args)) {
                 why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
             }
+        } else if (tool.name == "browser_open") {
+            const std::string page = BrowserPaneSession::pageFileOf(args.value("url", ""));
+            if (!page.empty()) why = openOutside([&] { return ws->judgePath(page); });
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "analyze_data_file" || tool.name == "file_read" ||
                                tool.name == "file_search" || tool.name == "list_files";

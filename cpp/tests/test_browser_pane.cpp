@@ -3623,8 +3623,19 @@ struct RefusalRig {
     std::atomic<int> acts{0};
     int loads = 0;
     int cards = 0;
+    const fs::path dir = fs::temp_directory_path() / ("gaia-bp-files-" + std::to_string(gaia_getpid()));
+    const fs::path site = dir / "work" / fs::u8path(u8"Solar System #1 100% \u00fcn\u00ef");
+    gaia::json shown;  // the last page file the desktop app was asked to show
+    std::vector<std::string> pathsAsked;
 
-    explicit RefusalRig(bool knowsCheckUrl = true) {
+    static void write(const fs::path& file) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file) << "x";
+    }
+
+    const fs::path cwd = fs::current_path();
+
+    explicit RefusalRig(bool knowsCheckUrl = true, const fs::path& allowed = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
             res.set_content(body.dump(), "application/json");
         };
@@ -3635,6 +3646,13 @@ struct RefusalRig {
             }
             const bool own = gaia::json::parse(req.body).value("url", "").find(":8765") != std::string::npos;
             reply(res, {{"refusal", own ? "GAIA's own service on port 8765. Use another port." : ""}});
+        });
+        for (const auto& file : {site / "index.html", site / "a.css", dir / "work" / "up.txt", dir / "out" / "page.html"}) {
+            write(file);
+        }
+        bridge.Post("/v1/pageFile", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            shown = gaia::json::parse(req.body);
+            reply(res, {{"url", "gaia-page://abc/index.html"}});
         });
         bridge.Post("/v1/tabs", [this, reply](const httplib::Request&, httplib::Response& res) {
             const gaia::json tab = {{"id", "t"}, {"url", tabUrl}, {"title", ""}, {"active", true},
@@ -3677,10 +3695,16 @@ struct RefusalRig {
         gaia::GaiaAgent::Options opts;
         opts.memory = opts.automations = opts.documents = opts.skills = opts.scratchDir = false;
         opts.sessionId = "chat-refuse";
+        opts.workspaceRoots = {(allowed.empty() ? dir / "work" : allowed).u8string()};
+        fs::current_path(dir / "work");  // gaiacpp works in the chat's own folder
         agent = std::make_unique<TestAgent>(cfg, opts);
         agent->setToolConfirmCallback([this](const std::string&, const gaia::json&) {
             ++cards;
             return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+        agent->setPathAccessPrompt([this](const std::string& path) {
+            pathsAsked.push_back(path);
+            return true;
         });
     }
 
@@ -3689,7 +3713,9 @@ struct RefusalRig {
         bridge.stop();
         bridgeThread.join();
         std::error_code ec;
+        fs::current_path(cwd, ec);
         fs::remove(disc, ec);
+        fs::remove_all(dir, ec);
     }
 
     gaia::json run(const std::string& tool, const gaia::json& args) { return agent->toolRegistry().executeTool(tool, args); }
@@ -3706,7 +3732,8 @@ TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
     };
     refused("browser_open", {{"url", "http://127.0.0.1:8765/"}}, "Use another port");
     refused("browser_open", {{"url", "localhost:8765"}}, "Use another port");
-    refused("browser_open", {{"url", "file:///C:/site/index.html"}}, "Serve the folder");
+    refused("browser_open", {{"url", "file:///C:/no-such/index.html"}}, "There is no page at");
+    refused("browser_open", {{"url", (rig.site / "a.css").u8string()}}, "only .html and .htm files");
     refused("browser_open", {{"url", "ftp://example.com/"}}, "http");
     refused("browser_browse", {{"goal", "read it"}, {"start_url", "http://localhost:8765/"}}, "Use another port");
     refused("browser_wait_for_login", {{"url", "http://localhost:8765/"}}, "Use another port");
@@ -3718,7 +3745,7 @@ TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
     ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
     const int before = rig.cards;
     refused("browser_click", {{"ref", "g1e1"}}, "Use another port");
-    refused("browser_click", {{"ref", "g1e2"}}, "Serve the folder");
+    refused("browser_click", {{"ref", "g1e2"}}, "pass its path to browser_open");
     EXPECT_EQ(rig.cards, before);
     EXPECT_EQ(rig.loads, 0);
     EXPECT_EQ(rig.acts, 0);
@@ -3738,4 +3765,95 @@ TEST(BrowserPaneRefusalTest, OlderDesktopAppStillOpensPages) {
     RefusalRig rig(/*knowsCheckUrl=*/false);
     EXPECT_EQ(rig.run("browser_open", {{"url", "http://localhost:5500/"}}).value("status", ""), "ok");
     EXPECT_EQ(rig.cards, 1);
+    const auto page = rig.run("browser_open", {{"url", (rig.dir / "out" / "page.html").u8string()}});
+    EXPECT_NE(page.value("error", "").find("update it"), std::string::npos) << page.dump();
+    EXPECT_TRUE(rig.pathsAsked.empty());
+}
+
+TEST(BrowserPanePageFileTest, PageInTheChatsFolderOpensWithoutAskingAndLoadsAgainAfterAnEdit) {
+    RefusalRig rig;
+    const std::string page = (rig.site / "index.html").u8string();
+    const auto first = rig.run("browser_open", {{"url", page}});
+    ASSERT_EQ(first.value("status", ""), "ok") << first.dump();
+    EXPECT_EQ(first.value("file", ""), page);
+    EXPECT_EQ(rig.shown.value("file", ""), page);
+    EXPECT_TRUE(fs::equivalent(fs::u8path(rig.shown.value("root", "")), rig.dir / "work")) << "../ must work";
+    EXPECT_NE(rig.shown["secrets"].dump().find(".pem"), std::string::npos);
+    EXPECT_EQ(rig.run("browser_open", {{"url", page}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.loads, 2);
+
+    const gaia::json step = {{"tool", "open"}, {"args", {{"url", page}}}};
+    EXPECT_EQ(rig.run("browser_batch", {{"steps", gaia::json::array({step})}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.loads, 3);
+    EXPECT_EQ(rig.cards, 0);
+    EXPECT_TRUE(rig.pathsAsked.empty());
+}
+
+TEST(BrowserPanePageFileTest, PageOutsideTheChatsFoldersIsAskedForOnceAndGetsNothingBesideIt) {
+    RefusalRig rig;
+    const std::string page = (rig.dir / "out" / "page.html").u8string();
+    const gaia::json step = {{"tool", "open"}, {"args", {{"url", page}}}};
+    rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+    EXPECT_EQ(rig.loads, 0) << "a batch asks nothing, so it may not open it";
+
+    ASSERT_EQ(rig.run("browser_open", {{"url", page}}).value("status", ""), "ok");
+    ASSERT_EQ(rig.run("browser_open", {{"url", page}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.pathsAsked.size(), 1u);
+    EXPECT_EQ(rig.cards, 0);
+    EXPECT_EQ(rig.shown["root"], rig.shown["file"]);
+}
+
+TEST(BrowserPanePageFileTest, PageKeepsToItsFolderWhenTheChatMayUseAWholeDrive) {
+    RefusalRig rig(/*knowsCheckUrl=*/true, /*allowed=*/fs::temp_directory_path().root_path());
+    const fs::path drive = rig.dir.root_path();
+    const auto rootOf = [&rig](const fs::path& page) {
+        EXPECT_EQ(rig.run("browser_open", {{"url", page.u8string()}}).value("status", ""), "ok");
+        return fs::u8path(rig.shown.value("root", ""));
+    };
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.site / "index.html"), rig.dir / "work")) << "the chat's own folder";
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.dir / "out" / "page.html"), rig.dir / "out")) << "outside it, the page's own";
+
+    RefusalRig::write(rig.dir / "work" / ".preview" / "index.html");
+    EXPECT_EQ(rootOf(rig.dir / "work" / ".preview" / "index.html").filename(), ".preview") << "a hidden folder is its own";
+
+    fs::current_path(drive);
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.site / "index.html"), rig.site)) << "a chat working in the drive itself";
+
+    fs::current_path(rig.dir);
+    EnvGuard profile("USERPROFILE", rig.dir.u8string());
+    EnvGuard home("HOME", rig.dir.u8string());
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.site / "index.html"), rig.site)) << "a chat working in the home folder";
+    RefusalRig::write(rig.dir / "home.html");
+    EXPECT_EQ(rootOf(rig.dir / "home.html").filename(), "home.html") << "a page in the home folder gets only itself";
+    EXPECT_EQ(rig.cards, 0);
+    EXPECT_TRUE(rig.pathsAsked.empty());
+}
+
+TEST(BrowserPanePageFileTest, TellsPageFilesFromWebAddresses) {
+    const auto file = [](const std::string& url) { return gaia::BrowserPaneSession::pageFileOf(url); };
+    for (const char* url : {"https://example.com/index.html", "example.com/index.html", "localhost:80/a.html",
+                            "localhost/a.html", "http://localhost:5173", "example.com", "ftp://x/a.html", ""}) {
+        EXPECT_EQ(file(url), "") << url;
+    }
+    const std::string endless(200000, 'a');
+    for (const std::string& url : {"localhost/" + endless + ".html", "file:///a.html?" + endless, endless + ".html"}) {
+        EXPECT_EQ(file(url), "") << url.substr(0, 20);
+    }
+    for (const char* url : {"index.html", "site/index.html", "./a.b/index.html", "~/x.html"}) {
+        EXPECT_NE(file(url), "") << url;
+    }
+#ifdef _WIN32
+    EXPECT_EQ(file("file:///C:/Solar%20System/a.html?x=1#top"), "C:\\Solar System\\a.html");
+    EXPECT_EQ(file("file:///C:/Site #1/a.html#top"), "C:\\Site #1\\a.html");
+    EXPECT_EQ(file("file://C:/a.html"), "C:\\a.html");
+    EXPECT_EQ(file("file://localhost/C:/a.html"), "C:\\a.html");
+    EXPECT_EQ(file("C:\\x\\..\\y\\a.html"), "C:\\y\\a.html");
+#ifdef _MSC_VER  // MinGW's std::filesystem knows no network shares
+    EXPECT_EQ(file("file://nas/share/a.html"), "\\\\nas\\share\\a.html");
+#endif
+#else
+    EXPECT_EQ(file("file:///home/me/Solar%20System/a.html?x=1#top"), "/home/me/Solar System/a.html");
+    EXPECT_EQ(file("file:///srv/Site #1/a.html#top"), "/srv/Site #1/a.html");
+    EXPECT_EQ(file("file://localhost/srv/a.html"), "/srv/a.html");
+#endif
 }

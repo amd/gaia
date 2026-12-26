@@ -5419,6 +5419,7 @@ const messages: Messages = {
     'browserPane.newTabEmpty': 'Seiten, die du hier öffnest, erscheinen in dieser Liste. Gib oben eine Adresse ein, um zu beginnen.',
     'browserPane.recent': 'Letzte Seiten',
     'browserPane.notice.loadFailed': '{url} konnte nicht geladen werden: {message}',
+    'browserPane.notice.pageGone': 'Die Datei dieser Seite ist nicht mehr da. Sie wurde vielleicht verschoben oder gelöscht.',
     'browserPane.notice.permissionDenied': '{what} für {origin} blockiert. Der Browserbereich gibt keine Geräte oder Benachrichtigungen an Seiten frei.',
     'browserPane.notice.thisPage': 'diese Seite',
     'browserPane.permission.media': 'Kamera und Mikrofon',

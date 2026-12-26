@@ -22,7 +22,7 @@
 "use strict";
 
 const { WebContentsView, nativeImage } = require("electron");
-const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
+const { PAGE_PROTOCOL, appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService, siteOrigin: originOf } = require("./navigation-policy.cjs");
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
@@ -140,21 +140,14 @@ const LIVE_VIEW_CAP = 12;
 
 /** True when an agent op may read or land on `url`: an origin the user approved, or one of the chat's dev servers (the bridge adds those). */
 function inScope(url, allowedOrigins) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (parsed.href === "about:blank") return true;
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  return allowedOrigins.includes(parsed.origin);
+  return url === "about:blank" || allowedOrigins.includes(originOf(url));
 }
 
-/** True for a page on this computer (localhost, 127.x, ::1, *.localhost): the only pages browser_eval runs on. */
+/** True for a page on this computer (a page file, localhost, 127.x, ::1, *.localhost): the only pages browser_eval runs on. */
 function isLoopbackUrl(url) {
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === PAGE_PROTOCOL) return true;
     return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLocalPageHost(parsed.hostname);
   } catch {
     return false;
@@ -221,15 +214,6 @@ ${body}
   const text = json === undefined ? "undefined" : json;
   return { text: text.slice(0, ${MAX_SCRIPT_RESULT}), truncated: text.length > ${MAX_SCRIPT_RESULT} };
 })()`;
-}
-
-function originOf(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
-  } catch {
-    return null;
-  }
 }
 
 function withTimeout(promise, ms, what) {
@@ -1600,6 +1584,7 @@ class PaneHost {
     }
     await this.settle(tab.view.webContents);
     if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
+    if (tab.state.notice && tab.state.notice.kind === "page-gone") throw new BridgeError("navigation_failed", "The pane couldn't read that page file. Check that it exists and isn't hidden.", { url });
   }
 
   /** Resolves when the next navigation in `wc` finishes, or rejects after LOAD_TIMEOUT_MS. */
@@ -2518,6 +2503,8 @@ class PaneHost {
         tab.popups -= 1;
         return true;
       },
+      // A page file stays put until someone clicks in it, as a page's pop-ups do.
+      mayLeave: (url) => !s.url || !s.url.startsWith(PAGE_PROTOCOL) || originOf(url) === originOf(s.url) || Date.now() - tab.gestureAt <= POPUP_GESTURE_MS,
       allowAuthPopup: () => !tab.scope && Date.now() - tab.userGestureAt <= POPUP_GESTURE_MS,
       authPopupOptions: {
         width: 520,
@@ -2619,7 +2606,9 @@ class PaneHost {
     wc.on("did-frame-navigate", () => {
       tab.frameGen += 1;
     });
-    wc.on("did-navigate", update((_event, url) => {
+    wc.on("did-navigate", update((_event, url, status) => {
+      // Moved, deleted or undone since it was shown: the empty answer would leave the pane blank.
+      if (status === 404 && url.startsWith(PAGE_PROTOCOL)) s.notice = { kind: "page-gone", url };
       tab.authNavInFlight = false;
       s.url = url;
       this.reconcileAuthCdp(tab, url);
@@ -2641,7 +2630,8 @@ class PaneHost {
       this.readNavigation(tab);
     }));
     wc.on("page-title-updated", update((_event, title) => {
-      s.title = title;
+      // Chromium titles an untitled page with its address; a page file shows its name instead.
+      s.title = title.startsWith(PAGE_PROTOCOL) ? title.split("/").pop() : title;
       if (s.url) this.remember(tab.chat, s.url, title);
     }));
     wc.on("did-fail-load", update((_event, code, description, url, isMainFrame) => {

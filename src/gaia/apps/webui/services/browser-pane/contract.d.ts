@@ -13,6 +13,7 @@ export type ChatKey = string | null;
 export type PaneNotice =
   | { kind: "blocked"; url: string; message: string }
   | { kind: "load-failed"; url: string; message: string }
+  | { kind: "page-gone"; url: string }
   | { kind: "permission-denied"; permission: string; origin: string }
   | { kind: "auth-blocked"; url: string };
 
@@ -444,6 +445,11 @@ export interface BridgeOps {
   };
   /** Why the pane would refuse `url` whatever the user approves, or "". */
   checkUrl: { req: { url: string }; res: { refusal: string } };
+  /** The address that shows `file`, a page that may use the files in `root` except `secrets`. */
+  pageFile: {
+    req: { root: string; file: string; secrets: { names: string[]; extensions: string[] }; offline?: boolean };
+    res: { url: string };
+  };
   tabs: {
     req:
       | { sessionId: string; op: "list" }

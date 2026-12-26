@@ -82,11 +82,15 @@ public:
     /// Reveal the chat's browser pane without navigating anywhere yet.
     json showPane();
 
-    /// Open or navigate to `url` in the browser pane and return a compact snapshot.
+    /// Open or navigate to `url`, or a page file on this PC, in the browser pane and return a compact snapshot.
     json openUrl(const std::string& url);
 
+    /// The page file `url` names (absolute), or "" when it is a web address.
+    static std::string pageFileOf(const std::string& url);
+
     /// Why the pane would refuse `url` whoever approves it, or "". Ask before the user is asked.
-    std::string openRefusal(const std::string& url) const;
+    /// `files` is whether the caller opens page files.
+    std::string openRefusal(const std::string& url, bool files = false) const;
 
     /// The web or file address the link `ref` leads to, or "" when it isn't such a link.
     std::string linkTarget(const std::string& ref) const;
@@ -181,6 +185,7 @@ private:
                       int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
+    std::string pageFileAddress(const std::string& path) const;
     json takeSnapshot(const std::string& cursorLabel = "");
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;

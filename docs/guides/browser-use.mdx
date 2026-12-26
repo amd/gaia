@@ -54,7 +54,7 @@ saved sign-ins back as it opens each site.
 
 | Tool | What it does | Needs approval |
 |---|---|---|
-| `browser_open(url?)` | Open a page and return its elements; in GAIA desktop, omit `url` to reveal the browser pane | the first time a chat uses a saved sign-in for that site, and when signed in |
+| `browser_open(url?)` | Open a page and return its elements; in GAIA desktop, omit `url` to reveal the browser pane, or with gaiacpp pass an `.html` file's path to [show it](/guides/agent-ui/desktop#pages-saved-on-this-pc) | the first time a chat uses a saved sign-in for that site, and when signed in |
 | `browser_snapshot()` | Re-read the current page | no (in the browser pane: other sites, and frames from sites not yet approved) |
 | `browser_click(ref)` | Click an element; `ref` is a snapshot ref like `g2e5`, or `p1` for an element the user [picked in the pane](/guides/agent-ui/desktop#send-page-elements-to-the-chat) | only when signed in |
 | `browser_type(ref, text, press_enter)` | Fill a field or pick an option | only when signed in |

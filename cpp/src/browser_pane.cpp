@@ -3,6 +3,7 @@
 
 #include "gaia/browser_pane.h"
 #include "browser_batch.h"
+#include "path_utils.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -19,6 +21,8 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+
+#include <httplib.h>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -33,6 +37,7 @@
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "gaia/visible_text.h"
+#include "gaia/workspace.h"
 
 namespace gaia {
 
@@ -41,6 +46,10 @@ namespace {
 constexpr int kBridgeProtocol = 1;
 constexpr const char* kRefAttr = "data-gaia-ref";
 constexpr const char* kPickAttr = "data-gaia-pick";
+// Page files on this PC, as the desktop app's page-files.cjs shows them.
+constexpr const char* kPageScheme = "gaia-page://";
+
+namespace fs = std::filesystem;
 
 bool pidAlive(int64_t pid) {
     if (pid <= 0) return false;
@@ -429,7 +438,7 @@ std::string normalizeBrowserUrl(const std::string& rawUrl) {
     const std::string lower = detail::lowerAscii(url);
     if (lower.rfind("file:", 0) == 0) {
         throw std::invalid_argument(
-            "GAIA Browser does not open file:// URLs directly. Serve the folder over http://localhost first.");
+            "This takes a web address. To show a page file from this PC, pass its path to browser_open.");
     }
     if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) {
         if (lower.find("://") != std::string::npos) {
@@ -453,7 +462,7 @@ std::string browserOriginOf(const std::string& url) {
     } else if (lower.rfind("https://", 0) == 0) {
         scheme = "https";
     } else {
-        return "";
+        return lower.rfind(kPageScheme, 0) == 0 ? lower.substr(0, lower.find('/', std::strlen(kPageScheme))) : "";
     }
     const size_t hostStart = scheme.size() + 3;
     const size_t authorityEnd = url.find_first_of("/?#", hostStart);
@@ -495,6 +504,7 @@ std::string browserOriginOf(const std::string& url) {
 bool isLoopbackBrowserUrl(const std::string& url) {
     const std::string origin = browserOriginOf(url);
     if (origin.empty()) return false;
+    if (origin.rfind(kPageScheme, 0) == 0) return true;
     const size_t hostStart = origin.find("://") + 3;
     const std::string rest = origin.substr(hostStart);
     return rest == "localhost" || rest.rfind("localhost:", 0) == 0 ||
@@ -908,13 +918,79 @@ json BrowserPaneSession::showPane() {
     };
 }
 
-std::string BrowserPaneSession::openRefusal(const std::string& rawUrl) const {
+std::string BrowserPaneSession::pageFileOf(const std::string& rawUrl) {
+    static const std::regex kEnds(R"(\.html?$)", std::regex::icase);
+    static const std::regex kPath(R"(^(/|\\|~|\.\.?[/\\]|[A-Za-z]:[/\\]))");
+    static const std::regex kAddress(R"(^(localhost|[^/\\]*[.:][^/\\]*)/)", std::regex::icase);
+    std::string path = detail::trimAllSpace(rawUrl);
+    if (path.size() > 4096) return "";  // std::regex recurses once per character, and no page's path is this long
+    if (detail::lowerAscii(path).rfind("file:", 0) == 0) {
+        // Only what follows the page's name is a query or an anchor: a folder may be called "Site #1".
+        path = std::regex_replace(path.substr(5), std::regex(R"((\.html?)[?#].*$)", std::regex::icase), "$1");
+        path = httplib::decode_path_component(path);
+        path = std::regex_replace(path, std::regex(R"(^//(localhost)?(?=/))", std::regex::icase), "");
+        path = std::regex_replace(path, std::regex(R"(^/{0,2}([A-Za-z]:))"), "$1");
+    } else if (path.find("://") != std::string::npos || (!std::regex_search(path, kPath) &&
+               (!std::regex_search(path, kEnds) || std::regex_search(path, kAddress)))) {
+        return "";
+    }
+    return fs::absolute(fs::u8path(paths::fromShellPath(paths::expandUser(path)))).lexically_normal().u8string();
+}
+
+std::string BrowserPaneSession::pageFileAddress(const std::string& path) const {
+    if (checkFilePath_) {
+        if (const std::string why = checkFilePath_(path); !why.empty()) throw std::runtime_error(why);
+    }
+    // The page may use the chat's own folder, so "../" works, else the page's own folder. A drive, the home
+    // folder or one the chat may not use is never a page's folder: there it gets only itself.
+    const fs::path file = fs::u8path(path);
+    const fs::path home = fs::u8path(paths::expandUser("~"));
+    const auto usable = [&](const fs::path& dir) {
+        std::error_code ec;
+        return dir.has_relative_path() && !fs::equivalent(dir, home, ec) &&
+               (!checkFilePath_ || checkFilePath_(dir.u8string()).empty());
+    };
+    fs::path root = usable(file.parent_path()) ? file.parent_path() : file;
+    std::error_code ec;
+    const fs::path chat = fs::current_path(ec);
+    for (fs::path up = file.parent_path(); !ec && up.has_relative_path(); up = up.parent_path()) {
+        std::error_code missing;
+        if (fs::equivalent(up, chat, missing)) {
+            if (usable(up)) root = up;
+            break;
+        }
+        // The desktop app refuses a path through a hidden folder, so a page in one keeps to its own.
+        if (up.filename().u8string()[0] == '.') break;
+    }
+    return postBridge("pageFile", {{"root", root.u8string()}, {"file", path}, {"secrets", credentialFileRule()},
+                                   {"offline", internetOff_ && internetOff_->load()}}).value("url", "");
+}
+
+std::string BrowserPaneSession::openRefusal(const std::string& rawUrl, bool files) const {
+    const std::string page = files ? pageFileOf(rawUrl) : "";
     try {
+        if (!page.empty()) {
+            const std::string name = detail::lowerAscii(fs::u8path(page).filename().u8string());
+            if (!std::regex_search(name, std::regex(R"(^[^.].*\.html?$)"))) {
+                return "The browser pane opens only .html and .htm files from this PC, not " + page + ".";
+            }
+            // Looking at a network share signs in to it, so one outside the chat's folders is left alone.
+            const bool share = page.rfind("//", 0) == 0 || page.rfind("\\\\", 0) == 0;
+            std::error_code ec;
+            if ((!share || !checkFilePath_ || checkFilePath_(page).empty()) &&
+                !fs::is_regular_file(fs::u8path(page), ec)) {
+                return "There is no page at " + page + ". Pass the full path of an .html file.";
+            }
+            if (const std::string why = share ? "" : credentialFileReason(page); !why.empty()) return why;
+            return postBridge("checkUrl", {{"url", std::string(kPageScheme) + "page/"}}).value("refusal", "");
+        }
         const std::string url = normalizeBrowserUrl(rawUrl);
         checkInternetPolicy(url);
         return postBridge("checkUrl", {{"url", url}}).value("refusal", "");
     } catch (const BridgeHttpError& e) {
-        if (e.code() == "unknown_op") return "";  // an older desktop app refuses only when it opens the page
+        if (e.code() == "unknown_op") {  // an older desktop app: it refuses an address only when it opens it
+            return page.empty() ? "" : "This GAIA app can't show page files yet. Ask the user to update it.";
+        }
         return e.what();
     } catch (const std::exception& e) {
         return e.what();
@@ -931,9 +1007,20 @@ std::string BrowserPaneSession::linkTarget(const std::string& ref) const {
 
 json BrowserPaneSession::openUrl(const std::string& rawUrl) {
     const std::string sid = requireSessionId();
-    const std::string url = normalizeBrowserUrl(rawUrl);
+    const std::string page = pageFileOf(rawUrl);
+    const std::string url = page.empty() ? normalizeBrowserUrl(rawUrl) : pageFileAddress(page);
     checkInternetPolicy(url);
     const std::string origin = browserOriginOf(url);
+    const auto snapshot = [&] {
+        json result = takeSnapshot("Observing page...");
+        if (!page.empty()) {
+            result["file"] = page;
+            result["note"] = "Tell the user the file's path, not this address. After an edit, open the path again to "
+                             "reload. Libraries load from common CDNs; other sites are blocked, so save images and "
+                             "data beside the page.";
+        }
+        return result;
+    };
 
     std::vector<std::string> origins = allowedOrigins();
     if (!origin.empty() && std::find(origins.begin(), origins.end(), origin) == origins.end()) {
@@ -961,7 +1048,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         }
     }
 
-    if (alreadyOnUrl) {
+    if (alreadyOnUrl && page.empty()) {
         // Tab is already on this exact URL: approve origin and snapshot without reloading,
         // so unsaved form fields on the page are preserved.
         allowOrigin(origin);
@@ -996,7 +1083,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
-    return takeSnapshot("Observing page...");
+    return snapshot();
 }
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
@@ -2070,15 +2157,15 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         try {
             if (toolName == "open") {
                 const std::string rawUrl = detail::trimAllSpace(args.value("url", ""));
-                if (const std::string why = openRefusal(rawUrl); !why.empty()) throw std::runtime_error(why);
-                const std::string url = normalizeBrowserUrl(rawUrl);
-                const std::string origin = browserOriginOf(url);
-                if (!originApproved(origin)) {
+                if (const std::string why = openRefusal(rawUrl, true); !why.empty()) throw std::runtime_error(why);
+                const std::string origin =
+                    pageFileOf(rawUrl).empty() ? browserOriginOf(normalizeBrowserUrl(rawUrl)) : "";
+                if (!origin.empty() && !originApproved(origin)) {
                     stoppedReason = "Origin " + origin + " is not approved yet; call browser_open directly to request approval.";
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
-                latestSnap = openUrl(url);
+                latestSnap = openUrl(rawUrl);
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "open"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
             } else if (toolName == "click") {
                 const std::string ref = detail::trimAllSpace(args.value("ref", ""));
@@ -2213,19 +2300,24 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         ToolInfo info;
         info.name = "browser_open";
         info.description =
-            "Open a URL in GAIA's built-in side browser pane and return a page snapshot. "
+            "Open a web page, or an .html file on this PC, in GAIA's built-in side browser pane and return a page "
+            "snapshot. To show a page you built, pass the file's full path: never start a server for plain HTML. "
+            "Open it again after an edit to reload. "
             "Always pass url when visiting a website (e.g. https://www.reddit.com/r/Bitcoin). "
             "Omit url ONLY when the user explicitly asked to reveal a blank preview pane with no website.";
         info.parameters = {
             {"url", ToolParamType::STRING, false,
-             "Full URL to open (e.g. https://www.reddit.com/r/Bitcoin or http://localhost:5173). "
+             "Full URL to open (e.g. https://www.reddit.com/r/Bitcoin or http://localhost:5173), or an .html file's "
+             "full path. "
              "Always provide this when visiting a site; omit only to show a blank pane."},
         };
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
         info.needsConfirm = [](const json& args) {
-            return !detail::trimAllSpace(args.value("url", "")).empty();
+            const std::string url = detail::trimAllSpace(args.value("url", ""));
+            // A page file is held to the chat's folders instead.
+            return !url.empty() && pageFileOf(url).empty();
         };
         info.grantScope = [originScope](const json& args) {
             const std::string url = detail::trimAllSpace(args.value("url", ""));

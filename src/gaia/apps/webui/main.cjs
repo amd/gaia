@@ -150,6 +150,7 @@ const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs")
 const { installBackendAuth } = require("./services/ui-token.cjs");
 const { resolveDevQaMode } = require("./services/dev-qa-mode.cjs");
 const { createBrowserPaneService, PANE_PARTITION } = require("./services/browser-pane/ipc.cjs");
+const { PageFiles, loadPageKey, registerPageScheme } = require("./services/browser-pane/page-files.cjs");
 const { DevServerSupervisor } = require("./services/browser-pane/dev-servers.cjs");
 const { servicePorts } = require("./services/browser-pane/service-ports.cjs");
 const {
@@ -158,6 +159,8 @@ const {
   discoveryPath: paneDiscoveryPath,
   startBridge: startPaneBridge,
 } = require("./services/browser-pane/bridge-server.cjs");
+
+registerPageScheme();
 
 // No ozone switch: Electron 38+ already picks Wayland or X11, and users override with --ozone-platform=x11.
 for (const [name, value] of chromiumSwitches({ platform: process.platform, env: process.env })) {
@@ -1198,9 +1201,12 @@ function initializeServices() {
   devServers.start();
 
   // A browser beside the chat; its pages can't reach GAIA's own backend.
+  const paneSession = session.fromPartition(PANE_PARTITION);
+  const pageFiles = new PageFiles(loadPageKey(path.join(app.getPath("userData"), "browser-pane-page-key")));
+  pageFiles.serve(paneSession);
   browserPane = createBrowserPaneService({
     ipcMain,
-    session: session.fromPartition(PANE_PARTITION),
+    session: paneSession,
     shell,
     safeStorage,
     isPackaged: app.isPackaged,
@@ -1222,6 +1228,7 @@ function initializeServices() {
     handlers: createPaneBridgeHandlers({
       getHost: () => browserPane.getHost(),
       devServers,
+      pageFiles,
       appVersion: app.getVersion(),
       getTerminals: () => (terminalManager ? terminalManager.agent : null),
     }),
