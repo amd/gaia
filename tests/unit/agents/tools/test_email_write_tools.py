@@ -663,10 +663,13 @@ def test_full_access_with_a_person_watching_still_asks(mailbox, agent_for):
 
 
 @pytest.mark.parametrize("allow", [True, False])
-def test_full_access_picked_while_auto_checks_still_asks(mailbox, agent_for, allow):
+@pytest.mark.parametrize("watching", [True, False])
+def test_full_access_picked_while_auto_checks_still_asks(
+    mailbox, agent_for, allow, watching
+):
     handler = SSEOutputHandler()
     handler.auto_mode = True
-    handler.answers_confirmations = True
+    handler.answers_confirmations = watching
     handler.confirm_timeout_seconds = 0.01
 
     class _Switching:
@@ -685,7 +688,13 @@ def test_full_access_picked_while_auto_checks_still_asks(mailbox, agent_for, all
     events = []
     while not handler.event_queue.empty():
         events.append(handler.event_queue.get())
-    assert [e for e in events if e["type"] == "permission_request"]
+    requests = [e for e in events if e["type"] == "permission_request"]
+    assert len(requests) == int(watching)
+    if watching:
+        assert "dana@example.com" in requests[0]["args"][EXACT_TEXT_ARG]
+        assert NEEDS_PERSON_ARG not in requests[0]["args"]
+    else:
+        assert not result.get("timed_out")
 
 
 def test_full_access_with_nobody_watching_refuses(mailbox, agent_for):

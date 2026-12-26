@@ -2485,6 +2485,15 @@ class SSEOutputHandler(OutputHandler):
         """
         self._noted_person_check = (tool_name, check)
 
+    def _deny_without_person(self, tool_name: str) -> bool:
+        return self.deny_tool_execution(
+            tool_name,
+            f"'{tool_name}' needs your approval and nobody can answer on "
+            "this run. Start the request from the GAIA terminal UI or "
+            "Agent UI to approve it there.",
+            unattended=True,
+        )
+
     def confirm_tool_execution(
         self,
         tool_name: str,
@@ -2521,13 +2530,7 @@ class SSEOutputHandler(OutputHandler):
         if needs_person:
             tool_args = {k: v for k, v in tool_args.items() if k != NEEDS_PERSON_ARG}
             if not self.answers_confirmations:
-                return self.deny_tool_execution(
-                    tool_name,
-                    f"'{tool_name}' needs your approval and nobody can answer on "
-                    "this run. Start the request from the GAIA terminal UI or "
-                    "Agent UI to approve it there.",
-                    unattended=True,
-                )
+                return self._deny_without_person(tool_name)
 
         # A re-run of a call the user declined (#9855). What the card says is
         # not an argument of the call, so it is lifted off ``args`` here and put
@@ -2608,6 +2611,8 @@ class SSEOutputHandler(OutputHandler):
                 and person_check[0] == tool_name
                 and person_check[1]()
             ):
+                if not self.answers_confirmations:
+                    return self._deny_without_person(tool_name)
                 verdict = None
             if verdict is not None and verdict.allow:
                 self.note_auto_ran(tool_name, tool_args)
