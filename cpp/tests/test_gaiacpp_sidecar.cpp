@@ -3390,6 +3390,77 @@ TEST_F(FewerCards, EightNewFilesOneByOneAreOneCardOnceTheirFolderIsAllowed) {
     EXPECT_EQ(made(tabs_, 8), 8);
 }
 
+// The model names files as it likes; the card also carries where each write lands.
+TEST_F(FewerCards, ACardForARelativePathSaysWhereTheWriteLands) {
+    std::ofstream(work_ / "menu.html") << "old menu";
+    fs::create_directories(work_ / "site");
+    const std::string page(9000, 'x');
+    oneByOne({{"bash_execute", {{"command", "cd site"}}},
+              {"file_write", {{"path", "site/index.html"}, {"content", page}}},
+              {"file_write", {{"path", "site/../site/./b.html"}, {"content", "b"}}},
+              {"file_edit", {{"path", "menu.html"}, {"old_string", "old"}, {"new_string", "new"}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const fs::path work = fs::canonical(work_);
+    const std::vector<fs::path> lands = {work / "site" / "index.html", work / "site" / "b.html", work / "menu.html"};
+    size_t files = 0;
+    Turn t(port_, queryBody("r-lands", "build the page",
+                            {{"session_id", "chat-lands"}, {"allowed_paths", allowed_},
+                             {"working_directory", work_.string()}}));
+    std::set<std::string> seen;
+    for (;;) {
+        auto next = t.waitEvent([&](const json& e) {
+            const std::string type = e.value("type", "");
+            return type == "final" || type == "error" ||
+                   (type == "needs_confirmation" && !seen.count(e.value("confirm_id", "")));
+        });
+        ASSERT_TRUE(next) << t.describe();
+        if ((*next)["type"] != "needs_confirmation") break;
+        const std::string id = (*next)["confirm_id"].get<std::string>();
+        seen.insert(id);
+        if ((*next)["action"] != "bash_execute") {
+            ASSERT_LT(files, lands.size()) << next->dump();
+            // The shell's `cd` moved the shell, not the file tools.
+            EXPECT_EQ((*next)["prompt_context"].value("file_path", ""), lands[files].u8string());
+            EXPECT_FALSE((*next)["args"].contains("file_path")) << "args are the model's own";
+            ++files;
+        }
+        ASSERT_EQ(decide("r-lands", "allow", id)->status, 200);
+    }
+    EXPECT_EQ(files, lands.size()) << t.describe();
+    EXPECT_EQ(readFile(work_ / "site" / "index.html"), page);
+    EXPECT_EQ(readFile(work_ / "site" / "b.html"), "b");
+    EXPECT_EQ(readFile(work_ / "menu.html"), "new menu");
+}
+
+#if !defined(_WIN32) || defined(_MSC_VER)
+// A yes is for the place on the card: a folder pointed elsewhere while it was up gets nothing written.
+TEST_F(FewerCards, AWriteWhoseFolderMovedWhileItsCardWasUpIsNotDone) {
+    fs::create_directories(work_ / "one");
+    fs::create_directories(work_ / "two");
+    std::ofstream(work_ / "one" / "a.txt") << "old text";
+    std::ofstream(work_ / "two" / "a.txt") << "old text";
+    const fs::path link = work_ / "site";
+    makeFolderLink(work_ / "one", link);
+    oneByOne({{"file_write", {{"path", (link / "new.txt").string()}, {"content", "x"}}},
+              {"file_edit", {{"path", (link / "a.txt").string()}, {"old_string", "old"}, {"new_string", "new"}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    int cards = 0;
+    run("r-moved", [&](const json& card) {
+        const bool first = cards++ == 0;
+        const fs::path expected = fs::canonical(work_ / (first ? "one" : "two")) / (first ? "new.txt" : "a.txt");
+        EXPECT_EQ(card["prompt_context"].value("file_path", ""), expected.u8string()) << card.dump();
+        fs::remove(link);
+        makeFolderLink(work_ / (first ? "two" : "one"), link);
+        return std::string("allow");
+    });
+    EXPECT_EQ(cards, 2);
+    for (const char* folder : {"one", "two"}) {
+        EXPECT_FALSE(fs::exists(work_ / folder / "new.txt")) << folder;
+        EXPECT_EQ(readFile(work_ / folder / "a.txt"), "old text") << folder;
+    }
+}
+#endif
+
 TEST_F(FewerCards, EightNewFilesAllowedOneAtATimeAreEightCardsAndNoPlaceQuestion) {
     oneByOne(writes(tabs_, 8));
     ASSERT_NO_FATAL_FAILURE(startSidecar());

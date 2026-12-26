@@ -16,6 +16,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <random>
 #include <stdexcept>
@@ -341,6 +342,211 @@ TEST(WorkspaceTest, CdIntoAnAttachedFilesFolderByItsFullPathAsksForNoFolder) {
     for (const std::string& outside : {"cat " + up + "/theirs.txt", "cd " + up + "/nested", "ls " + up}) {
         EXPECT_FALSE(ws.judgeCommand(outside, true, work).refusal.empty()) << outside;
     }
+}
+
+// A folder with a space in its name, beside one whose name is the part before the space.
+struct SpacedDirs : Dirs {
+    fs::path cafe = base / "Harbor Coffee";
+    std::string at, stub;  // `cafe`, and it cut at its space
+    SpacedDirs() {
+        fs::create_directories(cafe / "site");
+        fs::create_directories(other / "Old Stuff");
+        at = fs::canonical(cafe).generic_string();
+        stub = at.substr(0, at.rfind(' '));
+    }
+};
+
+TEST(WorkspaceTest, APathWithSpacesIsReadToItsEnd) {
+    SpacedDirs d;
+    Workspace ws({d.cafe.string()});
+    const std::string work = d.cafe.string(), at = d.at;
+    const std::string escaped = d.stub + "\\ Coffee";
+    for (const std::string& command : {
+             "cd \"" + at + "/site\" && (python -m http.server 8123 >/dev/null 2>&1 &) && sleep 2",
+             "(cd \"" + at + "/site\" && (mkdir \"" + at + "/site/img\"))",
+             "mkdir -p '" + at + "/site/img'",
+             "mkdir -p " + escaped + "/site/img",
+             "mkdir -p " + d.stub + "\" Coffee\"/site/img",
+             "mkdir -p " + d.base.generic_string() + "/\"Harbor Coffee\"/site",
+             "tool --out=\"" + at + "/site\" && tool \"--out=" + at + "/site\"",
+             "SITE=\"" + at + "/site\"; ls \"$SITE\"",
+             "python -c \"open('" + at + "/a.txt')\"",
+             "python -c 'open(\"" + at + "/a.txt\")'",
+             "sh -c \"touch \\\"" + at + "/a.txt\\\"\"",
+             "sh -c 'touch " + escaped + "/a.txt'",
+             "python - <<'EOF'\nprint('don')\nopen(\"" + at + "/a.txt\").read()\nEOF",
+             "cp \"" + at + "/a.txt\" \"" + at + "/$NAME/b.txt\"",
+             "touch \"" + at + "/$(date +%F).txt\"",
+         }) {
+        const Workspace::Outside out = ws.judgeCommand(command, true, work);
+        EXPECT_EQ(out.refusal, "") << command;
+        EXPECT_EQ(out.askPath, "") << command;
+    }
+}
+
+TEST(WorkspaceTest, AnOutsidePathWithSpacesIsAskedAboutByItsWholeName) {
+    SpacedDirs d;
+    Workspace ws({d.cafe.string()});
+    const std::string old = fs::canonical(d.other / "Old Stuff").generic_string();
+    const std::string escaped = old.substr(0, old.rfind(' ')) + "\\ Stuff";
+    const std::string place = fs::canonical(d.other / "Old Stuff").u8string();
+    for (const std::string& command : {
+             "cd \"" + old + "\" && ls",
+             "cd \"" + d.at + "/site\" && (touch x; (rm -rf '" + old + "') &) && sleep 2",
+             "rm -rf " + escaped,
+             "python -c \"import shutil; shutil.rmtree('" + old + "')\"",
+             "tool \"--out=" + old + "\"",
+             "python - <<EOF\nopen(\"" + old + "\").read()\nEOF",
+         }) {
+        const Workspace::Outside out = ws.judgeCommand(command, true, d.cafe.string());
+        EXPECT_NE(out.refusal, "") << command;
+        EXPECT_EQ(out.askPath, place) << command;
+    }
+}
+
+// Read to the end only where the quotes say so: anything else is still two words.
+TEST(WorkspaceTest, ASpaceOutsideTheQuotesStillEndsAPath) {
+    SpacedDirs d;
+    Workspace ws({d.cafe.string()});
+    const std::string cut = fs::weakly_canonical(fs::u8path(d.stub)).u8string();
+    for (const std::string& command : {
+             "touch " + d.at + "/x",
+             "touch \"\"" + d.at + "/x \"\"",
+             "touch \" \"; touch " + d.at + "/x \" \"",
+             "sh -c \"touch " + d.at + "/x\"",
+             "echo \"a\" " + d.at + "/x \"b\"",
+         }) {
+        const Workspace::Outside out = ws.judgeCommand(command, true, d.cafe.string());
+        EXPECT_NE(out.refusal, "") << command;
+        EXPECT_EQ(out.askPath, cut) << command;
+    }
+    // Text handed to a shell: its first word is a program.
+    const ShellJudgement run = judgeShellCommand("sh -c \"" + d.at + "/x\"", d.cafe.string(), {}, &ws);
+    EXPECT_EQ(run.outsidePath, cut);
+}
+
+// Any name, quoted any way bash allows, anywhere in a command, is read back as that name.
+TEST(WorkspaceTest, AQuotedPathIsReadBackWhateverItsNameAndPlace) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    const std::string root = fs::canonical(d.work).generic_string(), out = fs::canonical(d.other).generic_string();
+    const auto escaped = [](const std::string& s) {
+        std::string e;
+        for (const char c : s) {
+            if (std::string(" '&();,$!#[]{}~").find(c) != std::string::npos) e += '\\';
+            e += c;
+        }
+        return e;
+    };
+    const std::vector<std::function<std::string(const std::string&)>> quotings = {
+        [](const std::string& s) { return "\"" + s + "\""; },
+        [](const std::string& s) { return s.find('\'') == std::string::npos ? "'" + s + "'" : "\"" + s + "\""; },
+        escaped,
+        [&](const std::string& s) { const size_t cut = s.size() / 2; return escaped(s.substr(0, cut)) + "\"" + s.substr(cut) + "\""; },
+    };
+    const std::vector<std::pair<std::string, std::string>> places = {
+        {"mkdir -p ", ""}, {"cd ", " && make"}, {"(cd . && (touch ", ") &) && sleep 1"}, {"make > ", " 2>&1"},
+        {"make | tee ", " | tail -1"}, {"tool --out=", " -v"}, {"X=", "; make"}, {"echo $(cat ", ")"},
+        {"bash <<'EOF'\ntouch ", "\nEOF"}, {"make &&\n  touch ", " \\\n  b.txt"}, {"make \"$1 x\" 'a b' && touch ", ""},
+        {"curl -sL -o ", " https://example.com/a"}, {"tool --out ", " -v"}, {"python a.py ", " --fast"},
+    };
+    // Names that Windows allows too; a dollar sign or a backtick is the shell's, not the name's.
+    const std::vector<std::string> pieces = {"a", "Harbor", " ", "  ", "Coffee", "(1)", "&", ";", ",", "'", "#", "-x",
+                                             "~", "!", "=", "+", ".", "caf\xC3\xA9", "\xE6\x97\xA5\xE6\x9C\xAC"};
+    std::mt19937 rng(20261225);
+    for (int i = 0; i < 2000; ++i) {
+        std::string name = "n";
+        for (size_t n = 1 + rng() % 5; n > 0; --n) name += pieces[rng() % pieces.size()];
+        name += "z";  // Windows drops a trailing space or dot
+        const auto& [before, after] = places[i % places.size()];
+        const auto& quote = quotings[rng() % quotings.size()];
+        const std::string mine = before + quote(root + "/" + name) + after, theirs = before + quote(out + "/" + name) + after;
+        const Workspace::Outside inside = ws.judgeCommand(mine, true, root);
+        EXPECT_EQ(inside.refusal, "") << mine;
+        EXPECT_EQ(judgeShellCommand(mine, root, {}, &ws).outsidePath, "") << mine;
+        const std::string place = (fs::canonical(d.other) / fs::u8path(name)).u8string();
+        EXPECT_EQ(ws.judgeCommand(theirs, true, root).askPath, place) << theirs;
+        // Setting a variable reaches nothing yet, so the second check leaves it to the first.
+        EXPECT_EQ(judgeShellCommand(theirs, root, {}, &ws).outsidePath, before == "X=" ? "" : place) << theirs;
+        if (::testing::Test::HasFailure()) return;
+    }
+}
+
+// Source code is not shell words: a piece of it names no drive and no folder, but a path in a string does.
+TEST(WorkspaceTest, CodeInACommandNamesOnlyThePathsInItsStrings) {
+    SpacedDirs d;
+    Workspace ws({d.cafe.string()});
+    const std::string old = fs::canonical(d.other / "Old Stuff").generic_string();
+    const std::string place = (fs::canonical(d.other / "Old Stuff") / "a b.txt").u8string();
+    const auto asked = [&](const std::string& command) {
+        const Workspace::Outside first = ws.judgeCommand(command, true, d.cafe.string());
+        const ShellJudgement second = judgeShellCommand(command, d.cafe.string(), {}, &ws);
+        EXPECT_NE(second.opaque, "") << "code can reach anywhere, so it is still asked about: " << command;
+        return std::pair<std::string, std::string>{first.refusal.empty() ? "" : first.askPath + "?",
+                                                   second.outsideWord.empty() ? "" : second.outsidePath + "?"};
+    };
+    const std::pair<std::string, std::string> nothing, both{place + "?", place + "?"};
+    for (const std::string& code : {
+             "ws['D5'] = f\"=SUM(B4:B{tr-1})\"; ws['E5'] = f\"=C{r}-B{r}\"",
+             "ws['F5'] = f\"=IF(B{r}=0,\\\"\\\",C{r}/B{r})\"; x = f\"={c}/Q{r}\"",
+             "for col in \"BCD\": inc.column_dimensions[col].width = 12",
+             "ws['A1'] = \"='Budget'!B2/Q2\"; ws['A2'] = \"=B:B\"",
+             "import re; re.sub(r'(/\\S+)|\\d{2}:\\d{2}', '', s); re.match(r'^Q:\\w+', s)",
+             "u = 'https://example.com/a/b?c=/d'; t = '12:30'; print(f'{t:>10} {n:,.2f}')",
+             "d = {'a': 1, 'q':2}; print(a[b:c], a[q:], d['a']/2, d['a']/q)  # it's half",
+             "s = 'std::vector'; A::B(q); print(x // 2)",
+             "app.get('/api/v1/users', q)",
+         }) {
+        EXPECT_EQ(asked("python - <<'EOF'\n" + code + "\nEOF"), nothing) << code;
+        const std::string real = code + "\nopen('" + old + "/a b.txt')";
+        EXPECT_EQ(asked("python - <<'EOF'\n" + real + "\nEOF"), both) << real;
+        EXPECT_EQ(asked("python - <<'EOF'\n" + code + "\nopen('" + d.at + "/a b.txt')\nEOF"), nothing) << code;
+    }
+    EXPECT_EQ(asked("python -c \"open('" + old + "/a b.txt')\""), both);
+    for (const std::string& code : {"s = {'k': '" + old + "/a b.txt'}", "s = {\"k\": \"" + old + "/a b.txt\"}",
+                                    "s = ['" + old + "/a b.txt']", "s = '" + old + "/a b.txt'+x"}) {
+        EXPECT_EQ(asked("python - <<'EOF'\n" + code + "\nEOF"), both) << code;
+    }
+    EXPECT_EQ(asked("tool '" + old + "/a b.txt'"), both);
+    EXPECT_EQ(asked("tool '" + d.at + "/a b.txt; cat " + fs::canonical(d.other).generic_string() + "/x'").second,
+              (fs::canonical(d.other) / "x").u8string() + "?");
+    EXPECT_EQ(asked("node -e 'read(`" + old + "/a b.txt`)'"), both);
+    EXPECT_EQ(asked("python - <<'EOF'\ns = 'it\\'s'; open('" + old + "/a b.txt')\nEOF"), both);
+}
+
+// At the size limit, and shaped to make a reader recurse, copy or start over.
+TEST(WorkspaceTest, TheLongestCommandsAreReadQuicklyToTheirEnd) {
+    SpacedDirs d;
+    Workspace ws({d.cafe.string()});
+    const std::string outside = fs::canonical(d.other).generic_string() + "/Old Stuff/x", place = fs::u8path(outside).make_preferred().u8string();
+    const auto filled = [](const std::string& unit, size_t size) {
+        std::string s;
+        while (s.size() + unit.size() <= size) s += unit;
+        return s;
+    };
+    const auto start = std::chrono::steady_clock::now();
+    for (const std::string& unit : {"\n", "'\n", "a=", "..=", "\"", "$(", "`", "(", "\\ ", "# ' \n", "<<a\n", "/a,", "'\"' ", "C:"}) {
+        const std::string noise = filled(unit, 60000);
+        const Workspace::Outside out = ws.judgeCommand("touch \"" + outside + "\"\n" + noise, true, d.cafe.string());
+        EXPECT_EQ(out.askPath, place) << unit;
+        EXPECT_NE(ws.judgeCommand(noise + "\ntouch \"" + outside + "\"", true, d.cafe.string()).refusal, "") << unit;
+    }
+    EXPECT_NE(ws.judgeCommand("touch " + std::string(64 * 1024, 'a'), true, d.cafe.string()).refusal, "");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(60));
+}
+
+TEST(WorkspaceTest, ARelativeCdWithSpacesIsFollowed) {
+    SpacedDirs d;
+    fs::create_directories(d.cafe / "My Site" / "old pages");
+    Workspace ws({d.cafe.string()});
+    const std::string work = d.cafe.string();
+    for (const char* command : {"cd \"My Site/old pages\" && make && cd ../..", "cd My\\ Site && make && cd .."}) {
+        EXPECT_EQ(ws.judgeCommand(command, true, work).refusal, "") << command;
+    }
+    const Workspace::Outside out = ws.judgeCommand("cd \"../other/Old Stuff\" && make", true, work);
+    EXPECT_NE(out.refusal, "");
+    EXPECT_NE(ws.judgeCommand("bash <<'EOF'\ncd '../other/Old Stuff'\nEOF", true, work).refusal, "");
+    EXPECT_TRUE(fs::equivalent(fs::u8path(out.askPath), d.other / "Old Stuff")) << out.askPath;
 }
 
 TEST(WorkspaceTest, TerminalRefusalNamesAllowDir) {

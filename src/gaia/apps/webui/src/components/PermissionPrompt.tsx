@@ -382,9 +382,7 @@ export function PermissionPrompt({ sessionId }: { sessionId: string }) {
 function PromptCard({ notification }: { notification: GaiaNotification }) {
     const t = useT();
     const autoKey = notification.autoReasonCode ? AUTO_REASONS[notification.autoReasonCode] : undefined;
-    const autoReason = autoKey
-        ? t(autoKey, { detail: notification.autoReasonDetail ?? '' })
-        : notification.autoReason;
+    const autoReason = autoKey ? t(autoKey) : notification.autoReason;
     const respond = useNotificationStore((s) => s.respondToPermission);
     // Where the command runs; until the backend has said, this device, which the desktop app shares with it.
     const onWindows = useChatStore((s) => (s.systemStatus?.host_os
@@ -629,7 +627,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                 )}
             </div>
             {(asked || chatOnly) && !expired && <FilesCover asked={asked} folder={chatOnly ? visibleStrict(shortPath(chatOnly.folder)) : undefined} />}
-            {hasArgs && !exactText && (
+            {((hasArgs && !exactText) || notification.autoReasonDetail) && (
                 <div className="perm-card-args">
                     <button
                         type="button"
@@ -640,7 +638,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <ChevronRight size={13} className={showArgs ? 'is-open' : ''} aria-hidden="true" />
                         {t(fileChange(args) || asked ? 'prompt.technicalDetails' : 'prompt.details')}
                     </button>
-                    {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
+                    {showArgs && notification.autoReasonDetail && <pre dir="ltr" className="perm-card-pre" data-testid="perm-auto-detail">{visibleText(notification.autoReasonDetail, true)}</pre>}
+                    {showArgs && hasArgs && !exactText && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
             {suggestAlways && !chatOnly && !expired && (

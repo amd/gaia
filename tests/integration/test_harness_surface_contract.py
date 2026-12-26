@@ -433,6 +433,58 @@ def test_python_print_refuses_a_service_running_gaiacpp(world):
     assert not world.chats(since)
 
 
+def _auto_turn(world, folder: Path, call, decide=None) -> Turn:
+    """One turn of a chat in *folder* on Auto, whose model makes *call*."""
+    said = _marker("auto-turn")
+    world.play(
+        [
+            {"when": "You check one action an AI assistant", "then": "ALLOW"},
+            {"when": said, "tool_calls": [call], "then": "Done."},
+        ]
+    )
+    made = world.api("POST", "/api/sessions", json={"folders": [str(folder)]})
+    assert made.status_code == 200, made.text
+    session = made.json()["id"]
+    mode = world.api("PUT", f"/api/chat/permissions/{session}", json={"mode": "auto"})
+    assert mode.status_code == 200, mode.text
+    return ask_ui(world, f"{said} please", decide, session)
+
+
+def test_auto_works_in_the_chat_folder_without_asking(backend):
+    """Routine work in a folder with a space in its name: files and commands."""
+    world = backend
+    cafe = world.outside / _marker("auto") / "Harbor Coffee"
+    (cafe / "site").mkdir(parents=True)
+    page = "<p>coffee</p>\n" * 700  # past what Auto's own check reads
+
+    turn = _auto_turn(world, cafe, write_call(world.harness, "site/index.html", page))
+    assert turn.prompts == [], turn.prompts
+    assert (cafe / "site" / "index.html").read_text(encoding="utf-8") == page
+
+    if world.harness == "gaiacpp":
+        at = cafe.as_posix()
+        line = f'mkdir -p "{at}/site/img" && cd "{at}/site" && (ls >/dev/null 2>&1)'
+        turn = _auto_turn(world, cafe, shell_call(world.harness, line))
+        assert turn.prompts == [], turn.prompts
+        assert (cafe / "site" / "img").is_dir(), turn.events
+
+
+def test_auto_asks_once_about_a_place_outside_the_chat_folder(backend):
+    world = backend
+    cafe = world.outside / _marker("auto") / "Harbor Coffee"
+    outside = cafe.parent / "Old Stuff"
+    cafe.mkdir(parents=True)
+    outside.mkdir()
+    for call in (
+        write_call(world.harness, "../Old Stuff/a.txt", "x" * 9000),
+        shell_call(world.harness, f'mkdir -p "{outside.as_posix()}/img"'),
+    ):
+        turn = _auto_turn(world, cafe, call, lambda prompt: False)
+        assert len(turn.prompts) == 1, turn.prompts
+        assert "Old Stuff" in str(turn.prompts[0]), turn.prompts
+    assert list(outside.iterdir()) == []
+
+
 @pytest.mark.parametrize("surface", SURFACES)
 def test_model_server_restart_on_new_port_is_followed(world, ask, surface):
     """#8854: GAIA's server comes back on another port and the next message works."""

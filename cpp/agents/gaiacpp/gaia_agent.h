@@ -131,6 +131,7 @@ public:
         bool outside = false;  // the card also opens a place outside the folders, so a person must answer it
         std::string grant;     // what "always" covers; "" when it isn't offered
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
+        std::string landsAt;   // where a file_write or file_edit really lands, links followed; "" when that can't be told
     };
     const FileCard& fileCard() const { return fileCard_; }
     /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
@@ -774,6 +775,7 @@ private:
         bool reads = false;
     };
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
+    std::string approvedTarget_;                     // where the write the user just allowed was going to land
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them
     unsigned long long cardStep_ = 0;                // the step the two lists below belong to

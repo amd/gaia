@@ -104,7 +104,9 @@ void GaiaAgent::setFileCards(FileCards cards) {
         };
     }
     toolRegistry().setConfirmRoute([this](const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
-        return putFileCard(tool, args, ask);
+        const ToolConfirmResult answer = putFileCard(tool, args, ask);
+        if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) approvedTarget_.clear();
+        return answer;
     });
     rebuildSystemPrompt();
 }
@@ -285,10 +287,17 @@ bool GaiaAgent::opensReads(const std::string& target) {
 ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
     if (outsideFile_ && outsideFile_->answered) return ToolConfirmResult::ALLOW_ONCE;
     const bool outside = outsideFile_.has_value();
+    const bool changesFile = tool.name == "file_write" || tool.name == "file_edit";
+    const std::string target = !changesFile ? "" : outside ? outsideFile_->path : landing(argOf(args, "path"));
+    struct Asking {
+        FileCard& card;
+        ~Asking() { card = {}; }
+    } asking{fileCard_};
+    approvedTarget_ = target;  // the tool is held to it when it runs
     if (!workspace_ || tool.name != "file_write" || !plainWrite(args) || !(outside || cardsShown())) {
+        fileCard_.landsAt = target;
         return ask(tool.name, args);
     }
-    const std::string target = outside ? outsideFile_->path : landing(argOf(args, "path"));
     const bool isNew = !target.empty() && nothingAt(target);
     const json listed = listedWrite(target, args);
     if (cardStep_ != stepSerial()) {
@@ -330,11 +339,7 @@ ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args,
     const std::string grant = !outside                   ? grantKeyOf(tool, args)
                               : folder.empty() || !isNew ? changes
                                                          : std::string(FileIOTools::kNewFilesFamily) + ":" + folder;
-    struct Asking {
-        FileCard& card;
-        ~Asking() { card = {}; }
-    } asking{fileCard_};
-    fileCard_ = {outside, grant, outside && isNew ? changes : ""};
+    fileCard_ = {outside, grant, outside && isNew ? changes : "", target};
     ToolConfirmResult answer;
     if (others.empty()) {
         json shown = args;
@@ -392,6 +397,13 @@ ToolInfo GaiaAgent::withFileAnswers(ToolInfo confined, ToolCallback direct) {
         }
         const std::string target = landing(argOf(args, "path"));
         const bool writes = name != "file_read";
+        const std::string approved = std::exchange(approvedTarget_, "");
+        if (writes && !approved.empty() && refusedPathKey(target) != refusedPathKey(approved)) {
+            return json{{"status", "error"},
+                        {"error", "Not done: this was approved for " + approved +
+                                      ", and the path leads somewhere else now. Try again so the user can be asked."},
+                        {"executed", false}};
+        }
         const bool gaias = !target.empty() && ((name == "file_write" && nothingAt(target)) || madeHere(target));
         json result;
         if (!answered) {

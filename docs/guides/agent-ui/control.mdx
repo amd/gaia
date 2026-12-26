@@ -609,8 +609,10 @@ question then says why it stopped.
   folder's instructions, installing or signing in to a tool's CLI, saving a
   skill, sharing with a coding app, erasing memory, anything GAIA's own checks
   would otherwise refuse, and an action too long for the check to read whole.
+  Saving a file in the chat's own folder never asks because the file is long.
 - **When it can't check.** If the model isn't loaded, the check fails or the
-  answer can't be read, GAIA asks and says why. A failed check is never a yes.
+  answer can't be read, GAIA asks and says so; open **Details** on the card
+  for what went wrong. A failed check is never a yes.
   The reason is shown in the app's language, and the model writes its own in
   the language you wrote in.
   A local chat is never checked by a cloud model.

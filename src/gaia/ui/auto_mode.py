@@ -25,6 +25,7 @@ See ``docs/plans/auto-permission-mode.md``.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -62,6 +63,7 @@ ALWAYS_ASKED_TOOLS = frozenset(
 )
 
 _ALWAYS_ASKED = "Auto mode always asks before this."
+_CHECK_FAILED = "Auto mode couldn't check this action, so it's asking you."
 
 #: How many of the user's latest messages the check reads, and how much of each.
 _USER_MESSAGES = 8
@@ -128,7 +130,7 @@ class Verdict:
     #: Which kind of reason, so the app can show it in the user's language:
     #: always_asked, too_long, no_model, check_failed or flagged.
     code: str = ""
-    #: For check_failed, what went wrong; shown as it is.
+    #: For check_failed, what went wrong, for the prompt's details.
     detail: str = ""
 
     def prompt_fields(self) -> Dict[str, str]:
@@ -205,14 +207,12 @@ class AutoReviewer:
             # GAIA's own checks would refuse it; only the person may say yes.
             return Verdict(False, _ALWAYS_ASKED, code="always_asked")
         if tool in PATH_TOOLS:
-            target = edit_target(args)
-            if target and edit_is_inside(target, self._folders):
+            if self._edits_inside(args):
                 return Verdict(True)
         if tool == WRITE_FILES_PROMPT and not truncated:
             files = args.get("files")
             if isinstance(files, list) and files:
-                targets = [edit_target(f) if isinstance(f, dict) else "" for f in files]
-                if all(t and edit_is_inside(t, self._folders) for t in targets):
+                if all(self._edits_inside(f) for f in files):
                     return Verdict(True)
         if truncated or len(_args_text(args)) > _ACTION_CHARS:
             # Whatever the check can't see could be the dangerous part.
@@ -235,7 +235,7 @@ class AutoReviewer:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
                 False,
-                f"Auto mode couldn't check this action ({exc}).",
+                _CHECK_FAILED,
                 checked=True,
                 code="check_failed",
                 detail=str(exc),
@@ -243,13 +243,12 @@ class AutoReviewer:
         except Exception as exc:  # pylint: disable=broad-except
             # Fails closed: the person is asked, and the cause is logged in full.
             logger.exception("Auto mode's check of %s failed", tool)
-            detail = f"{type(exc).__name__}: {exc}"
             return Verdict(
                 False,
-                f"Auto mode couldn't check this action ({detail}).",
+                _CHECK_FAILED,
                 checked=True,
                 code="check_failed",
-                detail=detail,
+                detail=f"{type(exc).__name__}: {exc}",
             )
         logger.info(
             "Auto mode %s %s%s",
@@ -258,6 +257,11 @@ class AutoReviewer:
             f": {verdict.reason}" if verdict.reason else "",
         )
         return verdict
+
+    def _edits_inside(self, args: Any) -> bool:
+        # The agent may run in another process, so a relative path names no place here.
+        target = edit_target(args)
+        return os.path.isabs(target) and edit_is_inside(target, self._folders)
 
     def prompt(self, tool: str, args: Dict[str, Any], risk: Optional[str]) -> str:
         """The rules and the material: what the user said, and the action."""

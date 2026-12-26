@@ -2259,7 +2259,7 @@ export const enMessages = {
     'prompt.autoWhy.alwaysAsked': 'Auto mode always asks before this.',
     'prompt.autoWhy.tooLong': "Auto mode can't check an action this long.",
     'prompt.autoWhy.noModel': "Auto mode has no model it may use to check this chat's actions.",
-    'prompt.autoWhy.checkFailed': "Auto mode couldn't check this action ({detail}).",
+    'prompt.autoWhy.checkFailed': "Auto mode couldn't check this action, so it's asking you.",
     'prompt.autoWhy.flagged': 'Auto mode flagged this action.',
     'prompt.showAllLines': 'Show all {n} lines',
     'prompt.showLess': 'Show less',

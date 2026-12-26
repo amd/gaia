@@ -1399,6 +1399,10 @@ private:
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
+        // A relative path is read against this process's folder, which no front-end can know.
+        if (!card.landsAt.empty() && tool != kWriteFilesPrompt && card.landsAt != args.value("path", "")) {
+            ev["prompt_context"]["file_path"] = card.landsAt;
+        }
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         if (tool == "web_fetch") {
             const std::string note = forwardingNote(args.value("url", ""));
@@ -1441,7 +1445,8 @@ private:
             --approvalsReturning_;
             // Another chat may have moved the process; the shell keeps its own folder.
             std::error_code ec;
-            if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+            if (!s.shellDir.empty()) fs::current_path(fs::u8path(s.shellDir), ec);
+            if (ec) throw std::runtime_error("Can't use " + s.shellDir + " as the working folder: " + ec.message());
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
         if (d == "always_changes" && !card.changes.empty()) {

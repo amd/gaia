@@ -4,6 +4,18 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`gaiacpp` says where a file it writes lands.** When the model gives a relative
+  path, or one through a link, `prompt_context.file_path` holds the absolute place, so
+  a host can judge the write by it. If the path leads somewhere else by the time it is
+  allowed, nothing is written.
+- **`gaiacpp` asks about the path a command really names.** A folder with a space in
+  its name was cut short (`Harbor` for `Harbor Coffee`), and a piece of code in a
+  command could be taken for a drive (`B:\`).
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.

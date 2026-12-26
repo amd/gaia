@@ -345,6 +345,7 @@ add_library(gaia_core
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
+    src/shell_lexer.cpp
     src/document_index.cpp
     src/pdf_text.cpp
     src/memory_store.cpp

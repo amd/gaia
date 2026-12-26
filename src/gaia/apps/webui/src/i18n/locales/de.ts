@@ -5636,7 +5636,7 @@ const messages: Messages = {
     'perm.autoPendingNote': 'Auto gilt ab dem nächsten Schritt. Die bereits wartende Frage braucht noch deine Antwort.',
     'prompt.autoReason': 'Der Auto-Modus hat angehalten, um zu fragen:',
     'prompt.autoWhy.alwaysAsked': 'Der Auto-Modus fragt hier immer vorher.',
-    'prompt.autoWhy.checkFailed': 'Der Auto-Modus konnte diese Aktion nicht prüfen ({detail}).',
+    'prompt.autoWhy.checkFailed': 'Der Auto-Modus konnte diese Aktion nicht prüfen und fragt deshalb dich.',
     'prompt.autoWhy.flagged': 'Der Auto-Modus hat diese Aktion markiert.',
     'prompt.autoWhy.noModel': 'Der Auto-Modus hat kein Modell, mit dem er die Aktionen dieses Chats prüfen darf.',
     'prompt.autoWhy.tooLong': 'Der Auto-Modus kann eine so lange Aktion nicht prüfen.',

@@ -2215,7 +2215,7 @@ const messages: Messages = {
     'prompt.autoWhy.alwaysAsked': 'O modo automático sempre pergunta antes disto.',
     'prompt.autoWhy.tooLong': 'O modo automático não consegue verificar uma ação tão longa.',
     'prompt.autoWhy.noModel': 'O modo automático não tem um modelo que possa usar para verificar as ações deste chat.',
-    'prompt.autoWhy.checkFailed': 'O modo automático não conseguiu verificar esta ação ({detail}).',
+    'prompt.autoWhy.checkFailed': 'O modo automático não conseguiu verificar esta ação, por isso está perguntando a você.',
     'prompt.autoWhy.flagged': 'O modo automático sinalizou esta ação.',
     'prompt.showAllLines': 'Mostrar todas as {n} linhas',
     'prompt.showLess': 'Mostrar menos',

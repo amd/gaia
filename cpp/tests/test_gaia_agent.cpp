@@ -5660,6 +5660,32 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     for (const auto& name : gated) EXPECT_TRUE(tools.count(name)) << name;
 }
 
+// The Agent UI judges a write by the place it lands, so a new tool that writes where it is told must say that place
+// on its card (putFileCard, FileCard::landsAt) and join this list.
+TEST(GaiaAgentTest, EveryGatedToolThatTakesAPathIsKnownToSayWhereItLands) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.screenshots = true;
+    o.transcribeModel = "whisper";
+    o.imageModel = "sd";
+    GaiaAgent agent(cfgFor(mock), o);
+    std::set<std::string> named;
+    for (const auto& [name, info] : agent.tools().allTools()) {
+        if (info.policy != ToolPolicy::CONFIRM) continue;
+        for (const auto& parameter : info.parameters) {
+            for (const char* word : {"path", "file", "folder", "dir", "output", "dest", "save"}) {
+                if (parameter.name.find(word) != std::string::npos) named.insert(name + "." + parameter.name);
+            }
+        }
+    }
+    // The app decides only file_write and file_edit by their path; the others go to Auto's own check or the person.
+    EXPECT_EQ(named, (std::set<std::string>{"file_edit.path", "file_write.path", "generate_image.output_path",
+                                            "git_diff.path", "git_log.path", "take_screenshot.output_path",
+                                            "wait_for_condition.working_directory"}));
+}
+
 TEST(GaiaAgentTest, AnAlwaysGrantMadeOnlineDoesNotRunAnOnlineCommandOnceTheInternetIsOff) {
     Workdir w;
     bench::MockLlmServer mock;

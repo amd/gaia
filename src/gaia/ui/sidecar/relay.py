@@ -533,14 +533,15 @@ def _dispatch_one(
                     args[RISK_NOTE_ARG] = str(context["risk_note"])
                 if context.get("site"):
                     args[SITE_ARG] = str(context["site"])
-                if context.get("file_path"):
-                    args["file_path"] = str(context["file_path"])
                 if isinstance(context.get("script"), dict):
                     args[SCRIPT_ARG] = context["script"]
                 # What GAIA checked, in place of the model's own spelling.
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # After the rename, so the model's own spelling can't replace it.
+            if isinstance(context, dict) and context.get("file_path"):
+                args["file_path"] = str(context["file_path"])
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):

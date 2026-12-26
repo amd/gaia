@@ -9909,6 +9909,30 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+const CHECK_FAILED_PROMPT = [{
+    type: 'permission_request', tool: 'run_shell_command', tool_label: 'running a shell command', confirm_id: 'c-check',
+    args: { command: 'npm run build' }, auto_reason: "Auto mode couldn't check this action, so it's asking you.", auto_reason_code: 'check_failed',
+    auto_reason_detail: 'Error in chat completions (status 500) from the model server at localhost:59331: {"error":{"code":500,"message":"slot unavailable","type":"server_error"}}',
+}];
+
+for (const locale of ['en', 'ar']) {
+    test(`a check that failed says so plainly, the server's text under Details (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, CHECK_FAILED_PROMPT);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('build it');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(page.getByTestId('perm-auto-reason')).toBeVisible();
+        await expect(card).not.toContainText('status 500');
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
+        await shot(page, `permission-check-failed-${locale}`);
+        await page.locator('.perm-card-args-toggle').click();
+        await expect(page.getByTestId('perm-auto-detail')).toContainText('status 500');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-check-failed-details-${locale}`);
+    });
+}
+
 for (const [locale, left] of [['en', /^10:00 left$|^9:5\d left$/], ['de', /^noch (10:00|9:5\d)$/], ['ar', /^يتبقى (10:00|9:5\d)( \(.*\))?$/]] as const) {
     test(`a permission prompt's countdown says it is time left, not a clock time (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{ ...PYTHON_PROMPT[0], timeout_seconds: 600 }]);

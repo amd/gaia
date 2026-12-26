@@ -3,7 +3,7 @@
 
 /** A call Auto mode flagged says why it asked, above the usual buttons. */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -46,9 +46,13 @@ describe('a prompt Auto mode raised', () => {
         expect(screen.getByTestId('perm-auto-reason').textContent).toBe('Auto mode always asks before this.');
     });
 
-    it('keeps what went wrong when a check could not run', () => {
-        show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: 'timed out' });
-        expect(screen.getByTestId('perm-auto-reason').textContent).toBe("Auto mode couldn't check this action (timed out).");
+    it('says plainly that a check could not run, with what went wrong under Details', () => {
+        const raw = 'Error in chat completions (status 500) from the model server at localhost:59331: {"error":"x"}';
+        show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: raw });
+        expect(screen.getByTestId('perm-auto-reason').textContent).toBe("Auto mode couldn't check this action, so it's asking you.");
+        expect(screen.queryByText(/status 500/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+        expect(screen.getByTestId('perm-auto-detail').textContent).toBe(raw);
     });
 
     it('shows the reason the model wrote, as it wrote it', () => {
