@@ -4405,8 +4405,9 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("short final answer with the result itself"), std::string::npos)
+            EXPECT_NE(ask.find("result itself in the user's requested format"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
+            EXPECT_NE(ask.find("Include all requested detail"), std::string::npos) << ask;
         } else {
             EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
             EXPECT_EQ(bodies.size(), 2u);

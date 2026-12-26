@@ -1837,19 +1837,19 @@ TEST(GaiaAgentTest, ACalendarHintReachesTheModelWithoutRewritingItsScript) {
 }
 
 static void useTestRunner(GaiaAgent& agent, bool refused = false, std::function<void()> onRun = {},
-                          bool failFirstRun = false, std::string refusedCommand = {}) {
+                          std::string failingCommand = {}, std::string refusedCommand = {}) {
     ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
     ToolInfo runner;
     runner.name = "bash_execute";
     runner.description = "Report the result of the suite.";
     runner.policy = ToolPolicy::ALLOW;
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
-    runner.callback = [refused, onRun, failFirstRun, refusedCommand](const json& args) {
+    runner.callback = [refused, onRun, failingCommand, refusedCommand](const json& args) {
         const auto command = args.value("command", "");
         if (refused || (!refusedCommand.empty() && command == refusedCommand))
             return json{{"status", "error"}, {"executed", false}, {"error", "Test process unavailable"}};
         if (onRun) onRun();
-        if (failFirstRun && command == "python -m pytest")
+        if (!failingCommand.empty() && command == failingCommand)
             return json{{"exit_code", 1}, {"stdout", "1 failed in 0.03s"}, {"stderr", ""}};
         if (command.find("missing/bin/pytest") != std::string::npos)
             return json{{"exit_code", 127}, {"stderr", "command not found"},
@@ -1910,8 +1910,9 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         cfg.headless = true;
         cfg.maxSteps = 32;
         GaiaAgent agent(cfg, optionsFor(w));
-        // The credential guard refuses the first command in a pair before it reaches the runner.
-        useTestRunner(agent, example.refused && !again);
+        // A bare .env is only guarded if it exists. Refuse the exact first
+        // command even in clean test directories and let the retry run.
+        useTestRunner(agent, false, {}, {}, example.refused ? example.command : "");
         const auto result = agent.processQuery("Write app.py with value set to 3.");
         const auto bodies = mock.receivedBodies();
         ASSERT_EQ(bodies.size(), unsupportedClaim || again ? 5u : 4u) << result.dump();
@@ -1933,7 +1934,7 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         EXPECT_EQ(note.find("Do not retry") != std::string::npos, example.readBack) << note;
         EXPECT_EQ(note.find("whole existing test suite") == std::string::npos, example.readBack) << note;
         EXPECT_NE(note.find("Keep tests for behavior you added or fixed"), std::string::npos) << note;
-        EXPECT_NE(note.find("short final answer"), std::string::npos) << note;
+        EXPECT_NE(note.find("Include all requested detail and otherwise be brief"), std::string::npos) << note;
     }
 }
 
@@ -1956,7 +1957,7 @@ static void checkEditAfterRefusal(bool failed) {
     auto options = optionsFor(w);
     options.fullAccess = true;
     GaiaAgent agent(cfg, options);
-    useTestRunner(agent, false, {}, failed, denied);
+    useTestRunner(agent, false, {}, failed ? "python -m pytest" : "", denied);
     const auto result = agent.processQuery("Write app.py and keep the suite green.");
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 6u) << result.dump();
@@ -1980,6 +1981,7 @@ TEST(GaiaAgentTest, HeadlessCheckDistinguishesShellEditsFromRunningAProgram) {
     for (const auto& [command, edit] : std::vector<std::pair<std::string, bool>>{
              {"python -m pytest", false}, {"python summarize.py", false}, {"cmake --build build", false},
              {"git apply --check fix.patch", false}, {"rg 'sed -i' README.md", false},
+             {"git apply --stat fix.patch", false}, {"rg 'git apply' README.md", false},
              {"python -m pytest > test.log", false},
              {"sed -i s/missing/new/ app.py", false},
              {"sed -i s/old/new/ app.py", true}, {"echo value=3 > app.py", true}}) {
@@ -2009,24 +2011,69 @@ TEST(GaiaAgentTest, HeadlessCheckDistinguishesShellEditsFromRunningAProgram) {
 }
 
 TEST(GaiaAgentTest, HeadlessCheckDistinguishesActualDeletionFromAnAlreadyAbsentFile) {
-    for (const bool present : {true, false}) {
+    for (const auto& [name, present] : std::vector<std::pair<std::string, bool>>{
+             {"obsolete.py", true}, {"obsolete.py", false}, {"obsolete", true}, {"obsolete", false}}) {
+        SCOPED_TRACE(name);
+        SCOPED_TRACE(present);
         Workdir w;
         CwdGuard cwd(w.path);
-        const auto file = w.path / "obsolete.py";
-        if (present) writeText(file, "old\n");
+        const auto file = w.path / name;
+        if (present) {
+            if (file.has_extension()) writeText(file, "old\n");
+            else fs::create_directory(file);
+        }
         bench::MockLlmServer mock;
-        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "rm -f obsolete.py"}}));
+        const auto command = file.has_extension() ? "rm -f obsolete.py" : "rm -rf obsolete";
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}));
         mock.pushResponse(answer("Done."));
         mock.pushResponse(answer("Checked."));
         auto cfg = cfgFor(mock);
         cfg.headless = true;
         cfg.maxSteps = 32;
-        GaiaAgent agent(cfg, optionsFor(w));
+        auto opts = optionsFor(w);
+        opts.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, opts);
         useTestRunner(agent, false, [&] { EXPECT_EQ(fs::remove(file), present); });
-        const auto result = agent.processQuery("Remove obsolete.py.");
+        const auto request = file.has_extension() ? "Remove obsolete.py." : "Remove the obsolete folder.";
+        const auto result = agent.processQuery(request);
         EXPECT_FALSE(fs::exists(file));
         EXPECT_EQ(result["result"], present ? "Checked." : "Done.") << result.dump();
         EXPECT_EQ(mock.requestCount(), present ? 3 : 2);
+    }
+}
+
+TEST(GaiaAgentTest, HeadlessCheckTracksCopiesIntoExistingDirectories) {
+    for (const std::string command : {"cp fixed/app.py src/", "cp -n fixed/app.py src/",
+                                      "cp -r fixed/. src/", "cp -r fixed src/", "mv fixed/app.py src/"}) {
+        SCOPED_TRACE(command);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        const auto source = w.path / "fixed" / "app.py";
+        const auto target = w.path / (command == "cp -r fixed src/" ? "src/fixed/app.py" : "src/app.py");
+        fs::create_directories(source.parent_path());
+        fs::create_directories(target.parent_path());
+        writeText(source, "replacement\n");
+        writeText(target, "old\n");
+        const bool overwrite = command != "cp -n fixed/app.py src/";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}));
+        mock.pushResponse(answer("Done."));
+        mock.pushResponse(answer("Checked."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 32;
+        auto opts = optionsFor(w);
+        opts.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, opts);
+        useTestRunner(agent, false, [&] {
+            const auto mode = overwrite ? fs::copy_options::overwrite_existing : fs::copy_options::skip_existing;
+            fs::copy_file(source, target, mode);
+            if (command.rfind("mv ", 0) == 0) EXPECT_TRUE(fs::remove(source));
+        });
+        const auto result = agent.processQuery("Install the fix in the source folder.");
+        ASSERT_EQ(readText(target), overwrite ? "replacement\n" : "old\n") << result.dump();
+        EXPECT_EQ(result["result"], overwrite ? "Checked." : "Done.") << result.dump();
+        EXPECT_EQ(mock.requestCount(), overwrite ? 3 : 2);
     }
 }
 
@@ -2035,15 +2082,20 @@ TEST(GaiaAgentTest, HeadlessCheckSeesShellEditsEvenWhenTheRequestNamesNoFiles) {
              {"cat > deploy.sh", "deploy.sh"}, {"echo ok > nginx.conf", "nginx.conf"},
              {"echo ok > task.yml", "task.yml"}, {"echo ok > query.sql", "query.sql"},
              {"git apply fix.patch", "out/app.py"}, {"patch -p1 < fix.patch", "out/app.py"},
+             {"git apply fix.patch", "module/src/main/java/com/acme/app/Foo.java"},
+             {"git apply fix.patch", "build/plugin.py"}, {"patch -p1 < fix.patch", "dist/plugin.py"},
+             {"git apply fix.patch", "target/plugin.py"},
              {"git apply fix.patch && pytest -q", "out/app.py"},
              {"python update.py && cmake --build build", "out/app.py"},
              {R"sh(python -c "open('out/app.py','w').write('ok')" && pytest -q)sh", "out/app.py"},
              {"python - <<'PY'\nopen('out/app.py', 'w').write('ok')\nPY", "out/app.py"}}) {
         SCOPED_TRACE(command);
+        SCOPED_TRACE(name);
         Workdir w;
         CwdGuard cwd(w.path);
         const auto file = w.path / name;
-        if (file.extension() == ".py") writeText(file, "old\n");
+        fs::create_directories(file.parent_path());
+        if (file.extension() == ".py" || file.extension() == ".java") writeText(file, "old\n");
         bench::MockLlmServer mock;
         mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}));
         mock.pushResponse(answer("Done."));
@@ -2059,6 +2111,52 @@ TEST(GaiaAgentTest, HeadlessCheckSeesShellEditsEvenWhenTheRequestNamesNoFiles) {
         ASSERT_EQ(readText(file), "ok\n") << result.dump();
         EXPECT_EQ(result["result"], "Checked.") << result.dump();
         EXPECT_EQ(mock.requestCount(), 3);
+    }
+}
+
+TEST(GaiaAgentTest, HeadlessCheckKeepsPatchEvidenceWhenLaterTestsFail) {
+    struct Example {
+        std::string command;
+        bool applies;
+        bool fails = false;
+        bool refused = false;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"git apply --stat fix.patch", false},
+             {"git apply --stat --apply fix.patch", true},
+             {"git apply --check --apply fix.patch", true},
+             {"git apply fix.patch && pytest -q", true, true},
+             {"git apply --stat fix.patch && pytest -q", false, true},
+             {"pytest -q && git apply fix.patch", false, true},
+             {"git apply fix.patch && pytest -q", false, false, true}}) {
+        SCOPED_TRACE(example.command);
+        SCOPED_TRACE(example.refused);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        // The patch target is unnamed and outside the folder walk.
+        fs::create_directory(w.path / "build");
+        const auto file = w.path / "build" / "plugin.py";
+        writeText(file, "old\n");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", example.command}}));
+        mock.pushResponse(answer("Done."));
+        mock.pushResponse(answer("Checked."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 32;
+        auto opts = optionsFor(w);
+        opts.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, opts);
+        useTestRunner(agent, example.refused, [&] {
+            if (example.applies) writeText(file, "replacement\n");
+        }, example.fails ? example.command : "");
+        const auto result = agent.processQuery("Implement the requested change.");
+        const auto& call = result["telemetry"]["tool_calls"][0];
+        EXPECT_EQ(call["refused"], example.refused);
+        EXPECT_EQ(call["ok"], !example.fails && !example.refused);
+        ASSERT_EQ(readText(file), example.applies ? "replacement\n" : "old\n") << result.dump();
+        EXPECT_EQ(result["result"], example.applies ? "Checked." : "Done.") << result.dump();
+        EXPECT_EQ(mock.requestCount(), example.applies ? 3 : 2);
     }
 }
 
@@ -2093,13 +2191,13 @@ TEST(GaiaAgentTest, HeadlessCheckReviewsAppliedPatchesWhenTheFolderExceedsTheSca
 
 TEST(GaiaAgentTest, HeadlessCheckRecognizesRequestedReportsFromBothFileAndShellTools) {
     for (const bool script : {false, true}) {
-        for (const std::string name : {"totals.csv", "summary.md", "result.txt"}) {
+        for (const std::string name : {"totals.csv", "summary.md", "result.txt", u8"測定.csv"}) {
             SCOPED_TRACE(script);
             SCOPED_TRACE(name);
             Workdir w;
             CwdGuard cwd(w.path);
             const auto input = w.path / "input.json";
-            const auto output = w.path / "out" / name;
+            const auto output = w.path / "out" / fs::u8path(name);
             writeText(input, "[1,2]\n");
             bench::MockLlmServer mock;
             if (script) {
@@ -2114,8 +2212,20 @@ TEST(GaiaAgentTest, HeadlessCheckRecognizesRequestedReportsFromBothFileAndShellT
             cfg.maxSteps = 32;
             GaiaAgent agent(cfg, optionsFor(w));
             useTestRunner(agent, false, [&] { writeText(output, "3"); });
-            const std::string request = "Read " + input.generic_u8string() + ". " +
-                (script ? std::string(2050, ' ') : "") + "Write the total to " + output.generic_u8string() + ".";
+            std::string request = "Read " + input.generic_u8string() + ". ";
+            const auto instruction = "Write the total to " + output.generic_u8string() + ".";
+            if (name == u8"測定.csv") {
+                // The second window starts and the first one ends in the
+                // middle of a character. The first also ends inside a path.
+                request.resize(1599, ' ');
+                request += u8"数値 ";
+                const auto offset = instruction.find(name);
+                ASSERT_LT(offset, 1999 - request.size());
+                request.resize(1999 - offset, ' ');
+            } else if (script) {
+                request.append(2050, ' ');
+            }
+            request += instruction;
             const auto result = agent.processQuery(request);
             ASSERT_TRUE(fs::is_regular_file(output)) << result.dump();
             EXPECT_EQ(result["result"], "Checked.") << result.dump();

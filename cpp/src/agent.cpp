@@ -5577,7 +5577,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             m.content += "After any commit, rename or deletion, build and verify the affected tests on "
                          "exactly what you leave. ";
         }
-        m.content += "Give a short final answer with the result itself in the user's requested format. "
+        m.content += "Give the result itself in the user's requested format. Include all requested detail "
+                     "and otherwise be brief. "
                      "Keep this check private and never describe it, list its steps or quote it in the answer.";
         return m;
     };

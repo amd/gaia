@@ -784,7 +784,9 @@ std::string fileStamps(const std::vector<std::string>& paths) {
         const fs::path path = fs::u8path(p);
         const auto size = fs::file_size(path, ec);
         if (ec) {
-            out += "-;";
+            // file_size fails for directories too. Removing or moving one
+            // must be distinguishable from naming a path that never existed.
+            out += fs::is_directory(path, ec) ? "d;" : "-;";
             continue;
         }
         const auto written = fs::last_write_time(path, ec);
@@ -3424,10 +3426,18 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
             check.swap(pendingShellCheck_);
         }
         if (call.executed && check) {
-            const auto after = check->folderBefore ? shellFolderState(check->folder) : std::nullopt;
-            const bool unmeasuredEdit = !after && check->editCommand && call.ok();
-            if (unmeasuredEdit || (after && after != check->folderBefore) ||
-                fileStamps(check->files) != check->before) {
+            // A bounded walk can skip the very subtree a patch changed. It
+            // provides positive evidence for scripts, never a veto on an edit.
+            // The exit code belongs to the whole line. A failing test after
+            // an applied patch does not undo that patch.
+            const bool likelyEdit = (check->editCommand && call.ok()) ||
+                                    (check->editBeforeLast && !call.commandFailure.empty());
+            bool changed = likelyEdit || fileStamps(check->files) != check->before;
+            if (!changed && check->folderBefore) {
+                const auto after = shellFolderState(check->folder);
+                changed = after && after != check->folderBefore;
+            }
+            if (changed) {
                 std::lock_guard<std::mutex> lock(turnListingMu_);
                 lastShellChange_ = turnToolCalls().size();
             }
@@ -10219,10 +10229,14 @@ std::vector<std::string> GaiaAgent::namedTaskFiles() const {
     const auto& request = turnRequest();
     add(findNextClaimedPath(request, 0).path);
     for (size_t i = 0; i < request.size() && files.size() < 64; i += 1600) {
-        const auto chunk = request.substr(i, 2000);
+        // An absolute path can reach the edge of a window. u8path on
+        // Windows rejects even one partial character.
+        const size_t start = utf8Boundary(request, i);
+        const size_t end = utf8Boundary(request, start + 2000);
+        const auto chunk = request.substr(start, end - start);
         for (const auto& path : requestedOutputs(chunk)) add(path);
         for (const auto& path : requestPaths(chunk)) add(path);
-        if (i + chunk.size() >= request.size()) break;
+        if (end == request.size()) break;
     }
     return {files.begin(), files.end()};
 }
@@ -10231,6 +10245,8 @@ std::vector<std::string> GaiaAgent::namedTaskFiles() const {
 // Compare metadata only, within the same entry limit as the directory tree tool. A
 // large or unreadable folder still has the explicit target and edit-command checks below.
 std::optional<std::string> GaiaAgent::shellFolderState(const std::string& folder) const {
+    // Stop between entries on a slow volume, even well below the entry limit.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
     const fs::path dir = fs::u8path(folder);
     const auto home = paths::homeDir();
     std::error_code ec;
@@ -10241,7 +10257,7 @@ std::optional<std::string> GaiaAgent::shellFolderState(const std::string& folder
     size_t seen = 0;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
-        if (++seen > 4096) return std::nullopt;
+        if (++seen > 4096 || std::chrono::steady_clock::now() >= deadline || isCancelled()) return std::nullopt;
         const auto name = it->path().filename().u8string();
         const auto path = it->path().u8string();
         const auto status = it->symlink_status(ec);
@@ -10286,6 +10302,18 @@ bool runsTests(const std::string& command) {
     }
     return false;
 }
+
+bool previewsPatch(const std::string& part) {
+    // git apply --stat normally reports only, but --apply also writes the patch.
+    bool report = false, apply = false;
+    for (const auto& word : shellWords(part)) {
+        if (word == "--") break;
+        if (word == "--dry-run") return true;
+        if (word == "--apply") apply = true;
+        if (word == "--stat" || word == "--numstat" || word == "--summary" || word == "--check") report = true;
+    }
+    return report && !apply;
+}
 }  // namespace
 
 // A successful exit alone is not evidence of a change. Keep checking shell calls
@@ -10294,31 +10322,48 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     const auto cfg = config();
     if (!cfg.headless || !cfg.finalCheck || isReadOnlyShellCommand(command)) return;
     ShellCheck check;
-    auto consider = [&](const std::string& path) {
-        if (workspace_ && !workspace_->checkPath(path).empty()) return;
-        if (!isScratchEdit(path, scratchDir_)) check.files.push_back(path);
+    auto taskPath = [&](const std::string& path) {
+        return (!workspace_ || workspace_->checkPath(path).empty()) && !isScratchEdit(path, scratchDir_);
     };
-    for (const auto& path : namedTaskFiles()) consider(path);
+    for (const auto& path : namedTaskFiles()) {
+        if (taskPath(path)) check.files.push_back(path);
+    }
     const auto judged = judgeShellCommand(command, folder, {}, nullptr);
     for (const auto& path : judged.writes.paths) {
-        if (needsFileCheckForPath(path)) consider(paths::fromShellPath(path));
+        const auto target = paths::fromShellPath(path);
+        if (needsFileCheckForPath(target) && taskPath(target)) check.files.push_back(target);
+    }
+    // cp and mv into an existing directory can overwrite a child without
+    // changing the directory itself. For a whole subtree there is no single
+    // child to compare (an empty name means the contents of "source/.").
+    for (const auto& [dest, names] : judged.writes.into) {
+        const auto target = paths::fromShellPath(dest);
+        std::error_code ec;
+        if (!taskPath(target) || !fs::is_directory(fs::u8path(target), ec)) continue;
+        for (const auto& name : names) {
+            const auto child = fs::u8path(target) / fs::u8path(name);
+            if (!taskPath(child.u8string())) continue;
+            if (name.empty() || fs::is_directory(child, ec)) check.editCommand = true;
+            else if (needsFileCheckForPath(name)) check.files.push_back(child.u8string());
+        }
     }
     const auto dir = paths::fromShellPath(folder);
     check.folder = dir.empty() || (workspace_ && !workspace_->contains(dir)) ? workingFolder() : dir;
     // Ignore caches from verification alone. A patch or script in a
     // different segment can still edit an unnamed source file.
     if (!judged.writes.complete) {
-        static const std::regex preview(R"((?:^|\s)--(?:dry-run|check|stat|numstat|summary)(?=\s|$))");
-        bool compare = false;
-        for (const auto& part : shellSegments(command)) {
+        bool compare = false, sawEdit = false;
+        for (const auto& part : shellSegments(withoutInertText(command))) {
             if (part.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            if (sawEdit) check.editBeforeLast = true;
             if (shellChangesCode(part)) {
                 compare = true;
-                if (!onlyShowsText(part) && !std::regex_search(part, preview)) check.editCommand = true;
+                if (!onlyShowsText(part) && !previewsPatch(part)) sawEdit = true;
             } else if (!runsTests(part) && !runsBuild(part) && !isReadOnlyShellCommand(part)) {
                 compare = true;
             }
         }
+        check.editCommand = check.editCommand || sawEdit;
         if (compare) check.folderBefore = shellFolderState(check.folder);
     }
     check.before = fileStamps(check.files);

@@ -790,7 +790,8 @@ private:
         std::string before;
         std::string folder;
         std::optional<std::string> folderBefore;
-        bool editCommand = false;  // a known edit still needs review when a large folder cannot be compared
+        bool editCommand = false;  // a patch or directory copy can change files outside the bounded scan
+        bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
     };
     std::optional<ShellCheck> pendingShellCheck_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
