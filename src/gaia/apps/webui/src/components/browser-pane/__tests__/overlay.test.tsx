@@ -263,7 +263,10 @@ describe('BrowserPane', () => {
         expect(paneShown()).toHaveClass('is-full');
         act(() => useChatStore.setState({ awaitingBySession: { 'chat-a': 'permission' } }));
         expect(paneShown()).not.toHaveClass('is-full');
+        // Nor can it cover a question already waiting.
+        expect(screen.getByRole('button', { name: 'Full view' })).toBeDisabled();
         act(() => useChatStore.setState({ awaitingBySession: {} }));
+        expect(screen.getByRole('button', { name: 'Full view' })).toBeEnabled();
     });
 
     it('a new tab page lists recent pages and opens one in the active tab', async () => {

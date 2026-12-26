@@ -257,7 +257,7 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                 onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
                 importSupported={chromeImportSupported}
                 full={full}
-                onToggleFull={() => setFull((f) => !f)}
+                onToggleFull={needsUser ? undefined : () => setFull((f) => !f)}
             />
             {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} turnRunning={turnRunning} />}
             {active.dialog && <PageDialogBar tab={active} api={api} />}

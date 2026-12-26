@@ -32,7 +32,8 @@ interface BrowserToolbarProps {
     importSupported?: boolean;
     /** The pane fills the window. */
     full: boolean;
-    onToggleFull: () => void;
+    /** Unset while GAIA waits for an answer in the chat full view would cover. */
+    onToggleFull?: () => void;
 }
 
 export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported, full, onToggleFull }: BrowserToolbarProps) {
@@ -148,6 +149,7 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChrom
                     aria-label={t('browserPane.fullView')}
                     aria-pressed={full}
                     title={full ? t.hint(t('browserPane.fullViewExit'), 'Esc') : t('browserPane.fullView')}
+                    disabled={!onToggleFull}
                     onClick={onToggleFull}
                 >
                     {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}

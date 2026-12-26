@@ -3237,7 +3237,8 @@ constexpr SectionEntry kSections[] = {
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
      "- **Full view** (the two arrows) fills the window with the page. The same\n"
          "  button or **Esc** goes back to the chat, and the page carries on where it\n"
-         "  was. If GAIA needs an answer from you, the chat comes back by itself.\n"
+         "  was. A page that uses **Esc** itself gets the key too. If GAIA needs an answer\n"
+         "  from you, the chat comes back by itself.\n"
          "- **More (\342\213\257)** holds everything else:\n"
          "  - **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "    and height you type, turned sideways with **Rotate**, and in light or dark\n"
