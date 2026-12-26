@@ -14,6 +14,9 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+#: Each wait ends when its thread is done; this only stops a hung one.
+HANG_S = 60
+
 
 def test_voice_modules_never_load_a_local_model_runtime():
     """Speech runs in Lemonade, so the voice modules never import torch."""
@@ -222,11 +225,11 @@ class TestRecording:
         # stop_recording joins its workers without a timeout, so bound it here or a hang stalls the suite instead of failing.
         stopper = threading.Thread(target=recorder.stop_recording, daemon=True)
         stopper.start()
-        stopper.join(timeout=2.0)
+        stopper.join(timeout=HANG_S)
         assert not stopper.is_alive(), "stop_recording hung joining a worker thread"
 
-        record_thread.join(timeout=2.0)
-        process_thread.join(timeout=2.0)
+        record_thread.join(timeout=HANG_S)
+        process_thread.join(timeout=HANG_S)
         assert not record_thread.is_alive()
         assert not process_thread.is_alive()
         assert not recorder.is_recording
@@ -304,13 +307,13 @@ class TestRecording:
         recorder.record_thread = threading.Thread(target=recorder._record_audio)
         recorder.record_thread.start()
 
-        # Wait for speech detection and silence timeout
-        time.sleep(2.0)
-        recorder.is_recording = False
-        recorder.record_thread.join(timeout=2.0)
+        try:
+            speech = recorder.audio_queue.get(timeout=HANG_S)
+        finally:
+            recorder.is_recording = False
+            recorder.record_thread.join(timeout=HANG_S)
 
-        # Should have detected speech and queued it
-        assert not recorder.audio_queue.empty()
+        assert np.count_nonzero(speech) == 15 * chunk_size
 
     def test_pause_resume(self, recorder, mock_sd):
         """Test pause and resume functionality."""
@@ -335,19 +338,27 @@ class TestPauseAndCaptureFailure:
         """While paused the device is read and thrown away, never queued."""
         mock_stream = mock_sd.InputStream.return_value
         loud_audio = np.full((2048, 1), 0.1, dtype=np.float32)
-        mock_stream.read.return_value = (loud_audio, False)
+        silence = np.zeros_like(loud_audio)
+        chunks = iter([loud_audio] * 15)
+        reads = threading.Semaphore(0)
+
+        def read(_frames):
+            reads.release()
+            return next(chunks, silence), False
+
+        mock_stream.read.side_effect = read
 
         recorder.pause_recording()
         recorder.is_recording = True
         recorder.record_thread = threading.Thread(target=recorder._record_audio)
         recorder.record_thread.start()
         try:
-            time.sleep(0.5)
+            for _ in range(30):  # enough to queue the speech, were it not paused
+                assert reads.acquire(timeout=HANG_S)
         finally:
             recorder.is_recording = False
-            recorder.record_thread.join(timeout=2.0)
+            recorder.record_thread.join(timeout=HANG_S)
 
-        assert mock_stream.read.call_count > 1
         assert recorder.audio_queue.empty()
 
     def test_dead_capture_thread_reads_as_not_recording(self, recorder, mock_sd):
@@ -357,7 +368,7 @@ class TestPauseAndCaptureFailure:
 
         recorder.start_recording()
         try:
-            recorder.record_thread.join(timeout=2.0)
+            recorder.record_thread.join(timeout=HANG_S)
             assert not recorder.is_recording
             assert recorder.capture_failed
         finally:
