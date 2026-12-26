@@ -1703,7 +1703,8 @@ Deleting a chat deletes its copies.
     workbook) when retrying can't help until the file is fixed, or to
     `model_server_down` / `model_server_busy` / `model_server_failed` when
     the file is fine and the model server didn't answer or stopped mid-file,
-    so Retry works once it does.
+    so Retry works once it does. For `embedder_missing`, download the
+    document search model on the configured Lemonade server before retrying.
 
     **Errors:** 400 with `detail.status: "is_folder"` when the path is a folder
     (index it with `index-folder`); 400 for a file type GAIA doesn't index; 404
@@ -2468,7 +2469,8 @@ one else's:
     file is fine. The Agent UI re-indexes a `model_server_down` document by
     itself (`POST /api/documents/{doc_id}/reindex`) once the server is back; a
     `model_server_busy` or `model_server_failed` one waits for the user's
-    Retry.
+    Retry. A missing document search model also keeps the copy, with
+    `error_kind` `embedder_missing`. Download the model and retry the row.
   </Accordion>
 
   <Accordion title="GET /api/documents/{doc_id}/status">
@@ -2508,7 +2510,8 @@ one else's:
     `errors` and, in the same order, one `failures` entry per file with its
     `file` name and its error `kind` (`corrupted`, `encrypted`, `empty`,
     `empty_file`, `unsupported_workbook`, `model_server_down`,
-    `model_server_busy`, `model_server_failed`, or `null` when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
+    `model_server_busy`, `model_server_failed`, `embedder_missing`, or `null`
+    when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
     credentials or keys, and
     `skipped_images`: images, which GAIA reads only when each is added on its
     own. `skipped_files` names up to 50 of the skipped files, each with
@@ -2543,7 +2546,9 @@ one else's:
     Re-run the RAG indexing pipeline for a document — clears any previous
     failure, then always ends in `complete` or `failed` (never 200 while
     leaving the document in a bad state). 403 for a file that holds
-    credentials or keys.
+    credentials or keys. A missing document search model returns 409 with
+    `detail.status` set to `embedder_missing` and leaves the row ready to
+    retry after the model is downloaded.
   </Accordion>
 </AccordionGroup>
 

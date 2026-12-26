@@ -211,6 +211,26 @@ def test_a_declared_user_model_is_allowed_before_its_first_pull(local_only_on):
     local_only.assert_model_permitted(declared.model_id, lambda m: recipes)
 
 
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("model", ["user.Twin", "Twin"])
+def test_a_cloud_label_overrides_a_local_recipe(local_only_on, cached, model):
+    entry = {"id": "user.Twin", "recipe": "llamacpp", "labels": ["cloud"]}
+    listing = {"user.Twin": entry} if cached else {}
+    recipes = local_only.recipes_in_catalog(model, listing, lambda: {"data": [entry]})
+    with pytest.raises(CloudDisabledError):
+        local_only.assert_model_permitted(model, lambda m: recipes)
+
+
+def test_duplicate_model_ids_cannot_hide_a_provider(local_only_on):
+    entries = [
+        {"id": "Twin", "cloud_provider": "venice"},
+        {"id": "Twin", "recipe": "llamacpp"},
+    ]
+    recipes = local_only.recipes_in_catalog("Twin", {}, lambda: {"data": entries})
+    with pytest.raises(CloudDisabledError):
+        local_only.assert_model_permitted("Twin", lambda m: recipes)
+
+
 def test_the_guard_reads_the_catalog_through_the_restart_wrapper(
     local_only_on, monkeypatch
 ):

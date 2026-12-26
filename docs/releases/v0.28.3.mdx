@@ -1,6 +1,6 @@
 ---
 title: "v0.28.3"
-description: "One native agent for desktop, terminal, command line and Python, with a compatible core required for the Python client."
+description: "One native agent for desktop, terminal, command line and Python, better Word document search, and more reliable browser and memory tools."
 ---
 
 # GAIA v0.28.3 Release Notes
@@ -9,15 +9,29 @@ description: "One native agent for desktop, terminal, command line and Python, w
 
 - Desktop chat, the terminal UI, `gaia -p` and the Python client share the same native agent.
 - The Python client requires a core that ships the native session SDK.
+- Equations in Word files are read, instead of being dropped without a warning.
+- On a long reading job, GAIA no longer keeps a short digest of a cleared result that could stand in for the file.
+- The browser pane stops asking about pages it will refuse, and stops as soon as the answer is done.
+- Background memory checks compare a changed fact with its old value first.
 
 ## What's New
 
 - **One agent across clients** — Desktop, terminal and Python sessions use `gaiacpp` for the agent loop, tools and approval decisions. Each client still controls how it presents prompts and results.
 - **Native sessions from Python** — Use `from gaiapy import Session` with `gaia-agent-gaia` 0.4.0 and `amd-gaia` 0.28.3 or newer. See the [harness guide](/reference/harnesses) for setup and permission defaults.
+- **The line under an answer says what GAIA did for you** — such as "Created automation", with every step one click away, and a plain note about what Undo doesn't cover. (PR [#11577](https://github.com/amd/gaia/pull/11577))
 
 ## Bug Fixes
 
 - **Compatible installs** — Package managers and the Agent Hub now reject pairing the new Python client with GAIA 0.28.2, which lacks `gaia.gaiacpp_client`. ([#11590](https://github.com/amd/gaia/issues/11590))
+- **Equations in Word files are read** — in document search and the Python file read tools, written on one line such as `(a+b)/c`. (PR [#11593](https://github.com/amd/gaia/pull/11593))
+- **Cleared results no longer keep a digest on long reading jobs** — a cleared result says it was cleared, and the full output can be read again. (PR [#11501](https://github.com/amd/gaia/pull/11501))
+- **A changed fact reaches the memory check first** — close repeats of a fact no longer crowd out the update. (PR [#11599](https://github.com/amd/gaia/pull/11599))
+- **A new chat doesn't open with leftover files from other chats** — GAIA mentions them only when your request needs them. (PR [#11582](https://github.com/amd/gaia/pull/11582))
+- **GAIA doesn't ask to approve a page the browser pane refuses** (PR [#11583](https://github.com/amd/gaia/pull/11583))
+- **A click still counts when the pop-up it opened is blocked** (PR [#11595](https://github.com/amd/gaia/pull/11595))
+- **The browser pane's "GAIA is using this tab" strip ends with the answer** — and the chat footer keeps the model name on one line. (PR [#11581](https://github.com/amd/gaia/pull/11581))
+- **GAIA's cursor label stays inside the browser pane** (PR [#11575](https://github.com/amd/gaia/pull/11575))
+- **The desktop app and the browser use the same page security policy** (PR [#11596](https://github.com/amd/gaia/pull/11596))
 
 ## Upgrading from the Python agent
 
@@ -25,6 +39,15 @@ description: "One native agent for desktop, terminal, command line and Python, w
 - Native chats recall saved facts by keyword. Ask GAIA to remember important facts. The automatic extraction used by Python agents with `MemoryMixin` does not run in native chat. The [Memory page](/guides/memory) can search by meaning with an embedding model.
 - Slack and Discord leave mailbox access, Python skill tools and live browser control disabled. Use desktop chat for those tasks.
 - On Intel Macs, the npm launcher needs a release pinned to an Intel engine from 0.28.3 or later. Check `npx @amd-gaia/gaia version` before starting a chat.
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@KrishnDhola](https://github.com/KrishnDhola) — equations in Word files. (PR [#11593](https://github.com/amd/gaia/pull/11593))
+- [@theonlychant](https://github.com/theonlychant) — cleared results on long reading jobs. (PR [#11501](https://github.com/amd/gaia/pull/11501))
+- [@jeeva-m-21](https://github.com/jeeva-m-21) — fewer repeated pull request reviews. (PR [#11588](https://github.com/amd/gaia/pull/11588))
+- [@NullLabTests](https://github.com/NullLabTests) — an easier-to-copy build prompt on the website. (PR [#11578](https://github.com/amd/gaia/pull/11578))
 
 ## Full Changelog
 

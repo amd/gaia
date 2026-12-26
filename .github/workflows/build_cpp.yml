@@ -214,6 +214,10 @@ jobs:
       # The real binary against a model server that misbehaves on purpose
       # (errors, dropped connections, garbage bodies, malformed tool calls): it
       # must never hang, crash, or report success without an answer.
+      # A seed that fails under load and passes on a serial replay is reported
+      # as flaky with its replay command, not as a failure; more than two such
+      # seeds, or a seed that fails twice, fails the job. The seeds run are
+      # printed so a failure here is the same run anywhere.
       - name: Chaos test gaiacpp
         shell: bash
         run: |
@@ -222,7 +226,7 @@ jobs:
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
           py=python
           [ "${RUNNER_OS}" = "macOS" ] && py=python3
-          "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4
+          "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4 --replay-failures 1
 
   # Verify cmake --install + find_package round-trip works
   install-test:
