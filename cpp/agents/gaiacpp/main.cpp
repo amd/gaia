@@ -2588,7 +2588,8 @@ int main(int argc, char** argv) {
                            "in its settings file, or send allowed_tools with each /query instead");
             }
             if (!cli.thinking.empty()) {
-                usageError("--thinking doesn't apply to the GAIA daemon's agent: set \"thinking\" in its settings file");
+                usageError("--thinking doesn't apply to the GAIA daemon's agent: choose the model's thinking level in "
+                           "GAIA under Settings > Models > Agent instead");
             }
             if (cli.maxTurnSeconds) {
                 usageError("--max-turn-seconds doesn't apply to the GAIA daemon's agent: "

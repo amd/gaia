@@ -1302,6 +1302,8 @@ TEST_F(GaiacppCli, ThinkingIsRefusedWhereItCannotWork) {
     EXPECT_EQ(daemon.exitCode, 2) << daemon.stderr_output;
     EXPECT_NE(daemon.stderr_output.find("--thinking doesn't apply to the GAIA daemon"), std::string::npos)
         << daemon.stderr_output;
+    // The daemon's agent reads no "thinking" from a settings file, so the message must not send anyone there.
+    EXPECT_NE(daemon.stderr_output.find("Settings > Models > Agent"), std::string::npos) << daemon.stderr_output;
 }
 
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
