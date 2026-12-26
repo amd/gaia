@@ -637,15 +637,15 @@ def _an_hour_passes_after(monkeypatch, event: threading.Event) -> None:
 
 class _Yields:
     def __init__(self, observed: List[Tuple[str, bool]], n: int = 3):
-        self.ended = threading.Event()
+        self.reader: Optional[threading.Thread] = None
         self._observed = observed
         self._n = n
 
     def __iter__(self):
+        self.reader = threading.current_thread()
         for _ in range(self._n):
             self._observed.append(("chunk", _holding_lease()))
             yield _Chunk()
-        self.ended.set()
 
 
 class _RefusesConnection:
@@ -854,12 +854,15 @@ def test_streaming_lease_is_held_while_a_slow_consumer_drains(monkeypatch):
     client = _streaming_client(monkeypatch)
     observed: List[Tuple[str, bool]] = []
     source = _Yields(observed, n=4)
-    _an_hour_passes_after(monkeypatch, source.ended)
+    reader_done = threading.Event()
+    _an_hour_passes_after(monkeypatch, reader_done)
     _install_fake_openai(monkeypatch, [source])
 
     consumer_view = []
     for _ in _stream(client, timeout=30):
-        assert source.ended.wait(30)
+        source.reader.join(30)
+        assert not source.reader.is_alive()
+        reader_done.set()
         consumer_view.append((_holding_lease(), len(local.released)))
 
     assert observed == [("chunk", True)] * 4
