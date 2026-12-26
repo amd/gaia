@@ -64,6 +64,8 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
     // `plain`: every part has a name of its own.
     bool fed = false, fedCode = false, plain = true;
     for (const ShellPart& part : parts) {
+        // The checks below read options as written, and this one is not.
+        if (part.braceOption) return exact;
         const std::string program = part.words.empty() ? "" : part.words[0];
         const bool quiet = !part.redirects && ((posixShell && idle.count(program)) || (filters.count(program) && isReadOnlyShellCommand(part.text, posixShell)));
         if (quiet && oneCommandFamily(part, chatOnly).empty()) plain = false;
@@ -223,10 +225,9 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     if (withSubcommand().count(program)) {
         // A flag before the subcommand (git -C elsewhere ...) changes what runs.
         if (given.size() < 2 || !isPlainName(sub = given[1])) return "";
-        // git --output with a format of its own writes a file of any text.
+        // git --output writes a file, and its text may come from a format given here or saved in a setting.
         if (program == "git" &&
-            std::any_of(given.begin(), given.end(), [](const std::string& w) { return detail::mayBeLongOption(w, "--output"); }) &&
-            (part.quotes || std::any_of(given.begin(), given.end(), [](const std::string& w) { return w.find('%') != std::string::npos; }))) {
+            std::any_of(given.begin(), given.end(), [](const std::string& w) { return detail::mayBeLongOption(w, "--output"); })) {
             return "";
         }
         // gh's verbs differ in risk too: "always" for `gh issue comment` is not one for `gh issue close`.
@@ -272,7 +273,10 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
             } else if (program == "cmake") {
                 risky = !longOpt && (w[1] == 'P' || w[1] == 'E' || w[1] == 'C');
             } else if (compilers.count(program)) {
-                risky = std::any_of(compilerRuns.begin(), compilerRuns.end(),
+                // -MT and -MQ choose the text of the dependency file, -MF its name.
+                const bool dependencyFile = w.rfind("-MF", 0) == 0 || w.rfind("-MT", 0) == 0 || w.rfind("-MQ", 0) == 0;
+                risky = (part.quotes && dependencyFile) ||
+                        std::any_of(compilerRuns.begin(), compilerRuns.end(),
                                     [&](const std::string& flag) { return w.rfind(flag, 0) == 0; });
             }
             if (risky) return "";
