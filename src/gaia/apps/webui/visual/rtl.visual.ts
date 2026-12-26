@@ -10089,6 +10089,24 @@ for (const locale of ['ar', 'en'] as const) {
         await shot(page, `permission-always-everywhere-${locale}`);
     });
 
+    test(`a new draft shows its text and offers "always" for this chat only (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'send-email/create_draft', tool_label: 'send-email/create draft', confirm_id: 'c-draft',
+            args: { _exact_text: 'Save this draft from you@example.com\nTo: dana@example.com\nSubject: Saturday\n\nCould you bring the ladder?' },
+            always_scope: 'run_skill_tool:send-email/create_draft', always_label: 'new drafts in your mailbox',
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('draft a note to Dana');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toContainText('dana@example.com');
+        await expect(card).toContainText('Could you bring the ladder?');
+        await expect(card.locator('.perm-btn').nth(1)).toContainText(translateBare(locale, 'prompt.always.drafts'));
+        await expect(card.getByRole('checkbox')).toHaveCount(0);
+        await shot(page, `permission-draft-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     // #7116: a backend warning with a key renders in the UI language, params kept.
     test(`a structured backend warning renders in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
