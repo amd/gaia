@@ -1890,6 +1890,10 @@ std::string userHomeFolder() {
 // A small model guesses at file names and concludes a file is missing; this line shows it what is there.
 constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
 constexpr const char* kNothingListed = "nothing to list";
+// An Agent UI chat with no folder of its own works where every such chat saves, so a greeting met their leftovers.
+constexpr const char* kLeftByChats =
+    " (files this and earlier chats saved; the user did not ask about them, so mention them only when their request "
+    "needs one)";
 constexpr const char* kToRead = "How much there is to read: ";
 constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
@@ -2566,6 +2570,9 @@ void GaiaAgent::onTurnStart() {
     }
     const fs::path here = fs::u8path(workingFolder());
     std::string listing = folderListing(here);
+    if (!listing.empty() && appSurface_ == "agent_ui" && atOrUnder(pathKey(here), gaiaDocumentsKey())) {
+        listing += kLeftByChats;
+    }
     // Only an agent that can hand work out needs to know how much reading there is.
     std::string size = toolRegistry().hasTool("delegate_task") && toolRegistry().isEnabled("delegate_task")
                            ? textSizeOf(here)
