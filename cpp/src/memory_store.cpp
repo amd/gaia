@@ -739,6 +739,27 @@ std::optional<std::string> chatWritableCategory(Database& db, const std::string&
     return category;
 }
 
+// Match time qualifiers against the same punctuation and spacing as the words.
+std::string normalizeFactPunctuation(const std::string& text) {
+    std::string stripped;
+    stripped.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        if (static_cast<unsigned char>(text[i]) >= 0x80) {
+            // Curly quotes, dashes and typographic spaces separate words just
+            // like their ASCII forms. Keep the letters and marks in names.
+            const auto [cp, len] = decodeUtf8At(text, i);
+            if (cp == 0xA0 || cp == 0xAB || cp == 0xBB || (cp >= 0x2000 && cp <= 0x206F) ||
+                cp == 0x3000 || cp == 0x3001 || cp == 0x3002 || cp == 0x2212) {
+                stripped.push_back(cp == 0x2212 ? '-' : ' ');
+                i += len;
+                continue;
+            }
+        }
+        stripped.push_back(text[i++]);
+    }
+    return stripped;
+}
+
 // Python's _plain_fact_words: _dedup_tokens without bracketed asides, filler words dropped.
 // A number keeps its inner punctuation, so "10" is not a prefix of "10:30".
 std::vector<std::string> plainFactWords(const std::string& text) {
@@ -751,17 +772,6 @@ std::vector<std::string> plainFactWords(const std::string& text) {
             if (close != std::string::npos && (nested == std::string::npos || close < nested)) {
                 stripped.push_back(' ');
                 i = close + 1;
-                continue;
-            }
-        }
-        if (static_cast<unsigned char>(text[i]) >= 0x80) {
-            // Curly quotes, dashes and typographic spaces separate words just
-            // like their ASCII forms. Keep the letters and marks in names.
-            const auto [cp, len] = decodeUtf8At(text, i);
-            if (cp == 0xA0 || cp == 0xAB || cp == 0xBB || (cp >= 0x2000 && cp <= 0x206F) ||
-                cp == 0x3000 || cp == 0x3001 || cp == 0x3002 || cp == 0x2212) {
-                stripped.push_back(cp == 0x2212 ? '-' : ' ');
-                i += len;
                 continue;
             }
         }
@@ -784,18 +794,18 @@ std::vector<std::string> plainFactWords(const std::string& text) {
                 ++j;
             size_t end = j;
             while (end > i && !digit(low[end - 1])) --end;
+            const bool signedValue = i && (low[i - 1] == '-' || low[i - 1] == '+') &&
+                                     (i == 1 || !wordChar(static_cast<unsigned char>(low[i - 2])));
+            const size_t start = signedValue ? i - 1 : i;
             // Python's number alternative needs a second digit; a lone digit joined to letters is one word.
             if (end - i < 2 && j < low.size() && wordChar(static_cast<unsigned char>(low[i + 1]))) {
                 size_t w = i + 1;
                 while (w < low.size() && wordChar(static_cast<unsigned char>(low[w]))) ++w;
-                const std::string word = low.substr(i, w - i);
+                const std::string word = low.substr(start, w - start);
                 if (!filler.count(word)) out.push_back(word);
                 i = w;
                 continue;
             }
-            const bool signedValue = i && (low[i - 1] == '-' || low[i - 1] == '+') &&
-                                     (i == 1 || !wordChar(static_cast<unsigned char>(low[i - 2])));
-            const size_t start = signedValue ? i - 1 : i;
             out.push_back(low.substr(start, end - start));
             i = end;
         } else if (wordChar(c)) {
@@ -1106,17 +1116,19 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
             if (!s.isNull(4)) c.entity = s.columnText(4);
             candidates.push_back(std::move(c));
         }
-        const std::vector<std::string> words = plainFactWords(target->content);
+        const auto text = normalizeFactPunctuation(target->content);
+        const auto words = plainFactWords(text);
         const std::set<std::string> stems = contentStems(target->content);
         const bool targetNegated = negatedText(target->content);
-        const std::string qualifiers = copyQualifiers(target->content, words);
+        const std::string qualifiers = copyQualifiers(text, words);
         for (const auto& c : candidates) {
             if (!sameSubjectEntity(target->entity, c.entity)) continue;
-            const auto otherWords = plainFactWords(c.content);
+            const auto otherText = normalizeFactPunctuation(c.content);
+            const auto otherWords = plainFactWords(otherText);
             const bool plainCopy = !words.empty() && otherWords == words;
             const bool sensitiveCopy = (target->sensitive || c.sensitive) && targetNegated == negatedText(c.content) &&
                                        sameMemoryStems(stems, contentStems(c.content)) &&
-                                       qualifiers == copyQualifiers(c.content, otherWords);
+                                       qualifiers == copyQualifiers(otherText, otherWords);
             if (plainCopy || sensitiveCopy) copyIds.push_back(c.id);
         }
     }

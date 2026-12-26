@@ -105,6 +105,27 @@ def test_forgetting_a_clock_time_keeps_the_other_half_of_the_day(store, sensitiv
     assert store.get_item(evening)["content"] == "Take my pill at 8:00 PM"
 
 
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "first,other",
+    [
+        ("Take my pill at 8:00\u202fAM", "Take my pill at 8:00\u202fPM"),
+        ("Take my pill at 8:00\u00a0AM", "Take my pill at 8:00\u00a0PM"),
+        ("I write desktop software in C++", "I write desktop software in C#"),
+        ("The thermostat is set to -5 degrees", "The thermostat is set to 5 degrees"),
+        ("The thermostat is set to -5°C", "The thermostat is set to 5°C"),
+        ("The thermostat is set to −5°C", "The thermostat is set to 5°C"),
+        ("The thermostat is set to -5C", "The thermostat is set to +5C"),
+    ],
+)
+def test_forget_keeps_distinct_time_and_symbol_values(store, sensitive, first, other):
+    original = store.store("fact", first, sensitive=sensitive)
+    second = store.store("fact", other, sensitive=sensitive)
+    assert original != second
+    assert store.forget_with_copies(second)
+    assert store.get_item(original)["content"] == first
+
+
 def test_issue_pair_survives_with_entity_scope(store):
     id1 = store.store(
         category="fact", content="My mother's name is Elena.", entity="person:user"

@@ -847,14 +847,18 @@ LOW_CONFIDENCE_PRUNE_THRESHOLD: float = 0.1
 
 
 _SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[^\W_]+", re.IGNORECASE)
-_DEDUP_TOKEN_RE = re.compile(r"\d[\d.,:/-]*\d(?:[ap]m\b)?|\w+")
+_DEDUP_TOKEN_RE = re.compile(
+    r"(?:(?<![a-z0-9_])[+-])?\d[\d.,:/-]*\d(?:[ap]m\b)?|"
+    + _MEMORY_SYMBOL_RE.pattern
+    + r"|\w+"
+)
 
 
 def _identity_words(pattern: re.Pattern[str], text: str) -> list[str]:
     """Keep combining marks, including vowel signs that distinguish names."""
     if text.isascii():
         return pattern.findall(text)
-    text = unicodedata.normalize("NFC", text)
+    text = unicodedata.normalize("NFC", text).replace("−", "-")
     # Python's \w excludes marks. Match word boundaries on a same-length mask.
     mask = "".join(
         "x" if unicodedata.category(ch).startswith("M") else ch for ch in text
@@ -970,18 +974,24 @@ class _Relation(NamedTuple):
 _UNRELATED = _Relation("", None, False, False)
 
 
+def _copy_qualifiers(text: str) -> list[str]:
+    """Names, signs and suffixes the ASCII stems can miss in a sensitive fact."""
+    return [
+        word
+        for word in _plain_fact_words(text)
+        if not word.isascii()
+        or word.startswith(("-", "+"))
+        or word.endswith(("+", "#"))
+    ]
+
+
 def _apart(a: str, b: str) -> bool:
     """Whether two texts with shared words are still two facts: one denies
     what the other says, or they are about different people."""
     shared = fact_key(a) & fact_key(b)
-    # ASCII stems can miss the entire subject of a mixed-language fact.
-    if not (a.isascii() and b.isascii()):
-        if [w for w in _plain_fact_words(a) if not w.isascii()] != [
-            w for w in _plain_fact_words(b) if not w.isascii()
-        ]:
-            return True
     return (
-        _negates(a, shared) != _negates(b, shared)
+        _copy_qualifiers(a) != _copy_qualifiers(b)
+        or _negates(a, shared) != _negates(b, shared)
         or _fact_terms(a).people != _fact_terms(b).people
     )
 

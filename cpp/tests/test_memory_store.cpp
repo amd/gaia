@@ -1488,15 +1488,19 @@ TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveOlderVersions) {
 }
 
 TEST(MemoryStoreTest, ForgettingAMorningTimeKeepsTheEveningTime) {
-    for (bool sensitive : {false, true}) {
-        MemoryStore m(":memory:");
-        const auto am = m.remember("Take my pill at 8:00 AM", "fact", "", "", sensitive);
-        const auto pm = m.remember("Take my pill at 8:00 PM", "fact", "", "", sensitive);
-        ASSERT_NE(am, pm);
-        ASSERT_TRUE(m.forget(am));
-        const auto left = m.recall("pill", "", 10, true);
-        ASSERT_EQ(left.size(), 1u);
-        EXPECT_EQ(left[0].id, pm);
+    for (const auto* space : {" ", "\u00a0", "\u202f", ""}) {
+        const std::string time = std::string("Take my pill at 8:00") + space;
+        SCOPED_TRACE(time);
+        for (bool sensitive : {false, true}) {
+            MemoryStore m(":memory:");
+            const auto am = m.remember(time + "AM", "fact", "", "", sensitive);
+            const auto pm = m.remember(time + "PM", "fact", "", "", sensitive);
+            ASSERT_NE(am, pm);
+            ASSERT_TRUE(m.forget(am));
+            const auto left = m.recall("pill", "", 10, true);
+            ASSERT_EQ(left.size(), 1u);
+            EXPECT_EQ(left[0].id, pm);
+        }
     }
 }
 
@@ -1532,6 +1536,9 @@ TEST(MemoryStoreTest, ForgettingCopiesKeepsDistinctSymbolsAndSignedValues) {
         {"I write desktop software in C++", "I write desktop software in C#"},
         {"The garage thermostat is set to -5 degrees", "The garage thermostat is set to 5 degrees"},
         {"The garage thermostat is set to +5 degrees", "The garage thermostat is set to -5 degrees"},
+        {"The garage thermostat is set to -5°C", "The garage thermostat is set to 5°C"},
+        {"The garage thermostat is set to −5°C", "The garage thermostat is set to 5°C"},
+        {"The garage thermostat is set to -5C", "The garage thermostat is set to +5C"},
     };
     for (const auto& [original, other] : facts) {
         SCOPED_TRACE(original);
