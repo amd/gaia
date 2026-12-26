@@ -4513,7 +4513,7 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     const json stopped{{"exit_code", -1}, {"timed_out", true}, {"stdout",
         "collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\ntest_b.py::test_wait "}};
     auto run = [&](const json& output, const std::string& request, const std::string& first,
-                   bool needsDetail, bool laterRun = false, bool inspect = false) {
+                   bool needsDetail, bool laterRun = false, bool inspect = false, const std::string& correction = "") {
         Workdir w;
         bench::MockLlmServer mock;
         std::ofstream(w.path / "unrelated.csv") << "month,cost";
@@ -4547,8 +4547,15 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
         const auto result = agent.processQuery(request);
         const auto bodies = mock.receivedBodies();
         EXPECT_EQ(attempts, laterRun ? 2u : 1u);
-        EXPECT_EQ(bodies.size(), 2u + laterRun + needsDetail + 2u * inspect) << output.dump() << result.dump();
-        EXPECT_EQ(result["result"], needsDetail ? detailed : first);
+        const bool sentBack = needsDetail || !correction.empty();
+        EXPECT_EQ(bodies.size(), 2u + laterRun + sentBack + 2u * inspect) << result.dump();
+        EXPECT_EQ(result["result"], sentBack ? detailed : first);
+        if (!correction.empty()) {
+            ASSERT_FALSE(bodies.empty());
+            const auto note = json::parse(bodies.back()).at("messages").back().at("content").get<std::string>();
+            EXPECT_NE(note.find(correction), std::string::npos) << note;
+            EXPECT_EQ(note.find("without a result:"), std::string::npos) << note;
+        }
         if (needsDetail) {
             EXPECT_NE(bodies.back().find("without a result: `test_b.py::test_wait`"), std::string::npos);
             EXPECT_NE(bodies.back().find("Do not retry"), std::string::npos);
@@ -4557,17 +4564,21 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     run(stopped, prompt, summary, true);
     run(stopped, prompt, detailed, false);
     run(stopped, prompt, "Both tests passed. The suite timed out during test_wait.", true);
-    run(stopped, prompt,
-        "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
-        "I cannot confirm the result of `test_b.py::test_wait`.", false);
+    const std::string partial = "The run timed out. One of the two collected tests passed:\n"
+                                "* `test_a.py::test_yes`\nI cannot confirm the result of `test_b.py::test_wait`.";
+    run(stopped, prompt, partial, false);
     // A long requested run is clipped in the turn log, but the completed
     // item is still evidence for an accurate partial report.
     json verbose = stopped;
     verbose["stdout"] = std::string("collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\n") +
                         std::string(30000, '.') + "\ntest_b.py::test_wait ";
-    run(verbose, prompt,
-        "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
-        "I cannot confirm the result of `test_b.py::test_wait`.", false);
+    run(verbose, prompt, partial, false);
+    // Clipping must neither validate a fabricated count nor exempt a request about a document.
+    run(verbose, prompt, "The run timed out. Two of the two collected tests passed:\n* `test_a.py::test_yes`\n"
+                         "I cannot confirm the result of `test_b.py::test_wait`.",
+        false, false, false, "Do not retry it. Remove the unsupported pass claim.");
+    run(verbose, prompt + " Also check the CSV for costs.", partial + " I cannot confirm the cost.",
+        false, false, false, "have not opened unrelated.csv");
     run(stopped, prompt, "The suite timed out. I cannot confirm the result of test_wait.", false, false, true);
     run(stopped, prompt + " Return only the status.", summary, false);
     run(stopped, prompt, "The second run completed.", false, true);

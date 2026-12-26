@@ -10506,23 +10506,33 @@ namespace {
 
 enum class PriorTests { NoRun, Ran, Interrupted };
 
-// Only the latest real test command can explain a current timeout.
-// Never turn a denial, cancellation, partial capture or an old run into a diagnosis.
-std::optional<std::string> pendingTest(const std::vector<GaiaAgent::CallSeen>& calls) {
+struct PytestTimeout {
+    bool timedOut = false;
+    std::optional<std::string> pending;
+};
+
+// A clipped record can still show that the latest test run timed out.
+// Only a complete capture can identify its last unfinished test.
+PytestTimeout pytestTimeout(const std::vector<GaiaAgent::CallSeen>& calls) {
     for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
         if (it->name != "bash_execute" || !it->args.is_object()) continue;
         const auto cmd = it->args.find("command");
         if (cmd == it->args.end() || !cmd->is_string()) continue;
         const auto& command = cmd->get_ref<const std::string&>();
         if (!namesTestRunner(command) || onlyShowsText(command)) continue;
+        if (!runScope(command).isPytest) return {};
         const auto result = parseBoundedJsonOrDiscarded(it->output);
-        if (!result.is_object() || !result.contains("timed_out") || result["timed_out"] != true ||
+        if (!result.is_object()) {
+            const auto run = readShellRun(it->output);
+            return {run.ran && run.timedOut, std::nullopt};
+        }
+        if (!result.contains("timed_out") || result["timed_out"] != true ||
             (result.contains("executed") && result["executed"] != true) ||
             (result.contains("cancelled") && result["cancelled"] != false) ||
             (result.contains("output_truncated") && result["output_truncated"] != false) ||
             !result.contains("exit_code") || !result["exit_code"].is_number_integer() ||
             !result.contains("stdout") || !result["stdout"].is_string()) return {};
-        return task_checks::pendingPytestItem(command, result["stdout"].get_ref<const std::string&>());
+        return {true, task_checks::pendingPytestItem(command, result["stdout"].get_ref<const std::string&>())};
     }
     return {};
 }
@@ -10902,8 +10912,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
     if (const auto note = task_checks::approvalReview(turnRequest(), answer)) notes.push_back(*note);
     const auto [testClaim, requireRun, gap] = testReview(answer, seen);
-    const auto pending = task_checks::requestsSuiteRun(turnRequest()) ? pendingTest(seen) : std::nullopt;
-    if (gap && pending) {
+    const auto [suiteTimedOut, pending] =
+        task_checks::requestsSuiteRun(turnRequest()) ? pytestTimeout(seen) : PytestTimeout{};
+    if (gap && suiteTimedOut) {
         notes.push_back("The suite timed out. Do not retry it. Remove the unsupported pass claim. "
                         "Use the existing output and omit any uncertain counts or lists.");
     } else if (gap && priorTests(seen) == PriorTests::Interrupted) {
@@ -11017,7 +11028,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         }
         const bool aboutSource = documents.empty() && task_checks::feedbackOnNamedSource(turnRequest());
         const bool testResultOnly = documents.empty() &&
-            (pending || (task_checks::asksForTestRepair(turnRequest()) && priorTests(seen) == PriorTests::Ran)) &&
+            (suiteTimedOut || (task_checks::asksForTestRepair(turnRequest()) && priorTests(seen) == PriorTests::Ran)) &&
             onlyTestEvidence(turnRequest(), seen);
         if (!lookedNote && !namedFileMissing && !aboutSource && !testResultOnly) {
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
