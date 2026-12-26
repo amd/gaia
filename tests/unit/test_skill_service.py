@@ -4,8 +4,9 @@
 
 import base64
 import re
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -182,6 +183,105 @@ def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_t
         "uncertain": [],
     }
     assert Path("imported").exists()
+
+
+@pytest.fixture
+def helper_tool(installed_tool):
+    """The ledger skill, reading through a package it ships beside tools.py."""
+    from gaia.skills.drift import relock
+
+    directory = Path(installed_tool["directory"])
+    package = directory / "ledgerkit"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "first.py").write_text("NAME = 'first'\n")
+    (package / "second.py").write_text("NAME = 'second'\n")
+    (directory / "tools.py").write_text(
+        """import ledgerkit
+from gaia.agents.base.tools import tool
+@tool
+def check_ledger(file_path: str):
+    if file_path == "ledger":
+        from ledgerkit import first as part
+    elif file_path == "second":
+        from ledgerkit import second as part
+    else:
+        raise ValueError("no such ledger")
+    return {"value": part.NAME}
+""",
+        encoding="utf8",
+    )
+    relock(directory.parent)
+    return installed_tool
+
+
+def _read(service, params, file_path):
+    params["args"]["arguments"]["file_path"] = file_path
+    return call_tool(service, params)["result"]["value"]
+
+
+def test_each_call_imports_the_skills_current_helpers(packages, helper_tool):
+    from gaia.skills.drift import relock
+
+    assert _read(packages, helper_tool, "ledger") == "first"
+    assert _read(packages, helper_tool, "second") == "second"
+    directory = Path(helper_tool["directory"])
+    (directory / "ledgerkit" / "first.py").write_text("NAME = 'updated'\n")
+    relock(directory.parent)
+    assert _read(packages, helper_tool, "ledger") == "updated"
+
+
+def _starter_params(params):
+    folder = Path(params["directory"])
+    bundle = {}
+    for path in folder.rglob("*"):
+        if path.is_file():
+            encoded = base64.b64encode(path.read_bytes()).decode()
+            bundle[path.relative_to(folder).as_posix()] = encoded
+    return {**params, "starter": bundle}
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("ending", ["success", "tool", "import", "cancel"])
+def test_a_call_leaves_no_helpers_loaded(
+    packages, helper_tool, monkeypatch, ending, elsewhere
+):
+    from gaia.skills.drift import relock
+    from gaia.skills.errors import SkillValidationError
+
+    if elsewhere:
+        # Loaded from another folder: the call must not use it, nor lose it.
+        for name in ("ledgerkit", "ledgerkit.first"):
+            other = ModuleType(name)
+            other.NAME = "elsewhere"
+            monkeypatch.setitem(sys.modules, name, other)
+        sys.modules["ledgerkit"].first = sys.modules["ledgerkit.first"]
+    names = ("ledgerkit", "ledgerkit.first", "gaia_skill_test_ledger_tools")
+    before = [sys.modules.get(name) for name in names]
+
+    if ending == "success":
+        assert _read(packages, helper_tool, "ledger") == "first"
+    elif ending == "tool":
+        with pytest.raises(ValueError, match="no such ledger"):
+            _read(packages, helper_tool, "missing")
+    elif ending == "import":
+        directory = Path(helper_tool["directory"])
+        with (directory / "tools.py").open("a") as tools:
+            tools.write("raise RuntimeError('broken skill')\n")
+        relock(directory.parent)
+        with pytest.raises(SkillValidationError, match="broken skill"):
+            _read(packages, helper_tool, "ledger")
+    else:
+        packages.dispatch("prepare_skill_tool", _starter_params(helper_tool))
+        assert "gaia-skill-call-" in sys.modules["ledgerkit"].__file__
+        packages.dispatch("cancel_skill_tool", {})
+
+    assert [sys.modules.get(name) for name in names] == before
+    assert not [
+        name
+        for name, module in list(sys.modules.items())
+        if "gaia-skill-call-" in str(getattr(module, "__dict__", {}).get("__file__"))
+    ]
 
 
 def test_installed_code_waits_for_the_yes(packages, installed_tool):

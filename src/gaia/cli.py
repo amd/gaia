@@ -7267,6 +7267,7 @@ def _set_features(key, value, path, config_file) -> None:
     if dropped:
         print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
     print(f"   Saved to {config_file}")
+    print("Restart GAIA for this change to take effect.")
 
 
 def _set_run_mode(value, config_file) -> None:
