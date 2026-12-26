@@ -6,6 +6,7 @@ import itertools
 import json
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -27,6 +28,7 @@ from gaia.llm.hybrid import (
     prepare_request,
     runs_cheap,
 )
+from gaia.llm.lemonade_client import LemonadeClient
 from gaia.llm.surface_hints import surface_wording
 
 CHEAP = "amd.Cheap"
@@ -281,6 +283,55 @@ def test_classifier_call_shape():
     assert user["role"] == "user"
     assert user["content"] == "REQUEST:\n<<<\nSummarise this note.\n>>>"
     assert route.model == CHEAP and route.classified and not route.sticky
+
+
+@pytest.mark.allow_network  # the fake server is on loopback
+@pytest.mark.parametrize(
+    "model, switch",
+    [
+        ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}),
+        ("Qwen3.5-2B-GGUF", {"enable_thinking": False}),
+        ("my-own-model", None),
+        (CHEAP, None),
+    ],
+)
+def test_the_label_request_never_asks_a_local_model_to_think(
+    model, switch, monkeypatch
+):
+    sent = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            sent.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            message = {"role": "assistant", "content": _label()}
+            choice = {"index": 0, "finish_reason": "stop", "message": message}
+            out = json.dumps({"id": "1", "choices": [choice]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(LemonadeClient, "_ensure_model_loaded", lambda *a, **k: None)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        route = HybridRouter(
+            HybridSettings(
+                cheap_model=model, strong_model=STRONG, classifier_model=model
+            )
+        ).decide(
+            "Write a haiku.", base_url=f"http://127.0.0.1:{server.server_port}/api/v1"
+        )
+        server.shutdown()
+
+    assert route.model == model and route.classified
+    (body,) = sent
+    assert body.get("chat_template_kwargs") == switch
 
 
 def test_classifier_prompt_keeps_the_validated_wording():

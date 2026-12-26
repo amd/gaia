@@ -7599,10 +7599,10 @@ def _claude_route_sends_another_token(token):
 
 
 def _test_gateway_claude(model, source, prompt):
-    """``gaia gateway test`` for a Claude model, on the route agents use for it.
+    """``gaia gateway test`` for a Claude model, on the gateway's Anthropic route.
 
-    Agents send gateway Claude to the gateway's Anthropic route, not through
-    Lemonade, so a Lemonade round trip would test the wrong path.
+    ``gaia prompt``, ``gaia talk`` and the Python SDK use that route. The GAIA
+    agent does not: gaiacpp reaches Claude through Lemonade.
     """
     from gaia.llm.gateway import GatewayError
 
@@ -7622,8 +7622,9 @@ def _test_gateway_claude(model, source, prompt):
             f"{usage.get('completion_tokens', '?')} completion tokens]"
         )
     print(
-        "\nThis checked the gateway only. Agents also need Lemonade running; "
-        "`gaia gateway status` checks it."
+        "\nThis checked the route `gaia prompt`, `gaia talk` and the Python SDK "
+        "use. The GAIA agent reaches Claude through Lemonade; check that with "
+        f'`gaia -p "Say hello" --model {model}`.'
     )
 
 
