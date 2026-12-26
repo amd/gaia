@@ -1,0 +1,70 @@
+---
+title: Privacy
+description: What stays on your PC, what GAIA sends and when, and how the optional usage count works
+icon: shield
+---
+
+GAIA runs on your PC, and your chats, documents and memory are stored there. There is no crash reporting and no per-action tracking, and usage counts are **off unless you say yes**.
+
+## Usage counts
+
+GAIA's developers can't tell how many people use it. The desktop app asks once, after setup, whether it may count your install. If you say yes, it sends one short message on days you use it, at most once a day.
+
+**Turn it on or off** any time in **Settings → Safety and privacy → Privacy → Count this install**. Closing the question without answering means no, and GAIA doesn't ask again.
+
+### What is sent
+
+This is the whole message:
+
+```json
+{"v": 1, "app": "desktop", "version": "0.28.2", "os": "windows", "first": ["day", "week", "month"], "age": "new"}
+```
+
+| Key | What it says |
+|-----|--------------|
+| `v` | The format of this message |
+| `app` | The GAIA app you use |
+| `version` | Its version |
+| `os` | `windows`, `linux` or `macos` |
+| `first` | Whether this is your install's first count today, this week or this month |
+| `age` | When this install was first counted: `new` (the last 7 days), `month` (the last 35 days) or `older` |
+
+Settings shows the last message exactly as it was sent.
+
+### What is never sent
+
+- An ID, your name or an account. Nothing in the message tells your install apart from another one like it.
+- Chats, files or memory.
+- The models or providers you use.
+- Your hardware or location.
+
+No analytics company is involved. The message goes to GAIA's own server, `hub.amd-gaia.ai`, which adds one to its totals and keeps only those. Like any website, the server sees your internet address when the message arrives. It uses the address to stop floods of messages and doesn't store it. The server runs on Cloudflare, which handles the connection.
+
+### How it counts without an ID
+
+Your PC remembers when it was last counted, in `usage-counts.json` in GAIA's data folder (`~/.gaia`). That is how it knows whether a count is the first of the week. Turning the setting off deletes the file.
+
+### Keep it off everywhere
+
+These stop every count, whatever the setting says. Settings tells you when one of them is in effect.
+
+| Where | How |
+|-------|-----|
+| One PC or a whole fleet | Set the environment variable `DO_NOT_TRACK=1` or `GAIA_NO_USAGE_COUNTS=1` |
+| The command line | `gaia config set usage_counts false` |
+| Automated builds | Nothing to do: GAIA never counts where `CI` or `GITHUB_ACTIONS` is set |
+| Running GAIA from source | Nothing to do: development builds are never counted |
+
+## What else goes online
+
+Usage counts are separate from the traffic GAIA needs to work:
+
+- **Downloads and updates.** Setup downloads the models you pick, Lemonade Server and the GAIA agent, and GAIA checks for new versions of itself.
+- **Cloud models,** only if you pick one. The conversation goes to that provider. **Settings → Safety and privacy → Privacy → Local only** refuses them all; see [Privacy settings](/guides/agent-ui/control#privacy).
+- **Web tools and connectors,** when you use them. A web search or page fetch goes to the site it reaches, with any model.
+
+Local only is about where your chats run. It doesn't change the usage count setting.
+
+## Problem reports
+
+When a model call fails, GAIA saves a report on your PC. It stays there unless you share it; see [problem reports](/reference/troubleshooting#a-model-call-failed-the-problem-report-it-names).

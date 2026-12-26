@@ -15,6 +15,7 @@
  *   GET  /skills/<name>/manifest.json          per-skill aggregate manifest
  *   GET  /skills/<name>/<version>/<filename>   skill bundle / SKILL.md download
  *   POST /reindex                              rebuild index.json from R2 (auth)
+ *   POST /usage                                add one to the anonymous usage counts
  *   GET  /health                               liveness probe
  */
 
@@ -25,6 +26,7 @@ import { handlePublish } from "./publish";
 import { handleSkillPublish } from "./skill-publish";
 import { AGENTS_PREFIX, aliasOf, INDEX_KEY, SKILLS_PREFIX } from "./storage";
 import type { Env } from "./types";
+import { handleUsage } from "./usage";
 
 /** Serve the first of `keys` that exists; 404 names the first (the one requested). */
 async function serveObject(bucket: R2Bucket, ...keys: string[]): Promise<Response> {
@@ -111,6 +113,13 @@ async function route(request: Request, env: Env): Promise<Response> {
       throw new HttpError(405, "method_not_allowed", "Use POST to /publish/skill.");
     }
     return handleSkillPublish(request, env);
+  }
+
+  if (path === "/usage") {
+    if (method !== "POST") {
+      throw new HttpError(405, "method_not_allowed", "Use POST to /usage.");
+    }
+    return handleUsage(request, env);
   }
 
   if (path === "/reindex") {

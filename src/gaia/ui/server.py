@@ -38,6 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.convertors import PathConvertor, register_url_convertor
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from gaia import usage_counts
 from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
@@ -113,6 +114,7 @@ from .routers import spending as spending_router_mod
 from .routers import system as system_router_mod
 from .routers import tunnel as tunnel_router_mod
 from .routers import usage as usage_router_mod
+from .routers import usage_counts as usage_counts_router_mod
 from .routers import whats_new as whats_new_router_mod
 from .security import (
     TUNNEL_COOKIE_NAME,
@@ -650,6 +652,7 @@ def create_app(
         retention_sweep = asyncio.create_task(
             retention_router_mod.sweep_forever(app, db)
         )
+        counting = usage_counts.start()
 
         # ── Connector activation watcher (issue #1226) ──────────────────
         # CLI/SDK activation writes land in the activations ledger from a
@@ -729,6 +732,8 @@ def create_app(
         logger.info("Connector activation watcher stopped")
         recovery_sweep.cancel()
         retention_sweep.cancel()
+        if counting is not None:
+            counting.set()
         # Indexing writes to the database, so it ends before the database closes.
         pending = dict(indexing_tasks)
         for task in pending.values():
@@ -893,6 +898,7 @@ def create_app(
     app.include_router(speech_router_mod.router)
     app.include_router(spending_router_mod.router)
     app.include_router(usage_router_mod.router)
+    app.include_router(usage_counts_router_mod.router)
     app.include_router(skills_router_mod.router)
     app.include_router(hub_router_mod.router)
     app.include_router(images_router_mod.router)

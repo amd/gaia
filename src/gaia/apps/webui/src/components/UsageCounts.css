@@ -1,0 +1,131 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* What a usage count holds: shared by the one-time question and Settings › Safety and privacy. */
+.usage-counts-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.usage-counts-heading {
+    margin-block-end: 4px;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: var(--fw-text);
+}
+
+.usage-counts-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+}
+
+.usage-counts-fields > div {
+    display: flex;
+    gap: 8px;
+}
+
+.usage-counts-fields dt {
+    flex: 0 0 64px;
+}
+
+.usage-counts-fields dd {
+    flex: 1;
+    min-inline-size: 0;
+    margin: 0;
+}
+
+.usage-counts-fields code,
+.usage-counts-payload {
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.usage-counts-never {
+    margin: 0;
+    padding-inline-start: 18px;
+}
+
+.usage-counts-payload {
+    display: block;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+/* The one-time question: an .app-notice laid out as a small card. */
+.app-notice.usage-counts-card {
+    position: relative;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    padding-block: 12px;
+}
+
+.usage-counts-card-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    min-inline-size: 0;
+}
+
+.usage-counts-card-title {
+    font-weight: var(--fw-title);
+}
+
+.usage-counts-card-text,
+.usage-counts-card-later {
+    color: var(--text-secondary);
+}
+
+.usage-counts-card-text {
+    max-inline-size: 70ch;
+}
+
+.usage-counts-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+/* On the card's own colour, a plain secondary button reads as text. */
+.usage-counts-card .btn-secondary {
+    background: var(--bg-card);
+    box-shadow: 0 0 0 1px var(--border-light);
+}
+
+/* The shared opening motion clips to its box, and this panel sits outside it. */
+.usage-counts-card details::details-content {
+    overflow: visible;
+    transition: none;
+}
+
+/* Opens over the page: in the flow it would squeeze the chat below it. */
+.usage-counts-card-details {
+    position: absolute;
+    inset-block-start: 100%;
+    inset-inline: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-block-size: 50vh;
+    margin-block-start: 4px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-md);
+    overflow-y: auto;
+}
+
+.usage-counts-error {
+    color: var(--danger);
+}

@@ -51,7 +51,8 @@
               "guides/agent-ui/control",
               "guides/agent-ui/extend",
               "guides/agent-ui/desktop",
-              "guides/agent-ui/settings"
+              "guides/agent-ui/settings",
+              "guides/privacy"
             ]
           },
           {

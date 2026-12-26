@@ -13,6 +13,7 @@ import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { ChatRetentionSettings } from './ChatRetentionSettings';
 import { UndoHistorySettings } from './UndoHistorySettings';
+import { UsageCountsSettings } from './UsageCountsSettings';
 
 const REPORT_CLASSES: ReportClasses = {
     root: 'settings-report',
@@ -170,6 +171,7 @@ export function PrivacySettings() {
                     </details>
                 ) : null}
             </section>
+            <UsageCountsSettings />
             <section className="settings-card" aria-labelledby="privacy-where-title">
                 <h3 className="settings-label" id="privacy-where-title">{t('settings.privacy.whereTitle')}</h3>
                 <p className="settings-note">{t('settings.privacy.stays')}</p>

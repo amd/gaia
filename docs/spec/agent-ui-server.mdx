@@ -291,7 +291,7 @@ All 14 Pydantic models:
   - See the `upload-path` route in `routers/documents.py`, plus `ensure_document_path_allowed()` and `safe_open_document()` in `utils.py`
 - **Static file serving:** URL paths are validated to stay within the `dist/` directory via `_sanitize_static_path()`, preventing directory traversal
 - **SQL injection:** Prevented by parameterized queries throughout
-- **No telemetry:** No data is sent externally
+- **Usage counts are opt-in:** `gaia/usage_counts.py` sends nothing unless the user turned it on, and then one message a day with no identifier or content; see [Privacy](/guides/privacy#usage-counts)
 
 ---
 

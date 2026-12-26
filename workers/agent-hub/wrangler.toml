@@ -30,6 +30,21 @@ binding = "BUCKET"
 bucket_name = "gaia-hub"
 preview_bucket_name = "gaia-hub-preview"
 
+# Usage counts (POST /usage). OFF until the database exists: deploying with the
+# all-zero id fails, and every release deploys this Worker, so uncommenting this
+# early breaks the next release. Follow "Usage counts" in README.md, in order.
+#
+# [[d1_databases]]
+# binding = "USAGE_DB"
+# database_name = "gaia-usage"
+# database_id = "00000000-0000-0000-0000-000000000000"
+# migrations_dir = "migrations"
+#
+# [[ratelimits]]
+# name = "USAGE_LIMITER"
+# namespace_id = "1820"
+# simple = { limit = 60, period = 60 }
+
 [vars]
 # Reject artifacts larger than this many bytes (default 250 MiB). Override per
 # environment. The PUBLISH_TOKENS secret is set separately via `wrangler secret`.

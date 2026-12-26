@@ -20363,6 +20363,19 @@
     "title": "UpdateSessionRequest",
     "type": "object"
   },
+  "UsageCountsSetting": {
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "UsageCountsSetting",
+    "type": "object"
+  },
   "UsageDay": {
     "properties": {
       "cloud": {

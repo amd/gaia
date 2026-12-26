@@ -16,6 +16,7 @@ depend on any `src/gaia` code.
 |-------|------|---------|
 | `POST /publish` | Bearer | Publish a new agent version (validate → scope-check → immutability-check → checksum → store → rebuild index). Form parts: `manifest` (gaia-agent.yaml text), `artifact` (wheel/binary/zip file), optional `readme` + `changelog` + `spec` + `skill` + `evaluation` + `capability_matrix` + `eval_scorecard` (markdown, rendered as the Hub page's doc tabs), optional `package_files` (JSON `{files:[{name,size_bytes}]}` listing the contents of a whole-package `.zip` artifact — surfaced as the catalog's `package`), and optional `channel` (`stable`, the default, or `next` — see *Release channels*) |
 | `POST /publish/skill` | Bearer | Publish a new **skill** version (#2467). Form parts: `skill` (the full `SKILL.md` — front matter + body), `artifact` (the packaged skill directory), optional `changelog`, optional `audit` (the security-audit report JSON, #2468) |
+| `POST /usage` | none (rate-limited) | Add one to the anonymous usage counts. Off until set up; see [Usage counts](#usage-counts) |
 | `GET /index.json` | none | Catalog of every published package (latest version only), including the latest README + CHANGELOG + SPEC + SKILL + EVALUATION + CAPABILITY_MATRIX + scorecard markdown |
 | `GET /agents/<id>/manifest.json` | none | Per-agent aggregate manifest (all versions, both channels) |
 | `GET /agents/<id>/<version>/<file>` | none | Download an artifact, the raw `gaia-agent.yaml`, `README.md`, `CHANGELOG.md`, `SPEC.md`, `SKILL.md`, `EVALUATION.md`, `CAPABILITY_MATRIX.md`, or `SCORECARD.md` |
@@ -398,6 +399,63 @@ checked into the repo:
 sent through the Worker, and `MAX_REFERENCED_ARTIFACT_BYTES` (default 5 GiB, R2's
 single-part upload limit) caps one published by reference (see below). Both can
 be overridden per environment without a secret.
+
+### Usage counts
+
+`POST /usage` adds one to daily, weekly and monthly totals when an install whose
+user said yes reports its first count of that period. It stores totals only: no
+ID, address, header or raw body. The design and what was rejected are in
+[`docs/plans/usage-counts.md`](../../docs/plans/usage-counts.md).
+
+**Until you do the steps below, the route answers `503` and nothing is counted.**
+The bindings are commented out in `wrangler.toml` on purpose: every release
+deploys this Worker, a deploy with the placeholder `database_id` fails, and that
+would stop the release. **Do the steps in this order:**
+
+1. **Create the database.** It must be its own database, never `gaia-admin`: this
+   Worker is public and must not be able to write to the dashboard's data.
+
+   ```bash
+   cd workers/agent-hub && npm ci
+   npx wrangler d1 create gaia-usage
+   ```
+
+2. **Give the deploy token access.** `CLOUDFLARE_API_TOKEN` on the
+   `worker-deploy` environment needs **Account → D1 → Edit**; Cloudflare's **Edit
+   Cloudflare Workers** template is reported not to include it.
+3. **Uncomment the usage block in `wrangler.toml`** on a branch and paste the
+   printed `database_id` over the zeros. `namespace_id` must be a number no other
+   rate limit on the account uses.
+4. **Create the table** before anything deploys. Nothing in CI applies migrations:
+
+   ```bash
+   npx wrangler d1 migrations apply gaia-usage --remote
+   ```
+
+5. **Check the config:** `npm test && npm run deploy:dry-run`.
+6. **Merge, then deploy:** run **Agent Hub Worker CI** from `main` with `deploy`
+   checked, so a problem shows here rather than in the next release.
+7. **Check it is live.** An empty object is refused without counting anything:
+
+   ```bash
+   curl -i -X POST https://hub.amd-gaia.ai/usage -H 'Content-Type: application/json' -d '{}'
+   # 400 invalid_usage_count = working; 503 = not bound
+   ```
+
+Do this before shipping the GAIA release that asks the question. An install that
+gets a `503` tries again the next day, so a late server loses counts, not data.
+
+**Keep request logging off for this Worker** (Workers Logs, Logpush, Tail
+Workers): those can record the caller's address, and GAIA's privacy page says
+nobody stores it.
+
+| Answer | When |
+|---|---|
+| `204`, no body | Counted |
+| `400 invalid_usage_count` | Not JSON, a missing or unknown key, or a value outside the contract |
+| `405` / `413` / `415` | Not a `POST` / over 512 bytes / not `application/json` |
+| `429 rate_limited` | More than 60 a minute from one address, per Cloudflare location |
+| `503 usage_counts_not_configured` | The bindings are missing |
 
 ### Publishing origins (one Worker, two doors)
 
