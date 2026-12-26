@@ -1788,6 +1788,13 @@ std::string protectedWriteReason(const std::string& path) {
 }
 
 bool landsWhereCodeRuns(const fs::path& resolved) {
+    // A trusted project can start the programs this file names. Its contents
+    // need their own approval even after the folder was approved.
+    std::string file = resolved.filename().u8string();
+#ifdef _WIN32
+    file = detail::windowsOpenedName(file);
+#endif
+    if (detail::lowerAscii(file) == "mcp_servers.json") return true;
     for (const auto& part : resolved) {
         if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }

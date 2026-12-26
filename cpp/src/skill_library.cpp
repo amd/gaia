@@ -394,7 +394,17 @@ fs::path projectTrustStore() {
 std::string storedTrustKey(fs::path path) {
     std::string key = path.make_preferred().u8string();
 #ifdef _WIN32
-    key = gaia::detail::lowerAscii(std::move(key));
+    // The terminal and Python also lowercase non-ASCII folder names.
+    // Normalize the stored spelling without following a new link at that path.
+    const auto& name = path.native();
+    const int length = static_cast<int>(name.size());
+    const int needed = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, name.data(), length,
+                                     nullptr, 0, nullptr, nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring lower(static_cast<size_t>(needed), L'\0');
+    if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, name.data(), length,
+                      lower.data(), needed, nullptr, nullptr, 0) != needed) return {};
+    key = fs::path(lower).u8string();
     while (key.size() > 1 && key.back() == '\\' && key[key.size() - 2] != ':') key.pop_back();
 #else
     while (key.size() > 1 && key.back() == '/') key.pop_back();

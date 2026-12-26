@@ -36,6 +36,7 @@
 
 #include "../agents/gaiacpp/stdio_server.h"
 #include "../agents/gaiacpp/workspace_command.h"
+#include "gaia/file_tools.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
 #include "support/env.h"
@@ -2323,6 +2324,25 @@ TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     fs::create_directories(root / "src");
     const std::vector<std::string> roots = {root.string()};
     EXPECT_TRUE(editIsInside((root / "notes.txt").string(), roots));
+    const json ordinary = {{"path", (root / "notes.txt").u8string()}};
+    const json another = {{"path", (root / "servers.json").u8string()}};
+    EXPECT_TRUE(acceptsEdit("write_files", {{"files", json::array({ordinary, another})}}, roots));
+    for (const auto* name : {"mcp_servers.json", "MCP_Servers.JSON"}) {
+        const std::string path = (root / "src" / name).u8string();
+        const json servers = {{"path", path}};
+        EXPECT_FALSE(acceptsEdit("file_write", servers, roots));
+        EXPECT_FALSE(acceptsEdit("file_edit", servers, roots));
+        EXPECT_FALSE(acceptsEdit("write_files", {{"files", json::array({ordinary, servers})}}, roots));
+        EXPECT_FALSE(FileIOTools::sharesCard(path));
+        EXPECT_TRUE(FileIOTools::changeScope(path).empty());
+    }
+#ifdef _WIN32
+    EXPECT_FALSE(editIsInside((root / "mcp_servers.json.").u8string(), roots));
+#else
+    std::ofstream(root / "notes.txt") << "notes";
+    fs::create_symlink(root / "notes.txt", root / "mcp_servers.json");
+    EXPECT_FALSE(editIsInside((root / "mcp_servers.json").u8string(), roots));
+#endif
     EXPECT_TRUE(editIsInside((root / "src" / "new" / "a.cpp").string(), roots));
     EXPECT_FALSE(editIsInside((root / ".git" / "hooks" / "pre-commit").string(), roots));
     EXPECT_FALSE(editIsInside((root / "src" / ".env").string(), roots));
