@@ -54,6 +54,9 @@ class _Sidecar:
         self.agent_id = agent_id
         self.bodies: list = []
 
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 

@@ -17,6 +17,7 @@ from gaia.agents.base.agent import Agent
 from gaia.api import openai_server
 from gaia.api.openai_server import app
 from gaia.api.sse_handler import SSEOutputHandler
+from gaia.gaiacpp_client import GaiacppError
 
 
 class _ProbeAgent(Agent):
@@ -117,9 +118,14 @@ def test_client_disconnect_cancels_the_agent(mocker):
     assert agent.console.cancelled.is_set()
 
 
-def test_agent_failure_ends_the_stream_with_an_error_and_done(mocker):
+@pytest.mark.parametrize("failure", [RuntimeError, GaiacppError])
+def test_agent_failure_ends_the_stream_with_an_error_and_done(mocker, failure):
     agent = _probe_agent()
-    mocker.patch.object(agent, "process_query", side_effect=RuntimeError("boom"))
+    mocker.patch.object(
+        agent,
+        "process_query",
+        side_effect=failure("boom: /private/data.db on https://private.invalid"),
+    )
     mocker.patch.object(openai_server.registry, "get_agent", return_value=agent)
 
     body = asyncio.run(_run_asgi(disconnect_after_first_chunk=False))
@@ -128,7 +134,9 @@ def test_agent_failure_ends_the_stream_with_an_error_and_done(mocker):
     assert events[-1] == "[DONE]", body
     error = json.loads(events[-2])
     assert error["error"]["type"] == "server_error"
-    assert "boom" in error["error"]["message"]
+    assert "server log" in error["error"]["message"]
+    assert "boom" not in body
+    assert "private" not in body
     # A failed stream must not also claim it finished normally.
     assert '"finish_reason": "stop"' not in body
 

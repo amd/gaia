@@ -1,15 +1,14 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The two programs that can be the GAIA agent: what each weighs, and getting gaiacpp.
+"""Availability and verified download of the native GAIA engine.
 
-``GET /api/agent-programs`` lists gaiapy and gaiacpp with whether each is on
+``GET /api/agent-programs`` reports whether gaiacpp is on
 this PC and its download size. ``POST /api/agent-programs/gaiacpp/download``
 starts the verified download in the background; ``GET`` on the same path
 reports its bytes so the UI can draw a progress bar. Choosing the agent itself
 stays ``PUT /api/settings``.
 """
 
-import importlib.util
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -18,7 +17,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
     KIND_CUSTOM_BUILD,
     KIND_NO_RELEASE,
@@ -47,7 +45,7 @@ _UNREACHABLE = (
 )
 _UNVERIFIABLE = (
     "this GAIA release's gaiacpp can't be verified, so GAIA won't install it. "
-    "Use the Python agent, or update GAIA."
+    "Update GAIA and try again."
 )
 _job: Dict[str, Any] = {
     "state": "idle",
@@ -57,24 +55,11 @@ _job: Dict[str, Any] = {
 }
 
 
-def _gaiapy_size() -> Optional[int]:
-    """This PC's download size for the Python agent, from the hub manifest."""
-    from gaia.hub import catalog, installer
-
-    manifest = catalog.fetch_manifest(FLAGSHIP_AGENT_ID)
-    return installer._artifact_size(manifest, None) or None
-
-
 def _measure() -> None:
     values: Dict[str, Optional[int]] = {}
     reasons: Dict[str, Optional[str]] = {}
     code: Optional[str] = None
     lasting = True
-    try:
-        values[fetch.PYTHON_FLAGSHIP] = _gaiapy_size()
-    except Exception as e:  # noqa: BLE001 - a size is information, never a gate
-        logger.warning("agent programs: no size for gaiapy: %s", e)
-        values[fetch.PYTHON_FLAGSHIP] = None
     try:
         values[fetch.NATIVE_FLAGSHIP] = gaiacpp_fetch.download_info().size
         reasons[fetch.NATIVE_FLAGSHIP] = None
@@ -104,24 +89,6 @@ def _measure() -> None:
             reasons=reasons,
             code=code,
         )
-
-
-def _gaiapy_installed() -> bool:
-    """True when the Python agent can answer: importable, or a binary setup installed."""
-    if importlib.util.find_spec("gaiapy") is not None:
-        return True
-    if fetch.installer_placed_flagship() is not None:
-        return True
-    try:
-        hub = fetch._hub_installed_binary(
-            fetch.default_cache_dir(FLAGSHIP_AGENT_ID), plat.current_platform_key()
-        )
-    except SidecarError as e:
-        logger.warning(
-            "agent programs: the installed Python agent failed its check: %s", e
-        )
-        return False
-    return hub is not None
 
 
 #: ``chosen_agent_problem()`` codes: why the chosen gaiacpp can't be started.
@@ -221,18 +188,6 @@ def _listing() -> Dict[str, Any]:
         "running": running_program(),
         "programs": [
             {
-                "id": fetch.PYTHON_FLAGSHIP,
-                "installed": _gaiapy_installed(),
-                "size_bytes": values.get(fetch.PYTHON_FLAGSHIP),
-                "can_download": False,
-                "update_available": False,
-                "unavailable_reason": None,
-                "unavailable_code": None,
-                "version": None,
-                "release_version": None,
-                "from_checkout": False,
-            },
-            {
                 "id": fetch.NATIVE_FLAGSHIP,
                 "installed": native_path is not None,
                 "size_bytes": native_size,
@@ -291,10 +246,7 @@ def _require_gaiacpp(program_id: str) -> None:
     if program_id != fetch.NATIVE_FLAGSHIP:
         raise HTTPException(
             status_code=404,
-            detail=(
-                f"'{program_id}' is not downloaded here. Only gaiacpp is; the "
-                "Python agent is installed by GAIA's setup."
-            ),
+            detail=f"{program_id!r} is not downloaded here. Only gaiacpp is available.",
         )
 
 

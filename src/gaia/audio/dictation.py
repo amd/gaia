@@ -72,7 +72,9 @@ _URL = re.compile(
 )
 _FOOTNOTE = re.compile(
     r"(?<=[\w.,;:!?%)\"”])\[\d{1,3}\]|[¹²³⁴⁵⁶⁷⁸⁹]|^[*†‡]\s?\S"
-    r"|(?<=[a-z)%][.,;])(?<!\bp\.)(?<!\bpp\.)(?<!\bNo\.)(?<!\bFig\.)\d{1,2}(?=\s+[A-Z])",
+    r"|(?<=[a-z)%][.,;])(?<!\bp\.)(?<!\bpp\.)(?<!\bNo\.)(?<!\bFig\.)\d{1,2}(?=\s+[A-Z])"
+    # How a note of a Word file is read
+    r"|\b(?:Footnote|Endnote): \S",
     re.M,
 )
 # Letters and digits in hyphenated groups: three groups ("QX-4471-B") or a run

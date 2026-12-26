@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -52,6 +53,27 @@ _SCRUBBED = re.compile(
 )
 
 
+def fixture_command(directory: Path, name: str, source: str) -> Path:
+    """Launch a local Python fixture as an argv command, even with an empty PATH."""
+    script = directory / f"{name}.py"
+    script.write_text(source, encoding="utf-8")
+    if sys.platform == "win32":
+        # CreateProcess needs an actual executable. Use the same isolated
+        # console launcher as the eval GitHub fixture, never a .cmd fallback.
+        from gaia.eval.bench.ghstub import _exe_launcher
+
+        command = directory / f"{name}.exe"
+        command.write_bytes(_exe_launcher(sys.executable, script))
+    else:
+        command = directory / name
+        command.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(script))} "$@"\n',
+            encoding="utf-8",
+        )
+        command.chmod(0o700)
+    return command
+
+
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
@@ -69,6 +91,11 @@ def gaiacpp_binary() -> Optional[Path]:
                 "(cmake --build cpp/build --target gaiacpp) and point it there."
             )
         return path.resolve()
+    if os.environ.get("GAIA_TEST_REQUIRE_GAIACPP") == "1":
+        raise FileNotFoundError(
+            "Set GAIA_TEST_GAIACPP to the binary this job built or downloaded. "
+            "GAIA_TEST_REQUIRE_GAIACPP=1 disables local build discovery."
+        )
     name = "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
     for found in sorted((REPO / "cpp" / "build").glob(f"**/{name}")):
         if found.is_file():
@@ -512,7 +539,7 @@ def packaged_world(
     **fake_env: str,
 ) -> Iterator[World]:
     """A fresh install for one case, without another case's skills or loaded models."""
-    if harness == "gaiacpp" and gaiacpp_binary() is None:
+    if gaiacpp_binary() is None:
         raise FileNotFoundError("Set GAIA_TEST_GAIACPP to the packaged executable.")
     world = World(root / harness, source_agent=harness == "gaiapy")
     world.harness = harness

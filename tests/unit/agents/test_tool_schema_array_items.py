@@ -75,7 +75,7 @@ def test_an_mcp_array_keeps_its_items():
 def test_the_flagship_sends_items_on_every_array(monkeypatch):
     pytest.importorskip("gaiapy")
     monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
     with patch("gaia.agents.base.agent.AgentSDK"):
         agent = GaiaAgent(GaiaAgentConfig(silent_mode=True, streaming=False))

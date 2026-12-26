@@ -59,12 +59,13 @@ These steps connect **Gmail**. For a personal Outlook.com, Hotmail or Live accou
 follow the [Microsoft connector guide](/connectors/microsoft), then return to step 2.
 
 <Note>
-  **First time connecting a personal Google account?** You need to create your own
+  **First time connecting Gmail or Google Workspace?** You need to create your own
   OAuth client in the Google Cloud Console and — crucially — **enable the Gmail API on
   that project** first, or the first mailbox call 403s even though the connection looks
   healthy ([#2116](https://github.com/amd/gaia/issues/2116)). The
-  [Google connector walkthrough](/connectors/google) covers the full, verified sequence
-  (enable APIs → add yourself as a test user → create the client). A future release
+  [Google connector walkthrough](/connectors/google) explains when to choose
+  **External** for personal Gmail or **Internal** for Google Workspace accounts
+  within your organization. A future release
   ([#2104](https://github.com/amd/gaia/issues/2104)) ships an AMD-managed client that
   removes this bring-your-own step.
 </Note>

@@ -586,7 +586,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         offered) and expires_in_s. Also current_step, elapsed_s and outcome
         ("completed", "cancelled", "error", "disconnected") once idle.
 
-        A turn started in the browser is attached to and reported too.
+        A turn started in the browser is attached to and reported too. An
+        unknown session_id is an error.
         """
         return turns.status(session_id)
 

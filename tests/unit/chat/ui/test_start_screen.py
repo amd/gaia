@@ -164,6 +164,11 @@ def test_a_flagship_that_cannot_start_says_why_and_offers_no_folder(
         raise SidecarError("sidecar crashed")
 
     monkeypatch.setattr(daemon_client, "acquire_handle", fail)
+    # The service crashed even though the installed engine passed verification.
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.verified_native_flagship",
+        lambda: tmp_path / "gaiacpp",
+    )
     body = _start(tmp_path, monkeypatch)
     assert body["working_folder"]["choosable"] is False
     assert body["cards"] == []
@@ -217,7 +222,7 @@ def test_a_chosen_gaiacpp_that_fails_its_check_is_named_as_the_reason(
     assert "does not match" in body["agent_problem"]["detail"]
 
 
-def test_the_python_agent_failing_to_start_is_not_blamed_on_gaiacpp(
+def test_saved_python_alias_names_the_missing_native_engine(
     tmp_path, monkeypatch, gaiacpp_chosen
 ):
     import gaia.config as config_mod
@@ -225,7 +230,8 @@ def test_the_python_agent_failing_to_start_is_not_blamed_on_gaiacpp(
     config_mod.GaiaConfig.save_key("flagship_agent", "gaiapy")
     body = _start(tmp_path, monkeypatch)
     assert body["skills_error"]
-    assert body["agent_problem"] is None
+    assert body["agent_problem"]["code"] == "gaiacpp_missing"
+    assert str(gaiacpp_chosen) in body["agent_problem"]["detail"]
 
 
 def test_working_folder_falls_back_to_gaias_folder_when_cwd_is_home(
