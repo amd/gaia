@@ -1095,7 +1095,7 @@ gaia agent import PATH [--yes]
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`) |
+| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`, or `$GAIA_HOME/export.zip`) |
 
 **Import options:**
 
@@ -1496,7 +1496,9 @@ gaia discord always-allowed
 <Note>
 Each chat completion starts a fresh `gaiacpp` process. Install a matching native
 engine with `gaia agent-program download` or set `GAIA_GAIACPP_PATH` to a build
-that supports `--stdio --api-request`.
+that supports `--stdio --api-request`. With a wheel or a GAIA installer,
+`gaia api start` checks for the engine before opening the port, even with
+`--no-lemonade-check`.
 </Note>
 
 ### Quick Start
@@ -1709,7 +1711,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `--auth-token` | `$GAIA_MCP_AUTH_TOKEN` | Require `Authorization: Bearer <token>` on every request except `/health` |
 | `--allow-remote` | off | Allow a non-loopback `--host`; requires an auth token |
 | `--no-streaming` | off | Disable SSE streaming; reply synchronously |
-| `--background` | off | Detach; use `gaia mcp stop` to terminate |
+| `--background` | off | Detach; `gaia mcp stop` terminates it, from any folder |
 | `--log-file` | `gaia.mcp.log` | Log file path for `--background` mode |
 | `--verbose` | off | Verbose logging |
 | `--ctx-size` | `32768` | Context window hint passed to Lemonade for loaded models |
@@ -2054,7 +2056,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `hybrid_policy` | `quality` | How readily `hybrid` uses the cheap model: `quality` or `balanced`, which also sends medium-difficulty code changes to the cheap model — cheaper, with a measurable quality cost on harder fixes. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
 | `flagship_agent` | unset | GAIA runs `gaiacpp` on every platform. The legacy value `gaiapy` resolves to the same executable. An unavailable binary produces a launch error. |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Abilities › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
-| `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory": true}'`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
+| `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory":true}'`. Windows PowerShell 5.1 needs `'{\"memory\":true}'` and Command Prompt needs `"{\"memory\":true}"`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
 | `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
 | `harness_last_mode` | unset | Effective Features mode recorded once per server launch. A previous `full` launch lets a later automatic drop to Light or Balanced trigger the notice when `features_notice_seen` is false |
 | `cloud_reasoning_effort` | `off` | `off` sends cloud models no `reasoning_effort`, leaving each in its provider's default mode. `low`, `medium` or `high` probes each cloud model once and sends that effort to the ones that reason, at the cost of more tokens and slower replies. See [Reasoning](/guides/llm-gateway#reasoning) |

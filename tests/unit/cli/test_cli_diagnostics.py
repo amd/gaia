@@ -26,6 +26,7 @@ def install(tmp_path, monkeypatch):
         d.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("GAIA_HOME", str(gaia_dir))
+    monkeypatch.delenv("GAIA_LOG_FILE", raising=False)
     monkeypatch.setenv("GAIA_DAEMON_HOME", str(daemon_dir))
     monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
 
@@ -82,6 +83,19 @@ def test_bundles_daemon_lemonade_and_sidecar_logs(install):
         "agents/gaia/logs/sidecar-51003.log",
     } <= set(members)
     assert members["lemonade/lemond.log"] == b"lemond\n"
+
+
+def test_a_moved_home_still_bundles_the_terminal_ui_log(install, monkeypatch):
+    tmp_path, _ = install
+    logs = tmp_path / ".gaia" / "logs"
+    logs.mkdir()
+    (logs / "gaia-tui.log").write_bytes(b"tui\n")
+    moved = tmp_path / "moved"
+    (moved / "logs").mkdir(parents=True)
+    (moved / "logs" / "other.log").write_bytes(b"other\n")
+    monkeypatch.setenv("GAIA_HOME", str(moved))
+
+    assert {"logs/gaia-tui.log", "logs/other.log"} <= set(_bundle(tmp_path))
 
 
 def test_no_secrets_and_no_state_files(install):

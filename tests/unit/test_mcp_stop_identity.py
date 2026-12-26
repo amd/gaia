@@ -14,7 +14,7 @@ _SLEEP = "import time; print('ready', flush=True); time.sleep(60)"
 
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
     return tmp_path
 
 
@@ -40,7 +40,7 @@ def spawn():
 
 @pytest.mark.parametrize("bad", ["-1", "0"])
 def test_non_positive_pid_is_refused_and_signals_nothing(workdir, mocker, bad):
-    (workdir / "gaia.mcp.pid").write_text(bad)
+    (workdir / "mcp.pid").write_text(bad)
     kill = mocker.patch("os.kill")
 
     with pytest.raises(SystemExit) as exc:
@@ -48,27 +48,39 @@ def test_non_positive_pid_is_refused_and_signals_nothing(workdir, mocker, bad):
 
     assert exc.value.code == 1
     kill.assert_not_called()
-    assert not (workdir / "gaia.mcp.pid").exists()
+    assert not (workdir / "mcp.pid").exists()
 
 
 def test_unrelated_process_is_left_alone_and_file_removed(workdir, spawn):
     other = spawn()
-    (workdir / "gaia.mcp.pid").write_text(str(other.pid))
+    (workdir / "mcp.pid").write_text(str(other.pid))
 
     handle_mcp_stop(None)
 
     assert other.poll() is None
-    assert not (workdir / "gaia.mcp.pid").exists()
+    assert not (workdir / "mcp.pid").exists()
 
 
 def test_the_mcp_bridge_is_stopped(workdir, spawn):
     bridge = spawn("gaia.cli", "mcp", "start", "--port", "8765")
-    (workdir / "gaia.mcp.pid").write_text(str(bridge.pid))
+    (workdir / "mcp.pid").write_text(str(bridge.pid))
 
     handle_mcp_stop(None)
 
     assert bridge.wait(timeout=10) != 0
-    assert not (workdir / "gaia.mcp.pid").exists()
+    assert not (workdir / "mcp.pid").exists()
+
+
+def test_a_bridge_is_stopped_from_any_folder(workdir, spawn, monkeypatch):
+    bridge = spawn("gaia.cli", "mcp", "start")
+    (workdir / "mcp.pid").write_text(str(bridge.pid))
+    elsewhere = workdir / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    handle_mcp_stop(None)
+
+    assert bridge.wait(timeout=10) != 0
 
 
 def test_unreadable_command_line_keeps_the_file_and_signals_nothing(
@@ -77,7 +89,7 @@ def test_unreadable_command_line_keeps_the_file_and_signals_nothing(
     import psutil
 
     other = spawn()
-    (workdir / "gaia.mcp.pid").write_text(str(other.pid))
+    (workdir / "mcp.pid").write_text(str(other.pid))
     mocker.patch.object(
         psutil.Process, "cmdline", side_effect=psutil.AccessDenied(other.pid)
     )
@@ -91,4 +103,4 @@ def test_unreadable_command_line_keeps_the_file_and_signals_nothing(
     kill.assert_not_called()
     run.assert_not_called()
     assert other.poll() is None
-    assert (workdir / "gaia.mcp.pid").exists()
+    assert (workdir / "mcp.pid").exists()

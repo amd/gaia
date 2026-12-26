@@ -17,7 +17,7 @@ namespace gaia {
 /// Metadata for a saved session (returned by list()).
 struct GAIA_API SessionInfo {
     std::string id;           ///< Unique session identifier.
-    std::string timestamp;    ///< ISO 8601 creation time.
+    std::string timestamp;    ///< When it was last saved: ISO 8601, UTC, to the microsecond.
     std::string preview;      ///< First user message (truncated to ~100 chars).
     size_t messageCount = 0;  ///< Total messages in session.
     std::string problem;      ///< Why the file could not be read; empty for a readable session.

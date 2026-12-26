@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.home import gaia_home
 from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL, LemonadeClientError
 from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
@@ -113,7 +114,7 @@ class CodeIndexConfig:
     max_file_size_mb: float = 1
     chunk_overlap: int = 50
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
-    cache_dir: str = "~/.gaia/code_index"
+    cache_dir: str = field(default_factory=lambda: str(gaia_home() / "code_index"))
     embedding_base_url: Optional[str] = None
 
 
@@ -194,7 +195,7 @@ class CodeIndexSDK:
     Uses Lemonade Server (AMD NPU/GPU) for hardware-accelerated embeddings
     and an exact L2 index (:class:`~gaia.utils.vector_index.FlatIndex`).
 
-    Cache layout (in ``~/.gaia/code_index/<repo_hash>/``):
+    Cache layout (in ``<gaia_home>/code_index/<repo_hash>/``):
     - ``metadata.json``  — chunk metadata + file hashes + model version
     - ``index.npy``      — the chunk vectors
 
