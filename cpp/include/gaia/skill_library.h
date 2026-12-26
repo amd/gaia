@@ -125,6 +125,8 @@ public:
     /// a hub install at community or verified whose files, version or tier changed,
     /// any hub install whose SKILL.md now claims a higher tier, a permission above
     /// the tier it was installed at, or a lock file that can't be read.
+    /// Throws SkillPermissionError for local-capability domains (`filesystem`,
+    /// `database`, `desktop`, `env`) and bare `shell:execute`.
     Skill loadFull(const std::string& name) const;
 
     /// The tier skill-lock.json holds `skill` to: the lower of its claim and the
@@ -161,7 +163,8 @@ public:
     /// Copy the skill folder `source` (holding SKILL.md) into `destRoot`,
     /// replacing an installed copy of the same name. The skill must validate
     /// and its folder must be named after it. Returns the installed folder.
-    /// Throws SkillError / std::runtime_error naming what was wrong.
+    /// Throws SkillError / std::runtime_error naming what was wrong, and
+    /// SkillPermissionError for local-capability domains or bare `shell:execute`.
     ///
     /// A signed bundle (SIGNATURE.json) must verify, or the install is refused
     /// as tampered. A skill that is unsigned, or signed by a key the trust store
