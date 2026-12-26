@@ -1057,6 +1057,7 @@ def test_publish_pushes_opens_the_pr_and_links_it_on_the_issue(run_publish):
     assert posted.startswith(
         "A fix is ready for review in PR #901.\n\n**What was fixed:**"
     )
+    assert posted.rstrip().endswith("<!-- gaia-fix-pr: 901 -->")
 
 
 @needs_bash

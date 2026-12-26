@@ -1244,7 +1244,9 @@ jobs:
               say which one. Name a released version only if verified.
               If a duplicate has the answer, link it. Never ask for known details.
             - If you cannot identify the defect, ask only for the missing information
-              needed to reproduce it. Do not speculate or request a checklist.
+              needed to reproduce it. Ask one concrete question. Invite the reporter to
+              reply here with @claude so you see the answer, even if they cannot label
+              issues. Do not speculate or request a checklist.
             - If a new report is actionable and no fix exists yet, leave the fix
               announcement to auto-fix. Do not promise a PR or a release.
             - 🔒 **Security bugs:** Tag @kovtcharov-amd, suggest private security advisory
@@ -1903,18 +1905,13 @@ jobs:
 
                Comment format:
                ```
-               **What was fixed:** <1 sentence — root cause and what changed>
+               **What changed** — <one sentence naming the affected client and behavior>
 
-               **How to verify:**
-               1. Check out the fix branch: `git fetch origin autofix/issue-<N> && git checkout autofix/issue-<N>`
-               2. Install: `pip install -e .`
-               3. <specific reproduction command from the original issue>
-               4. Confirm the error no longer occurs
+               **How to check** — <one short reproduction step on the PR and the expected result>
 
-               <If fully CI-validated:> The PR includes passing lint and unit tests.
-               <If it needs manual validation:> Lint and unit tests pass
-               (no Python regression), but the fix itself needs manual validation on
-               <platform>; steps above. A maintainer can validate and merge.
+               <Name the check you actually ran and its result. Say what still needs
+               validation and where. Do not claim it has merged or shipped. Leave build
+               instructions and the detailed test plan in the PR.>
                ```
 
             4. **Write the outcome file** (`Outcome: A`), then stop.
@@ -2212,7 +2209,11 @@ jobs:
           url=$(gh pr create --repo "$REPO" --base main --head "$branch" --label bug \
             --title "$(cat "$FIX_DIR/pr-title.txt")" --body-file "$FIX_DIR/pr-body.md")
           pr=${url##*/}
-          { printf 'A fix is ready for review in PR #%s.\n\n' "$pr"; cat "$FIX_DIR/issue-comment.md"; } > "$RUNNER_TEMP/issue-comment.md"
+          {
+            printf 'A fix is ready for review in PR #%s.\n\n' "$pr"
+            cat "$FIX_DIR/issue-comment.md"
+            printf '\n\n<!-- gaia-fix-pr: %s -->\n' "$pr"
+          } > "$RUNNER_TEMP/issue-comment.md"
           gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/issue-comment.md"
           echo "Fix PR #$pr is open for #$ISSUE_NUMBER." >> "$GITHUB_STEP_SUMMARY"
 

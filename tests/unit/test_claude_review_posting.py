@@ -316,6 +316,7 @@ FAKE_GH_LIMITS = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
   "api graphql") printf "%s" "$FAKE_ISSUE" ;;
+  "api --paginate") printf "%s" "$FAKE_COMMENTS" ;;
   "api rate_limit") [ -n "$FAKE_RATE_FAIL" ] && exit 1; printf "%s" "$FAKE_RESET" ;;
   "api repos/"*) printf "%s" "$FAKE_PERMISSION" ;;
   "pr comment"|"issue comment")
@@ -351,6 +352,7 @@ def _run_with_fake_gh(step, tmp_path, extra_env):
         "FAKE_RATE_FAIL": "",
         "FAKE_LIMITED_TRIES": "0",
         "FAKE_POST_ERROR": "HTTP 403: API rate limit exceeded for installation",
+        "FAKE_COMMENTS": "[[]]",
         **step_env,
         **extra_env,
     }
@@ -488,6 +490,59 @@ def _post_env(tmp_path, **extra):
         "RUN_URL": "https://example.invalid/run",
         **extra,
     }
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "opening, login, body, posts",
+    [
+        (True, "github-actions[bot]", "<!-- gaia-issue-opening -->", False),
+        (True, "reporter", "<!-- gaia-issue-opening -->", True),
+        (True, "github-actions[bot]", "<!-- gaia-claude-reply -->", True),
+        (False, "github-actions[bot]", "<!-- gaia-issue-opening -->", True),
+    ],
+)
+def test_an_opening_replay_cannot_double_post_or_silence_a_followup(
+    runner, tmp_path, opening, login, body, posts
+):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    issue = {"state": "OPEN", "closedByPullRequestsReferences": {"nodes": []}}
+    env = _post_env(
+        tmp_path,
+        NUMBER="11592",
+        OPENING_ISSUE=str(opening).lower(),
+        IS_PR="false",
+        REVIEWED_SHA="",
+        COMMENT_MARKER="<!-- gaia-claude-reply -->",
+        FAKE_ISSUE=json.dumps({"data": {"repository": {"issue": issue}}}),
+        FAKE_COMMENTS=json.dumps([[], [{"user": {"login": login}, "body": body}]]),
+    )
+    proc, _, _ = _run_with_fake_gh(post, tmp_path, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    log = (tmp_path / "gh.log").read_text()
+    assert ("issue comment 11592" in log) == posts
+    if posts:
+        sent = (tmp_path / "review.md").read_text()
+        assert ("<!-- gaia-issue-opening -->" in sent) == opening
+        assert "<!-- gaia-claude-reply -->" in sent
+
+
+@needs_shell
+def test_opening_reply_stops_if_comment_history_is_unavailable(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    issue = {"state": "OPEN", "closedByPullRequestsReferences": {"nodes": []}}
+    env = _post_env(
+        tmp_path,
+        NUMBER="11592",
+        OPENING_ISSUE="true",
+        IS_PR="false",
+        REVIEWED_SHA="",
+        FAKE_ISSUE=json.dumps({"data": {"repository": {"issue": issue}}}),
+        FAKE_COMMENTS="",
+    )
+    proc, _, _ = _run_with_fake_gh(post, tmp_path, env)
+    assert proc.returncode != 0
+    assert "issue comment 11592" not in (tmp_path / "gh.log").read_text()
 
 
 @needs_shell

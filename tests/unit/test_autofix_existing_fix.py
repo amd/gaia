@@ -290,6 +290,45 @@ def test_issue_11592_links_the_contributors_pr_once():
     )
 
 
+@pytest.mark.parametrize(
+    "earlier, login, expect_post",
+    [
+        ("A fix is ready for review in PR #11593.\n\nHow to test.", fix.BOT, False),
+        ("<!-- gaia-fix-pr: 11593 -->", fix.BOT, False),
+        ("<!-- gaia-fix-pr: 115930 -->", fix.BOT, True),
+        ("<!-- gaia-fix-pr: 11593 -->", "someone", True),
+        ("<!-- gaia-fix-pr: 11593 -->", None, True),
+        ("See #11593 for a related change.", fix.BOT, True),
+        (
+            "<!-- autofix-deferred: PR #11593 is open from its autofix branch -->",
+            fix.BOT,
+            False,
+        ),
+    ],
+)
+def test_publish_then_retry_only_announces_the_same_pr_once(
+    earlier, login, expect_post
+):
+    posted = []
+    assert (
+        fix.tell_issue(
+            REPO,
+            11592,
+            "start",
+            "PR #11593 is open and closes it",
+            gh_json=lambda _: [
+                *_comments("Another comment"),
+                *_comments(earlier, login=login),
+            ],
+            post=lambda repo, number, body: posted.append(body),
+        )
+        == expect_post
+    )
+    assert len(posted) == int(expect_post)
+    if posted:
+        assert posted[0].endswith("<!-- gaia-fix-pr: 11593 -->")
+
+
 def test_a_skip_points_to_the_contributors_fix():
     posted = []
     told = fix.tell_issue(

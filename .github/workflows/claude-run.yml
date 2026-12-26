@@ -1033,6 +1033,16 @@ jobs:
               echo "Skipping opening reply for #$NUMBER ($status)."
               exit 0
             fi
+            # Replaying an opened event must not ask the same question twice.
+            # Only the opening reply owns this marker. Later conversations can continue.
+            previous=$(gh api --paginate --slurp "repos/amd/gaia/issues/$NUMBER/comments?per_page=100" |
+              jq -er 'if any(.[][]; .user.login == "github-actions[bot]" and
+                ((.body // "") | contains("<!-- gaia-issue-opening -->")))
+                then "posted" else "new" end')
+            if [ "$previous" = posted ]; then
+              echo "The opening reply for #$NUMBER was already posted."
+              exit 0
+            fi
           fi
           # Only this step may stamp a comment, on every event: drop any stamp the model wrote.
           # Not `sed -i`: BSD sed reads its next argument as a suffix, and Git Bash cannot
@@ -1041,6 +1051,9 @@ jobs:
           printf '%s\n' "$stripped" > "$COMMENT_FILE"
           if [ -n "$COMMENT_MARKER" ]; then
             printf '\n\n%s\n' "$COMMENT_MARKER" >> "$COMMENT_FILE"
+          fi
+          if [ "${OPENING_ISSUE:-false}" = true ]; then
+            printf '\n<!-- gaia-issue-opening -->\n' >> "$COMMENT_FILE"
           fi
           # Shows which commit a review read; the merge check reads the artifact below.
           if [ -n "${REVIEWED_SHA:-}" ]; then
