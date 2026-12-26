@@ -318,7 +318,11 @@ function ThisTurnSection({ summary, stopped, alone }: { summary: TurnSummary; st
                                 <><Cloud size={12} aria-hidden="true" />{t('rail.cloudModel', { name: model.provider_name })}</>
                             )}
                         </span>
-                        {model.name && <span className="side-rail-meta" title={model.name} dir="ltr">{displayModelName(model.name)}</span>}
+                        {model.name && (
+                            <span className="side-rail-meta" title={model.name} dir="ltr">
+                                {model.name.includes('/') ? model.name : displayModelName(model.name)}
+                            </span>
+                        )}
                     </dd>
                 </>
             )}
