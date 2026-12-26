@@ -8137,6 +8137,43 @@ TEST(GaiaAgentTest, APartialClosingBatchNamesWhatIsStillMissingEvenIfTheAnswerCl
     EXPECT_EQ(mock.requestCount(), 5);
 }
 
+TEST(GaiaAgentTest, ClosingSaveWithoutThinkingKeepsTheCompletePrefixOfACutOffBatch) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    auto batch = closingWriteReply("first.csv", "id\n831\n", "one");
+    auto& choice = batch["choices"][0];
+    choice["finish_reason"] = "length";
+    auto& calls = choice["message"]["tool_calls"];
+    calls.push_back(closingWriteReply("second.md", "", "cut")["choices"][0]["message"]["tool_calls"][0]);
+    calls[1]["function"]["arguments"] = R"({"path":"second.md","content":"Half a)";
+    mock.pushResponse(batch.dump());
+    mock.pushResponse(answer("I saved the first file."));
+    auto cfg = cfgFor(mock);
+    cfg.reasoningEffort = "high";
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Could you please read orders.csv and write first.csv and second.md.");
+    EXPECT_EQ(result["status"], "incomplete");
+    EXPECT_EQ(readText("first.csv"), "id\n831\n");
+    EXPECT_FALSE(fs::exists("second.md"));
+    EXPECT_EQ(result["result"].get<std::string>().find("GAIA did not save second.md."), 0u);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    const auto proposal = json::parse(bodies[3]);
+    EXPECT_FALSE(proposal.contains("reasoning_effort"));
+    EXPECT_EQ(proposal["chat_template_kwargs"]["enable_thinking"], false);
+    const auto summary = json::parse(bodies.back());
+    EXPECT_EQ(summary["reasoning_effort"], "high");
+    for (const auto& m : summary["messages"]) {
+        EXPECT_NE(m.value("tool_call_id", ""), "cut");
+        if (m.contains("tool_calls"))
+            for (const auto& call : m["tool_calls"]) EXPECT_NE(call["id"], "cut");
+    }
+}
+
 TEST(GaiaAgentTest, ClosingCallsCannotRunAnotherToolOrWriteTruncatedOrUnrequestedContent) {
     for (const std::string kind : {"other tool", "other path", "append", "length", "malformed", "empty", "duplicate", "plain text"}) {
         SCOPED_TRACE(kind);
@@ -8178,7 +8215,8 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
     for (const std::string kind : {"existing", "disabled", "denied", "no tools", "no steps", "question", "negated", "input",
                                    "conditional", "binary", "follow-up", "traversal", "compound", "source",
                                    "in chat", "another folder", "home folder", "absolute", "partly resolved",
-                                   "veto", "conditional then", "advice", "how", "script", "dry run", "dry prefix"}) {
+                                   "veto", "conditional then", "advice", "how", "script", "dry run", "dry prefix",
+                                   "description", "past", "requirement", "reported", "analyze", "review", "essay"}) {
         SCOPED_TRACE(kind);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -8224,6 +8262,13 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
             : kind == "script" ? "Create a script to read orders.csv then write totals.md."
             : kind == "dry run" ? "Do a dry run: read orders.csv and write totals.md."
             : kind == "dry prefix" ? "Dry run only. Read orders.csv and write totals.md."
+            : kind == "description" ? "The nightly exporter should read orders.csv and write totals.csv. Find out why it fails."
+            : kind == "past" ? "The exporter used to read orders.csv and write totals.csv. What changed?"
+            : kind == "requirement" ? "Our tool must read orders.csv then save totals.md. Diagnose the failure."
+            : kind == "reported" ? "The log says: write totals.md. Find the failure."
+            : kind == "analyze" ? "Analyze why the nightly exporter used to read orders.csv and write totals.csv."
+            : kind == "review" ? "Review the requirement that our exporter must read orders.csv and write totals.csv."
+            : kind == "essay" ? "Write a paragraph about tools that read orders.csv and write totals.csv."
             : kind == "binary" ? "Read orders.csv and write totals.xlsx."
             : "Read orders.csv and write totals.md.";
         agent.processQuery(request);
@@ -8337,6 +8382,45 @@ TEST(GaiaAgentTest, AnActualOverflowAfterSavingKeepsTheOutcomeInTheNextTurn) {
         EXPECT_NE(resumed.find("totals.md"), std::string::npos);
         EXPECT_EQ(resumed.find("nothing was done"), std::string::npos);
     }
+}
+
+TEST(GaiaAgentTest, CutOffClosingAnswerNamesTheShortReplyLimit) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+    auto cut = json::parse(answer(""));
+    cut["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(cut.dump());
+    mock.pushResponse(cut.dump());
+    cut["choices"][0]["message"]["content"] = "The order is";
+    mock.pushResponse(cut.dump());
+    auto cfg = cfgFor(mock);
+    cfg.featureTier = "compact";
+    cfg.maxTokens = 4096;
+    GaiaAgent agent(cfg, optionsFor(w));
+    const auto result = agent.processQuery("Which order is in orders.csv?");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_EQ(json::parse(bodies.back())["max_tokens"], 1024);
+    EXPECT_NE(result["result"].get<std::string>().find("reply limit of 1024 tokens"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ContextPressureDoesNotSuggestWritingFilesForAQuestion) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+    read["x_lemonade_context"] = {{"last_prompt_tokens", 41000}, {"capacity_tokens", 65536}};
+    mock.pushResponse(read.dump());
+    mock.pushResponse(answer("831"));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.processQuery("Which order is in orders.csv?");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_EQ(bodies[1].find("[Context]"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, CacheAndNewToolOutputTogetherTriggerAReminderEvenForAnUnresolvedDestination) {

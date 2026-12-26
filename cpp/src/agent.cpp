@@ -3086,7 +3086,8 @@ std::string pathArgument(const json& args) {
 // Save only complete native calls. A server may ignore even a restricted tool schema.
 std::vector<json> closingWrites(const std::vector<ToolCall>& calls, const std::string& finish,
                                const std::vector<std::string>& offered, const std::vector<std::string>& eligible) {
-    if ((finish != "tool_calls" && finish != "stop") || calls.empty() || calls.size() > offered.size()) {
+    if ((finish != "tool_calls" && finish != "stop" && finish != "length") ||
+        calls.empty() || calls.size() > offered.size()) {
         throw std::runtime_error("The model did not return a complete batch of file writes.");
     }
     std::vector<json> args;
@@ -5439,12 +5440,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     // A reply that stopped at the length limit is the answer so far, not the whole of it.
-    const auto markCutOff = [&](const std::string& finishReason) {
+    const auto markCutOff = [&](const std::string& finishReason, int replyLimit = 0) {
         if (finishReason != "length") return;
         incomplete = true;
         stoppedShort = true;
         finalAnswer += "\n\n[This answer was cut off at the model's reply limit of " +
-                       std::to_string(cfg.replyTokenLimit()) + " tokens.]";
+                       std::to_string(replyLimit > 0 ? replyLimit : cfg.replyTokenLimit()) + " tokens.]";
     };
     bool answerReviewed = false;
     bool answerSentBack = false;
@@ -6629,16 +6630,30 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             AgentConfig saveCfg = cfg;
             saveCfg.streaming = false;  // a proposal is never the answer
             saveCfg.maxTokens = (std::min)(saveCfg.maxTokens, 4096);
-            if (saveCfg.reasoningEffortOptional && effortRefusedBy_ == cfg.modelId) saveCfg.reasoningEffort.clear();
+            // Use the remaining tokens for the files. A local Qwen4 template refuses the
+            // thinking switch beside reasoning_effort. Cloud providers may refuse the switch.
+            std::optional<bool> saveThinking;
+            if (resolveCloudProvider(saveCfg).empty()) {
+                saveThinking = false;
+                saveCfg.reasoningEffort.clear();
+            } else if (saveCfg.reasoningEffortOptional && effortRefusedBy_ == cfg.modelId) {
+                saveCfg.reasoningEffort.clear();
+            }
             const auto prompt = composeSystemPromptFor(cfg);
             if (evictsToFit) clearToFit(prompt, stepsTaken);
             (void)resolveApiKey(saveCfg);
-            const auto proposal = callLlm(messages, prompt, saveCfg, true, std::nullopt, offered);
+            auto proposal = callLlm(messages, prompt, saveCfg, true, saveThinking, offered);
             totalUsage += proposal.usage;
             if (evictor) measuredBytes = historyBytes(messages) + prompt.size() + lastToolSchemaBytes_;
             reportContext(proposal.usage, messages, prompt, cfg);
             logLlmCall(stepsTaken, started, proposal, 0, 0);
             if (!stopRequested() && timeToSave()) {
+                // A length stop can interrupt the last call. Only an ensuing call confirms
+                // the previous one is finished. Validate the entire surviving batch before
+                // asking for approval, and never put the unfinished call in the history.
+                if (proposal.finishReason == "length" && !proposal.toolCalls.empty()) {
+                    proposal.toolCalls.pop_back();
+                }
                 auto args = closingWrites(proposal.toolCalls, proposal.finishReason, offered, writableOutputs());
                 Message batch;
                 batch.role = MessageRole::ASSISTANT;
@@ -6744,7 +6759,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = text;
                     messages.push_back(reply);
                     finalAnswer = withUnresolved(text);
-                    markCutOff(closingResult.finishReason);
+                    markCutOff(closingResult.finishReason, closingCfg.replyTokenLimit());
                     if (!missingNote.empty()) {
                         finalAnswer = missingNote + "\n\nUnverified model summary\n" + finalAnswer;
                         messages.back().content = finalAnswer;

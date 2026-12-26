@@ -6050,6 +6050,45 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
+static std::vector<std::string> outputInstructions(const std::string& text) {
+    if (text.size() > 16384u) return {};
+    // A filename in advice, quoted instructions or a conditional is not a request to create it.
+    static const std::regex qualified(
+        R"(\b(?:never|no|not|don'?t|avoid|without|instead|explain|instructions?|how\s+to|read[- ]only|dry[- ]run|)"
+        R"(script|program|code|inline|stdout|folder|directory|beside|alongside|next\s+to|)"
+        R"(how\s+(?:do|can|could|should|would)\s+(?:i|we|you))\b)"
+        R"(|\b(?:in|to|as|on|inside)\s+(?:(?:the|your|my|this)\s+)?(?:chat|answer|reply|response|message|screen)\b)",
+        std::regex::icase);
+    // "Analyze why the exporter used to read A and write B" does not authorize B.
+    // Accept a direct request, or a write following an explicit operation on named inputs.
+    static const std::string start = R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?)";
+    static const std::regex write(start +
+        R"((?:write|create|make|produce|generate|save|export|put|output|store|dump|record)\b)", std::regex::icase);
+    static const std::regex input(start +
+        R"((?:read|open|analy[sz]e|summari[sz]e|review|process|clean|convert|compare|calculate|extract)\s+)",
+        std::regex::icase);
+    static const std::regex file(R"([`'"]?[\w.~/\\-]+\.\w+[`'"]?\s*,?\s*(?:(?:and|then|also)\s+)?)",
+                                 std::regex::icase);
+    static const std::regex sentenceEnd(R"([;!?\n]|\.(?=\s|$))");
+    std::vector<std::string> instructions;
+    for (std::sregex_token_iterator it(text.begin(), text.end(), sentenceEnd, -1), end; it != end; ++it) {
+        const std::string sentence = it->str();
+        if (std::regex_search(sentence, qualified)) continue;
+        auto begin = sentence.cbegin();
+        std::smatch m;
+        if (std::regex_search(begin, sentence.cend(), m, input, std::regex_constants::match_continuous)) {
+            begin = m[0].second;
+            const auto first = begin;
+            while (std::regex_search(begin, sentence.cend(), m, file, std::regex_constants::match_continuous))
+                begin = m[0].second;
+            if (begin == first) continue;
+        }
+        if (std::regex_search(begin, sentence.cend(), write, std::regex_constants::match_continuous))
+            instructions.emplace_back(begin, sentence.cend());
+    }
+    return instructions;
+}
+
 static std::vector<std::string> outputNames(const std::string& request, bool forCreation) {
     std::vector<std::string> out;
     if (request.size() > (forCreation ? 16384u : 2000u) || GaiaAgent::asksForNoAction(request)) return out;
@@ -6076,15 +6115,8 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
     const std::string text = plainPunctuation(request, "-");
-    // A filename in advice, quoted instructions or a conditional is not a request to create it.
-    static const std::regex qualified(
-        R"(\b(?:never|no|not|don'?t|avoid|without|instead|explain|instructions?|how\s+to|read[- ]only|dry[- ]run|)"
-        R"(script|program|code|inline|stdout|folder|directory|beside|alongside|next\s+to|)"
-        R"(how\s+(?:do|can|could|should|would)\s+(?:i|we|you))\b)"
-        R"(|\b(?:in|to|as|on|inside)\s+(?:(?:the|your|my|this)\s+)?(?:chat|answer|reply|response|message|screen)\b)",
-        std::regex::icase);
     static const std::regex directive(
-        R"((?:^|[.!?,;:\n]|\b(?:and|then|also))\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
+        R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
     static const std::regex direct(
         R"(\b(?:write|create|make|produce|generate|save|export)\s+)"
@@ -6117,17 +6149,16 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
     if (!forCreation) {
         scan(text);
     } else {
-        // "Explain how to read X and write Y" governs both verbs. Check
-        // the whole sentence before splitting its separate destinations.
-        static const std::regex sentenceEnd(R"([;!?\n]|\.(?=\s|$))");
         static const std::regex conjunction(
             R"(\b(?:and|then|also)\s+(?=(?:please\s+)?(?:write|create|make|produce|generate|save|export)\b))",
             std::regex::icase);
-        for (std::sregex_token_iterator it(text.begin(), text.end(), sentenceEnd, -1), end; it != end; ++it) {
-            const std::string sentence = it->str();
-            if (std::regex_search(sentence, qualified)) continue;
-            for (std::sregex_token_iterator part(sentence.begin(), sentence.end(), conjunction, -1); part != end; ++part)
+        for (const auto& sentence : outputInstructions(text)) {
+            for (std::sregex_token_iterator part(sentence.begin(), sentence.end(), conjunction, -1), end;
+                 part != end; ++part) {
+                const auto before = out.size();
                 scan(part->str());
+                if (out.size() == before) break;  // an unresolved first instruction can qualify the next
+            }
         }
     }
     return out;
@@ -6144,7 +6175,8 @@ bool GaiaAgent::canSuggestFileWrites() {
         R"(\b(?:(?:never|don'?t|do\s+not|avoid|without)\s+(?:actually\s+)?(?:writ(?:e|ing)|sav(?:e|ing)|creat(?:e|ing)|)"
         R"(export(?:ing)?|mak(?:e|ing)|produc(?:e|ing)|generat(?:e|ing))|no\s+(?:new\s+)?(?:files?|changes?|writes?))\b)",
         std::regex::icase);
-    return !std::regex_search(plainPunctuation(turnRequest(), "-"), forbidden);
+    const auto request = plainPunctuation(turnRequest(), "-");
+    return !std::regex_search(request, forbidden) && !outputInstructions(request).empty();
 }
 
 std::vector<std::string> GaiaAgent::pendingOutputFiles() {
