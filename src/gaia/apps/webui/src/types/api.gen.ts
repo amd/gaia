@@ -898,6 +898,7 @@ export interface AwayRouteStatus {
   kind: "tailnet";
   on: boolean;
   origin?: string | null;
+  wanted?: boolean;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
@@ -3584,6 +3585,7 @@ export interface ProviderModelEntry {
   npu_problems?: ProviderNpuProblem[] | null;
   placement?: ProviderPlacement | null;
   price: PriceCard | null;
+  provider_missing?: boolean;
   rank: number | null;
   recipe: string | null;
   size_gb: number | null;
