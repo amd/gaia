@@ -445,7 +445,7 @@ func TestPaletteNeverOutgrowsTheWindow(t *testing.T) {
 		out := renderCommandPalette(background, "/", paletteCommands, 0, s.w, s.h)
 		if out == background {
 			// Too small to draw a box — the documented fallback, same as
-			// RenderHelpOverlay's.
+			// RenderHelpOverlayForCommands's.
 			continue
 		}
 		rows := strings.Split(out, "\n")

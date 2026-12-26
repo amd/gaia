@@ -42,7 +42,7 @@ func stubGaiaBinary(t *testing.T, path string) {
 }
 
 func TestSetupIsListedInHelp(t *testing.T) {
-	view := components.RenderHelpOverlay(components.HelpContextChat, "", 100, 40, 0)
+	view := components.RenderHelpOverlayForCommands(components.HelpContextChat, "", 100, 40, 0, nil)
 	if !strings.Contains(view, "/setup") {
 		t.Errorf("the chat help overlay does not list /setup:\n%s", view)
 	}

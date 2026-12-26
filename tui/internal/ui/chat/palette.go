@@ -484,7 +484,7 @@ const paletteNameGutter = 2
 const paletteChromeRows = 0
 
 // renderCommandPalette renders the palette full-window, the same way
-// RenderHelpOverlay does (components/helpoverlay.go): the box is placed on a
+// RenderHelpOverlayForCommands does (components/helpoverlay.go): the box is placed on a
 // fresh width x height canvas, not composited over the live background —
 // background is returned untouched only when there is no room to draw a box
 // at all. query is the raw composer text, echoed at the top of the box so

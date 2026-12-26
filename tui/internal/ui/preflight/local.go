@@ -550,14 +550,6 @@ func readEmbeddedLemonade() *embeddedLemonade {
 	return lemonade.ReadEmbedded()
 }
 
-// lemonadeAPIKey resolves the credential a local Lemonade may demand.
-//
-// LEMONADE_API_KEY wins when set, so an explicitly configured credential is
-// never overridden by whatever a local state file happens to hold.
-func lemonadeAPIKey() (string, error) {
-	return lemonade.APIKeyFor(context.Background(), lemonade.ResolveBaseURL(""))
-}
-
 // It returns the base URL it settled on, whether it answered, and a trace for
 // the details pane.
 // probeLemonade asks whether a local model server is answering, and where.
@@ -876,17 +868,12 @@ func (l localRunner) verifySkipsChatModel() bool {
 	return l.opts.ClaudeMode || isCloudChatID(l.opts.Model) || l.unconnectedCloud() != ""
 }
 
-// verifyModels answers the model row by LOADING the models, not listing them: an
+// verifyModelsStatus answers the model row by LOADING the models, not listing them: an
 // embedder llama-server cannot start is "downloaded" and still breaks document
 // search and memory on the first turn. It also returns the chat line for the
-// hand-off, empty when there is nothing proven to name.
-func (l localRunner) verifyModels(ctx context.Context, cfg Config) (Row, string, string) {
-	row, chat, chatID, _ := l.verifyModelsStatus(ctx, cfg)
-	return row, chat, chatID
-}
-
-// verifyModelsStatus is verifyModels plus what setup reported about each model,
-// which sizes the local option of the "where should chat run?" step.
+// hand-off, empty when there is nothing proven to name, and what setup reported
+// about each model, which sizes the local option of the "where should chat run?"
+// step.
 func (l localRunner) verifyModelsStatus(ctx context.Context, _ Config) (Row, string, string, gaiainit.Status) {
 	if l.opts.Native {
 		row, chat, chatID := l.verifyNativeModel(ctx)

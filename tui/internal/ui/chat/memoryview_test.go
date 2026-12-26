@@ -208,7 +208,7 @@ func TestMemoryUnsupportedClientReportsPlainly(t *testing.T) {
 
 func TestHelpListsMemoryCommand(t *testing.T) {
 	// helpoverlay.go's chatHelpText is exercised end to end via the root
-	// package's RenderHelpOverlay in its own tests; here we only need proof
+	// package's RenderHelpOverlayForCommands in its own tests; here we only need proof
 	// that /help stays a recognised local command (it must not become a turn).
 	m := newTestChat(t)
 	m.streaming = false
