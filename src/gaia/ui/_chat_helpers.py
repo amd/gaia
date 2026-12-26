@@ -2364,17 +2364,11 @@ def _build_history_pairs(messages: list) -> list:
 
 
 def _resolve_rag_paths(db: ChatDatabase, document_ids: list) -> tuple:
-    """Resolve document IDs to file paths for RAG.
+    """Return ready attachments for automatic indexing and an empty library list.
 
-    If the session has specific documents attached (document_ids non-empty),
-    resolves those IDs to file paths for auto-indexing.  Otherwise returns
-    them as library documents (available but not auto-indexed) so the agent
-    can index on demand based on the user's request.
-
-    Returns:
-        Tuple of (rag_file_paths, library_file_paths).
-        - rag_file_paths: Docs to auto-index (session-specific attachments).
-        - library_file_paths: Docs available for on-demand indexing (entire library).
+    A drop is attached before its background index finishes. Keep that attachment
+    visible, but never start a second index or undo a cancellation on a chat turn.
+    The next turn picks it up once it completes. Legacy rows have no status.
     """
     from gaia import harness_modes
 
@@ -2386,10 +2380,10 @@ def _resolve_rag_paths(db: ChatDatabase, document_ids: list) -> tuple:
         rag_file_paths = []
         for doc_id in document_ids:
             doc = db.get_document(doc_id)
-            if doc and doc.get("filepath"):
-                rag_file_paths.append(doc["filepath"])
-            else:
+            if not doc or not doc.get("filepath"):
                 logger.warning("Document %s not found in database, skipping", doc_id)
+            elif doc.get("indexing_status") in (None, "complete"):
+                rag_file_paths.append(doc["filepath"])
         return rag_file_paths, []
     else:
         # No session-specific documents attached — return empty lists.
@@ -8128,7 +8122,7 @@ async def _index_document(
             raise IndexingStopped(name)
 
     def _report(phase: str, done: int, total: Optional[int]) -> None:
-        if progress_key is not None:
+        if progress_key is not None and not stop.is_set():
             INDEX_PROGRESS[progress_key] = {
                 "phase": phase,
                 "done": done,
@@ -8257,8 +8251,6 @@ async def _index_document(
 
     future = asyncio.get_running_loop().run_in_executor(pool, _do_index_responsively)
     future.add_done_callback(_settled_quietly)
-    if progress_key is not None:
-        future.add_done_callback(lambda _f: INDEX_PROGRESS.pop(progress_key, None))
     try:
         while True:
             done, _ = await asyncio.wait({future}, timeout=_INDEX_POLL_S)
@@ -8282,3 +8274,8 @@ async def _index_document(
         if display_name:
             detail = name_file_for_user(detail, str(filepath), display_name)
         raise RuntimeError(f"Failed to index {name}: {detail}") from e
+    finally:
+        # A cancelled worker can outlive this task. By the time it exits,
+        # a fresh drop may already be reporting progress under the same id.
+        if progress_key is not None:
+            INDEX_PROGRESS.pop(progress_key, None)

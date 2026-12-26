@@ -174,6 +174,21 @@ class TestResolveRagPaths:
         assert rag_paths == ["/docs/a.pdf", "/docs/b.txt"]
         assert library_paths == []
 
+    @pytest.mark.parametrize(
+        "status", ["pending", "indexing", "cancelled", "failed", "missing"]
+    )
+    def test_only_ready_attachments_are_auto_indexed(self, mock_db, status):
+        docs = {
+            "ready": {"filepath": "ready.pdf", "indexing_status": "complete"},
+            "other": {"filepath": "other.pdf", "indexing_status": status},
+            "legacy": {"filepath": "legacy.pdf"},
+        }
+        mock_db.get_document.side_effect = docs.get
+        assert _resolve_rag_paths(mock_db, list(docs)) == (
+            ["ready.pdf", "legacy.pdf"],
+            [],
+        )
+
     def test_with_document_ids_skips_missing(self, mock_db):
         mock_db.get_document.side_effect = lambda doc_id: (
             {"filepath": "/docs/a.pdf"} if doc_id == "doc1" else None

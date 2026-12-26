@@ -11,7 +11,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { requestErrorParam } from '../utils/requestErrors';
-import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
+import { attachDocuments, attachFailureText, watchIndexingDocuments } from '../utils/chatDocuments';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
 import { cleanPastedPath } from '../utils/pastedPath';
@@ -257,43 +257,12 @@ export function DocumentLibrary() {
             }
         }
 
-        let isPolling = false;
-        const stop = setVisibleInterval(async () => {
-            // Tick to update elapsed time display
-            setTick((n) => n + 1);
-
-            if (isPolling) return; // Skip if previous poll still in-flight
-            isPolling = true;
-
-            try {
-                // Read fresh state inside callback to avoid stale closure
-                const freshDocs = useChatStore.getState().documents;
-                const indexingDocs = freshDocs.filter(
-                    (d) => isIndexing(d.indexing_status) && !folderJobFileAt(jobFilesRef.current, d.filepath)
-                );
-
-                for (const doc of indexingDocs) {
-                    try {
-                        const status = await api.getDocumentStatus(doc.id);
-                        setProgressById((m) => withProgress(m, doc.id, status.progress));
-                        if (status.indexing_status !== 'indexing' && status.indexing_status !== 'pending') {
-                            indexingStartTimes.current.delete(doc.id);
-                            const data = await api.listDocuments();
-                            setDocuments(data.documents || []);
-                            break;
-                        }
-                    } catch (err) {
-                        // The next tick asks again; the row keeps its last known progress meanwhile.
-                        log.doc.warn(`Indexing status for ${doc.filename} unavailable`, err);
-                    }
-                }
-            } finally {
-                isPolling = false;
-            }
-        }, INDEX_POLL_MS);
-
-        return stop;
-    }, [hasIndexingDocs, setDocuments]);
+        return watchIndexingDocuments({
+            include: (doc) => isIndexing(doc.indexing_status) && !folderJobFileAt(jobFilesRef.current, doc.filepath),
+            onTick: () => setTick((n) => n + 1),
+            onProgress: (id, progress) => setProgressById((m) => withProgress(m, id, progress)),
+        });
+    }, [hasIndexingDocs]);
 
     // Clean up start times for docs that are no longer indexing
     useEffect(() => {

@@ -240,6 +240,73 @@ async def list_documents(db: ChatDatabase = Depends(get_db)):
     )
 
 
+def _start_background_index(
+    db: ChatDatabase,
+    indexing_tasks: dict,
+    doc: dict,
+    source: Path,
+    *,
+    temporary: bool,
+) -> DocumentResponse:
+    """Start a cancellable index. Only the library's own copy outlives it."""
+    doc_id, name = doc["id"], doc["filename"]
+    db.update_document_status(doc_id, "indexing", chunk_count=0, last_error=None)
+    doc.update(
+        indexing_status="indexing", chunk_count=0, last_error=None, error_kind=None
+    )
+
+    async def index():
+        try:
+            count = await _server_mod()._index_document(
+                source, display_name=name, progress_key=doc_id
+            )
+            if indexing_tasks.get(doc_id) is not asyncio.current_task():
+                return
+            if count == 0:
+                db.update_document_status(
+                    doc_id,
+                    "failed",
+                    chunk_count=0,
+                    last_error="indexing produced 0 chunks",
+                )
+                logger.warning("Background indexing returned 0 chunks for %s", name)
+            else:
+                db.update_document_status(doc_id, "complete", chunk_count=count)
+                logger.info(
+                    "Background indexing complete for %s: %d chunks", name, count
+                )
+        except asyncio.CancelledError:
+            # Cancel and shutdown set their own status. A retry may already own the row.
+            logger.info("Background indexing cancelled for %s", name)
+            raise
+        except Exception as exc:
+            if indexing_tasks.get(doc_id) is asyncio.current_task():
+                db.update_document_status(
+                    doc_id,
+                    "failed",
+                    last_error=_failure_text(exc),
+                    error_kind=_failure_kind(exc),
+                )
+            logger.error(
+                "Background indexing failed for %s: %s", name, exc, exc_info=True
+            )
+
+    def finished(task):
+        # Also runs if cancelled before the coroutine gets its first turn.
+        if indexing_tasks.get(doc_id) is task:
+            indexing_tasks.pop(doc_id)
+        if temporary:
+            _cleanup_temp(source)
+
+    previous = indexing_tasks.get(doc_id)
+    if previous is not None:
+        previous.cancel()
+    task = asyncio.create_task(index())
+    indexing_tasks[doc_id] = task
+    task.add_done_callback(finished)
+    return doc_to_response(doc)
+
+
 @router.post(
     "/api/documents/upload-path",
     response_model=DocumentResponse,
@@ -358,72 +425,13 @@ async def upload_by_path(
                 chunk_count=0,
                 file_mtime=file_mtime,
             )
-            doc_id = doc["id"]
-            db.update_document_status(doc_id, "indexing")
-
-            # Transfer temp_path ownership to the background task
-            bg_temp = temp_path
-            temp_path = None  # prevent cleanup in finally below
-
-            async def _background_index(
-                doc_id: str, temp_file: Path, original_name: str
-            ):
-                try:
-                    logger.info(
-                        "Background indexing started for %s (%s)",
-                        original_name,
-                        doc_id,
-                    )
-                    chunk_count = await _index_document(
-                        temp_file, display_name=original_name, progress_key=doc_id
-                    )
-                    if doc_id in indexing_tasks:
-                        if chunk_count == 0:
-                            db.update_document_status(
-                                doc_id,
-                                "failed",
-                                chunk_count=0,
-                                last_error="indexing produced 0 chunks",
-                            )
-                            logger.warning(
-                                "Background indexing returned 0 chunks for %s",
-                                original_name,
-                            )
-                        else:
-                            db.update_document_status(
-                                doc_id, "complete", chunk_count=chunk_count
-                            )
-                            logger.info(
-                                "Background indexing complete for %s: %d chunks",
-                                original_name,
-                                chunk_count,
-                            )
-                except asyncio.CancelledError:
-                    db.update_document_status(doc_id, "cancelled")
-                    logger.info("Background indexing cancelled for %s", original_name)
-                except Exception as e:
-                    db.update_document_status(
-                        doc_id,
-                        "failed",
-                        last_error=_failure_text(e),
-                        error_kind=_failure_kind(e),
-                    )
-                    logger.error(
-                        "Background indexing failed for %s: %s",
-                        original_name,
-                        e,
-                        exc_info=True,
-                    )
-                finally:
-                    indexing_tasks.pop(doc_id, None)
-                    _cleanup_temp(temp_file)
-
-            task = asyncio.create_task(
-                _background_index(doc_id, bg_temp, safe_filepath.name)
+            if doc["id"] in indexing_tasks and doc["indexing_status"] == "indexing":
+                return doc_to_response(doc)
+            response = _start_background_index(
+                db, indexing_tasks, doc, temp_path, temporary=True
             )
-            indexing_tasks[doc_id] = task
-            doc["indexing_status"] = "indexing"
-            return doc_to_response(doc)
+            temp_path = None  # the task owns this temporary copy
+            return response
 
         finally:
             if temp_path is not None:
@@ -444,6 +452,7 @@ async def upload_by_path(
 async def upload_document_blob(
     file: UploadFile = File(...),
     db: ChatDatabase = Depends(get_db),
+    indexing_tasks: dict = Depends(get_indexing_tasks),
 ):
     """Index a document from an uploaded blob.
 
@@ -457,9 +466,10 @@ async def upload_document_blob(
     size check, deduplicated by SHA-256 content hash, then indexed via the
     standard RAG pipeline. Files are capped at ``MAX_DOCUMENT_UPLOAD_SIZE``.
 
-    On any failure, partial / orphaned files are cleaned up, except when the
-    model server couldn't index it: the copy then stays as a failed row that
-    is indexed again once the server is back.
+    Files over 5 MB appear immediately with progress and a Cancel action.
+    The library keeps the copy for Retry if background indexing fails.
+    Small files return the result directly. A model server outage keeps the
+    copy for automatic retry in either case.
     """
     # 1. Validate filename
     if not file.filename:
@@ -539,13 +549,16 @@ async def upload_document_blob(
         # the same file twice." A row whose file is gone falls through, so
         # add_document re-points it at this copy.
         existing = db.get_document_by_hash(file_hash)
+        retry = None
         if existing and Path(existing.get("filepath") or "").is_file():
-            logger.info(
-                "Blob upload dedup: %s matches existing doc %s",
-                display_name,
-                existing.get("id"),
-            )
-            return doc_to_response(existing)
+            if bytes_written > LARGE_FILE_THRESHOLD and existing["indexing_status"] in (
+                "failed",
+                "cancelled",
+            ):
+                # Reuse the row. Index the fresh bytes, never reopen a user-owned path.
+                retry = existing
+            else:
+                return doc_to_response(existing)
 
         # 6. Promote partial -> final (atomic rename) under the sanitized
         # original name, so the agent reads and quotes the name the person
@@ -578,7 +591,16 @@ async def upload_document_blob(
 
     try:
         file_mtime = final_path.stat().st_mtime
-        chunk_count = await _index_document(final_path, display_name=display_name)
+        if retry is not None:
+            return _start_background_index(
+                db, indexing_tasks, retry, final_path, temporary=True
+            )
+        background = bytes_written > LARGE_FILE_THRESHOLD
+        chunk_count = (
+            0
+            if background
+            else await _index_document(final_path, display_name=display_name)
+        )
         doc = db.add_document(
             filename=display_name,
             filepath=str(final_path),
@@ -628,8 +650,14 @@ async def upload_document_blob(
                 returned_path,
             )
             _cleanup_temp(final_path)
+            return doc_to_response(doc)
     except (OSError, KeyError) as e:
         logger.warning("Could not check %s for an upload race: %s", final_path, e)
+
+    if background:
+        return _start_background_index(
+            db, indexing_tasks, doc, final_path, temporary=False
+        )
 
     logger.info(
         "Blob upload indexed: %s (%d bytes, %d chunks)",

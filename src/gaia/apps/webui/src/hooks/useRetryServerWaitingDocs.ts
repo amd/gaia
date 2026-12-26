@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useChatStore } from '../stores/chatStore';
 import * as api from '../services/api';
 import type { Document } from '../types';
+import { watchIndexingDocuments } from '../utils/chatDocuments';
 import { waitsForServerReturn } from '../utils/documentFailure';
 import { DOCUMENTS_OFF } from '../utils/requestErrors';
 import { log } from '../utils/logger';
@@ -42,6 +43,16 @@ export function useRetryServerWaitingDocs(): void {
     const startRef = useRef<() => void>(() => {});
     // A comeback seen mid-pass; docs that pass retried during the blip need another go.
     const cameBackAgain = useRef(false);
+
+    // Large drops return before indexing can report an outage. The library polls
+    // while open; a queued folder and our own retry pass need no extra polls.
+    const watchUploads = useChatStore((s) => !s.showDocLibrary && s.documents.some((d) => d.indexing_status === 'indexing'));
+    useEffect(() => {
+        if (!watchUploads) return;
+        return watchIndexingDocuments({
+            include: (d) => !running.current && d.indexing_status === 'indexing',
+        });
+    }, [watchUploads]);
 
     startRef.current = () => {
         const pass = async (): Promise<void> => {

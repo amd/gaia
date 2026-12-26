@@ -271,7 +271,7 @@ class TestUploadIndexingFailure:
         # Create a file larger than LARGE_FILE_THRESHOLD (5MB)
         doc_file.write_bytes(b"x" * (6 * 1024 * 1024))
 
-        async def mock_index_zero(path, display_name=None):
+        async def mock_index_zero(path, display_name=None, progress_key=None):
             return 0
 
         error_client = TestClient(app, raise_server_exceptions=False)
@@ -299,3 +299,4 @@ class TestUploadIndexingFailure:
         assert doc is not None
         assert doc["indexing_status"] == "failed"
         assert doc["chunk_count"] == 0
+        assert doc["last_error"] == "indexing produced 0 chunks"

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRetryServerWaitingDocs, WAITING_RECHECK_MAX_MS, WAITING_RECHECK_MS } from '../useRetryServerWaitingDocs';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
+import { INDEX_POLL_MS } from '../../utils/documentLibrary.core';
 import type { Document, SystemStatus } from '../../types';
 
 vi.mock('../../services/api');
@@ -74,7 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.useRealTimers();
-    useChatStore.setState({ systemStatus: null, documents: [] });
+    useChatStore.setState({ systemStatus: null, documents: [], showDocLibrary: false });
 });
 
 function deferred() {
@@ -84,6 +85,31 @@ function deferred() {
 }
 
 describe('useRetryServerWaitingDocs', () => {
+    it('finds late upload failures with Documents closed and retries only those waiting on the server', async () => {
+        vi.useFakeTimers();
+        rows = [base, unreadable];
+        const docs = rows.map((d) => ({ ...d, error_kind: null, indexing_status: 'indexing' as const }));
+        useChatStore.setState({ documents: docs, showDocLibrary: true });
+        mockedApi.getDocumentStatus.mockResolvedValue({
+            id: base.id, indexing_status: 'failed', chunk_count: 0, is_active: false, progress: null,
+        });
+        render(<Harness />);
+        const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        await tick();
+        expect(mockedApi.getDocumentStatus).not.toHaveBeenCalled();
+
+        act(() => { useChatStore.getState().setShowDocLibrary(false); });
+        await tick();
+        expect(useChatStore.getState().documents).toEqual(rows);
+        expect(mockedApi.reindexDocument).not.toHaveBeenCalled();
+
+        setServer(true);
+        await tick();
+        expect(mockedApi.reindexDocument.mock.calls).toEqual([[base.id]]);
+        expect(useChatStore.getState().documents[0].indexing_status).toBe('complete');
+        expect(mockedApi.getDocumentStatus).toHaveBeenCalledTimes(1);
+    });
+
     it('does nothing while the model server is down', async () => {
         rows = [base];
         render(<Harness />);
