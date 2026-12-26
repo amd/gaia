@@ -442,6 +442,8 @@ export interface BridgeOps {
     req: { sessionId: string };
     res: { status: "attached"; tabId: TabId | null; paneVisible: boolean } | { status: "not_in_desktop" };
   };
+  /** Why the pane would refuse `url` whatever the user approves, or "". */
+  checkUrl: { req: { url: string }; res: { refusal: string } };
   tabs: {
     req:
       | { sessionId: string; op: "list" }
