@@ -1804,12 +1804,10 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
         return {cli.resume, store.load(cli.resume)};
     }
     if (!cli.continueLast) return {newPrintSessionId(), {}};
-    // The newest file that is this folder's, or that can't be read and so might be.
+    // The time saved in the session decides, which list() sorts by: file times can be whole seconds, and
+    // copying or syncing the folder changes them. Only a file that can't be read has nothing else to go by.
     const std::vector<gaia::SessionInfo> saved = store.list();
-    const gaia::SessionInfo* latest = nullptr;
-    fs::file_time_type latestTime{};
-    for (const auto& info : saved) {
-        if (info.problem.empty() && !sameFolder(info.workingDirectory, folder)) continue;
+    const auto writtenAt = [](const gaia::SessionInfo& info) {
         std::error_code ec;
         const auto written = fs::last_write_time(fs::u8path(info.file), ec);
         if (ec) {
@@ -1817,9 +1815,14 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
                                      "), so --continue can't tell which session is the latest. Pass --resume ID "
                                      "instead.");
         }
-        if (!latest || written > latestTime) {
+        return written;
+    };
+    const gaia::SessionInfo* latest = nullptr;
+    for (const auto& info : saved) {
+        // Unreadable files come last, and one of them might be this folder's newest.
+        if (info.problem.empty() ? !latest && sameFolder(info.workingDirectory, folder)
+                                 : !latest || writtenAt(info) >= writtenAt(*latest)) {
             latest = &info;
-            latestTime = written;
         }
     }
     if (!latest) {

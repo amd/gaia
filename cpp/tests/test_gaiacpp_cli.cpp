@@ -1684,6 +1684,10 @@ TEST_F(GaiacppCli, ContinueCarriesOnTheLatestSessionOfThisFolderOnly) {
     const gaia::ProcessResult latest = run(mock, "");
     ASSERT_EQ(latest.exitCode, 0) << latest.stderr_output;
     ASSERT_EQ(run(mock, "", other).exitCode, 0);
+    // A copied or synced folder has new file times, which say nothing about the sessions.
+    const std::string latestId = json::parse(latest.stdout_output).value("session_id", "");
+    fs::last_write_time(dir_ / "gaia-home" / "sessions" / (latestId + ".json"),
+                        fs::file_time_type::clock::now() - std::chrono::hours(1));
 
     const gaia::ProcessResult cont = run(mock, "", " --continue");
     ASSERT_EQ(cont.exitCode, 0) << cont.stderr_output;
