@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, LogOut, PanelTopOpen, Search, X } from 'lucide-react';
+import { Download, LogOut, PanelTopOpen, Search, X } from 'lucide-react';
 import { Popover } from '../Popover';
 import { log } from '../../utils/logger';
 import { useT } from '../../i18n/useT';
 import { ChromeLoginImportModal } from './ChromeLoginImportModal';
+import type { PanelProps } from './panelProps';
 import type { GaiaBrowserPaneAPI, SignedInSite } from '../../../services/browser-pane/contract';
 
 function run(what: string, call: Promise<unknown>): void {
@@ -26,7 +27,7 @@ function matchesSiteFilter(site: SignedInSite, query: string, googleLabel: strin
     return false;
 }
 
-export interface SignedInSitesMenuProps {
+export interface SignedInSitesMenuProps extends PanelProps {
     api: GaiaBrowserPaneAPI;
     activeUrl: string | null;
     onOpenChromeImport?: () => void;
@@ -34,22 +35,14 @@ export interface SignedInSitesMenuProps {
 }
 
 /** Sites with saved cookies in the browser pane session: inspect, open, or sign out. */
-export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSupported }: SignedInSitesMenuProps) {
-    const [open, setOpen] = useState(false);
+export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSupported, open, onClose, anchor }: SignedInSitesMenuProps) {
     const [sites, setSites] = useState<SignedInSite[]>([]);
     const [filter, setFilter] = useState('');
     const [confirmSignOut, setConfirmSignOut] = useState<string | null>(null);
     const [lazySupported, setLazySupported] = useState<boolean | null>(null);
     const [localImportOpen, setLocalImportOpen] = useState(false);
-    const anchor = useRef<HTMLButtonElement>(null);
     const seq = useRef(0);
     const alive = useRef(true);
-    // Keep stable so Popover does not refocus its first item while typing in search.
-    const close = useCallback(() => {
-        setOpen(false);
-        setFilter('');
-        setConfirmSignOut(null);
-    }, []);
     const t = useT();
     const hasChromePreview = typeof api.previewChromeLogins === 'function';
     const effectiveSupported = importSupported !== undefined ? importSupported : lazySupported;
@@ -115,7 +108,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     };
 
     const handleOpenImport = () => {
-        close();
+        onClose();
         if (onOpenChromeImport) onOpenChromeImport();
         else setLocalImportOpen(true);
     };
@@ -126,19 +119,8 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     const filteredSites = query ? sites.filter((s) => matchesSiteFilter(s, query, googleLabel)) : sites;
 
     return (
-        <div className="bp-menu">
-            <button
-                ref={anchor}
-                type="button"
-                className={`btn-icon-sm${open || sites.length > 0 ? ' active' : ''}`}
-                aria-label={t('browserPane.signedInSites')}
-                aria-expanded={open}
-                title={sites.length > 0 ? t('browserPane.signedInSitesCount', { n: sites.length }) : t('browserPane.signedInSites')}
-                onClick={() => setOpen((o) => !o)}
-            >
-                <KeyRound size={15} />
-            </button>
-            <Popover open={open} onClose={close} anchor={anchor} label={t('browserPane.signedInSites')} placement="below" align="end">
+        <>
+            <Popover open={open} onClose={onClose} anchor={anchor} label={t('browserPane.signedInSites')} placement="below" align="end">
                 <div className="bp-signed-sites-header">
                     <span className="bp-signed-sites-title">{t('browserPane.signedInSites')}</span>
                     {sites.length > 0 && <span className="bp-signed-sites-count">{sites.length}</span>}
@@ -216,7 +198,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                                                         aria-label={t('browserPane.openInPane')}
                                                         title={t('browserPane.openInPane')}
                                                         onClick={() => {
-                                                            close();
+                                                            onClose();
                                                             run('open signed-in site', api.openTab(s.url));
                                                         }}
                                                     >
@@ -249,6 +231,6 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                     onImported={() => refresh()}
                 />
             )}
-        </div>
+        </>
     );
 }

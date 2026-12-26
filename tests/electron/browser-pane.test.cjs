@@ -55,6 +55,7 @@ function makeHost(overrides = {}) {
     recentStore: memoryRecentStore(),
     goneChats: new Set(),
     onToggleRequest: jest.fn(),
+    onEscape: jest.fn(),
     openExternal: jest.fn(),
     ...overrides,
   };
@@ -207,6 +208,21 @@ describe("tabs", () => {
     wc.emit("before-input-event", { preventDefault: jest.fn() }, { type: "keyDown", control: true, key: "b" });
     expect(deps.onToggleRequest).toHaveBeenCalledTimes(1);
     expect(event.preventDefault).toHaveBeenCalled();
+  });
+
+  test("Escape inside a page tells the window and still reaches the page, unless GAIA pressed it", () => {
+    const { host, deps } = makeHost();
+    const id = host.openTab("https://a.test/");
+    const press = () => {
+      const event = { preventDefault: jest.fn() };
+      viewOf(host, id).webContents.emit("before-input-event", event, { type: "keyDown", key: "Escape" });
+      return event.preventDefault;
+    };
+    expect(press()).not.toHaveBeenCalled();
+    expect(deps.onEscape).toHaveBeenCalledTimes(1);
+    host.tabs.get(id).dispatching = true;
+    press();
+    expect(deps.onEscape).toHaveBeenCalledTimes(1);
   });
 
   test("clearing browsing data clears the pane session, histories and recent pages", async () => {

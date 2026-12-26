@@ -739,7 +739,7 @@
     background: var(--border);
 }
 .agent-activity.staged.active {
-    margin-bottom: 4px;
+    margin-bottom: 14px;
 }
 .agent-activity.staged.done .flow-stages {
     padding-block: 8px 4px;

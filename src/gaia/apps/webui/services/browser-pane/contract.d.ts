@@ -285,8 +285,8 @@ export interface PickEvent {
   elements: PickedElement[];
 }
 
-/** Commands main sends the window: the toggle shortcut pressed inside a pane page, or a chat's agent showing a page. */
-export type PaneCommand = { kind: "toggle" } | { kind: "show"; chat: string };
+/** Commands main sends the window: the toggle shortcut or Escape pressed inside a pane page, or a chat's agent showing a page. */
+export type PaneCommand = { kind: "toggle" } | { kind: "escape" } | { kind: "show"; chat: string };
 
 /** window.gaiaBrowserPane (preload.cjs). Present only in the desktop app. */
 export interface GaiaBrowserPaneAPI {

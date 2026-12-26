@@ -877,7 +877,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 A browser beside the chat",
-     "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there.\n"
+     "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there. **Full view** fills the window with the page, and **Esc** brings the chat back.\n"
          "\n"
          "**Good for:** asking about the page you're looking at. \302\267 Browser pane",
      "",
@@ -3266,24 +3266,31 @@ constexpr SectionEntry kSections[] = {
          "  using.\n"
          "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
          "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
-         "  open over http, so local dev servers work as typed.\n"
-         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
-         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
-         "  page, inspecting that page rather than GAIA.",
+         "  open over http, so local dev servers work as typed. Until you click it, the\n"
+         "  box shows the short form, such as `example.com/docs` or `localhost:5173`.\n"
+         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
-         "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
-         "  mode. **Fill pane** and **System** put it back.\n"
-         "- **Dev servers** lists the dev servers GAIA started, with\n"
-         "  their status and port, the chat that started each one, **Open in pane** and\n"
-         "  **Stop**.\n"
-         "- **More (\342\213\257)** has **Make this tab private**, **Open in system browser**,\n"
-         "  which hands the page to your default browser, and **Clear browsing data**,\n"
-         "  which deletes the pane's cookies, site data, cache and recent pages. It never\n"
-         "  touches your system browser or GAIA's own data.\n"
+     "- **Full view** (the two arrows) fills the window with the page. The same\n"
+         "  button or **Esc** goes back to the chat, and the page carries on where it\n"
+         "  was. A page that uses **Esc** itself gets the key too. If GAIA needs an answer\n"
+         "  from you, the chat comes back by itself.\n"
+         "- **More (\342\213\257)** holds everything else:\n"
+         "  - **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
+         "    and height you type, turned sideways with **Rotate**, and in light or dark\n"
+         "    mode. **Fill pane** and **System** put it back.\n"
+         "  - **Show developer tools** opens Chromium's DevTools docked at the bottom of\n"
+         "    the page, inspecting that page rather than GAIA.\n"
+         "  - **Dev servers** lists the dev servers GAIA started, with\n"
+         "    their status and port, the chat that started each one, **Open in pane** and\n"
+         "    **Stop**.\n"
+         "  - **Signed-in sites** lists the sites you're signed in to in the pane.\n"
+         "  - **Make this tab private** hides the tab from GAIA.\n"
+         "  - **Open in system browser** hands the page to your default browser.\n"
+         "  - **Clear browsing data** deletes the pane's cookies, site data, cache and\n"
+         "    recent pages. It never touches your system browser or GAIA's own data.\n"
          "- **Resize** by dragging the pane's left edge, or focus the edge and use the\n"
          "  arrow keys; double-click it for the default width. The width is remembered,\n"
          "  and so is whether each chat has its pane open. The pane and the session\n"

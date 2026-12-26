@@ -3356,6 +3356,10 @@ for (const locale of ['en', 'ar']) {
         ]);
         await expect(line).toContainText('coinglass.com');
         await expect(page.locator('.agent-activity.active .flow-steps-summary')).toHaveCount(0);
+        // GAIA's words are a new paragraph, not one more line of the checklist.
+        const listEnd = await page.locator('.flow-stage').last().boundingBox();
+        const words = await page.locator('.flow-note').last().boundingBox();
+        expect(words!.y - listEnd!.y - listEnd!.height).toBeGreaterThanOrEqual(12);
         await shot(page, `stages-running-words-${theme}-${locale}`);
         await line.click();
         await expect(page.locator('.flow-live + .flow-card, .flow-group .flow-card').last()).toContainText('coindesk.com');
@@ -9259,20 +9263,20 @@ test('a browser never shows the install screen, even when the URL asks', async (
 });
 
 /** The Windows desktop frame: the window controls are drawn over the app's top-right corner. */
-async function withWindowsControls(page: Page): Promise<void> {
-    await page.addInitScript(() => {
+async function withWindowsControls(page: Page, titleBar: 'overlay' | 'mac' = 'overlay'): Promise<void> {
+    await page.addInitScript((kind) => {
         const calls: unknown[] = [];
         Object.assign(window, {
             __colors: calls,
             gaiaWindow: {
-                titleBar: 'overlay',
+                titleBar: kind,
                 setColors: async (colors: unknown) => {
                     calls.push(colors);
                     return true;
                 },
             },
         });
-    });
+    }, titleBar);
 }
 
 for (const [locale, settings, beneath] of [['ar', /الإعدادات/, '--bg-sidebar'], ['en', /^Settings$/, '--bg-primary']] as const) {
@@ -13085,7 +13089,7 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     });
     await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
     const address = page.getByRole('textbox', { name: 'Address' });
-    await expect(address).toHaveValue('https://example.com/');
+    await expect(address).toHaveValue('example.com');
     const controls = { left: (page.viewportSize()?.width ?? 1440) - WINDOW_CONTROLS_W, bottom: 48 };
     const boxes = await page.locator('.bp-toolbar').evaluate((el) =>
         [...el.querySelectorAll('button, input')].flatMap((n) => {
@@ -13100,9 +13104,45 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     for (const box of boxes) {
         expect(box.right > controls.left && box.top < controls.bottom, JSON.stringify(box)).toBe(false);
     }
-    expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
+    expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 120 : 270);
     await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
+
+for (const [locale, theme, titlebar] of [['en', 'light', 'overlay'], ['en', 'dark', 'mac'], ['ar', 'light', 'overlay'], ['ar', 'dark', 'mac']] as const) {
+    test(`the browser pane fills the window and goes back to the same chat (${locale}, ${theme}, ${titlebar})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withWindowsControls(p, titlebar);
+            await withBrowserPane(p, 2);
+        }, theme);
+        await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), titlebar === 'overlay' ? WINDOW_CONTROLS_W : 0);
+        const size = page.viewportSize()!;
+        const pane = page.locator('.browser-pane');
+        const chat = page.locator('.main-content');
+        const before = [await pane.boundingBox(), await chat.boundingBox()];
+        await page.screenshot({ path: info.outputPath(`pane-docked-${locale}-${theme}.png`) });
+        const button = pane.locator('.bp-nav button[aria-pressed]').last();
+        await button.click();
+        // Reduced motion still eases every change over one frame.
+        await expect.poll(() => pane.boundingBox()).toEqual({ x: 0, y: 0, width: size.width, height: size.height });
+        await expect(chat).toBeHidden();
+        await expect(page.locator('.sb')).toBeHidden();
+        // Every control stays clear of the window's own buttons, on whichever side the system draws them.
+        const controls = titlebar === 'overlay' ? { from: size.width - WINDOW_CONTROLS_W, to: size.width, bottom: 48 } : { from: 0, to: 72, bottom: 36 };
+        for (const el of await pane.locator('.bp-toolbar button').all()) {
+            const box = (await el.boundingBox())!;
+            expect(box.x < controls.to && box.x + box.width > controls.from && box.y < controls.bottom, await el.getAttribute('aria-label') ?? '').toBe(false);
+        }
+        await page.screenshot({ path: info.outputPath(`pane-full-${locale}-${theme}.png`) });
+        expect(await audit(page)).toEqual([]);
+        await pane.locator('.bp-menu > button').click();
+        await page.screenshot({ path: info.outputPath(`pane-full-menu-${locale}-${theme}.png`) });
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(pane).toHaveClass(/is-full/);
+        await page.keyboard.press('Escape');
+        await expect.poll(async () => [await pane.boundingBox(), await chat.boundingBox()]).toEqual(before);
+    });
+}
 
 // The desktop shell keeps `agentActing` up for ten seconds, to cover the model's thinking between two steps.
 for (const theme of ['light', 'dark'] as const) {

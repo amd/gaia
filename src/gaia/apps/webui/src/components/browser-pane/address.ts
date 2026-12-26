@@ -35,3 +35,29 @@ export function normalizeAddress(input: string): string | null {
     url.protocol = 'https:';
     return url.href;
 }
+
+/**
+ * The address while nobody is editing it, short enough to read in a narrow pane:
+ * the site and path without https://, and a page file by its name alone. Plain
+ * http:// stays on a site that isn't this machine, because it is a warning.
+ */
+export function shownAddress(address: string): string {
+    let url: URL;
+    try {
+        url = new URL(address);
+    } catch {
+        return address;
+    }
+    if (url.protocol === 'gaia-page:') return fileName(url) ?? address;
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) return address;
+    const rest = address.slice(address.indexOf('//') + 2);
+    return url.pathname === '/' && !url.search && !url.hash ? rest.replace(/\/$/, '') : rest;
+}
+
+function fileName(url: URL): string | null {
+    try {
+        return decodeURIComponent(url.pathname.split('/').pop() ?? '') || null;
+    } catch {
+        return null;
+    }
+}

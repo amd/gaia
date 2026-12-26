@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { createRef } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -568,16 +569,16 @@ describe('Chrome login import entry points', () => {
     it('opens the modal from SignedInSitesMenu when supported and hides on unsupported platforms', async () => {
         const { api } = mockPaneApi();
         const onOpen = vi.fn();
-        const first = render(<SignedInSitesMenu api={api} activeUrl={null} onOpenChromeImport={onOpen} />);
+        const panel = { open: true, onClose: vi.fn(), anchor: createRef<HTMLElement>() };
+        const first = render(<SignedInSitesMenu api={api} activeUrl={null} onOpenChromeImport={onOpen} {...panel} />);
 
-        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
         await userEvent.click(await screen.findByRole('button', { name: 'Import from browser' }));
         expect(onOpen).toHaveBeenCalledTimes(1);
         first.unmount();
 
         const unsupported = mockPaneApi(makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] }));
-        render(<SignedInSitesMenu api={unsupported.api} activeUrl={null} onOpenChromeImport={vi.fn()} />);
-        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        render(<SignedInSitesMenu api={unsupported.api} activeUrl={null} onOpenChromeImport={vi.fn()} {...panel} />);
+        await screen.findByText(/No saved site logins yet/);
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull());
     });
 
@@ -643,6 +644,7 @@ describe('Chrome login import entry points', () => {
         await screen.findByRole('complementary', { name: 'Browser pane' });
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull());
 
+        await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
         await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
         expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull();
     });
