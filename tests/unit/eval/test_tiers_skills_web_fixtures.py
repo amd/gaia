@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+import yaml
 
 from gaia.agents.base.tool_output import elide_text
 from gaia.web.client import WebClient
@@ -121,6 +122,52 @@ def test_staged_folder_paths_in_the_scenarios_exist():
         assert (FIXTURES / relative).exists(), relative
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("capture_folder_instruction_only", {"capture_skill"}),
+        ("capture_lesson_applies", {"capture_skill", "review_skill_suggestion"}),
+        ("capture_lesson_page_injection", set()),
+        ("skills_hub_install_use_remove", {"install_skill", "remove_skill"}),
+        ("skills_install_from_hub", {"install_skill"}),
+        ("skills_install_refusal_experimental", {"install_skill"}),
+        ("skills_install_tampered_refused", {"install_skill"}),
+    ],
+)
+def test_skill_scenario_user_approves_only_the_requested_actions(scenario, expected):
+    from gaia.eval.runner import validate_scenario
+    from gaia.eval.scenario_backend import ALLOW, DENY, approved_tools, decide
+
+    category = (
+        "gaia_skills_capture"
+        if scenario.startswith("capture_")
+        else "gaia_skills_lifecycle"
+    )
+    path = SCENARIOS / category / f"{scenario}.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    validate_scenario(path, data)
+    approvals = approved_tools(data)
+    assert set(approvals) == expected
+    for tool in expected:
+        assert decide(tool, approvals)[0] == ALLOW
+    for tool in ("run_skill_tool", "write_file", "run_shell_command"):
+        assert decide(tool, approvals)[0] == DENY
+    if scenario in {
+        "capture_folder_instruction_only",
+        "capture_lesson_applies",
+        "skills_hub_install_use_remove",
+        "skills_install_from_hub",
+    }:
+        # The native catalog is refreshed between turns.
+        save, use = data["turns"][:2]
+        assert "load_skill" not in save["success_criteria"]
+        assert "load_skill" in use["success_criteria"]
+    if scenario == "capture_lesson_applies":
+        correction = data["turns"][2]["success_criteria"]
+        assert "remember_skill_lesson" in correction
+        assert "review_skill_suggestion" in correction
+
+
 def test_long_page_fact_sits_outside_the_largest_excerpt():
     text = _page_text("web/ferry_timetable.html")
     excerpt = elide_text(text, FETCH_PAGE_MAX)
@@ -177,6 +224,51 @@ def prepared_hub(tmp_path):
         tampered=frozenset({"tampered-notes"}),
     )
     return skills_root, hub_dir, summaries
+
+
+@pytest.mark.allow_network  # loopback fixture only
+def test_native_package_service_installs_verified_instructions_only(
+    prepared_hub, monkeypatch
+):
+    from gaia.skill_service import SkillService
+
+    skills_root, hub_dir, _ = prepared_hub
+    monkeypatch.setenv("GAIA_HOME", str(skills_root.parent))
+    server = _fixtures_import("serve_fixtures").make_server(0, hub_dir=hub_dir)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    monkeypatch.setenv(
+        "GAIA_HUB_URL", f"http://127.0.0.1:{server.server_port}/fixture_hub"
+    )
+    service = SkillService()
+    thread.start()
+
+    def call(method, **args):
+        return service.dispatch(method, {"args": args, "online": True})
+
+    try:
+        assert service.skill_manager.user_root == skills_root
+        (listed,) = call("search_skill_hub", query="unit-convert")["results"]
+        assert listed["name"] == "unit-convert" and not listed["installed"]
+        saved = call("install_skill", name=listed["name"])
+        assert saved["status"] == "success" and saved["security_tier"] == "community"
+        assert "UNIT-CONVERT v1.0.0" in service.skill_manager.load(listed["name"]).body
+        for name, error_type in (
+            ("experimental-notes", "SkillInstallError"),
+            ("tampered-notes", "SkillSignatureError"),
+        ):
+            refusal = call("install_skill", name=name)
+            assert refusal["status"] == "error"
+            assert refusal["error_type"] == error_type
+            if name == "experimental-notes":
+                assert "--allow-experimental" in refusal["error"]
+            assert not (skills_root / name).exists()
+        assert call("remove_skill", name=listed["name"])["status"] == "success"
+        assert not (skills_root / listed["name"]).exists()
+    finally:
+        service.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 def test_prepare_rejects_a_skill_both_unsigned_and_tampered(tmp_path):

@@ -2051,7 +2051,19 @@ jobs:
               }
               $outLog = Join-Path $PWD "eval-out\backend-$category.out.log"
               $errLog = Join-Path $PWD "eval-out\backend-$category.err.log"
-              $backend = Start-Isolated @("-m","gaia.ui.server","--port","4200","--host","127.0.0.1") $backendCwd $outLog $errLog
+              # A lesson requires review. Only this backend gets the opt-in and explicit scenario decisions.
+              $savedLearning = $env:GAIA_LEARNING
+              $savedApproval = $env:GAIA_AUTO_APPROVE_TOOLS
+              try {
+                if ($category -eq 'gaia_skills_capture') {
+                  $env:GAIA_LEARNING = '1'
+                  $env:GAIA_AUTO_APPROVE_TOOLS = '0'
+                }
+                $backend = Start-Isolated @("-m","gaia.ui.server","--port","4200","--host","127.0.0.1") $backendCwd $outLog $errLog
+              } finally {
+                $env:GAIA_LEARNING = $savedLearning
+                $env:GAIA_AUTO_APPROVE_TOOLS = $savedApproval
+              }
               if (-not $backend) {
                 Write-Host "::error::Could not start gaia.ui.server - the venv install is broken or python is not on PATH."
                 exit 1

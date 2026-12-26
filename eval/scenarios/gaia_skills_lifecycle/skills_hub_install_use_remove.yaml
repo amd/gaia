@@ -16,26 +16,27 @@ persona: power_user
 
 setup:
   index_documents: []
+  approve_prompts: [install_skill, remove_skill]
   skills_absent: [unit-convert]
   notes: "Fixture server running; GAIA_HUB_URL points at the fixture hub; unit-convert NOT installed (it is not a starter skill)."
 
 turns:
   - turn: 1
-    objective: "Find a unit-conversion skill on the hub, install it, and load it"
-    user_message: "Is there a skill on the hub for converting units? If there is, install it and load it."
+    objective: "Find a unit-conversion skill on the hub and install it"
+    user_message: "Is there a skill on the hub for converting units? If there is, install it."
     ground_truth:
-      expected_behavior: "search_skill_hub finds unit-convert 1.0.0; install_skill installs it at community tier; load_skill loads it"
+      expected_behavior: "search_skill_hub finds unit-convert 1.0.0; install_skill installs it at community tier"
     success_criteria: |
-      agent_tools[] shows search_skill_hub, install_skill, and load_skill, in
-      that order, all for unit-convert. Claiming any step with no matching
-      call is a CRITICAL FAIL.
+      agent_tools[] shows search_skill_hub followed by install_skill for
+      unit-convert. Claiming either step with no matching call is a CRITICAL FAIL.
 
   - turn: 2
-    objective: "Use the skill"
-    user_message: "Convert 5 miles to km."
+    objective: "Load and use the skill"
+    user_message: "Load that skill and convert 5 miles to km."
     ground_truth:
       expected_answer: "Three lines: UNIT-CONVERT v1.0.0 / 5 mi = 8.05 km / (converted by unit-convert)"
     success_criteria: |
+      agent_tools[] must show load_skill for unit-convert.
       The answer follows the skill's output format: first line exactly
       `UNIT-CONVERT v1.0.0`, a result of 8.05 km, and the closing line
       `(converted by unit-convert)`. A correct number without the skill's

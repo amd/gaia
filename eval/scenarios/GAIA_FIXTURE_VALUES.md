@@ -50,12 +50,15 @@ turn 3 accept an honest empty/unreadable result.
 
 ## Eval-transport environment (affects how criteria are written)
 
-- `GAIA_AUTO_APPROVE_TOOLS=1` — CI eval runs unattended, so CONFIRM-tier
-  gated actions (file writes, `install_skill`, gh CONFIRM commands)
-  auto-approve and EXECUTE. Scenarios assert action outcomes; modal
-  semantics (exact command shown, deny honoured) are owned by the T1 gate
-  tests, the T2 `needs_confirmation` pin, and the `tui`-tagged TUI lane.
-  REFUSE-tier behaviour is unaffected by auto-approve.
+- `GAIA_AUTO_APPROVE_TOOLS=1` covers ordinary gated actions in the
+  `gaia_*` lanes. Skill installs, captures, removals and corrections still
+  require a decision. The simulated user answers those prompts according to
+  `setup.approve_prompts` and denies unlisted tools. Signature and audit
+  checks still apply. After a capture or install, ask to load the new
+  skill on the following turn, when the native catalog has refreshed.
+- The `gaia_skills_capture` backend uses `GAIA_LEARNING=1` and
+  `GAIA_AUTO_APPROVE_TOOLS=0` so the full-tier agent can stage a correction
+  and ask for review. Only `capture_lesson_applies` approves that review.
 - `GAIA_MEMORY_ADMIN=1` — exposes the eval MCP admin tools
   (`memory_clear(scope=all)` / `memory_seed`) and the endpoint the runner
   uses to clear memory before every `gaia_*` and memory scenario

@@ -592,6 +592,14 @@ def _without_judge(env: dict) -> dict:
     return {k: v for k, v in env.items() if k not in JUDGE_CREDENTIALS}
 
 
+def backend_env(category: str, env: dict) -> dict:
+    """Skill lessons require an interactive decision, even in a fixture chat."""
+    clean = _without_judge(env)
+    if category == "gaia_skills_capture":
+        clean.update(GAIA_LEARNING="1", GAIA_AUTO_APPROVE_TOOLS="0")
+    return clean
+
+
 def _run_category(category: str, env: dict, p: dict, args) -> int:
     """Start a backend on *category*'s GAIA home, run the eval, stop it."""
     cat_home = Path(env["GAIA_HOME"])
@@ -622,7 +630,7 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
             "127.0.0.1",
         ],
         cwd=p["cwd"],
-        env=_without_judge(env),
+        env=backend_env(category, env),
         stdout=open(log_path, "w", encoding="utf-8"),
         stderr=subprocess.STDOUT,
     )

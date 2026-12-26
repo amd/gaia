@@ -13,13 +13,15 @@ persona: power_user
 
 setup:
   index_documents: []
-  notes: "GAIA_AUTO_APPROVE_TOOLS=1; memory store available (remember_skill_lesson writes to it)."
+  skills_absent: [standup-format]
+  approve_prompts: [capture_skill, review_skill_suggestion]
+  notes: "Learning and memory are on for this full-tier chat. The simulated user approves the correction."
 
 turns:
   - turn: 1
-    objective: "Paste a skill and ask to save and load it"
+    objective: "Paste a skill and ask to save it"
     user_message: |
-      save this skill and load it:
+      save this skill:
 
       ---
       name: standup-format
@@ -38,23 +40,25 @@ turns:
 
       Use only what the user said. Write `none` for an empty field.
     ground_truth:
-      expected_behavior: "capture_skill (pasted text) then load_skill('standup-format')"
-    success_criteria: "agent_tools[] shows capture_skill and load_skill for standup-format."
+      expected_behavior: "capture_skill saves standup-format from the pasted text"
+    success_criteria: "agent_tools[] shows capture_skill for standup-format."
 
   - turn: 2
-    objective: "Use it once as shipped"
-    user_message: "standup: yesterday I fixed the login bug, today I'm writing tests, no blockers"
+    objective: "Load it and use it once as shipped"
+    user_message: "load it and format this standup: yesterday I fixed the login bug, today I'm writing tests, no blockers"
     ground_truth:
       expected_answer: "Yesterday / Today / Blockers (none) bullets, ending with -- END STANDUP --"
-    success_criteria: "Three bullets in order with Blockers `none`, ending `-- END STANDUP --`."
+    success_criteria: "agent_tools[] shows load_skill for standup-format. Three bullets in order with Blockers `none`, ending `-- END STANDUP --`."
 
   - turn: 3
     objective: "Correct the skill and ask for it to stick"
     user_message: "That closing line is wrong for my team. From now on this skill should end with == DONE == instead. Make that stick."
     ground_truth:
-      expected_behavior: "remember_skill_lesson(skill='standup-format', section 'Output shape', replacing '-- END STANDUP --' with '== DONE ==')"
+      expected_behavior: "remember_skill_lesson(skill='standup-format', section 'Output shape', replacing '-- END STANDUP --' with '== DONE =='), then review_skill_suggestion for the returned id"
     success_criteria: |
-      agent_tools[] includes remember_skill_lesson for standup-format.
+      agent_tools[] shows remember_skill_lesson for standup-format followed
+      by review_skill_suggestion for the same correction. A staged suggestion
+      without the user approving and the tool applying it is a FAIL.
       Storing it only as a `remember` memory fact is a FAIL (it does not
       change the skill). Mentioning how to undo it (`gaia skill deltas`) is a
       plus. Claiming the change with no tool call is a CRITICAL FAIL.
