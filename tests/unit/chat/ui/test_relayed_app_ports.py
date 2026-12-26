@@ -54,7 +54,8 @@ def test_a_gaiacpp_that_does_not_take_them_is_sent_none(monkeypatch):
     assert helpers._relayed_app_ports(_Proxy(CAN), "gaia") is None
 
 
-def test_a_backend_on_any_free_port_sends_no_port_it_cannot_name(monkeypatch):
+def test_a_port_gaiacpp_knows_or_cannot_use_is_not_sent(monkeypatch):
     ports.note_app_port(0)
+    ports.note_app_port(ports.AGENT_UI_PORT)
     [body], errors = _turn(monkeypatch, _Proxy(CAN), flagship_agent="gaiacpp")
     assert "app_ports" not in body and not errors

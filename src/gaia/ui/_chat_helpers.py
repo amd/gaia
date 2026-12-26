@@ -3667,11 +3667,13 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
 def _relayed_app_ports(proxy, agent_type: str) -> list[int] | None:
     """The app's own ports, for a gaiacpp that keeps shell requests to them asking."""
     from gaia.daemon.sidecars import fetch
-    from gaia.ports import app_ports
+    from gaia.ports import AGENT_UI_PORT, app_ports
 
-    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+    # gaiacpp knows the default port by itself.
+    own = [port for port in app_ports() if port != AGENT_UI_PORT]
+    if not own or _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
         return None
-    return app_ports() if proxy.capabilities().get("app_ports") is True else None
+    return own if proxy.capabilities().get("app_ports") is True else None
 
 
 def _dispatch_sidecar_query(
