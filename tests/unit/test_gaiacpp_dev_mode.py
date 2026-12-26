@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Dev mode (``GAIA_GAIA_AGENT_MODE=dev``) with gaiacpp chosen as the agent.
 
-Dev mode runs the Python agent from a checkout's source. gaiacpp is a program of
-its own with no source launch, so the docs promise dev mode changes nothing for
-it. Every caller must then start or attach to gaiacpp, wherever it runs from.
+The flagship always starts or attaches to gaiacpp, even with the older
+gaiapy spelling. Other Python agents still require matching checkouts.
 """
 
 from __future__ import annotations
@@ -73,8 +72,9 @@ def _choose(harness: str) -> None:
     GaiaConfig.save_key("flagship_agent", harness)
 
 
-def test_agent_ui_starts_gaiacpp_in_dev_mode_outside_a_checkout(monkeypatch):
-    _choose("gaiacpp")
+@pytest.mark.parametrize("choice", ["gaiacpp", "gaiapy"])
+def test_agent_ui_starts_gaiacpp_in_dev_mode_outside_a_checkout(monkeypatch, choice):
+    _choose(choice)
     monkeypatch.setattr(daemon_client, "start_or_attach", lambda **k: _inst())
     post = _RecordingPost(ENSURE_PAYLOAD)
     monkeypatch.setattr(daemon_client.requests, "post", post)
@@ -85,12 +85,16 @@ def test_agent_ui_starts_gaiacpp_in_dev_mode_outside_a_checkout(monkeypatch):
     assert post.calls == [{"mode": "dev"}]
 
 
-def test_agent_ui_still_refuses_python_dev_mode_outside_a_checkout(monkeypatch):
+def test_agent_ui_still_refuses_other_python_agents_outside_a_checkout(monkeypatch):
     _choose("gaiapy")
     monkeypatch.setattr(daemon_client, "start_or_attach", lambda **k: _inst())
 
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.spec.builtin_specs", lambda: {"toy-a": _TOY_A}
+    )
+    monkeypatch.setenv(_TOY_A.mode_env_var, "dev")
     with pytest.raises(DevSrcDirResolutionError, match="checkout root"):
-        daemon_client.acquire_handle("gaia")
+        daemon_client.acquire_handle("toy-a")
 
 
 def test_cli_start_agent_dev_attaches_to_gaiacpp_outside_a_checkout(
@@ -124,8 +128,9 @@ def _flagship_registry(tmp_path):
     return _make_registry({"gaia": spec})
 
 
-def test_daemon_does_not_compare_checkouts_for_gaiacpp(tmp_path):
-    _choose("gaiacpp")
+@pytest.mark.parametrize("choice", ["gaiacpp", "gaiapy"])
+def test_daemon_does_not_compare_checkouts_for_gaiacpp(tmp_path, choice):
+    _choose(choice)
     other = tmp_path / "checkout-b" / "hub" / "agents" / "gaia" / "python"
 
     body = _flagship_registry(tmp_path).ensure(
@@ -138,8 +143,10 @@ def test_daemon_does_not_compare_checkouts_for_gaiacpp(tmp_path):
 def test_daemon_still_compares_checkouts_for_the_python_agent(tmp_path):
     from gaia.daemon.sidecars.errors import ModeConflictError
 
-    _choose("gaiapy")
-    other = tmp_path / "checkout-b" / "hub" / "agents" / "gaia" / "python"
+    tail = Path("hub") / "agents" / _TOY_A.agent_id / "python"
+    agent = dataclasses.replace(_TOY_A, dev_src_dir=tmp_path / "checkout-a" / tail)
+    registry = _make_registry({agent.agent_id: agent})
+    other = tmp_path / "checkout-b" / tail
 
     with pytest.raises(ModeConflictError, match=re.escape(str(Path(other).resolve()))):
-        _flagship_registry(tmp_path).ensure("gaia", mode="dev", dev_src_dir=str(other))
+        registry.ensure(agent.agent_id, mode="dev", dev_src_dir=str(other))

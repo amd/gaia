@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
 
@@ -15,6 +16,8 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -160,47 +163,74 @@ public:
             noteUntrackedWork("shell", command);
             return;
         }
-        const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), nullptr);
+        std::vector<ShellScriptInvocation> scripts;
+        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts);
         complete_ = judged.writes.complete;
-        std::map<std::string, int> landings;
-        for (const auto& [dest, names] : judged.writes.into) {
-            std::error_code ec;
-            const std::string folder = hostPath(dest);
-            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
-            // An empty name puts a folder's contents straight in: then all of `dest` counts.
-            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
-            ++landings[dest];
-            for (const auto& name : names) before(folder + "/" + name);
-        }
-        for (const auto& path : judged.writes.paths) {
-            const auto landing = landings.find(path);
-            if (landing != landings.end() && landing->second-- > 0) continue;
-            before(hostPath(path));
-        }
-        for (const auto& path : judged.writes.made) {
-            const std::string host = hostPath(path);
-            std::error_code ec;
-            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host);
-        }
-        if (complete_) return;
-        noteUntrackedWork("shell", command);
+        plan(judged.writes, false);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
         std::string source = inlineCode ? command : "";
-        for (const auto& [language, script] : judged.scripts) {
-            const fs::path file = fs::u8path(session.cwd()) / fs::u8path(hostPath(script));
+        for (const auto& [language, script, cwd] : scripts) {
+            if (language == "black") {
+                const auto path = hostPath(script);
+                if (!path.empty()) {
+                    std::error_code ec;
+                    const bool directory = fs::is_directory(fs::u8path(path), ec);
+                    FileChangeScope::current()->checkShellTarget(path, directory, candidates_, true);
+                    formatters_.insert(hostPath(cwd));
+                }
+                continue;
+            }
+            const fs::path file = fs::u8path(hostPath(script));
             std::error_code ec;
             if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > kMaxScriptBytes || ec) continue;
             std::ifstream in(file, std::ios::binary);
-            source += "\n" + std::string(std::istreambuf_iterator<char>(in), {});
+            const std::string body(std::istreambuf_iterator<char>(in), {});
+            source += "\n" + body;
+            // Keep the command marked incomplete. Refresh only writes
+            // attributable to this script, never all files open in the turn.
+            if (language == "python" || (language == "file" && file.extension() == ".py"))
+                pythonWrites(body, cwd);
+            if (language == "sh" || (language == "file" && file.extension() == ".sh")) {
+                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr);
+                plan(inner.writes, true);
+            }
         }
+        // No snapshots until every explicit target has passed its conflict
+        // check. An aborted compound command must not claim later user edits.
+        auto targets = priorWrites_;
+        targets.insert(candidates_.begin(), candidates_.end());
+        reviews_ = FileChangeScope::current()->prepareShell(targets);
+        FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
+        for (const auto& folder : folders_) watch(folder);
+        if (complete_) return;
+        noteUntrackedWork("shell", command);
         for (const auto& folder : foldersNamedIn(source)) watch(folder);
     }
 
     // Records what the command made. Returns what to tell the model when that failed.
-    std::string after() {
+    std::string after(const ProcessResult& result) {
         if (!recording_) return "";
         try {
+            // Black can skip files in a directory (exclusions, ignored
+            // files, unchanged files). Only adopt results that it reported.
+            if (!formatters_.empty()) {
+                std::istringstream lines(result.stderrText());
+                for (std::string line; std::getline(lines, line);) {
+                    if (line.rfind("reformatted ", 0) != 0) continue;
+                    if (line.back() == '\r') line.pop_back();
+                    auto path = fs::u8path(line.substr(12));
+                    if (path.is_relative()) {
+                        // A compound command can run Black in two folders
+                        // containing the same name. Do not guess which one.
+                        if (formatters_.size() != 1 || formatters_.begin()->empty()) continue;
+                        path = fs::u8path(*formatters_.begin()) / path;
+                    }
+                    const auto key = TurnRecorder::fileKey(path.u8string());
+                    if (candidates_.count(key)) priorWrites_.insert(key);
+                }
+            }
+            FileChangeScope::current()->reconcileShellChanges(priorWrites_, reviews_);
             for (const auto& watched : watches_) noteFolderChanges(watched);
             for (const auto& [path, missing] : absent_) {
                 std::error_code ec;
@@ -241,16 +271,74 @@ private:
 #endif
     }
 
-    void before(const std::string& path) {
+    // Inspect only top-level literal write statements. Unknown Python stays
+    // untracked. A write example in a comment or string is not a destination.
+    void pythonWrites(const std::string& source, const std::string& cwd) {
+        if (source.find("\"\"\"") != std::string::npos || source.find("'''") != std::string::npos) return;
+        static const std::regex write(
+            R"py(^(?:(?:from pathlib import Path|import pathlib);[ \t]*)?)py"
+            R"py((?:(?:pathlib\.)?Path\((['"])([^'"\\]+)\1\)\.write_(?:text|bytes)\()py"
+            R"py(|(?:with[ \t]+)?open\((['"])([^'"\\]+)\3,[ \t]*['"][aw]))py");
+        std::istringstream lines(source);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line.front() == '#') continue;
+            if (line.size() > 2048) return;
+            std::smatch match;
+            if (!std::regex_search(line, match, write)) {
+                // Do not interpret nested, conditional or unreachable code.
+                if (line == "from pathlib import Path" || line == "import pathlib") continue;
+                return;
+            }
+            const auto literal = match[2].matched ? match[2].str() : match[4].str();
+            const auto file = fs::u8path(hostPath(cwd)) / fs::u8path(literal);
+            if (file.is_absolute()) before(file.u8string(), true);
+            return;
+        }
+    }
+
+    // A script is opaque, but its named destinations need the same conflict
+    // checks as the command line. Do not snapshot unrelated script inputs.
+    void plan(const ShellWrites& writes, bool priorOnly) {
+        std::map<std::string, int> landings;
+        for (const auto& [dest, names] : writes.into) {
+            std::error_code ec;
+            const std::string folder = hostPath(dest);
+            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
+            // An empty name puts a folder's contents straight in: then all of `dest` counts.
+            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
+            ++landings[dest];
+            for (const auto& name : names) before(folder + "/" + name, priorOnly);
+        }
+        for (const auto& path : writes.paths) {
+            const auto landing = landings.find(path);
+            if (landing != landings.end() && landing->second-- > 0) continue;
+            before(hostPath(path), priorOnly);
+        }
+        for (const auto& path : writes.made) {
+            const std::string host = hostPath(path);
+            std::error_code ec;
+            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host, priorOnly);
+        }
+    }
+
+    void before(const std::string& path, bool priorOnly) {
         if (path.empty()) return;
         std::error_code ec;
         const fs::path target = fs::u8path(path);
         if (isFileLink(path)) complete_ = false;  // the link itself isn't brought back
-        if (fs::is_directory(target, ec)) {
-            watch(path);
+        const bool directory = fs::is_directory(target, ec);
+        // Keep earlier writes intact until the command actually runs. A
+        // second target can still block the whole command during preflight.
+        const bool saved = FileChangeScope::current()->checkShellTarget(path, directory, priorWrites_);
+        if (priorOnly) return;
+        if (directory) {
+            folders_.push_back(path);
+        } else if (saved) {
+            return;
         } else if (fs::is_regular_file(target, ec)) {
             if (fs::file_size(target, ec) > kMaxShellCopyBytes || ec) complete_ = false;
-            else beforeFileChange(path, "bash_execute");
+            else files_.push_back(path);
         } else if (!fs::exists(target, ec)) {
             absent_.emplace_back(path, missingParents(path));
         }
@@ -267,6 +355,9 @@ private:
     bool recording_ = false;
     bool complete_ = true;
     FolderWatchLimits left_;
+    std::vector<std::string> files_, folders_;
+    std::set<std::string> priorWrites_, candidates_, formatters_;
+    TurnRecorder::ShellReviews reviews_;
     std::vector<FolderWatch> watches_;
     std::vector<std::pair<std::string, std::vector<std::string>>> absent_;
 };
@@ -292,7 +383,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     }
     const ProcessResult result =
         session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
-    const std::string notRecorded = changes->after();
+    const std::string notRecorded = changes->after(result);
 
     json out = {
         {"stdout", result.stdoutText()},
@@ -309,8 +400,39 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     }
     std::string note;
     if (result.timedOut) {
-        note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
-               ". If it needs longer, run it again with a larger timeout_ms.";
+        note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
+        if (!result.cancelled && !result.outputCut()) {
+            const auto item = task_checks::pendingPytestItem(command, result.stdoutText());
+            if (item) {
+                note += " The last test shown by pytest without a result was `" + *item +
+                        "`. This alone does not prove the cause.";
+            } else {
+                note += " If it needs longer, run it again with a larger timeout_ms.";
+            }
+        }
+    }
+    if (result.exitCode == 0 && !result.cancelled && !result.timedOut &&
+        command.find("unittest") != std::string::npos &&
+        (result.stderrText().find("Ran 0 tests in ") != std::string::npos ||
+         result.stdoutText().find("Ran 0 tests in ") != std::string::npos)) {
+        note = "No tests ran. Check the documented runner. unittest discovery skips standalone test functions. "
+               "For those, run python -m pytest -q from the project root before changing the tests.";
+    }
+    // Test discovery may fail before any assertion runs. Preserve the failure and suggest
+    // checking how the tests were launched before the model rewrites working imports.
+    if (result.exitCode != 0 && !result.cancelled && !result.timedOut && !out.contains("expected_exit")) {
+        const auto testImportError = [](const std::string& text) {
+            return text.find("ModuleNotFoundError: No module named") != std::string::npos &&
+                   (text.find("ERROR collecting ") != std::string::npos ||
+                    text.find("Failed to import test module") != std::string::npos ||
+                    (text.find("File \"") != std::string::npos && text.find("test_") != std::string::npos));
+        };
+        if (testImportError(out["stdout"].get_ref<const std::string&>()) ||
+            testImportError(out["stderr"].get_ref<const std::string&>())) {
+            note = "Test imports failed. Check the project's documented runner, working directory and environment "
+                   "before editing imports. For pytest projects, python -m pytest from the project root puts the "
+                   "current directory on the import path. Check missing dependencies if that still fails.";
+        }
     }
     if (!sameFolder(session.cwd(), session.startCwd())) {
         note += std::string(note.empty() ? "" : " ") + "The shell is now in " + session.cwd() +

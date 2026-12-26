@@ -26,16 +26,16 @@ def turn(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     lock = tmp_path / "gaia-eval.lock"
     holder = tmp_path / "gaia-eval.holder.json"
-    for target in (module, eval_lock):
-        monkeypatch.setattr(target, "LOCK_FILE", lock)
-        monkeypatch.setattr(target, "HOLDER_FILE", holder)
+    monkeypatch.delenv(eval_lock.BYPASS_ENV, raising=False)
+    monkeypatch.setattr(eval_lock, "LOCK_FILE", lock)
+    monkeypatch.setattr(eval_lock, "HOLDER_FILE", holder)
     return module
 
 
 def test_runs_the_command_and_returns_its_exit_code(turn):
     code = turn.main(["--", sys.executable, "-c", "import sys; sys.exit(7)"])
     assert code == 7
-    assert not turn.HOLDER_FILE.exists()
+    assert not eval_lock.HOLDER_FILE.exists()
 
 
 def test_the_command_can_run_gaia_eval_inside_the_held_lock(turn):
@@ -66,11 +66,52 @@ def test_waits_for_a_running_eval_then_takes_its_turn(turn, monkeypatch):
     assert started.wait(5)
     threading.Timer(0.6, release.set).start()
     t0 = time.monotonic()
-    code = turn.main(["--poll", "0.1", "--", sys.executable, "-c", "pass"])
+    code = turn.main(
+        ["--timeout", "10", "--poll", "0.1", "--", sys.executable, "-c", "pass"]
+    )
     waited = time.monotonic() - t0
     holder.join(5)
     assert code == 0
     assert waited >= 0.5
+
+
+def test_waiter_reading_the_holder_during_release(turn, monkeypatch):
+    unlink = Path.unlink
+    attempts = 0
+
+    def busy_once(path, **kwargs):
+        nonlocal attempts
+        if path == eval_lock.HOLDER_FILE:
+            attempts += 1
+            if attempts == 1:
+                error = PermissionError("The waiter is reading the file")
+                error.winerror = 32
+                raise error
+        return unlink(path, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", busy_once)
+    assert turn.main(["--", sys.executable, "-c", "pass"]) == 0
+    assert attempts == 2
+    assert not eval_lock.HOLDER_FILE.exists()
+
+
+@pytest.mark.parametrize("operation", ["write_text", "unlink"])
+def test_holder_io_failure_cannot_strand_the_machine_lock(turn, monkeypatch, operation):
+    original = getattr(Path, operation)
+
+    def deny_status_file(path, *args, **kwargs):
+        if path == eval_lock.HOLDER_FILE:
+            raise PermissionError("status file unavailable")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, operation, deny_status_file)
+        patch.setattr(eval_lock, "stay_awake", lambda required=True: _null())
+        with pytest.raises(PermissionError, match="status file unavailable"):
+            with eval_lock.exclusive_eval("first"):
+                assert operation == "unlink"
+    assert turn.main(["--timeout", "0", "--", sys.executable, "-c", "pass"]) == 0
+    assert not eval_lock.HOLDER_FILE.exists()
 
 
 def test_gives_up_after_the_timeout_naming_the_holder(turn, capsys):
@@ -78,9 +119,9 @@ def test_gives_up_after_the_timeout_naming_the_holder(turn, capsys):
 
     from gaia.daemon.lock import try_lock, unlock
 
-    fd = os.open(str(turn.LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(str(eval_lock.LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
     assert try_lock(fd)
-    turn.HOLDER_FILE.write_text(
+    eval_lock.HOLDER_FILE.write_text(
         '{"pid": 4242, "command": "gaia eval agent", "started": 0}',
         encoding="utf-8",
     )
@@ -152,7 +193,7 @@ def _alive(pid):
 def _lock_is_free(turn):
     from gaia.daemon.lock import try_lock, unlock
 
-    fd = os.open(str(turn.LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(str(eval_lock.LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
     try:
         if try_lock(fd):
             unlock(fd)
@@ -177,7 +218,7 @@ def test_ctrl_c_stops_the_command_before_releasing_the_lock(turn, tmp_path):
         turn.main(["--", sys.executable, "-c", _SLEEPER, str(pid_file)])
     assert not _alive(int(pid_file.read_text()))
     assert _lock_is_free(turn)
-    assert not turn.HOLDER_FILE.exists()
+    assert not eval_lock.HOLDER_FILE.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is a hard kill on Windows")
@@ -246,7 +287,7 @@ def test_ctrl_c_while_the_command_is_being_started_still_stops_it(
         assert len(started) == 1
         assert started[0].poll() is not None, "the command outlived its Ctrl-C"
         assert _lock_is_free(turn)
-        assert not turn.HOLDER_FILE.exists()
+        assert not eval_lock.HOLDER_FILE.exists()
     finally:
         _reap(started)
 

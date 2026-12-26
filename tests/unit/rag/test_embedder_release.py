@@ -31,6 +31,9 @@ class _Client:
     def is_users_server(self):
         return self._users_server
 
+    def list_models(self, show_all):
+        return {"data": [{"id": MODEL, "downloaded": True, "recipe": "llamacpp"}]}
+
     def unload_model(self, model, ignore_if_not_loaded=False):
         self.calls.append(("unload", model, ignore_if_not_loaded))
         if self._fail:
@@ -69,6 +72,38 @@ def test_a_release_reloads_only_the_embedder_with_its_own_args():
         ("unload", MODEL, True),
         ("load", MODEL, EMBEDDER_LLAMACPP_ARGS),
     ]
+
+
+def test_a_release_leaves_a_model_removed_after_indexing_alone():
+    client = _Client()
+    client.list_models = Mock(return_value={"data": []})
+    log = Mock()
+
+    _EmbedderRelease.release(client, MODEL, log)
+
+    assert client.calls == []
+    assert "downloaded" in log.warning.call_args.args[0]
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_a_release_checks_the_exact_id_before_aliases(present):
+    client = _Client()
+    client.list_models = Mock(
+        return_value={
+            "data": [
+                {"id": "Twin", "recipe": "llamacpp", "downloaded": not present},
+                {"id": "user.Twin", "recipe": "llamacpp", "downloaded": present},
+            ]
+        }
+    )
+    _EmbedderRelease.release(client, "user.Twin", Mock())
+    if present:
+        assert client.calls == [
+            ("unload", "user.Twin", True),
+            ("load", "user.Twin", EMBEDDER_LLAMACPP_ARGS),
+        ]
+    else:
+        assert client.calls == []
 
 
 def test_a_release_waits_for_embedding_requests_in_flight():

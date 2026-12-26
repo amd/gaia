@@ -9,7 +9,7 @@ import { SetupScreen } from '../SetupScreen';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
-import type { AgentDownload, LemonadeFound, LemonadeTarget, PreflightReport, SetupPlan, SetupRunStatus, SetupStep, SetupTest, StartScreen } from '../../types';
+import type { LemonadeFound, LemonadeTarget, PreflightReport, SetupPlan, SetupRunStatus, SetupStep, SetupTest, StartScreen } from '../../types';
 import {
     COLD_BIG, COMPONENTS, EMBED, FLM, GEMMA, GEMMA_CHAT, QWEN, QWEN_READS, WHISPER, gpuStatus, plan, progress, runStatus,
 } from '../setup/__tests__/fixtures';
@@ -772,8 +772,9 @@ describe('SetupScreen: first run, local', () => {
     it.each([
         ['full', 'gaiapy', true],
         ['compact', 'gaiapy', false],
-        ['full', 'gaiacpp', false],
-    ] as const)('offers the inbox only where the model (%s) and the agent (%s) can read mail', async (tier, agent, offered) => {
+        ['full', 'gaiacpp', true],
+        ['compact', 'gaiacpp', false],
+    ] as const)('offers the inbox by model tier (%s), including with a saved %s setting', async (tier, agent, offered) => {
         mockedApi.getStartScreen.mockResolvedValue({ ...START, cards: [{ ...START.cards[0], skill: 'inbox-triage', title: 'Triage my inbox' }, START.cards[0]] });
         mockedApi.getAgentPrograms.mockResolvedValue({ current: agent, programs: [] } as never);
         const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0, feature_tier: tier });
@@ -1100,113 +1101,16 @@ describe('SetupScreen: warnings and confirmations', () => {
 
 describe('SetupScreen: agent', () => {
     const running = runStatus([progress({ id: QWEN.id, state: 'downloading', bytes_done: 7.6e9, bytes_total: 23.3e9 })]);
-    const job = (over: Partial<AgentDownload>): AgentDownload => ({ state: 'downloading', bytes_done: 2_720_000, bytes_total: 6_800_000, error: null, ...over });
-    const order = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
 
     beforeEach(() => {
         mockedApi.startSetup.mockResolvedValue(running);
         mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(running);
     });
 
-    async function pick(name: RegExp) {
-        await open();
-        await toModels();
-        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-        fireEvent.click(await agent.findByRole('radio', { name }));
-        expect(agent.getByRole('radio', { name })).toHaveAttribute('aria-checked', 'true');
-    }
-
-    it('the plan names the agent, and Change opens Customize at the agent picker', async () => {
-        const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
-        const plan = within(await open().then(planScreen));
-        expect(await plan.findByText(/^Agent: Full-featured/)).toBeInTheDocument();
-        fireEvent.click(plan.getByRole('button', { name: 'Change the agent' }));
-        expect(await screen.findByRole('heading', { name: 'Choose what runs each job' })).toBeInTheDocument();
-        const title = screen.getByRole('heading', { name: 'Agent' });
-        await waitFor(() => expect(title).toHaveFocus());
-        expect(scrolled.mock.contexts).toContain(title);
-        expect(within(screen.getByRole('region', { name: 'Agent' })).getByRole('heading', { name: 'Agent' })).toBe(title);
-        scrolled.mockRestore();
-    });
-
     it('names Fast and light when that is the agent already in use', async () => {
         mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         const plan = within(await open().then(planScreen));
         expect(await plan.findByText(/^Agent: Fast and light/)).toBeInTheDocument();
-    });
-
-    it('names the agent a downloadable gaiacpp could replace', async () => {
-        mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp());
-        const plan = within(await open().then(planScreen));
-        expect(await plan.findByText(/^Agent: Full-featured/)).toBeInTheDocument();
-    });
-
-    it("leaves the agent out where gaiacpp can't be had, so there is nothing to change", async () => {
-        mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp('this GAIA release has no gaiacpp to download.'));
-        const plan = within(await open().then(planScreen));
-        await waitFor(() => expect(mockedApi.getAgentPrograms).toHaveBeenCalled());
-        await act(async () => {});
-        expect(plan.queryByText(/^Agent:/)).toBeNull();
-        expect(plan.queryByRole('button', { name: 'Change the agent' })).toBeNull();
-    });
-
-    it('when cloud is selected, Change opens only the agent picker and keeps cloud selected', async () => {
-        await open();
-        const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
-        fireEvent.click(cloudCard);
-        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeChecked();
-        expect(within(cloudCard).getByText(/^Agent: Full-featured/)).toBeInTheDocument();
-        expect(within(screen.getByRole('region', { name: 'Recommended setup' })).queryByRole('button', { name: 'Change the agent' })).toBeNull();
-
-        fireEvent.click(within(cloudCard).getByRole('button', { name: 'Change the agent' }));
-        expect(await screen.findByRole('heading', { name: 'Choose your agent' })).toBeInTheDocument();
-        expect(screen.queryByRole('heading', { name: 'Choose what runs each job' })).toBeNull();
-        expect(screen.queryByText('Run on')).toBeNull();
-        expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull();
-
-        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
-        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-        expect(await screen.findByRole('radio', { name: 'Use a cloud model' })).toBeChecked();
-        expect(within(screen.getByRole('region', { name: 'Cloud model' })).getByText(/^Agent: Fast and light/)).toBeInTheDocument();
-    });
-
-    it('picking an agent for cloud saves it on Test and connect before starting the cloud run', async () => {
-        mockedApi.connectProviderWaitingForOs.mockResolvedValue({} as Awaited<ReturnType<typeof api.connectProviderWaitingForOs>>);
-        mockedApi.listProviderModels.mockResolvedValue({
-            provider: 'fireworks',
-            models: [{ id: 'fireworks.m1', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null }],
-        });
-        mockedApi.selectModel.mockResolvedValue({ provider: 'fireworks', model: 'fireworks.m1', label: 'm1', remote: true, is_default: false });
-        mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
-        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
-        await open();
-        const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
-        fireEvent.click(cloudCard);
-        fireEvent.click(within(cloudCard).getByRole('button', { name: 'Change the agent' }));
-        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
-        clickContinue();
-        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
-        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
-        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
-        await screen.findByText('Connected to Fireworks AI · using m1');
-        expect(mockedApi.startSetup).not.toHaveBeenCalled();
-        clickContinue();
-        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
-        expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
-        expect(order(mockedApi.updateSettings)).toBeLessThan(order(mockedApi.startSetup));
-        expect(mockedApi.startSetup.mock.calls[0][0]).toBe(true);
-    });
-
-    it('gaiapy: nothing about the agent is saved, and the run starts as before', async () => {
-        await open();
-        await toModels();
-        await screen.findByRole('region', { name: 'Agent' });
-        clickContinue();
-        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
-        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
-        expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
     });
 
     it('stays out of the plain path, which keeps the default', async () => {
@@ -1216,134 +1120,28 @@ describe('SetupScreen: agent', () => {
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
     });
 
-    it('gaiacpp already here: picked on Customize, saved on Continue, then the run starts', async () => {
-        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
-        await pick(/gaiacpp/);
-        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
-        clickContinue();
-        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
-        expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
-        expect(order(mockedApi.updateSettings)).toBeLessThan(order(mockedApi.startSetup));
-        expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
-    });
-
-    it('a refused save (busy, 409) starts no run, says why, and offers Try again or carry on', async () => {
-        const busy = 'GAIA is still setting up and testing the agent. Switch once setup has finished.';
-        mockedApi.updateSettings.mockRejectedValue(new api.ApiError(busy, 409, busy, null));
-        await pick(/gaiacpp/);
-        clickContinue();
-        expect(await screen.findByText(`Couldn't switch the agent: ${busy}`)).toBeInTheDocument();
-        expect(mockedApi.startSetup).not.toHaveBeenCalled();
-        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Carry on with Full-featured' }));
-        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
-        expect(mockedApi.updateSettings).toHaveBeenCalledTimes(1);
-    });
-
-    // Only the 300 MB document model is left to download.
     const MODELS_HERE = () => plan([{ ...QWEN, downloaded: true, size_gb: 0 }, { ...GEMMA, downloaded: true, size_gb: 0 }, EMBED]);
     const downloadTotal = () => screen.getByRole('group', { name: 'Download total' }).querySelector('.mc-stat-value')?.textContent;
 
+    it('counts the required native download once and never offers a switch', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
+        mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp());
+        await open();
+        expect(await screen.findByText(/^Agent: Fast and light/)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Change the agent' })).toBeNull();
+        await toModels();
+        await waitFor(() => expect(downloadTotal()).toBe('307 MB'));
+        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+    });
+
     it('gaiacpp already here: the download total is the models alone', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
-        await pick(/gaiacpp/);
+        await open();
+        await toModels();
+        expect(screen.queryByRole('radio', { name: /gaiapy|gaiacpp/ })).toBeNull();
         await waitFor(() => expect(downloadTotal()).toBe('300 MB'));
     });
 
-    // A fresh PC: setup's run installs the Python agent, so it counts whichever agent is picked.
-    it('gaiapy not on this PC: the download total counts it, and gaiacpp on top when picked', async () => {
-        mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
-        mockedApi.getAgentPrograms.mockResolvedValue({
-            ...withoutGaiacpp(),
-            programs: withoutGaiacpp().programs.map((p) => (p.id === 'gaiapy' ? { ...p, installed: false, size_bytes: 153_000_000 } : p)),
-        });
-        await open();
-        await toModels();
-        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-        await waitFor(() => expect(downloadTotal()).toBe('453 MB'));
-        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
-        await waitFor(() => expect(downloadTotal()).toBe('460 MB'));
-    });
-
-    describe('gaiacpp not on this PC', () => {
-        beforeEach(() => {
-            mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp());
-        });
-
-        it('counts the agent in the download total, and drops it when gaiapy is picked back', async () => {
-            mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
-            await open();
-            await toModels();
-            const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-            await waitFor(() => expect(downloadTotal()).toBe('300 MB'));
-            fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
-            await waitFor(() => expect(downloadTotal()).toBe('307 MB'));
-            fireEvent.click(agent.getByRole('radio', { name: /gaiapy/ }));
-            await waitFor(() => expect(downloadTotal()).toBe('300 MB'));
-        });
-
-        it('downloads first with the rest waiting, then saves it, then starts the run', async () => {
-            mockedApi.startAgentDownload.mockResolvedValue(job({}));
-            mockedApi.getAgentDownload.mockResolvedValueOnce(job({})).mockResolvedValue(job({ state: 'done', bytes_done: 6_800_000 }));
-            mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
-            await pick(/gaiacpp/);
-            expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
-            clickContinue();
-            const bar = await screen.findByRole('progressbar', { name: /gaiacpp/ });
-            expect(bar).toHaveAttribute('aria-valuenow', '40');
-            expect(mockedApi.startAgentDownload).toHaveBeenCalledTimes(1);
-            expect(mockedApi.startSetup).not.toHaveBeenCalled();
-            // The rest of the step waits on the agent: its rows show as not started.
-            expect(document.querySelectorAll('.setup-contents .setup-content.is-waiting').length).toBeGreaterThan(0);
-            expect(screen.queryByRole('progressbar', { name: 'Overall download' })).toBeNull();
-            await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1), { timeout: 4000 });
-            expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
-            expect(order(mockedApi.startAgentDownload)).toBeLessThan(order(mockedApi.updateSettings));
-            expect(order(mockedApi.updateSettings)).toBeLessThan(order(mockedApi.startSetup));
-        });
-
-        it('a failed download offers Retry and carrying on with gaiapy, which starts the run without saving gaiacpp', async () => {
-            mockedApi.startAgentDownload.mockResolvedValue(job({ state: 'failed', error: 'Connection reset.' }));
-            await pick(/gaiacpp/);
-            clickContinue();
-            const failed = (await screen.findByText("Fast and light didn't download.")).closest('[role="alert"]') as HTMLElement;
-            expect(failed).toHaveTextContent('Try again, or carry on with Full-featured');
-            expect(mockedApi.startSetup).not.toHaveBeenCalled();
-            fireEvent.click(within(failed).getByRole('button', { name: /Retry/ }));
-            await waitFor(() => expect(mockedApi.startAgentDownload).toHaveBeenCalledTimes(2));
-            fireEvent.click(await screen.findByRole('button', { name: 'Carry on with Full-featured' }));
-            await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
-            expect(mockedApi.updateSettings).not.toHaveBeenCalled();
-        });
-
-        it('Cancel goes back to Customize with the pick kept, and starts no run', async () => {
-            mockedApi.startAgentDownload.mockResolvedValue(job({}));
-            mockedApi.getAgentDownload.mockResolvedValue(job({}));
-            await pick(/gaiacpp/);
-            clickContinue();
-            await screen.findByRole('progressbar', { name: /gaiacpp/ });
-            fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-            expect(await screen.findByRole('heading', { name: 'Choose what runs each job' })).toBeInTheDocument();
-            const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-            expect(await agent.findByRole('radio', { name: /gaiacpp/ })).toHaveAttribute('aria-checked', 'true');
-            expect(mockedApi.startSetup).not.toHaveBeenCalled();
-            expect(mockedApi.cancelSetup).not.toHaveBeenCalled();
-        });
-
-        it('a reload mid-download follows it, keeps the pick, and starts one run once it is in', async () => {
-            sessionStorage.setItem('gaia.setup.agentPick', JSON.stringify({ id: 'gaiacpp', download: true, current: 'gaiapy' }));
-            sessionStorage.setItem('gaia.setup.heldRun', JSON.stringify({ acknowledgeLowDisk: false }));
-            mockedApi.getAgentPrograms.mockResolvedValue({ ...withoutGaiacpp(), download: job({}) });
-            mockedApi.getAgentDownload.mockResolvedValueOnce(job({})).mockResolvedValue(job({ state: 'done', bytes_done: 6_800_000 }));
-            mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
-            renderSetup();
-            expect(await screen.findByRole('progressbar', { name: /gaiacpp/ })).toBeInTheDocument();
-            await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1), { timeout: 4000 });
-            expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
-            expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
-            expect(order(mockedApi.updateSettings)).toBeLessThan(order(mockedApi.startSetup));
-        });
-    });
 });
 
 describe('SetupScreen: GPU memory', () => {
@@ -2695,48 +2493,31 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
     });
 });
 
-// #10946: Ready must name the agent in use when it says how documents are searched.
-describe('SetupScreen: Ready and the agent in use', () => {
+// #10946: Ready and Settings must agree on how documents are searched.
+describe('SetupScreen: Ready and document search', () => {
     const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0 });
     const READY_PLAN = () => plan([done(QWEN), done(GEMMA), done(EMBED)]);
-    const WORDS = 'Fast and light chats search by words';
+    const WORDS = 'Chats search by words';
     const documentsRow = () => screen.getByText('Documents and memory').closest('div') as HTMLElement;
 
-    it('follows an agent switched on Customize, read again once Ready', async () => {
-        // The server reports what was saved: gaiapy until setup saves gaiacpp.
-        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
-        mockedApi.getAgentPrograms.mockImplementation(async () => ({
-            ...AGENT_PROGRAMS, current: mockedApi.updateSettings.mock.calls.length > 0 ? 'gaiacpp' : 'gaiapy',
-        }));
+    it('explains document search after setup without an engine picker', async () => {
         mockedApi.getSetupPlan.mockImplementation(async () => (mockedApi.startSetup.mock.calls.length > 0 ? READY_PLAN() : COLD_BIG()));
         await open();
         await toModels();
-        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
-        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        expect(screen.queryByRole('radio', { name: /gaiacpp/ })).toBeNull();
         clickContinue();
-        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' }));
         await startChatting(4000);
         await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
     });
 
-    it('reads the agent on a reload that resumes past the plan', async () => {
+    it.each(['gaiacpp', 'gaiapy'] as const)('keeps the explanation on reload with a saved %s setting', async (current) => {
         mockedApi.getSetupStatus.mockResolvedValue(READY);
         mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
-        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current });
         renderSetup();
         await startChatting(4000);
         expect(screen.queryByRole('region', { name: 'Recommended setup' })).toBeNull();
         await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
-    });
-
-    it('names only the search model on Full-featured', async () => {
-        mockedApi.getSetupStatus.mockResolvedValue(READY);
-        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
-        renderSetup();
-        await startChatting(4000);
-        await waitFor(() => expect(mockedApi.getAgentPrograms).toHaveBeenCalled());
-        await act(async () => {});
-        expect(documentsRow()).toHaveTextContent(/^Documents and memoryembeddinggemma-300m$/);
     });
 });
 
