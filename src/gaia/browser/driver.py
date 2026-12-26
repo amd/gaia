@@ -532,6 +532,18 @@ class PlaywrightDriver:
                 raise InteractionFailed(
                     ref, "type into", "Use browser_login to sign in by hand."
                 )
+            # Ask before marking the edit as sent. A failed check here cannot
+            # have changed the field, even if the page has since gone away.
+            try:
+                if not target.is_enabled(timeout=2_000):
+                    raise InteractionFailed(ref, "edit", "the field is disabled")
+                if tag != "select" and not target.is_editable(timeout=2_000):
+                    raise InteractionFailed(ref, "edit", "the field is read-only")
+            except InteractionFailed:
+                raise
+            except Exception as e:  # a non-field can reject is_editable itself
+                raise InteractionFailed(ref, "edit", _first_line(e)) from e
+
             typed = False
             try:
                 if tag == "select":
@@ -574,9 +586,14 @@ class PlaywrightDriver:
                             "select an option in",
                             "Playwright did not find some options.",
                         ) from e
-                    if tag != "select" and (
-                        "Element is not an <input>" in detail
-                        or "cannot be filled" in detail
+                    if tag != "select" and any(
+                        reason in detail
+                        for reason in (
+                            "Element is not an <input>",
+                            "cannot be filled",
+                            "Malformed value",
+                            "Cannot type text into input[type=number]",
+                        )
                     ):
                         step.not_sent()
                         raise InteractionFailed(ref, "type into", detail) from e
