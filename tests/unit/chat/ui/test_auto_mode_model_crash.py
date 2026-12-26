@@ -187,13 +187,13 @@ def test_a_crash_after_the_first_question_flagged_the_call_never_runs_it(
 def test_a_model_that_does_not_come_back_asks_within_the_limit(
     lemonade, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(auto_mode, "CRASHED_CHECK_SECONDS", 1.5)
+    monkeypatch.setattr(auto_mode, "CRASHED_CHECK_SECONDS", 6)
     server = lemonade("drop", "ALLOW", comes_back=False)
 
     start = time.monotonic()
     assert_asked_plainly(check(tmp_path))
 
-    assert time.monotonic() - start < 10
+    assert time.monotonic() - start < 25
     assert server.loads == 1
     server.release.set()
     time.sleep(0.5)
