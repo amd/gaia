@@ -917,6 +917,7 @@ std::string BrowserPaneSession::pageFileOf(const std::string& rawUrl) {
     static const std::regex kPath(R"(^(/|\\|~|\.\.?[/\\]|[A-Za-z]:[/\\]))");
     static const std::regex kAddress(R"(^(localhost|[^/\\]*[.:][^/\\]*)/)", std::regex::icase);
     std::string path = detail::trimAllSpace(rawUrl);
+    if (path.size() > 4096) return "";  // std::regex recurses once per character, and no page's path is this long
     if (detail::lowerAscii(path).rfind("file:", 0) == 0) {
         // Only what follows the page's name is a query or an anchor: a folder may be called "Site #1".
         path = std::regex_replace(path.substr(5), std::regex(R"((\.html?)[?#].*$)", std::regex::icase), "$1");
