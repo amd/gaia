@@ -1884,7 +1884,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     }
     try {
         ExtractedText e = isSupportedExtension(ext) ? extractFile(path) : extractPlainTextFile(path);
-        pages.emplace_back(0, e.text);
+        // Mask the whole document before splitting a name from its value or
+        // handing text to an embedding server. Keep in sync with SETTINGS_EXTENSIONS.
+        static const std::set<std::string> settings = {
+            ".cfg", ".conf", ".env", ".ini", ".properties", ".toml", ".yaml", ".yml"};
+        if (settings.count(ext) || detail::lowerAscii(fs::path(path).filename().string()) == ".env") {
+            e.text = redactConfigSecrets(e.text);
+        }
+        pages.emplace_back(0, std::move(e.text));
         return pages;
     } catch (const std::runtime_error& e) {
         // Chunking's generic binary error names the C++ SDK hook; keep user-facing tool output plain.

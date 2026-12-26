@@ -77,6 +77,37 @@ const fs::path kNorthwind =
 
 }  // namespace
 
+TEST(DocumentIndexTest, SettingsSecretsNeverReachEmbeddingsOrSearchResults) {
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "config_secret_cases.json");
+    ASSERT_TRUE(in);
+    const json fixture = json::parse(in);
+    TempDir d;
+    for (const auto& suffix : fixture.at("extensions")) {
+        const std::string file = d.write("app" + suffix.get<std::string>(),
+                                         "server.port=8443\ndb.password=fixture-blue\n"
+                                         "password:\n  fixture:blue\npassword:\n  Zml4dHVyZQ==\n"
+                                         "- {name: DB_PASSWORD, kind: text, value: fixture-green}\n");
+        SCOPED_TRACE(file);
+        std::vector<std::string> sent;
+        DocumentIndex idx([&sent](const std::vector<std::string>& texts) {
+            sent.insert(sent.end(), texts.begin(), texts.end());
+            return letterEmbed(texts);
+        }, "letters");
+        ASSERT_GT(idx.indexFile(file), 0u);
+        ASSERT_FALSE(sent.empty());
+        for (const auto& text : sent) {
+            for (const auto* secret : {"fixture-blue", "fixture:blue", "Zml4dHVyZQ==", "fixture-green"}) {
+                EXPECT_EQ(text.find(secret), std::string::npos);
+            }
+        }
+        const auto hits = idx.query("password", 1);
+        ASSERT_EQ(hits.size(), 1u);
+        EXPECT_NE(hits[0].chunk.text.find("db.password=[redacted]"), std::string::npos);
+        EXPECT_NE(hits[0].chunk.text.find("8443"), std::string::npos);
+        EXPECT_EQ(hits[0].chunk.text.find("fixture-blue"), std::string::npos);
+    }
+}
+
 TEST(DocumentIndexTest, WatchedFolderTracksChangesAndEnforcesReadScope) {
     TempDir d;
     d.write("lease.txt", "twenty");
