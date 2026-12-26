@@ -152,9 +152,11 @@ def ask_ui(
                 assert (
                     decide is not None
                 ), f"the agent asked and nobody answers: {event}"
+                decision = decide(event)
                 answer = {
                     "session_id": session,
-                    "approved": decide(event),
+                    "approved": bool(decision),
+                    "always": decision == "always",
                     "confirm_id": event.get("confirm_id"),
                 }
                 done = world.api("POST", "/api/chat/confirm-tool", json=answer)

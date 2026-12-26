@@ -2220,6 +2220,8 @@ const messages: Messages = {
     // The permission prompt above the composer
     'prompt.allowOnce': 'السماح مرة واحدة',
     'prompt.allowForChat': 'السماح في هذه المحادثة',
+    'prompt.allowPlaces': 'السماح بهذه الأماكن في هذه المحادثة',
+    'prompt.places': 'يصل إلى هذه الأماكن خارج مجلدات المحادثة:',
     'prompt.alwaysAllow': 'السماح دائمًا بـ {scope} في هذه المحادثة',
     'prompt.alwaysAllowEverywhere': 'السماح دائمًا بـ {scope} في كل المحادثات',
     'prompt.everywhere': 'الاحتفاظ به لكل المحادثات، حتى بعد إعادة تشغيل GAIA',
@@ -2271,7 +2273,7 @@ const messages: Messages = {
     'prompt.autoWhy.alwaysAsked': 'يسأل الوضع التلقائي دائمًا قبل هذا.',
     'prompt.autoWhy.tooLong': 'لا يستطيع الوضع التلقائي فحص إجراء بهذا الطول.',
     'prompt.autoWhy.noModel': 'لا يملك الوضع التلقائي نموذجًا يمكنه استخدامه لفحص إجراءات هذه المحادثة.',
-    'prompt.autoWhy.checkFailed': 'تعذّر على الوضع التلقائي فحص هذا الإجراء ({detail}).',
+    'prompt.autoWhy.checkFailed': 'تعذّر على الوضع التلقائي فحص هذا الإجراء، لذلك يسألك.',
     'prompt.autoWhy.flagged': 'أشار الوضع التلقائي إلى هذا الإجراء.',
     'prompt.showAllLines': 'عرض كل الأسطر ({n})',
     'prompt.showLess': 'عرض أقل',

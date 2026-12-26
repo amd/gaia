@@ -31,9 +31,23 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
+- **One question for a command that reaches outside the chat's folders.** `gaiacpp`
+  no longer sends an `allow_path_access` for each place first: the command's own
+  prompt lists them all in `prompt_context.places`. `allow` opens them for that run
+  only; `always` opens them for the chat.
 - A failed `gaiacpp` turn now includes `final.provider_error` when an online
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
+
+### Fixed
+
+- **`gaiacpp` says where a file it writes lands.** When the model gives a relative
+  path, or one through a link, `prompt_context.file_path` holds the absolute place, so
+  a host can judge the write by it. If the path leads somewhere else by the time it is
+  allowed, nothing is written.
+- **`gaiacpp` asks about the path a command really names.** A folder with a space in
+  its name was cut short (`Harbor` for `Harbor Coffee`), and a piece of code in a
+  command could be taken for a drive (`B:\`).
 
 ## [0.3.15]
 

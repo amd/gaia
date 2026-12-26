@@ -702,8 +702,8 @@ async def _confirm_relayed_tool(
         run.resolve_permission(request.confirm_id, approved=request.approved)
     # A lasting read answer is a grant the agent keeps; it opens no path of its own.
     if request.approved and not always:
-        for path in path_access:
-            session_environment.note_approved_path(request.session_id, path)
+        for path, leads_to in path_access.items():
+            session_environment.note_approved_path(request.session_id, path, leads_to)
     if always:
         try:
             await run_in_threadpool(relayed_grants.refresh, proxy, request.session_id)

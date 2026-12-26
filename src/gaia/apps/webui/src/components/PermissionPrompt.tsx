@@ -43,7 +43,7 @@ import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { FilesApproval, FilesCover, PathList } from './PermissionFiles';
 import { askedFiles, askedFilesText, askedPaths } from '../utils/permissionFiles.core';
-import { isForwardedNote, riskNoteText } from './riskNote';
+import { isForwardedNote, riskNoteText, withoutPlaces } from './riskNote';
 import './PermissionPrompt.css';
 
 /** Auto's fixed reasons, shown in the user's language; the model's own is shown as written. */
@@ -382,9 +382,7 @@ export function PermissionPrompt({ sessionId }: { sessionId: string }) {
 function PromptCard({ notification }: { notification: GaiaNotification }) {
     const t = useT();
     const autoKey = notification.autoReasonCode ? AUTO_REASONS[notification.autoReasonCode] : undefined;
-    const autoReason = autoKey
-        ? t(autoKey, { detail: notification.autoReasonDetail ?? '' })
-        : notification.autoReason;
+    const autoReason = autoKey ? t(autoKey) : notification.autoReason;
     const respond = useNotificationStore((s) => s.respondToPermission);
     // Where the command runs; until the backend has said, this device, which the desktop app shares with it.
     const onWindows = useChatStore((s) => (s.systemStatus?.host_os
@@ -429,7 +427,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? alwaysScopeRef(markedNotice)
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
-    const suggestAlways = !!scope && repeats > 0;
+    const opensPlaces = chatOnly?.kind === 'places';
+    const suggestAlways = !!scope && !opensPlaces && repeats > 0;
     const [everywhere, setEverywhere] = useState(readEverywhere);
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
@@ -447,7 +446,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // show that text unwrapped, the folder it runs in, and its risk note.
     // Hidden characters are marked before translation adds its own bidi isolates; a forwarding note's two addresses stay LTR.
     // A files card says its own note in the user's language.
-    const rawNote = typeof args._risk_note === 'string' && !asked ? args._risk_note : '';
+    const rawNote = typeof args._risk_note === 'string' && !asked ? withoutPlaces(args._risk_note, paths) : '';
     const forwarded = isForwardedNote(rawNote);
     const riskNote = !rawNote ? ''
         : forwarded ? riskNoteText(rawNote, t, (s) => markLtr(visibleStrict(s)))
@@ -573,7 +572,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {autoReason && (
                         <p className="perm-card-detail perm-card-auto" data-testid="perm-auto-reason" role="note">
                             {autoKey ? (
-                                <bdi>{visibleText(autoReason, false)}</bdi>
+                                <bdi><MarkedText text={autoReason} /></bdi>
                             ) : (
                                 <>{t('prompt.autoReason')} <bdi>{visibleText(autoReason, false)}</bdi></>
                             )}
@@ -619,6 +618,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
                     {!detail && !asked && !paths.length && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
                     {freshConsent && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
+                    {paths.length > 0 && !isPath && <p className="perm-card-detail">{t('prompt.places')}</p>}
                     {paths.length > 0 && <PathList paths={paths} />}
                     {asked ? (
                         <FilesApproval asked={asked}>
@@ -630,8 +630,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     <span className="perm-card-timer" title={t('prompt.timer')}>{t('prompt.timeLeft', { time: formatCountdown(remaining) })}</span>
                 )}
             </div>
-            {(asked || chatOnly) && !expired && <FilesCover asked={asked} folder={chatOnly ? visibleStrict(shortPath(chatOnly.folder)) : undefined} />}
-            {hasArgs && !exactText && (
+            {(asked || (chatOnly && !opensPlaces)) && !expired && <FilesCover asked={asked} folder={chatOnly ? visibleStrict(shortPath(chatOnly.folder)) : undefined} />}
+            {((hasArgs && !exactText) || notification.autoReasonDetail) && (
                 <div className="perm-card-args">
                     <button
                         type="button"
@@ -642,7 +642,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <ChevronRight size={13} className={showArgs ? 'is-open' : ''} aria-hidden="true" />
                         {t(fileChange(args) || asked ? 'prompt.technicalDetails' : 'prompt.details')}
                     </button>
-                    {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
+                    {showArgs && notification.autoReasonDetail && <pre dir="ltr" className="perm-card-pre" data-testid="perm-auto-detail">{visibleText(notification.autoReasonDetail, true)}</pre>}
+                    {showArgs && hasArgs && !exactText && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
             {suggestAlways && !chatOnly && !expired && (
@@ -688,11 +689,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
                             onClick={() => answer(everywhere && !chatOnly ? 'always_everywhere' : 'always')}
                             disabled={busy}
-                            title={scopeText}
+                            title={opensPlaces ? undefined : scopeText}
                             data-testid="perm-always"
                         >
                             <span className="perm-btn-label"><MarkedText
-                                text={chatOnly
+                                text={opensPlaces ? t('prompt.allowPlaces') : chatOnly
                                     ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
                                     : t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
                             /></span>

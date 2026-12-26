@@ -15,6 +15,7 @@
 
 #include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
+#include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 
@@ -104,7 +105,14 @@ void GaiaAgent::setFileCards(FileCards cards) {
         };
     }
     toolRegistry().setConfirmRoute([this](const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
-        return putFileCard(tool, args, ask);
+        try {
+            const ToolConfirmResult answer = putFileCard(tool, args, ask);
+            if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) approvedTarget_.clear();
+            return answer;
+        } catch (...) {
+            approvedTarget_.clear();
+            throw;
+        }
     });
     rebuildSystemPrompt();
 }
@@ -139,6 +147,13 @@ bool GaiaAgent::holdsOnlyOurs(const std::string& folder) const {
 }
 
 namespace {
+// Never a system, credential, hidden or broad folder: those are allowed one command at a time.
+bool mayStayOpen(const std::string& place) {
+    const fs::path at = fs::u8path(place);
+    return credentialFileReason(place).empty() &&
+           !FileIOTools::offerableFolder(isFile(place) ? place : (at / "x").u8string()).empty();
+}
+
 // Whether `command` seems only to look at files. It decides where the model is pointed, never what may run.
 bool onlyLooks(const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
                const Workspace& ws) {
@@ -276,21 +291,127 @@ bool GaiaAgent::opensReads(const std::string& target) {
     }
     const bool allowed = answer == ToolConfirmResult::ALLOW_ONCE || answer == ToolConfirmResult::ALWAYS_ALLOW;
     for (const auto& file : files) {
-        if (allowed) workspace_->addRoot(file);
+        const bool open = allowed && workspace_->openPlace(file);
         std::lock_guard<std::mutex> lock(turnListingMu_);
-        if (allowed) openedFolders_.push_back(file);
-        else turnRefusedPaths_.insert(refusedPathKey(file));
+        if (open) openedFolders_.push_back(file);
+        else if (!allowed) turnRefusedPaths_.insert(refusedPathKey(file));
     }
     return allowed;
+}
+
+Workspace::Outside GaiaAgent::judgeOutside(const std::string& command, const Places& open, ShellJudgement& judged) {
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    const Workspace::Outside named =
+        shellScope_(command, false, open)->judgeCommand(command, !BashTools::detectShell().empty(), session.cwd());
+    if (!named.refusal.empty()) return named;
+    // What the command reaches once the shell has expanded and resolved its words.
+    returnShellInside(*workspace_, session);
+    judged = judgeShell(command, shellScope_(command, false, open).get());
+    if (judged.outsideWord.empty()) return {};
+    if (!judged.refusal.empty()) return {judged.refusal, ""};
+    // Through judgePath, which offers nothing no approval can open.
+    return {workspace_->outsideRefusal(judged.outsideWord, judged.outsideWhy), workspace_->judgePath(judged.outsidePath).askPath};
+}
+
+GaiaAgent::Reach GaiaAgent::reachOf(const std::string& command) {
+    Reach reach;
+    for (;;) {
+        const Workspace::Outside out = judgeOutside(command, reach.places, reach.judged);
+        if (out.refusal.empty()) return reach;
+        const bool tried = std::find(reach.places.begin(), reach.places.end(), out.askPath) != reach.places.end();
+        if (!askPathAccess_ || out.askPath.empty() || tried) {
+            reach.refusal = out.refusal;
+            return reach;
+        }
+        reach.places.push_back(out.askPath);
+    }
+}
+
+bool GaiaAgent::Reach::covers(const Reach& now) const {
+    return now.refusal.empty() && (now.judged.opaque.empty() || now.judged.opaque == judged.opaque) &&
+           (now.judged.hidden.empty() || now.judged.hidden == judged.hidden) &&
+           std::all_of(now.places.begin(), now.places.end(), [&](const std::string& place) {
+               return std::find(places.begin(), places.end(), place) != places.end();
+           });
+}
+
+std::string GaiaAgent::movedSinceAllowed(const std::string& command) {
+    if (command != outsideCommand_.command) return "";
+    Reach allowed = outsideCommand_.reach;
+    if (!outsideCommand_.allowed) allowed.places.clear();
+    const Reach now = reachOf(command);
+    if (allowed.covers(now)) return "";
+    return !now.refusal.empty() ? now.refusal
+                                : "Not done: what this command reaches changed after it was checked. Try again so the "
+                                  "user can be asked.";
+}
+
+std::string GaiaAgent::outsidePlacesNote(const std::string& tool) const {
+    if (tool != "bash_execute" || outsideCommand_.reach.places.empty()) return "";
+    std::string note = "This command reaches outside this chat's folders:";
+    for (const auto& place : outsideCommand_.reach.places) note += (note.back() == ':' ? " `" : ", `") + nativePath(place) + "`";
+    return note + ".";
+}
+
+// One card for the command and every place it reaches: open for this run, or for the chat.
+ToolConfirmResult GaiaAgent::putCommandCard(const json& args, const ToolConfirmCallback& ask) {
+    const std::string others = detail::trimAllSpace(argOf(args, "_risk_note").substr(outsidePlacesNote("bash_execute").size()));
+    for (;;) {
+        const Reach listed = outsideCommand_.reach;
+        fileCard_ = {};
+        fileCard_.outside = !listed.places.empty();
+        if (fileCard_.outside && std::all_of(listed.places.begin(), listed.places.end(), mayStayOpen)) fileCard_.grant = kPlacesGrant;
+        for (const auto& place : listed.places) fileCard_.places.push_back(nativePath(place));
+        json shown = args;
+        std::string why = outsidePlacesNote("bash_execute");
+        why += (why.empty() || others.empty() ? "" : " ") + others;
+        if (!why.empty()) shown["_risk_note"] = why;
+        const ToolConfirmResult answer = ask("bash_execute", shown);
+        if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) {
+            if (answer == ToolConfirmResult::DENY) {
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                for (const auto& place : listed.places) turnRefusedPaths_.insert(refusedPathKey(place));
+            }
+            outsideCommand_ = {};
+            return answer;
+        }
+        // A link can be pointed elsewhere while the card waits: the yes covers only what it listed.
+        outsideCommand_.reach = reachOf(outsideCommand_.command);
+        const Reach& now = outsideCommand_.reach;
+        if (!now.refusal.empty()) return ToolConfirmResult::ALLOW_ONCE;  // refused when it runs, saying why
+        if (!listed.covers(now)) continue;
+        outsideCommand_.allowed = true;
+        if (listed.places.empty()) return answer;
+        if (answer == ToolConfirmResult::ALWAYS_ALLOW && !fileCard_.grant.empty()) {
+            std::vector<std::string> opened;
+            for (const auto& place : now.places) {
+                if (workspace_->openPlace(place)) opened.push_back(nativePath(place));
+            }
+            {
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                openedFolders_.insert(openedFolders_.end(), opened.begin(), opened.end());
+            }
+            if (fileCards_.opened) fileCards_.opened(opened);
+        }
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
 }
 
 ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
     if (outsideFile_ && outsideFile_->answered) return ToolConfirmResult::ALLOW_ONCE;
     const bool outside = outsideFile_.has_value();
+    const bool changesFile = tool.name == "file_write" || tool.name == "file_edit";
+    const std::string target = !changesFile ? "" : outside ? outsideFile_->path : landing(argOf(args, "path"));
+    struct Asking {
+        FileCard& card;
+        ~Asking() { card = {}; }
+    } asking{fileCard_};
+    approvedTarget_ = target;  // the tool is held to it when it runs
+    if (tool.name == "bash_execute" && !outsideCommand_.command.empty()) return putCommandCard(args, ask);
     if (!workspace_ || tool.name != "file_write" || !plainWrite(args) || !(outside || cardsShown())) {
+        fileCard_.landsAt = target;
         return ask(tool.name, args);
     }
-    const std::string target = outside ? outsideFile_->path : landing(argOf(args, "path"));
     const bool isNew = !target.empty() && nothingAt(target);
     const json listed = listedWrite(target, args);
     if (cardStep_ != stepSerial()) {
@@ -332,11 +453,7 @@ ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args,
     const std::string grant = !outside                   ? grantKeyOf(tool, args)
                               : folder.empty() || !isNew ? changes
                                                          : std::string(FileIOTools::kNewFilesFamily) + ":" + folder;
-    struct Asking {
-        FileCard& card;
-        ~Asking() { card = {}; }
-    } asking{fileCard_};
-    fileCard_ = {outside, grant, outside && isNew ? changes : ""};
+    fileCard_ = {outside, grant, outside && isNew ? changes : "", target};
     ToolConfirmResult answer;
     if (others.empty()) {
         json shown = args;
@@ -394,11 +511,19 @@ ToolInfo GaiaAgent::withFileAnswers(ToolInfo confined, ToolCallback direct) {
         }
         const std::string target = landing(argOf(args, "path"));
         const bool writes = name != "file_read";
+        const std::string approved = std::exchange(approvedTarget_, "");
+        // Both were resolved when they were read: following links again here would follow one put there since.
+        if (writes && !approved.empty() && target != approved) {
+            return json{{"status", "error"},
+                        {"error", "Not done: this was approved for " + approved +
+                                      ", and the path leads somewhere else now. Try again so the user can be asked."},
+                        {"executed", false}};
+        }
         const bool gaias = !target.empty() && ((name == "file_write" && nothingAt(target)) || madeHere(target));
         json result;
         if (!answered) {
             result = inside(args);
-        } else if (refusedPathKey(target) != refusedPathKey(answered->path) || (answered->gaiasOnly && !gaias)) {
+        } else if (target != answered->path || (answered->gaiasOnly && !gaias)) {
             return json{{"status", "error"},
                         {"error", "Not done: " + answered->path +
                                       " changed after the user answered, so that answer no longer covers it. Try "

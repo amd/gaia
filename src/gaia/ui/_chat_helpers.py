@@ -881,7 +881,7 @@ def _auto_reviewer(
     from gaia.ui.auto_mode import AutoReviewer, model_asker, user_messages_of
 
     folders = session_environment.load(db, session_id)["folders"] or [
-        str(default_working_dir())
+        _session_working_directory()
     ]
     check_model = _title_model_for(model_id) if model_id else None
     return AutoReviewer(

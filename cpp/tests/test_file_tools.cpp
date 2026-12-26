@@ -870,6 +870,19 @@ TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
     EXPECT_FALSE(shadowsAProgram(work / "gaiatool.vbs", bin.string(), ".COM;.EXE;.BAT;.CMD")) << "PATHEXT leaves it out";
 }
 
+TEST_F(FileToolsTest, AScriptNamedLikeAWaitCommandCountsWithNoSuchProgramOnPath) {
+    const std::string pathext = ".COM;.EXE;.BAT;.CMD";
+    const fs::path work = tempDir_ / "work";
+    for (const char* name : {"sleep.bat", "sleep.cmd", "sleep.exe", "sleep.com", "Sleep.BAT",
+                             // Windows saves each of these as sleep.bat.
+                             "sleep.bat.", "sleep.bat ", "sleep.bat. .", "sleep.bat::$DATA"}) {
+        EXPECT_TRUE(shadowsAProgram(work / name, "", pathext)) << name;
+    }
+    for (const char* name : {"sleep.py", "sleep", "sleepy.bat", "sleep.py::$DATA", "sleep."}) {
+        EXPECT_FALSE(shadowsAProgram(work / name, "", pathext)) << name;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // file_edit tests
 // ---------------------------------------------------------------------------

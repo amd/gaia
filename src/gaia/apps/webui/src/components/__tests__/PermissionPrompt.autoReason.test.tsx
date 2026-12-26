@@ -3,7 +3,7 @@
 
 /** A call Auto mode flagged says why it asked, above the usual buttons. */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -46,9 +46,33 @@ describe('a prompt Auto mode raised', () => {
         expect(screen.getByTestId('perm-auto-reason').textContent).toBe('Auto mode always asks before this.');
     });
 
-    it('keeps what went wrong when a check could not run', () => {
-        show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: 'timed out' });
-        expect(screen.getByTestId('perm-auto-reason').textContent).toBe("Auto mode couldn't check this action (timed out).");
+    it('lists the places a command reaches and offers them for the chat, "allow once" first', () => {
+        const places = ['D:\\Old Stuff', 'D:\\Third Place'];
+        const note = `This command reaches outside this chat's folders: ${places.map((p) => `\`${p}\``).join(', ')}. It goes online.`;
+        show({ alwaysScope: 'these places', toolArgs: { command: 'cp a b', _places: places, _risk_note: note } });
+        expect(screen.getByTestId('perm-paths')).toHaveTextContent('Third Place');
+        expect(screen.queryByText(/This command reaches outside/)).toBeNull();
+        expect(screen.getByText(/It goes online/)).toBeInTheDocument();
+        const buttons = [...document.querySelectorAll('.perm-card-actions button')].map((b) => b.textContent);
+        expect(buttons).toEqual(['Allow once', 'Allow these places for this chat', 'Deny']);
+        expect(document.activeElement?.closest('.perm-card-actions')).toBeNull();
+        fireEvent.click(screen.getByTestId('perm-always'));
+        expect(useNotificationStore.getState().respondToPermission).toHaveBeenCalledWith('perm-1', 'always');
+    });
+
+    it('offers no answer for the chat when a place may not stay open', () => {
+        show({ toolArgs: { command: 'ls ~/.ssh', _places: ['C:\\Users\\me\\.ssh'] } });
+        expect(screen.getByTestId('perm-paths')).toHaveTextContent('.ssh');
+        expect(screen.queryByTestId('perm-always')).toBeNull();
+    });
+
+    it('says plainly that a check could not run, with what went wrong under Details', () => {
+        const raw = 'Error in chat completions (status 500) from the model server at localhost:59331: {"error":"x"}';
+        show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: raw });
+        expect(screen.getByTestId('perm-auto-reason').textContent).toBe("Auto mode couldn't check this action, so it's asking you.");
+        expect(screen.queryByText(/status 500/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+        expect(screen.getByTestId('perm-auto-detail').textContent).toBe(raw);
     });
 
     it('shows the reason the model wrote, as it wrote it', () => {

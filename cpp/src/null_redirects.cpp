@@ -5,6 +5,7 @@
 
 #include "gaia/process.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -19,7 +20,12 @@ bool isCmdNullName(const std::string& name) {
 }
 }  // namespace
 
-std::string rewriteCmdNullRedirects(const std::string& command) {
+std::string rewriteCmdNullRedirects(const std::string& written) {
+    std::string command = written;
+#ifdef _WIN32
+    // Git Bash drops these itself. Gone before any check, every check reads the line the way it runs.
+    command.erase(std::remove(command.begin(), command.end(), '\r'), command.end());
+#endif
     std::string out;
     out.reserve(command.size());
     const size_t n = command.size();

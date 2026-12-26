@@ -2694,6 +2694,22 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 A command that reaches outside the chat's folders",
+     "GAIA asks once per command, not once per folder. The question shows the command,\n"
+         "every place it reaches outside the chat's folders, and why it asks:\n"
+         "\n"
+         "- **Allow once** lets this command use those places, this time only. The next\n"
+         "  command that needs them asks again\n"
+         "- **Allow these places for this chat** also opens them for the rest of the chat.\n"
+         "  It isn't offered when one of them is a system folder, a hidden or private one\n"
+         "  such as `.ssh`, or a whole drive or your home folder\n"
+         "- **Deny** refuses all of them, and GAIA doesn't ask about them again in that turn\n"
+         "\n"
+         "If the command would reach a different place by the time you answer, GAIA asks\n"
+         "again with the new list.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Several files in one question",
      "When GAIA saves files in a folder this chat can't use yet, one question covers\n"
          "them. If it writes them in one step, the card lists every file: open a name to\n"
@@ -2771,6 +2787,8 @@ constexpr SectionEntry kSections[] = {
          "  the action, never the tool output or the agent's replies, so text planted in\n"
          "  a file or a web page can't talk it into a yes. When you asked for that exact\n"
          "  action, it usually runs, though a delete may still get a question.\n"
+         "- **No check needed.** Saving in the chat's folders and a command that only\n"
+         "  waits (`sleep 45`), for up to 5 minutes, just run.\n"
          "- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,\n"
          "  Auto asks about some routine commands too. It errs toward asking, never\n"
          "  toward running something risky.\n"
@@ -2778,8 +2796,10 @@ constexpr SectionEntry kSections[] = {
          "  folder's instructions, installing or signing in to a tool's CLI, saving a\n"
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
+         "  Saving a file in the chat's own folder never asks because the file is long.\n"
          "- **When it can't check.** If the model isn't loaded, the check fails or the\n"
-         "  answer can't be read, GAIA asks and says why. A failed check is never a yes.\n"
+         "  answer can't be read, GAIA asks and says so; open **Details** on the card\n"
+         "  for what went wrong. A failed check is never a yes.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"
          "  the language you wrote in.\n"
          "  A local chat is never checked by a cloud model.\n"
