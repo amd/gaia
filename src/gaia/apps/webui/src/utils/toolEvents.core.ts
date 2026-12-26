@@ -130,6 +130,7 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     };
     // A forget result names the memory its call only identified by id.
     if (event.narration) updates.narration = event.narration;
+    if (event.target) updates.params = { target: event.target };
     const denied = denial(event);
     if (denied) updates[denied] = true;
     if ((event.status ?? (event.data as { status?: unknown } | undefined)?.status) === 'skipped') updates.skipped = true;

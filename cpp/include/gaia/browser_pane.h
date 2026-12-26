@@ -147,10 +147,13 @@ public:
     /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
     std::string activeTabSummary() const noexcept;
 
+    /// The quoted name of the element the last action used, once; "" when it had none that is safe to show.
+    std::string takeLastActionTarget();
+
     /// Enforce the chat's internet-off policy for a normalized URL.
     void checkInternetPolicy(const std::string& url) const;
 
-    /// Release any unanswered page dialog opened during this turn.
+    /// Release any unanswered page dialog opened during this turn, and end the turn's list of actions.
     void releaseDialogsIfTouched();
 
     /// Register browser-pane tools on `registry`.
@@ -163,14 +166,20 @@ public:
     void setFilePathCheck(std::function<std::string(const std::string& path)> check);
 
 private:
+    /// Note an action that went through, for the list each page reply carries.
+    void recordAction(const std::string& action);
+    std::string actionsThisTurn() const;
+
     struct RefMeta {
         std::string frameId;
         std::string label;
         std::string role;
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        bool namedByContent = false;  // the label is the field's own text, so it can be typed text
     };
 
+    void recordActionOn(const std::string& verb, const std::optional<RefMeta>& target);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
     json takeSnapshot(const std::string& cursorLabel = "");
@@ -194,6 +203,8 @@ private:
     int sameSlotClickStreak_ = 0;
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
+    std::vector<std::pair<std::string, int>> actions_;  // this turn's actions, and how often in a row
+    std::string lastActionTarget_;
 };
 
 } // namespace gaia

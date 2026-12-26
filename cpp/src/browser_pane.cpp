@@ -213,6 +213,10 @@ constexpr const char* kSnapshotJs = R"JS(
       }
     }
     if (role === 'link' && !name) continue;
+    // A field with no label is named by what it holds, which may be what someone typed.
+    const holds = INPUT_ROLES.has(role) || tag === 'textarea' || el.isContentEditable
+      ? [el.innerText, el.textContent, el.getAttribute('value'), el.value].map(clean) : [];
+    const namedByContent = Boolean(name) && holds.includes(name);
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
     if ((role === 'button' || role === 'clickable') && name) {
       const key = name.toLowerCase();
@@ -247,6 +251,7 @@ constexpr const char* kSnapshotJs = R"JS(
     const ref = 'g' + gen + 'e' + (++n);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    if (namedByContent) rec.namedByContent = true;
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
@@ -350,6 +355,11 @@ std::string roleForCard(const std::string& role) {
     };
     const auto it = kWords.find(role);
     return it == kWords.end() ? "item" : it->second;
+}
+
+/// The one-line name an action's element is listed under, or "" when it has none that is safe to show.
+std::string shownName(const std::string& label) {
+    return detail::trimAllSpace(label).empty() ? "" : quotedForCard(label);
 }
 
 std::string bridgeErrorCode(const HttpError& err) {
@@ -942,6 +952,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
             std::lock_guard<std::mutex> lock(mu_);
             touched_ = true;
         }
+        recordAction("stayed on " + quotedForCard(url) + " without reloading it");
         return takeSnapshot("Observing page...");
     }
 
@@ -969,6 +980,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
+    recordAction("opened " + quotedForCard(url));
     return takeSnapshot("Observing page...");
 }
 
@@ -1055,6 +1067,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    el.value("namedByContent", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1082,6 +1095,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    el.value("namedByContent", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1117,8 +1131,46 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     return out;
 }
 
+void BrowserPaneSession::recordAction(const std::string& action) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!actions_.empty() && actions_.back().first == action) {
+        ++actions_.back().second;
+        return;
+    }
+    actions_.emplace_back(action, 1);
+}
+
+void BrowserPaneSession::recordActionOn(const std::string& verb, const std::optional<RefMeta>& target) {
+    const std::string name = target && !target->namedByContent ? shownName(target->label) : "";
+    const std::string role = target ? roleForCard(target->role) : "item";
+    recordAction(verb + " " + (name.empty() ? "an unnamed " + role : "the " + role + " " + name));
+    std::lock_guard<std::mutex> lock(mu_);
+    lastActionTarget_ = name;
+}
+
+std::string BrowserPaneSession::takeLastActionTarget() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return std::exchange(lastActionTarget_, {});
+}
+
+std::string BrowserPaneSession::actionsThisTurn() const {
+    constexpr size_t kMaxListed = 12;
+    std::lock_guard<std::mutex> lock(mu_);
+    if (actions_.empty()) return "";
+    const size_t first = actions_.size() > kMaxListed ? actions_.size() - kMaxListed : 0;
+    std::string out = "Everything you did in the browser this turn";
+    if (first > 0) out += " (" + std::to_string(first) + " earlier not listed)";
+    out += ": ";
+    for (size_t i = first; i < actions_.size(); ++i) {
+        out += (i > first ? "; " : "") + actions_[i].first;
+        if (actions_[i].second > 1) out += " x" + std::to_string(actions_[i].second);
+    }
+    return out + ".\n";
+}
+
 std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
     std::ostringstream body;
+    body << actionsThisTurn();
     if (merged.contains("elements") && merged["elements"].is_array() && !merged["elements"].empty()) {
         body << "Interactive elements:\n";
         for (const auto& el : merged["elements"]) {
@@ -1279,6 +1331,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
     try {
         performClick(ref, frameId, origins);
         commitClickStreak();
+        recordActionOn("clicked", targetMeta);
         return takeSnapshot("Observing page...");
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
@@ -1302,6 +1355,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                 try {
                     performClick(matchedRef, matchedFrameId, retryOrigins);
                     commitClickStreak();
+                    recordActionOn("clicked", targetMeta);
                     return takeSnapshot("Observing page...");
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
@@ -1378,10 +1432,12 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
     json frameId = nullptr;
     std::vector<std::string> origins;
+    std::optional<RefMeta> targetMeta;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        if (auto meta = lookupRefMetaLocked(ref); meta && !meta->frameId.empty()) frameId = meta->frameId;
+        targetMeta = lookupRefMetaLocked(ref);
+        if (targetMeta && !targetMeta->frameId.empty()) frameId = targetMeta->frameId;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
         lastClickSlot_.clear();
@@ -1397,6 +1453,7 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
         {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
         {"allowedOrigins", json(origins)},
     });
+    recordActionOn("uploaded files with", targetMeta);
     return takeSnapshot("Observing page...");
 }
 
@@ -1427,6 +1484,8 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         sameSlotClickStreak_ = 0;
     }
 
+    // Never the text itself: it can be a password.
+    const std::string typed = text.empty() ? "cleared" : pressEnter ? "typed and pressed Enter in" : "typed into";
     auto performFill = [&](const std::string& targetRef, const json& targetFrameId,
                            const std::vector<std::string>& allowed) {
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
@@ -1442,6 +1501,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
 
     try {
         performFill(ref, frameId, origins);
+        recordActionOn(typed, targetMeta);
         return takeSnapshot("Observing page...");
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
@@ -1464,6 +1524,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             if (!matchedRef.empty()) {
                 try {
                     performFill(matchedRef, matchedFrameId, retryOrigins);
+                    recordActionOn(typed, targetMeta);
                     return takeSnapshot("Observing page...");
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
@@ -1502,6 +1563,8 @@ json BrowserPaneSession::find(const std::string& text) {
     }
     const json& val = res["frames"][0]["value"];
     std::ostringstream body;
+    // Only the newest page reply stays in the chat whole, so each one carries the list.
+    body << actionsThisTurn();
     if (val.contains("matches") && val["matches"].is_array() && !val["matches"].empty()) {
         for (const auto& m : val["matches"]) body << "- " << m.get<std::string>() << "\n";
     } else {
@@ -1528,6 +1591,7 @@ json BrowserPaneSession::back() {
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
+    recordAction("went back a page");
     return takeSnapshot();
 }
 
@@ -2003,6 +2067,7 @@ json BrowserPaneSession::scroll(const std::string& direction, double pages, cons
         {"target", nullptr},
         {"allowedOrigins", json(origins)},
     });
+    recordAction(sign > 0 ? "scrolled down" : "scrolled up");
     return takeSnapshot("Observing page...");
 }
 
@@ -2148,6 +2213,8 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
         std::lock_guard<std::mutex> lock(mu_);
         wasTouched = touched_;
         touched_ = false;
+        actions_.clear();
+        lastActionTarget_.clear();
     }
     if (!wasTouched || sessionId_.empty()) return;
     try {

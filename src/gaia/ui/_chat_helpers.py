@@ -6758,6 +6758,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["success"] = event.get("success", True)
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        if event.get("target"):
+                            tool_step["params"] = {"target": event["target"]}
                         denial = _denial(event)
                         if denial:
                             tool_step[denial] = True

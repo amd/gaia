@@ -246,6 +246,12 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
+const BROWSER_STEP_NAMED: Record<string, MessageKey> = {
+    browser_click: 'activity.clickedOn',
+    browser_type: 'activity.typedInto',
+    browser_upload: 'activity.uploadedWith',
+};
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 /** `settled` words a finished step in the past tense; the live line keeps its words while the next step starts. */
 export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true): string {
@@ -274,6 +280,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
+    const target = step.params?.target;
+    if (target && !step.active && ranFine(step) && bare && BROWSER_STEP_NAMED[bare]) {
+        return t(BROWSER_STEP_NAMED[bare], { name: compactDetail(target) });
+    }
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         const present = tEn(`tool.${bare}.active` as MessageKey);
         if (step.narration === present) return toolFallbackLabel(step, t);

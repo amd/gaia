@@ -228,6 +228,18 @@ struct TurnTally {
 };
 
 // Agent console output -> the UI's canonical SSE events.
+/// A browser call's arguments for the step list, without the typed text: it can be a password.
+json argsForStep(const std::string& tool, json args) {
+    if (tool == "browser_type" && args.is_object()) args.erase("text");
+    if (tool != "browser_batch" || !args.is_object() || !args.contains("steps") || !args["steps"].is_array()) {
+        return args;
+    }
+    for (json& step : args["steps"]) {
+        if (step.is_object() && step.contains("args") && step["args"].is_object()) step["args"].erase("text");
+    }
+    return args;
+}
+
 class SidecarConsole : public OutputHandler {
 public:
     void attach(std::shared_ptr<Run> run, bool reasoning) {
@@ -273,6 +285,8 @@ public:
         if (toolName != kPlanTool) ++tools_;
     }
     void printToolComplete() override {}
+    /// Names what a finished browser step used, for the step list only.
+    void setActionTarget(std::function<std::string()> target) { actionTarget_ = std::move(target); }
     void prettyPrintJson(const json& data, const std::string& title) override {
         std::string tool;
         {
@@ -282,9 +296,14 @@ public:
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
-            emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
+            emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? argsForStep(tool, data) : json::object()}});
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data}};
+            const std::string target = actionTarget_ ? actionTarget_() : "";
+            if (!target.empty() && (tool == "browser_click" || tool == "browser_type" || tool == "browser_upload")) {
+                event["target"] = target;
+            }
+            emit(std::move(event));
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -341,6 +360,7 @@ private:
     std::mutex mu_;
     std::shared_ptr<Run> run_;
     std::string tool_;
+    std::function<std::string()> actionTarget_;
     bool reasoning_ = false;
     int tools_ = 0;
 };
@@ -1090,6 +1110,8 @@ private:
         });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
+        consolePtr->setActionTarget(
+            [owner = agent.get()] { return owner->browserPane() ? owner->browserPane()->takeLastActionTarget() : std::string(); });
         agent->setOutputHandler(std::move(console));
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
         std::vector<std::string> unmatched;

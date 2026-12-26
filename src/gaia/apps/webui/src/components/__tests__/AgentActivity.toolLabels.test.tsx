@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { AgentActivity, failureText, toolRowText } from '../AgentActivity';
 import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
+import { toolResultUpdates } from '../../utils/toolEvents.core';
 
 vi.mock('../../services/api');
 
@@ -302,4 +303,18 @@ it('reads a finished command in past tense and keeps what it ran', () => {
     expect(arabic).toContain('نفّذ أمرًا');
     expect(arabic).toContain('echo hello-from-shell');
     expect(arabic).not.toContain('Running');
+});
+
+it.each([
+    ['browser_click', 'Clicking in the browser', 'Clicked "Menu"', 'Auf "Menu" geklickt'],
+    ['browser_type', 'Typing in the browser', 'Typed into "Menu"', 'In "Menu" getippt'],
+    ['browser_upload', 'Uploading files in the browser', 'Uploaded files with "Menu"', 'Dateien über "Menu" hochgeladen'],
+])('names what a finished %s used', (tool, narration, english, german) => {
+    const done: AgentStep = { ...step(tool), narration, ...toolResultUpdates({ type: 'tool_result', target: '"Menu"' }) };
+    const plain = (text: string) => text.replace(/[\u2066-\u2069]/g, '');
+
+    expect(plain(toolRowText(done))).toBe(english);
+    expect(plain(toolRowText(done, translator('de')))).toBe(german);
+    expect(toolRowText({ ...done, success: false })).not.toContain('Menu');
+    expect(toolRowText({ ...done, params: undefined })).not.toContain('Menu');
 });
