@@ -8809,13 +8809,14 @@ TEST_F(GaiacppSidecar, EightThreadsPostingWhileTurnsRunLoseAndRepeatNothing) {
 // newer ones: an answer every time, and the sidecar stays up.
 TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
     constexpr int kChats = 264;  // eight more than the sidecar keeps
+    constexpr int kPostsPerChat = 6;
     mock().pushResponses(answerReply("ok"), kChats + 8);
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     std::atomic<bool> stop{false};
     std::atomic<int> created{0};
     std::mutex mu;
     std::map<int, int> statuses;
-    std::atomic<bool> transportFailed{false};
+    std::string transportError;  // guarded by mu
     std::vector<std::thread> posters;
     for (int p = 0; p < 4; ++p) {
         posters.emplace_back([&, p] {
@@ -8824,20 +8825,26 @@ TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
             c.set_read_timeout(30);
             c.set_keep_alive(true);
             std::mt19937 rng(1000 + p);
-            while (!stop) {
+            for (int posted = 0; !stop;) {
+                // Most of these are refused, and a refusal closes its connection. Windows keeps a closed
+                // one's port for minutes, so the posts are counted by chat, not by how long the chats take.
+                if (posted >= kPostsPerChat * (created.load() + 1)) {
+                    std::this_thread::sleep_for(milliseconds(1));
+                    continue;
+                }
+                ++posted;
                 // The first eight chats are the ones dropped at the end; the newest are still being made.
                 const int n = p % 2 ? static_cast<int>(rng() % 8) : std::max(0, created.load() + 2 - static_cast<int>(rng() % 3));
                 auto r = c.Post("/v1/gaia/events", bearer(), eventBody("chat-race-" + std::to_string(n), "racer", "x").dump(),
                                 "application/json");
-                if (!r) {
-                    transportFailed = true;
-                    return;
-                }
                 {
                     std::lock_guard<std::mutex> lock(mu);
+                    if (!r) {
+                        transportError = httplib::to_string(r.error()) + " on post " + std::to_string(posted);
+                        return;
+                    }
                     ++statuses[r->status];
                 }
-                // Each post is a new connection; unpaced, a few runs use up Windows' local ports.
                 std::this_thread::sleep_for(milliseconds(5));
             }
         });
@@ -8850,7 +8857,7 @@ TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
     }
     stop = true;
     for (auto& th : posters) th.join();
-    ASSERT_FALSE(transportFailed.load()) << "the sidecar stopped answering";
+    ASSERT_EQ(transportError, "") << "a post got no answer";
     for (const auto& [status, n] : statuses) {
         EXPECT_TRUE(status == 200 || status == 404 || status == 409) << status << " x" << n;
     }
