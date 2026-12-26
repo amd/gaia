@@ -490,6 +490,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
 
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);
+    if (settingsCheck_) {
+        if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+    }
     if (preCheck_) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
@@ -573,6 +576,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                                           (unattendedRemedy_.empty() ? "" : " " + unattendedRemedy_)}};
             }
             // ALLOW_ONCE falls through
+            if (settingsCheck_) {
+                if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+            }
         }
     }
 

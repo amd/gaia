@@ -775,3 +775,21 @@ TEST_F(CallGateTest, UnattendedAnswerDoesNotRun) {
     EXPECT_TRUE(result.value("not_executed", false));
     EXPECT_FALSE(ran);
 }
+TEST_F(CallGateTest, SettingsAreCheckedAgainAfterTheYes) {
+    ToolInfo info;
+    info.name = "fetch";
+    info.policy = ToolPolicy::CONFIRM;
+    info.callback = [this](const json&) -> json { ran = true; return {}; };
+    registry.registerTool(std::move(info));
+    bool off = false;
+    registry.setSettingsCheck([&](const ToolInfo&, const json&) -> std::optional<json> {
+        if (off) return json{{"status", "error"}, {"error", "switched off"}};
+        return std::nullopt;
+    });
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        off = true;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    EXPECT_EQ(registry.executeTool("fetch", json::object()).value("error", ""), "switched off");
+    EXPECT_FALSE(ran);
+}

@@ -1497,9 +1497,7 @@ void GaiaAgent::registerTools() {
         }
         args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
     });
-    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
-                                   const ToolInfo& tool, const json& args) -> std::optional<json> {
-        outsideFile_.reset();
+    toolRegistry().setSettingsCheck([this](const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "run_skill_tool" && ((options_.internetOff && options_.internetOff->load()) ||
                                                (unattendedCheck_ && unattendedCheck_()))) {
@@ -1516,6 +1514,11 @@ void GaiaAgent::registerTools() {
         if (isMailRead(tool.name) && options_.internetOff && options_.internetOff->load()) {
             return json{{"status", "error"}, {"error", "Reading mail needs the internet, which is off for this chat"}};
         }
+        return std::nullopt;
+    });
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
+                                   const ToolInfo& tool, const json& args) -> std::optional<json> {
+        outsideFile_.reset();
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.

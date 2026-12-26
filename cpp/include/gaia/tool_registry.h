@@ -70,6 +70,10 @@ public:
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
 
+    /// Install (or clear, with {}) the check on settings that can change while a card is open. Runs
+    /// with the pre-check and again once the call is approved, so it must only read.
+    void setSettingsCheck(ToolPreCheck check) { settingsCheck_ = std::move(check); }
+
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
 
@@ -299,6 +303,7 @@ private:
     std::string unattendedRemedy_;
 
     ToolPreCheck preCheck_;
+    ToolPreCheck settingsCheck_;
     ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
