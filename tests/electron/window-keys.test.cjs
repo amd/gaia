@@ -19,6 +19,9 @@ describe("windowKeyAction", () => {
     [down("0", { control: true }), "zoom-reset"],
     [down("r", { control: true }), "reload"],
     [down("R", { control: true }), "reload"],
+    [down("q", { control: true, code: "KeyQ" }), "quit"],
+    // An Arabic layout names the letter, not Q.
+    [down("ض", { control: true, code: "KeyQ" }), "quit"],
   ])("maps %o to %s", (input, action) => {
     expect(windowKeyAction(input, { devTools: false })).toBe(action);
   });
@@ -36,6 +39,11 @@ describe("windowKeyAction", () => {
     down("0", { control: true, alt: true }),
     { ...down("=", { control: true }), type: "keyUp" },
     down("c", { control: true }),
+    down("q", {}),
+    down("q", { control: true, shift: true }),
+    // AltGr+Q types @ on a German keyboard; a French keyboard's A sits on the KeyQ position.
+    down("@", { control: true, alt: true, code: "KeyQ" }),
+    down("a", { control: true, code: "KeyQ" }),
   ])("leaves %o to the page", (input) => {
     expect(windowKeyAction(input, { devTools: true })).toBeNull();
   });
@@ -68,6 +76,15 @@ describe("installWindowKeys", () => {
     expect(wc.level).toBe(ZOOM_MAX - 0.5);
     wc.press(down("0", { control: true }));
     expect(wc.level).toBe(0);
+  });
+
+  test("Ctrl+Q quits once, however long it is held", () => {
+    const wc = fakeContents();
+    const onQuit = jest.fn();
+    installWindowKeys(wc, { devTools: false, onQuit });
+    expect(wc.press(down("q", { control: true })).preventDefault).toHaveBeenCalled();
+    wc.press({ ...down("q", { control: true }), isAutoRepeat: true });
+    expect(onQuit).toHaveBeenCalledTimes(1);
   });
 
   test("reloads, and lets ordinary keys through", () => {
