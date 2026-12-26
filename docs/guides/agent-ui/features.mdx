@@ -98,8 +98,8 @@ GAIA can collect structured rows in temporary tables, then group and total
 them. Clearing or closing the conversation discards temporary tables.
 
 To reuse the rows in another chat, ask GAIA to save the table for future
-chats. With memory enabled, GAIA asks before each read or change to a saved
-table. Clearing the chat leaves saved tables in place. To remove one, ask
+chats. With memory enabled, GAIA asks before each change to a saved table.
+Reading one doesn't ask. Clearing the chat leaves saved tables in place. To remove one, ask
 GAIA to delete the saved table by name.
 
 **Try** *“Collect the amounts from these invoices and total them by vendor.”*
@@ -108,8 +108,9 @@ GAIA to delete the saved table by name.
 
 ### Read connected mail
 
-GAIA asks before each mailbox read. Approved results go to the chat model,
-which can run in the cloud.
+Once you give GAIA read access to a mailbox, it reads mail without asking each
+time. What it reads goes to the chat model, which can run in the cloud. Sending
+still asks.
 
 **Try** *“Which messages in my inbox need a reply?”*
 

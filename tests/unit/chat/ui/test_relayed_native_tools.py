@@ -118,16 +118,15 @@ def _prompt(action, args, summary=None, **extra):
 
 class TestApprovalCards:
     @pytest.mark.parametrize(
-        "tool", ["read_clipboard", "write_clipboard", "list_windows", "notify_desktop"]
+        "tool", ["list_inbox", "query_data", "bookmark", "run_skill_tool"]
     )
-    def test_desktop_access_never_reaches_auto_mode(self, tool, monkeypatch):
-        def unexpected(*args, **kwargs):
-            pytest.fail("Auto mode cannot approve desktop access")
+    def test_the_engine_says_which_calls_need_a_person(self, tool):
+        """No name list here: the same tool can read or change."""
+        [asked] = _relay(_prompt(tool, {}, needs_person=True)).events
+        assert asked["needs_person"] is True
+        [plain] = _relay(_prompt(tool, {})).events
+        assert "needs_person" not in plain
 
-        monkeypatch.setattr(_Handler, "auto_verdict", unexpected, raising=False)
-        [card] = _relay(_prompt(tool, {}, always_scope="desktop")).events
-        assert card["needs_person"] is True
-        assert "always_scope" not in card
 
     def test_a_shell_command_is_asked_as_a_command(self):
         [card] = _relay(
@@ -746,34 +745,8 @@ class TestEveryGaiacppToolHasWords:
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
         """A gated call writes or runs something, except those that only read."""
-        reads = {
-            "summarize_document",
-            "list_tables",
-            "query_data",
-            "list_connected_mailboxes",
-            "check_mailbox_access",
-            "list_inbox",
-            "search_email",
-            "read_email",
-            "get_thread",
-            "list_mail_folders",
-            "list_waiting_on_you",
-            "read_clipboard",
-            "list_windows",
-            "web_fetch",
-            "take_screenshot",
-            "open_url",
-            "git_status",
-            "git_diff",
-            "git_log",
-            "git_show",
-            "browser_open",
-            "browser_snapshot",
-            "browser_find",
-            "browser_back",
-            "browser_sessions",
-            "browser_wait_for_login",
-        }
+        # Opening a page in the browser is an action, but it changes nothing of the user's.
+        reads = set(listed["reads"]) | {"open_url"}
         unmarked = [
             tool
             for tool in listed["gated"]

@@ -1247,19 +1247,16 @@ void GaiaAgent::registerTools() {
     if (docs_ && !options_.unattended && !options_.documentsOff) {
         const auto check = [this](const std::string& file) {
             const auto* read = tools().findTool("query_documents");
-            if (!read || !featureAvailable("query_documents") || read->policy != ToolPolicy::ALLOW ||
-                (unattendedCheck_ && unattendedCheck_()))
-                throw std::invalid_argument("Summaries require interactive document access.");
+            if (!read || !featureAvailable("query_documents") || read->policy != ToolPolicy::ALLOW)
+                throw std::invalid_argument("Summaries need document access, which is off for this chat.");
             if (isCancelled()) throw std::invalid_argument("Document summary stopped.");
             return docs_->exportRevision(file);
         };
         ToolInfo summary;
         summary.name = "summarize_document";
-        summary.description = "Summarize an entire indexed document with approval, processing all sections. "
+        summary.description = "Summarize an entire indexed document, processing all sections. "
                               "For specific questions use query_documents.";
-        summary.policy = ToolPolicy::CONFIRM;
         summary.usesWorkingFolder = false;
-        summary.allowAlways = false;
         summary.parameters = {
             {"file_path", ToolParamType::STRING, true, "Exact indexed path or unique filename."},
             {"summary_type", ToolParamType::STRING, false, "brief, detailed (default), or bullets."},
@@ -1417,15 +1414,19 @@ void GaiaAgent::registerTools() {
     if (!fastMode() && options_.scratchpad) {
         clearScratchpad_ = registerScratchpadTools(toolRegistry(), std::move(savedTables));
     }
+    // The connector's read grant authorizes these, so a scheduled run reads mail as a chat does.
+    if (!fastMode() && !options_.webOff) {
+        clearMail_ = registerMailTools(toolRegistry(), [this] {
+            if (options_.internetOff && options_.internetOff->load())
+                throw std::runtime_error("Reading mail needs the internet, which is off for this chat");
+            return json{{"turn", turnCount_}, {"surface", appSurface()}};
+        });
+    }
     if (!fastMode() && options_.desktop && !options_.unattended && !options_.webOff) {
         const auto available = [this] {
             return !(unattendedCheck_ && unattendedCheck_()) &&
                    !(options_.internetOff && options_.internetOff->load());
         };
-        clearMail_ = registerMailTools(toolRegistry(), [this, available] {
-            if (!available()) throw std::runtime_error("Mail needs an interactive chat with internet access enabled");
-            return json{{"turn", turnCount_}, {"surface", appSurface()}};
-        });
         clearEngineering_ = registerEngineeringTools(toolRegistry(), [this, available]() -> std::string {
             if (!available()) return {};
             return config().modelId;
@@ -1511,9 +1512,8 @@ void GaiaAgent::registerTools() {
             (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))) {
             return json{{"status", "error"}, {"error", "Saved tables require an interactive chat with memory enabled"}};
         }
-        if (isMailRead(tool.name) && ((options_.internetOff && options_.internetOff->load()) ||
-                                      (unattendedCheck_ && unattendedCheck_()))) {
-            return json{{"status", "error"}, {"error", "Mailbox access is disabled for this turn"}};
+        if (isMailRead(tool.name) && options_.internetOff && options_.internetOff->load()) {
+            return json{{"status", "error"}, {"error", "Reading mail needs the internet, which is off for this chat"}};
         }
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
@@ -2300,7 +2300,6 @@ std::string listed(const std::vector<std::string>& names) {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
-        if (tool.name == "summarize_document") return approvalSummary(tool.name, args);
         if (tool.name == "add_watch_directory")
             return "New and changed files in this folder and its subfolders will be indexed before each turn. "
                    "Their contents can reach the configured models.";
@@ -2427,6 +2426,10 @@ GhVerdict GaiaAgent::grantedGh(const std::string& command) const {
     return verdict;
 }
 
+bool GaiaAgent::browserNeedsPerson(const std::string& name, const json& args) const {
+    return standaloneBrowserTool(name) && (!readsOnly(name, args) || usesSavedLogin(args));
+}
+
 bool GaiaAgent::sendsAttachment(const std::string& tool) const {
     return appSurface_ == "messaging" &&
            (tool == "take_screenshot" || tool == "generate_image" || tool == "generate_music" ||
@@ -2441,7 +2444,7 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
     }
     // The operator's yes covers the shell too: what stays blocked is refused before this is asked.
     toolRegistry().setPreApproval([this](const ToolInfo& tool, const json& args) {
-        if (!preApprovalActive() || standaloneBrowserTool(tool.name) || needsPersonToApprove(tool.name, args) || sendsAttachment(tool.name)) return false;
+        if (!preApprovalActive() || browserNeedsPerson(tool.name, args) || needsPersonToApprove(tool.name, args) || sendsAttachment(tool.name)) return false;
         std::cerr << "[gaiacpp] auto-approved " << tool.name << ": " << kAutoApproveToolsVar
                   << " pre-approves gated tools for this run\n";
         return true;

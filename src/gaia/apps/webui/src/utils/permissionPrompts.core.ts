@@ -257,36 +257,9 @@ export function isPathAccessFollowUp(
 }
 
 export function requiresFreshConsent(tool: string | undefined): boolean {
-  return tool === 'read_clipboard'
-    || tool === 'sign_in_cli'
-    || tool === 'bookmark'
-    || tool === 'create_table'
-    || tool === 'insert_data'
-    || tool === 'query_data'
-    || tool === 'list_tables'
-    || tool === 'drop_table'
-    || tool === 'transcribe_media'
-    || tool === 'run_skill_tool'
-    || tool === 'capture_skill'
-    || tool === 'install_skill'
-    || tool === 'remove_skill'
-    || tool === 'list_connected_mailboxes'
-    || tool === 'check_mailbox_access'
-    || tool === 'list_inbox'
-    || tool === 'search_email'
-    || tool === 'read_email'
-    || tool === 'get_thread'
-    || tool === 'list_mail_folders'
-    || tool === 'list_waiting_on_you'
-    || tool === 'write_clipboard'
-    || tool === 'list_windows'
-    || tool === 'notify_desktop'
-    || tool === 'share_engineering_context'
+  return tool === 'share_engineering_context'
     || tool === 'append_engineering_context'
     || tool === 'approve_engineering_code'
-    || tool === 'start_gaia_fix'
-    || tool === 'open_engineering_app'
-    || tool === 'revoke_engineering_context'
     || tool === PATH_ACCESS_TOOL
     || tool === PROJECT_TRUST_TOOL;
 }

@@ -1328,7 +1328,7 @@ private:
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
         const std::string shownTool = visible(tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
-        const bool personal = standalone || needsPersonToApprove(tool, args);
+        const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
         if (s.bypass.load() && !personal) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
@@ -1441,7 +1441,7 @@ private:
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : fileChange              ? fileText.first
                                     : pathAccess || standalone || isDesktopTool(tool) || tool == "download_file" ||
-                                          tool == "add_watch_directory" || tool == "summarize_document"
+                                          tool == "add_watch_directory"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary

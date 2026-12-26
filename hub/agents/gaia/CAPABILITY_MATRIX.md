@@ -3,7 +3,7 @@
 
 ## Native tools
 
-The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **130** tools across configurations. **79** may request approval. The available set depends on the platform, model, permissions and integrations.
+The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **130** tools across configurations. **65** may request approval. The available set depends on the platform, model, permissions and integrations.
 
 Inspect the tools enabled in a fresh session with a local build.
 

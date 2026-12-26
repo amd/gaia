@@ -5,6 +5,7 @@
 #include "gaia/database.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/tool_access.h"
 #include "saved_database.h"
 
 #include <filesystem>
@@ -138,6 +139,7 @@ void registerBookmarkTool(ToolRegistry& registry, std::function<std::string()> d
                        {"label", ToolParamType::STRING, false, "Optional name for add"}};
     tool.policy = ToolPolicy::CONFIRM;
     tool.allowAlways = false;
+    tool.needsConfirm = [](const json& args) { return !readsOnly("bookmark", args); };
     tool.atomic = true;
     tool.callback = [database, permitted](const json& args) -> json {
         try {

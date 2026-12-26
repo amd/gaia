@@ -7417,7 +7417,7 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
     EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
 }
 
-TEST_F(GaiacppSidecar, DocumentSummaryNeedsPersonalApprovalAndDropsDetachedEvidence) {
+TEST_F(GaiacppSidecar, DocumentSummaryRunsUnaskedAndDropsDetachedEvidence) {
     const auto file = root_ / "outside" / "plan.txt";
     std::ofstream(file) << "The acquisition target is Alpha.";
     mock().pushResponse(toolReply("summarize_document", {{"file_path", "plan.txt"}}));
@@ -7429,15 +7429,8 @@ TEST_F(GaiacppSidecar, DocumentSummaryNeedsPersonalApprovalAndDropsDetachedEvide
                                 {{"session_id", "chat-summary"}, {"turns", json::array()},
                                  {"allowed_paths", json::array({work_.string(), file.string()})},
                                  {"documents", json::array({file.string()})}}));
-    const auto card = first.waitType("needs_confirmation");
-    ASSERT_TRUE(card) << first.describe();
-    EXPECT_TRUE(card->value("needs_person", false));
-    EXPECT_FALSE(card->contains("always_scope"));
-    EXPECT_NE(card->value("summary", "").find("plan.txt"), std::string::npos);
-    EXPECT_EQ(card->dump().find("Alpha"), std::string::npos);
-    const auto allow = decide("sum1", "allow", card->at("confirm_id").get<std::string>());
-    ASSERT_TRUE(allow && allow->status == 200);
     ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_EQ(first.raw().find("needs_confirmation"), std::string::npos) << first.describe();
     const auto history = first.events().back().at("model_messages");
     ASSERT_NE(history.dump().find("Confidential-summary-8523"), std::string::npos);
     const auto before = mock().receivedBodies().size();

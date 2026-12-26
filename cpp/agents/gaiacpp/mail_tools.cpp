@@ -19,8 +19,6 @@ std::function<void()> registerMailTools(ToolRegistry& registry, std::function<js
         tool.description = description;
         tool.parameters = std::move(parameters);
         tool.atomic = true;
-        tool.policy = ToolPolicy::CONFIRM;
-        tool.allowAlways = false;
         tool.callback = [host, name, context](const json& args) {
             auto params = context();
             params["args"] = args;

@@ -13,6 +13,7 @@
 #include "gaia/file_tools.h"
 #include "gaia/media_tools.h"
 #include "gaia/shell_guard.h"
+#include "gaia/tool_access.h"
 #include "gaia/utf8.h"
 #include "gaia/web_tools.h"
 
@@ -177,9 +178,6 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         return "Sign in to GitHub CLI on this PC with repository and organization read access? "
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
-    if (tool == "summarize_document")
-        return "Send the full indexed text of " + one("file_path") +
-               " to the configured chat model for a summary? This can use multiple model requests.";
     if (tool == "add_watch_directory")
         return "Index " + one("directory") + " and its subfolders now and before each turn in this chat? "
                "New and changed documents can be sent to the configured models.";
@@ -384,12 +382,7 @@ std::string forwardingNote(const std::string& url) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
-    if (tool == "read_clipboard" || tool == "list_windows" ||
-        tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
-        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
-        tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
-        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
-    return "write";
+    return readsOnly(tool) ? "read" : "write";
 }
 
 std::string grantLabel(const std::string& key) {

@@ -11,6 +11,7 @@
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
 #include "gaia/local_only.h"
+#include "gaia/tool_access.h"
 #include "gaia/memory_store.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
@@ -62,16 +63,7 @@ double closingReserveSec(int limitSec) {
 // A call that only reads or looks things up. A turn of nothing else (a summary, a question about
 // documents, web research) has no change to check, so its answer is not sent back.
 bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) {
-    static const std::set<std::string> kReading = {
-        "analyze_image", "app_help", "check_cli_setup", "env_inspect", "file_read", "file_search", "list_files",
-        "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
-        "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations",
-        "list_indexed_documents", "list_mcp_prompts", "list_mcp_resources", "list_skills",
-        "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
-        "search_code", "search_past_conversations", "search_tools", "take_screenshot",
-        "transcribe_audio", "web_fetch", "web_search",
-    };
-    if (kReading.count(name)) return true;
+    if (readsOnly(name, args)) return true;
     // A gated tool this call would not ask about: a read-only shell command such as ls or cat.
     return tool && tool->policy == ToolPolicy::CONFIRM && tool->needsConfirm && !tool->needsConfirm(args);
 }

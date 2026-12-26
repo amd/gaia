@@ -358,8 +358,8 @@ passage that contradicts the proposed answer.
 
 To summarize a whole indexed document, use `summarize_document` with an exact
 `file_path` from `list_indexed_documents` or a unique filename. Choose `brief`,
-`detailed` (the default) or `bullets` for `summary_type`. Each request needs
-approval, including in full access mode. The configured chat model receives
+`detailed` (the default) or `bullets` for `summary_type`. You allowed the
+document when you indexed it, so a summary doesn't ask again. The configured chat model receives
 the complete indexed text, which can include private information. Long files
 use multiple model requests. The agent processes up to 24 sections, each
 bounded by `max_words_per_section` (default 20,000) and the model window.
@@ -395,7 +395,7 @@ the exported copy on the local machine.
 
 To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
 `remove` in an interactive desktop chat with memory enabled. Bookmarks share
-`file_index.db` across chats. Each call needs approval. Listing shows up to
+`file_index.db` across chats. Adding or removing one asks first; listing doesn't. Listing shows up to
 100 bookmarks allowed in the current workspace. Removing a bookmark leaves
 the file or directory in place.
 
@@ -475,8 +475,9 @@ counts. No cookies are returned by the listing.
 
 Each `browser_open` starts a fresh browser context. Set `use_saved_login=true`
 to request access to a saved account. Review the address before approving.
-Page content goes to the selected chat model. Subsequent reads and actions
-require the site from the previous result and fresh approval. Private chats
+Page content goes to the selected chat model. Opening a page without a saved
+sign-in, and reading the open page, don't ask. Clicking, typing and signing in ask
+each time, and need the site from the previous result. Private chats
 and messaging integrations cannot use this helper.
 
 ### Managing skills
@@ -802,9 +803,10 @@ new `output_path` if that file already exists.
 
 ### Reading connected mail
 
-In an interactive chat, ask which mailbox is connected, list folders or inbox
+Ask which mailbox is connected, list folders or inbox
 previews, search for a message, read a thread or find mail waiting for a reply.
-Each read asks for approval, including in full access. The result goes to the
+The read access you grant in Settings covers these reads, in a chat and in a
+scheduled task, so they don't ask again. The result goes to the
 chat model, which may run in the cloud. Search terms go to the mail provider.
 The eight read tools cannot send, draft, forward or delete messages.
 
@@ -813,8 +815,8 @@ service uses the existing connector grants and checks for suspicious messages.
 The SDK, CLI and daemon provide the interpreter from the installed core.
 The desktop core supplies its bundled service. For a direct terminal launch, set `GAIA_MAIL_PYTHON` to an absolute
 path to a trusted Python interpreter with `amd-gaia` installed. The service
-starts only after approval. The tools are absent with `--no-web`, in unattended
-print mode and in the messaging bridge.
+starts with the first mail read. The tools are absent with `--no-web` and in the
+messaging bridge.
 
 ### Spreadsheet analysis
 
@@ -865,7 +867,7 @@ either path keeps its default under `GAIA_HOME`. The file index supplies
 bookmarks. This setting does not start a scan or expand workspace access.
 
 Use dedicated local `.db`, `.sqlite` or `.sqlite3` files in a private directory.
-The engine checks the selected database after you approve each operation.
+The engine checks the selected database before each operation.
 It rejects unrelated schemas and linked database or journal files. The model
 cannot select a database through tool arguments. Private chats, sessions with
 memory disabled and unattended jobs cannot use either store.
@@ -878,8 +880,8 @@ For example, ask it to save your invoice amounts in a table called
 
 In interactive sessions with memory enabled, use `scope="saved"` on
 `create_table`, `insert_data`, `list_tables`, `query_data` and `drop_table` to
-access the same `GAIA_HOME/scratchpad.db` used by the Python agent. Each
-operation requires approval, including reads. Private chats, unattended
+access the same `GAIA_HOME/scratchpad.db` used by the Python agent. Creating,
+filling and deleting a saved table ask first; reading one doesn't. Private chats, unattended
 runs and sessions with memory off cannot access these tables.
 
 Clearing chat history leaves saved tables in place. To delete one, ask to

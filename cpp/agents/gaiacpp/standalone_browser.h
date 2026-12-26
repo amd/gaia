@@ -7,10 +7,16 @@
 
 #include "python_service.h"
 #include <gaia/secrets.h>
+#include <gaia/tool_access.h>
 #include <gaia/tool_registry.h>
+#include <gaia/web_tools.h>
 #include <filesystem>
 
 namespace gaia {
+
+inline bool usesSavedLogin(const json& args) {
+    return args.is_object() && args.contains("use_saved_login") && args["use_saved_login"] != false;
+}
 
 inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
                                                        std::function<bool()> unavailable,
@@ -25,8 +31,16 @@ inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
         tool.description = description;
         tool.parameters = std::move(params);
         tool.usesWorkingFolder = false;
-        tool.policy = ToolPolicy::CONFIRM;
-        tool.allowAlways = false;
+        if (!readsOnly(name) || name == "browser_open") {
+            tool.policy = ToolPolicy::CONFIRM;
+            tool.allowAlways = false;
+        }
+        if (name == "browser_open") {
+            // Opening a page is a read, unless it uses a saved sign-in or hands another site's address on.
+            tool.needsConfirm = [](const json& args) {
+                return usesSavedLogin(args) || !WebTools::forwardedUrl(args.value("url", "")).empty();
+            };
+        }
         tool.callback = [name, host, unavailable, privateChat, anonymousOnly](const json& args) -> json {
             if (unavailable()) return {{"status", "error"}, {"error", "An interactive online chat is required"}};
             if (privateChat()) {
@@ -35,7 +49,7 @@ inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
             }
             // Validate the request even when a model invents arguments
             // which are absent from the public tool schema.
-            if (anonymousOnly && args.contains("use_saved_login") && args["use_saved_login"] != false)
+            if (anonymousOnly && usesSavedLogin(args))
                 return {{"status", "error"}, {"error", "Saved sign-ins are unavailable in this run"}};
             if (name == "browser_type" && looksLikeCredential(args.value("text", "")))
                 return {{"status", "error"}, {"error", anonymousOnly ? "Sign-in requires an interactive chat"

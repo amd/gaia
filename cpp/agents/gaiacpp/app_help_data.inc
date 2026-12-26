@@ -708,8 +708,8 @@ constexpr SectionEntry kSections[] = {
          "them. Clearing or closing the conversation discards temporary tables.\n"
          "\n"
          "To reuse the rows in another chat, ask GAIA to save the table for future\n"
-         "chats. With memory enabled, GAIA asks before each read or change to a saved\n"
-         "table. Clearing the chat leaves saved tables in place. To remove one, ask\n"
+         "chats. With memory enabled, GAIA asks before each change to a saved table.\n"
+         "Reading one doesn't ask. Clearing the chat leaves saved tables in place. To remove one, ask\n"
          "GAIA to delete the saved table by name.\n"
          "\n"
          "**Try** *\342\200\234Collect the amounts from these invoices and total them by vendor.\342\200\235*\n"
@@ -719,8 +719,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Read connected mail",
-     "GAIA asks before each mailbox read. Approved results go to the chat model,\n"
-         "which can run in the cloud.\n"
+     "Once you give GAIA read access to a mailbox, it reads mail without asking each\n"
+         "time. What it reads goes to the chat model, which can run in the cloud. Sending\n"
+         "still asks.\n"
          "\n"
          "**Try** *\342\200\234Which messages in my inbox need a reply\?\342\200\235*\n"
          "\n"
@@ -2203,7 +2204,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| Create pictures | On a smaller model, select an image model to enable image creation. |\n"
          "| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n"
-         "| Read mail | Connect a mailbox and approve each request. |\n"
+         "| Read mail | Connect a mailbox and give GAIA read access. |\n"
          "| Install a skill | Use an interactive chat with web access and the skill service available. |\n"
          "| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n"
          "\n"

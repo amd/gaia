@@ -27,6 +27,7 @@
 #include <gaia/process.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/tool_access.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -280,6 +281,8 @@ public:
     bool standaloneBrowserTool(const std::string& name) const {
         return clearBrowser_ && name.rfind("browser_", 0) == 0;
     }
+    /// A standalone browser call no switch may answer: it acts on a page or uses a sign-in.
+    bool browserNeedsPerson(const std::string& name, const json& args) const;
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;

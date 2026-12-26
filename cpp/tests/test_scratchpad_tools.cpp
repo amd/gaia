@@ -80,7 +80,7 @@ TEST(BookmarkTest, PreservesExistingMetadataAndFiltersPathsOnEveryRead) {
     visible = true;
     EXPECT_EQ(call({{"action", "remove"}, {"path", path}})["status"], "success");
     EXPECT_EQ(call(json::object())["bookmarks"], json::array());
-    EXPECT_EQ(asked, 8);
+    EXPECT_EQ(asked, 4) << "adding and removing ask, listing never does";
     fs::remove_all(root);
 }
 
@@ -179,7 +179,7 @@ TEST_F(SavedScratchpadTest, ReopensAcrossSessionsAndNeverGrantsStandingConsent) 
     ToolRegistry later;
     auto clear = registerScratchpadTools(later, [this] { return path; });
     const json saved = {{"scope", "saved"}};
-    EXPECT_EQ(later.executeTool("list_tables", saved)["status"], "error");
+    EXPECT_EQ(later.executeTool("drop_table", {{"scope", "saved"}, {"table_name", "sales"}})["status"], "error");
     later.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     clear();
     EXPECT_EQ(later.executeTool("list_tables", saved)["tables"][0]["rows"], 1);
@@ -218,7 +218,8 @@ TEST_F(SavedScratchpadTest, RefusesUnexpectedSchemaAndPreservesExistingRows) {
 
 TEST_F(SavedScratchpadTest, DenialDoesNotCreateFileOrUseChatTables) {
     tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
-    EXPECT_NE(tools.executeTool("list_tables", {{"scope", "saved"}})["status"], "success");
+    EXPECT_NE(tools.executeTool("create_table", {{"scope", "saved"}, {"table_name", "sales"}, {"columns", "item TEXT"}})["status"],
+              "success");
     EXPECT_EQ(tools.executeTool("list_tables", {{"scope", "unknown"}})["status"], "error");
     EXPECT_FALSE(std::filesystem::exists(path));
 }

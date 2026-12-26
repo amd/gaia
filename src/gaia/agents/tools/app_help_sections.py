@@ -353,12 +353,12 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › Compare rows from several documents",
-        "GAIA can collect structured rows in temporary tables, then group and total\nthem. Clearing or closing the conversation discards temporary tables.\n\nTo reuse the rows in another chat, ask GAIA to save the table for future\nchats. With memory enabled, GAIA asks before each read or change to a saved\ntable. Clearing the chat leaves saved tables in place. To remove one, ask\nGAIA to delete the saved table by name.\n\n**Try** *“Collect the amounts from these invoices and total them by vendor.”*\n\nHow temporary and saved tables work",
+        "GAIA can collect structured rows in temporary tables, then group and total\nthem. Clearing or closing the conversation discards temporary tables.\n\nTo reuse the rows in another chat, ask GAIA to save the table for future\nchats. With memory enabled, GAIA asks before each change to a saved table.\nReading one doesn't ask. Clearing the chat leaves saved tables in place. To remove one, ask\nGAIA to delete the saved table by name.\n\n**Try** *“Collect the amounts from these invoices and total them by vendor.”*\n\nHow temporary and saved tables work",
     ),
     (
         "agent_ui",
         "What you can do › Work with your files › Read connected mail",
-        "GAIA asks before each mailbox read. Approved results go to the chat model,\nwhich can run in the cloud.\n\n**Try** *“Which messages in my inbox need a reply?”*\n\nReading connected mail",
+        "Once you give GAIA read access to a mailbox, it reads mail without asking each\ntime. What it reads goes to the chat model, which can run in the cloud. Sending\nstill asks.\n\n**Try** *“Which messages in my inbox need a reply?”*\n\nReading connected mail",
     ),
     (
         "agent_ui",
@@ -993,7 +993,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose a model › What each model can do",
-        "GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.\n\n| Task | What to check |\n|---|---|\n| Create pictures | On a smaller model, select an image model to enable image creation. |\n| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n| Read mail | Connect a mailbox and approve each request. |\n| Install a skill | Use an interactive chat with web access and the skill service available. |\n| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n\nSmaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings.",
+        "GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.\n\n| Task | What to check |\n|---|---|\n| Create pictures | On a smaller model, select an image model to enable image creation. |\n| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n| Read mail | Connect a mailbox and give GAIA read access. |\n| Install a skill | Use an interactive chat with web access and the skill service available. |\n| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n\nSmaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings.",
     ),
     (
         "agent_ui",

@@ -5,15 +5,25 @@
 
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/engineering_tools.h"
+#include "../agents/gaiacpp/mail_tools.h"
+#include "support/env.h"
+
+#include <filesystem>
 
 namespace gaia {
 
-TEST(MailTools, ReadOnlyActionsAlwaysNeedAPerson) {
+TEST(MailTools, ReadingRunsOnTheConnectorsGrant) {
     for (const char* name : {"list_connected_mailboxes", "check_mailbox_access", "list_inbox",
                              "search_email", "read_email", "get_thread", "list_mail_folders", "list_waiting_on_you"}) {
         EXPECT_TRUE(isMailRead(name));
-        EXPECT_TRUE(needsPersonToApprove(name));
+        EXPECT_FALSE(needsPersonToApprove(name));
     }
+    testsupport::EnvGuard python("GAIA_MAIL_PYTHON");
+    python.set((std::filesystem::temp_directory_path() / "no-such-interpreter").u8string());
+    ToolRegistry tools;
+    registerMailTools(tools, [] { return json::object(); });
+    EXPECT_EQ(tools.allTools().size(), 8u);
+    for (const auto& [name, info] : tools.allTools()) EXPECT_EQ(info.policy, ToolPolicy::ALLOW) << name;
     EXPECT_FALSE(isMailRead("send_now"));
     EXPECT_FALSE(isMailRead("send_draft"));
 }

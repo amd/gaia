@@ -6,6 +6,7 @@
 #include "gaia/database.h"
 #include "gaia/json_utils.h"
 #include "gaia/security.h"
+#include "gaia/tool_access.h"
 #include "saved_database.h"
 #include "sqlite3.h"
 
@@ -326,11 +327,13 @@ std::function<void()> registerScratchpadTools(ToolRegistry& registry, std::funct
         tool.description = description;
         if (pad->savedPath) {
             parameters.push_back({"scope", ToolParamType::STRING, false,
-                "chat (default, cleared with history) or saved (shared across chats on this PC, requires approval each call)."});
+                "chat (default, cleared with history) or saved (shared across chats on this PC, changes ask first)."});
             tool.description += " Use scope saved only for the user's saved tables.";
-            tool.policy = ToolPolicy::CONFIRM;
-            tool.allowAlways = false;
-            tool.needsConfirm = [](const json& args) { return args.value("scope", "chat") == "saved"; };
+            if (!readsOnly(name)) {
+                tool.policy = ToolPolicy::CONFIRM;
+                tool.allowAlways = false;
+                tool.needsConfirm = [](const json& args) { return args.value("scope", "chat") == "saved"; };
+            }
         }
         tool.parameters = std::move(parameters);
         tool.atomic = true;

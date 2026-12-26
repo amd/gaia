@@ -331,6 +331,7 @@ add_library(gaia_core
     src/repl.cpp
     src/json_event_handler.cpp
     src/approval_text.cpp
+    src/tool_access.cpp
     src/chunking.cpp
     src/skill.cpp
     src/skill_yaml.cpp

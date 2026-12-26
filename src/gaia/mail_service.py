@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The eight read-only mailbox calls available to an interactive native chat."""
+"""The eight read-only mailbox calls behind the native agent's mail tools."""
 
 import json
 from types import SimpleNamespace

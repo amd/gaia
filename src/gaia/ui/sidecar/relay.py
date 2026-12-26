@@ -322,35 +322,10 @@ def _kind_re() -> "re.Pattern":
 #: the Agent UI's ``requiresFreshConsent``, mirrored so no client can grant one.
 _FRESH_CONSENT_TOOLS = frozenset(
     {
-        "create_table",
-        "insert_data",
-        "sign_in_cli",
-        "bookmark",
-        "query_data",
-        "list_tables",
-        "drop_table",
-        "run_skill_tool",
-        "capture_skill",
-        "install_skill",
-        "remove_skill",
-        "list_connected_mailboxes",
-        "check_mailbox_access",
-        "list_inbox",
-        "search_email",
-        "read_email",
-        "get_thread",
-        "list_mail_folders",
-        "list_waiting_on_you",
-        "read_clipboard",
-        "write_clipboard",
-        "notify_desktop",
-        "list_windows",
         "share_engineering_context",
         "append_engineering_context",
         "approve_engineering_code",
-        "start_gaia_fix",
-        "open_engineering_app",
-        "revoke_engineering_context",
+        "capture_skill",
         PATH_ACCESS_PROMPT_TOOL,
         PROJECT_TRUST_PROMPT_TOOL,
     }
@@ -601,11 +576,7 @@ def _dispatch_one(
                 request["risk"] = str(event["risk"])
             if rerun_question is not None:
                 request["rerun_question"] = rerun_question
-            if (
-                event.get("needs_person") is True
-                or tool in _FRESH_CONSENT_TOOLS
-                or rerun_question is not None
-            ):
+            if event.get("needs_person") is True or rerun_question is not None:
                 request["needs_person"] = True
             if event.get("tool_label"):
                 sent = str(event["tool_label"])

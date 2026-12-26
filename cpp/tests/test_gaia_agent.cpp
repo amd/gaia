@@ -2381,7 +2381,7 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return std::string(10, 'x'); }), std::runtime_error);
 }
 
-TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
+TEST(GaiaAgentTest, SummarizeDocumentReadsEverySectionWithoutAsking) {
     Workdir w;
     bench::MockLlmServer mock;
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
@@ -2393,16 +2393,10 @@ TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
         return registry.executeTool("summarize_document",
             {{"file_path", "report.txt"}, {"max_words_per_section", 2}, {"summary_type", "brief"}});
     };
-    int cards = 0;
-    registry.setConfirmCallback([&](const std::string&, const json& args) {
-        ++cards;
-        EXPECT_EQ(args.at("file_path"), file.string());
-        EXPECT_EQ(args.dump().find("first passage"), std::string::npos);
-        if (cards == 1) agent.documents()->indexFile(file.string());
-        return ToolConfirmResult::ALLOW_ONCE;
+    registry.setConfirmCallback([](const std::string& tool, const json&) {
+        ADD_FAILURE() << tool << " asked";
+        return ToolConfirmResult::DENY;
     });
-    EXPECT_TRUE(request().contains("error"));
-    EXPECT_TRUE(mock.receivedBodies().empty());
     mock.pushResponse(answer("first evidence"));
     mock.pushResponse(answer("last evidence"));
     mock.pushResponse(answer("Combined facts."));
@@ -2410,7 +2404,6 @@ TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
     ASSERT_EQ(result.value("status", ""), "success") << result.dump();
     EXPECT_EQ(result.at("sections_processed"), 2);
     EXPECT_EQ(result.at("summary"), "Combined facts.");
-    EXPECT_EQ(cards, 2);
     const auto calls = mock.receivedBodies();
     ASSERT_EQ(calls.size(), 3u);
     EXPECT_NE(calls.front().find("first passage"), std::string::npos);
@@ -2423,9 +2416,6 @@ TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
         EXPECT_FALSE(body.contains("tools"));
         EXPECT_FALSE(body.value("stream", false));
     }
-    agent.setUnattendedCheck([] { return true; });
-    EXPECT_TRUE(request().contains("error"));
-    agent.setUnattendedCheck([] { return false; });
     registry.setEnabled("query_documents", false);
     EXPECT_TRUE(request().contains("error"));
     registry.setEnabled("query_documents", true);
@@ -2440,7 +2430,6 @@ TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
     std::ofstream(other) << "wrong source";
     agent.documents()->indexFile(other.string());
     EXPECT_NE(request().value("error", "").find("Ambiguous"), std::string::npos);
-    EXPECT_EQ(cards, 3);
     EXPECT_EQ(mock.receivedBodies().size(), 4u);
 }
 
@@ -9343,6 +9332,7 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     const json listed = json::parse(in);
     const auto tools = listed["tools"].get<std::set<std::string>>();
     const auto gated = listed["gated"].get<std::set<std::string>>();
+    const auto reads = listed["reads"].get<std::set<std::string>>();
     ASSERT_GT(agent.tools().allTools().size(), 15u) << "the registry looks empty";
     for (const auto& [name, info] : agent.tools().allTools()) {
         EXPECT_TRUE(tools.count(name))
@@ -9355,6 +9345,67 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
         }
     }
     for (const auto& name : gated) EXPECT_TRUE(tools.count(name)) << name;
+    for (const auto& name : tools) {
+        ASSERT_TRUE(toolAccess(name)) << name << " is neither a read nor a change: say which in cpp/src/tool_access.cpp";
+        EXPECT_EQ(readsOnly(name), reads.count(name) == 1)
+            << name << ": \"reads\" in tests/fixtures/gaiacpp_tools.json and cpp/src/tool_access.cpp disagree";
+        if (reads.count(name)) EXPECT_FALSE(needsPersonToApprove(name)) << name;
+    }
+    EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
+}
+
+TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
+    EXPECT_TRUE(readsOnly("bookmark", json::object()));
+    EXPECT_TRUE(readsOnly("bookmark", {{"action", "list"}}));
+    EXPECT_FALSE(readsOnly("bookmark", {{"action", "add"}}));
+    EXPECT_FALSE(readsOnly("bookmark", {{"action", 7}}));
+    EXPECT_FALSE(readsOnly("bookmark"));
+}
+
+TEST(GaiaAgentTest, AScheduledRunReadsMailAndAnOfflineOneSaysWhy) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_MAIL_PYTHON");
+    helper.set((w.path / "unused-interpreter").u8string());
+    auto options = optionsFor(w);
+    options.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), options);
+    agent.setUnattendedCheck([] { return true; });
+    auto& tools = agent.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("list_inbox"));
+    // Reaching the mail service is the proof: only starting it fails here.
+    EXPECT_NE(tools.executeTool("list_inbox", json::object()).dump().find("Cannot start GAIA tool service"),
+              std::string::npos);
+    options.internetOff->store(true);
+    EXPECT_NE(tools.executeTool("list_inbox", json::object()).dump().find("needs the internet"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AStandaloneBrowserAsksOnlyToSignInOrAct) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+    helper.set((w.path / "unused-interpreter").u8string());
+    auto options = optionsFor(w);
+    options.webTools = true;
+    options.desktop = true;
+    GaiaAgent agent(cfgFor(mock), options);
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    auto run = [&](const std::string& tool, const json& args) { agent.toolRegistry().executeTool(tool, args); };
+    run("browser_sessions", json::object());
+    run("browser_open", {{"url", "https://example.org"}});
+    run("browser_snapshot", {{"site", "https://example.org"}});
+    run("browser_find", {{"site", "https://example.org"}, {"text", "x"}});
+    run("browser_back", {{"site", "https://example.org"}});
+    EXPECT_TRUE(asked.empty()) << asked.front();
+    run("browser_open", {{"url", "https://example.org"}, {"use_saved_login", true}});
+    run("browser_open", {{"url", "https://example.org/?next=https://other.example/a"}});
+    run("browser_login", {{"url", "https://example.org"}});
+    run("browser_click", {{"site", "https://example.org"}, {"ref", "e1"}});
+    EXPECT_EQ(asked, (std::vector<std::string>{"browser_open", "browser_open", "browser_login", "browser_click"}));
 }
 
 TEST(GaiaAgentTest, AnAlwaysGrantMadeOnlineDoesNotRunAnOnlineCommandOnceTheInternetIsOff) {
