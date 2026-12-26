@@ -43,6 +43,7 @@ from gaia.agents.tools.file_edit import (
     turn_of,
 )
 from gaia.agents.tools.file_outline import outline_entries, render_outline
+from gaia.agents.tools.file_registration import current_owner, file_tool
 from gaia.agents.tools.path_access import (
     locked_file_error,
     missing_file_error,
@@ -50,6 +51,7 @@ from gaia.agents.tools.path_access import (
     read_refusal,
     readable_entry,
 )
+from gaia.agents.tools.search_scope import path_validator_of
 from gaia.agents.tools.text_files import (
     match_excerpt,
     read_exact,
@@ -102,6 +104,23 @@ def _python_syntax_error(path: Path, content: str) -> Optional[str]:
         # 3.12+ raises SyntaxError. Catch both so the check itself can't crash
         # a successful write into a reported failure.
         return f"{e} — the file was saved but will not run. Fix it before answering."
+    return None
+
+
+def _python_compile_error(source: str, filename: str) -> str | None:
+    """The SyntaxError *source* would raise on import, or None if it is valid.
+
+    Uses ``compile`` rather than ``ast.parse``: the parser accepts a dedented
+    ``return``, a stray ``yield``/``await``, ``break`` outside a loop and
+    duplicate argument names — all of which fail at import. #3733's own
+    corruption (``return 0`` dedented out of ``main()``) is one of them.
+    Grammar is the running interpreter's, so syntax newer than the host
+    Python reads as invalid.
+    """
+    try:
+        compile(source, filename, "exec")
+    except (SyntaxError, ValueError) as e:  # ValueError: source has null bytes
+        return str(e)
     return None
 
 
@@ -482,9 +501,7 @@ class FileIOToolsMixin:
         def target_of(args: Dict[str, Any]) -> Path:
             return _project_target_for(self, args)
 
-        # read_file, write_file and edit_file replace FileSearchToolsMixin's
-        # (and FileSystemToolsMixin's read_file) when both are composed.
-        @tool(override=True)
+        @file_tool(self)
         def read_file(
             file_path: str,
             offset: int = 0,
@@ -1281,11 +1298,35 @@ class FileIOToolsMixin:
                     path_validator.audit_write("write", file_path, 0, "error", str(e))
                 return {"status": "error", "error": str(e)}
 
-        @tool(
-            preflight=read_first_preflight(self, target_of, "overwriting"),
-            override=True,
-            draft_argument="content",
-            draft_target=target_of,
+        FileIOToolsMixin.register_file_changes(self, search_only=False)
+        self._register_source_updates(target_of)
+
+    @staticmethod
+    def register_file_changes(host: Any, *, search_only: bool) -> None:
+        """Share validation, approvals, backups and edits with File Search."""
+        # File I/O also offers a dedicated Python editor. Keep its choices
+        # when File Search joins the same agent later.
+        if (
+            search_only
+            and current_owner(host, "write_file")
+            == current_owner(host, "edit_file")
+            == __name__
+        ):
+            return
+
+        def target_of(args: Dict[str, Any]) -> Path:
+            return _project_target_for(host, args)
+
+        # Preserve File Search's operation names on errors and edit results.
+        write_error = {"operation": "write_file"} if search_only else {}
+        edit_fields = {"operation": "edit_file"} if search_only else {}
+
+        @file_tool(
+            host,
+            preflight=read_first_preflight(host, target_of, "overwriting"),
+            atomic=search_only,
+            draft_argument=None if search_only else "content",
+            draft_target=None if search_only else target_of,
         )
         def write_file(
             file_path: str,
@@ -1297,7 +1338,7 @@ class FileIOToolsMixin:
 
             Any text file — .md, .py, .yml, .go, .json. Prefer edit_file to
             change PART of an existing file; this replaces the whole thing.
-            write_python_file is the variant that refuses invalid Python.
+            When available, write_python_file refuses invalid Python.
             Overwriting an existing file requires reading it with read_file first.
 
             Args:
@@ -1310,14 +1351,18 @@ class FileIOToolsMixin:
                 Status, the resolved path, size, and any backup made.
             """
             try:
-                path = _resolve_target(file_path, project_dir, _workspace_default(self))
+                path = _resolve_target(file_path, project_dir, _workspace_default(host))
                 content_size = len(content.encode("utf-8"))
 
                 # Security: validate write access.
                 # Report missing setup instead of writing without a check.
-                path_validator = getattr(self, "path_validator", None)
+                path_validator = path_validator_of(host)
                 if path_validator is None:
-                    return _missing_path_validator_write_error(self)
+                    return {
+                        **write_error,
+                        **NOT_EXECUTED,
+                        **_missing_path_validator_write_error(host),
+                    }
 
                 is_allowed, reason = path_validator.validate_write(
                     str(path), content_size=content_size
@@ -1326,9 +1371,14 @@ class FileIOToolsMixin:
                     path_validator.audit_write(
                         "write", str(path), content_size, "denied", reason
                     )
-                    return {**NOT_EXECUTED, "status": "error", "error": reason}
+                    return {
+                        **write_error,
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "error": reason,
+                    }
 
-                reads = file_read_record(self)
+                reads = file_read_record(host)
                 refusal = reads.refusal(path, "overwriting") or masked_secret_refusal(
                     path, {"content": content}
                 )
@@ -1340,7 +1390,7 @@ class FileIOToolsMixin:
                         "denied",
                         refusal.get("error_type", "read_required"),
                     )
-                    return refusal
+                    return {**write_error, **refusal}
 
                 before_change(path, "write_file")
                 # Backup existing file before overwrite
@@ -1356,7 +1406,7 @@ class FileIOToolsMixin:
                 write_exact(path, content)
                 reads.note(path)
 
-                console = getattr(self, "console", None)
+                console = getattr(host, "console", None)
                 if content.strip():
                     display_error = _show_after_write(
                         console,
@@ -1386,6 +1436,10 @@ class FileIOToolsMixin:
                     "size_bytes": content_size,
                     "file_type": path.suffix[1:] if path.suffix else "unknown",
                 }
+                if search_only:
+                    result.update(
+                        bytes_written=content_size, line_count=len(content.splitlines())
+                    )
                 syntax_error = _python_syntax_error(path, content)
                 if syntax_error:
                     result["syntax_error"] = syntax_error
@@ -1397,21 +1451,24 @@ class FileIOToolsMixin:
             except BackupError as e:
                 # Nothing was written, so this must not enter the agent's
                 # memory as a durable 'writing here fails' lesson.
-                path_validator = getattr(self, "path_validator", None)
+                path_validator = path_validator_of(host)
                 if path_validator is not None:
                     path_validator.audit_write("write", file_path, 0, "denied", str(e))
                 return {
+                    **write_error,
                     **NOT_EXECUTED,
                     "status": "error",
                     "error": str(e),
                 }
             except Exception as e:
-                path_validator = getattr(self, "path_validator", None)
+                path_validator = path_validator_of(host)
                 if path_validator is not None:
                     path_validator.audit_write("write", file_path, 0, "error", str(e))
-                return {"status": "error", "error": str(e)}
+                return {**write_error, "status": "error", "error": str(e)}
 
-        @tool(preflight=read_first_preflight(self, target_of), override=True)
+        @file_tool(
+            host, preflight=read_first_preflight(host, target_of), atomic=search_only
+        )
         def edit_file(
             file_path: str,
             old_content: str,
@@ -1422,8 +1479,8 @@ class FileIOToolsMixin:
 
             The default way to edit any text file — .md, .py, .yml, .go, .json
             — ahead of rewriting it with write_file or shelling out to sed.
-            Requires a prior read_file. edit_python_file refuses a
-            syntax-breaking edit. old_content must match exactly one
+            Requires a prior read_file. When available, edit_python_file
+            refuses a syntax-breaking edit. old_content must match exactly one
             location; zero or several matches return the current content,
             so a retry needs no re-read. Repeating an edit already applied
             this turn is refused.
@@ -1436,19 +1493,28 @@ class FileIOToolsMixin:
                 project_dir: Project root for resolving a relative file_path.
             """
             try:
-                path = _resolve_target(file_path, project_dir, _workspace_default(self))
+                path = _resolve_target(file_path, project_dir, _workspace_default(host))
 
                 # Security: validate write access.
                 # Report missing setup instead of writing without a check.
-                path_validator = getattr(self, "path_validator", None)
+                path_validator = path_validator_of(host)
                 if path_validator is None:
-                    return _missing_path_validator_write_error(self)
+                    return {
+                        **edit_fields,
+                        **NOT_EXECUTED,
+                        **_missing_path_validator_write_error(host),
+                    }
 
                 # Check blocklist (no overwrite prompt needed for edit)
                 is_blocked, reason = path_validator.is_write_blocked(str(path))
                 if is_blocked:
                     path_validator.audit_write("edit", str(path), 0, "denied", reason)
-                    return {**NOT_EXECUTED, "status": "error", "error": reason}
+                    return {
+                        **edit_fields,
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "error": reason,
+                    }
 
                 # Check allowlist
                 if not path_validator.is_path_allowed(str(path)):
@@ -1457,7 +1523,12 @@ class FileIOToolsMixin:
                         f"{path_validator.scratch_hint(str(path))}"
                     )
                     path_validator.audit_write("edit", str(path), 0, "denied", reason)
-                    return {**NOT_EXECUTED, "status": "error", "error": reason}
+                    return {
+                        **edit_fields,
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "error": reason,
+                    }
 
                 # Enforce MAX_WRITE_SIZE_BYTES on the replacement content.
                 # Previously this path only ran is_path_allowed + is_write_blocked,
@@ -1476,23 +1547,28 @@ class FileIOToolsMixin:
                     path_validator.audit_write(
                         "edit", str(path), new_size, "denied", reason
                     )
-                    return {**NOT_EXECUTED, "status": "error", "error": reason}
+                    return {
+                        **edit_fields,
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "error": reason,
+                    }
 
                 if not path.exists():
-                    return missing_file_error(file_path)
+                    return {**edit_fields, **missing_file_error(file_path)}
 
-                reads = file_read_record(self)
+                reads = file_read_record(host)
                 refusal = (
                     reads.refusal(path)
                     or reads.repeat_refusal(
-                        path, old_content, new_content, turn_of(self)
+                        path, old_content, new_content, turn_of(host)
                     )
                     or masked_secret_refusal(
                         path, {"old_content": old_content, "new_content": new_content}
                     )
                 )
                 if refusal is not None:
-                    return refusal
+                    return {**edit_fields, **refusal}
 
                 # Read current content
                 current_content = read_exact(path)
@@ -1501,11 +1577,29 @@ class FileIOToolsMixin:
                     str(path), current_content, old_content, new_content
                 )
                 if edit_error is not None:
-                    if path_validator is not None:
-                        path_validator.audit_write(
-                            "edit", str(path), 0, "denied", edit_error["error"]
-                        )
-                    return edit_error
+                    path_validator.audit_write(
+                        "edit", str(path), 0, "denied", edit_error["error"]
+                    )
+                    return {**edit_fields, **edit_error}
+
+                # Search-only hosts have no separate syntax-checked edit_python_file.
+                # Keep their guard, but allow repairs to an already broken file.
+                if search_only and path.suffix.lower() == ".py":
+                    if _python_compile_error(current_content, str(path)) is None:
+                        problem = _python_compile_error(updated_content, str(path))
+                        if problem is not None:
+                            return {
+                                **NOT_EXECUTED,
+                                "status": "error",
+                                "error": (
+                                    f"Edit refused: it would leave {path} with invalid "
+                                    f"Python syntax ({problem}). The file is unchanged "
+                                    "— fix the replacement text and retry."
+                                ),
+                                "syntax_errors": [problem],
+                                "file_path": str(path),
+                                **edit_fields,
+                            }
 
                 # Backup before editing
                 backup_path = path_validator.create_backup(str(path))
@@ -1527,9 +1621,9 @@ class FileIOToolsMixin:
                 # Write updated content
                 write_exact(path, updated_content)
                 reads.note(path)
-                reads.note_edit(path, old_content, new_content, turn_of(self))
+                reads.note_edit(path, old_content, new_content, turn_of(host))
 
-                console = getattr(self, "console", None)
+                console = getattr(host, "console", None)
                 if diff.strip():
                     display_error = _show_after_write(
                         console,
@@ -1552,13 +1646,14 @@ class FileIOToolsMixin:
                 path_validator.audit_write(
                     "edit",
                     str(path),
-                    len(updated_content),
+                    len(updated_content.encode("utf-8")),
                     "success",
                     detail,
                 )
 
                 impact = edit_impact(path, current_content, updated_content)
                 result = {
+                    **edit_fields,
                     "status": "success",
                     "file_path": str(path),
                     # Ahead of the diff, so a truncated result still carries it.
@@ -1582,20 +1677,24 @@ class FileIOToolsMixin:
             except BackupError as e:
                 # Nothing was written, so this must not enter the agent's
                 # memory as a durable 'writing here fails' lesson.
-                path_validator = getattr(self, "path_validator", None)
+                path_validator = path_validator_of(host)
                 if path_validator is not None:
                     path_validator.audit_write("edit", file_path, 0, "denied", str(e))
                 return {
+                    **edit_fields,
                     **NOT_EXECUTED,
                     "status": "error",
                     "error": str(e),
                 }
             except Exception as e:
-                path_validator = getattr(self, "path_validator", None)
+                path_validator = path_validator_of(host)
                 if path_validator is not None:
                     path_validator.audit_write("edit", file_path, 0, "error", str(e))
-                return {"status": "error", "error": str(e)}
+                return {**edit_fields, "status": "error", "error": str(e)}
 
+    def _register_source_updates(
+        self, target_of: Callable[[Dict[str, Any]], Path]
+    ) -> None:
         def _workspace_gaia_md_target(args: Dict[str, Any]) -> Path:
             return _workspace_target(self, args.get("project_root", ".")) / "GAIA.md"
 
