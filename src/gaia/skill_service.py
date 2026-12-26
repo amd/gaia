@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,6 +185,54 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         ) or self.browser_call_needs_confirmation(name, args)
 
 
+class _SkillImports:
+    """Gives one call its own helper modules and forgets them when it ends."""
+
+    def __init__(self, folder, scratch):
+        found = {
+            path.stem if path.is_file() else path.name
+            for path in folder.iterdir()
+            if path.suffix == ".py" or (path.is_dir() and any(path.glob("*.py")))
+        }
+        self._names = found - sys.stdlib_module_names - {"gaia", "__main__"}
+        self._scratch = self._real(scratch) + os.sep
+        self._before = dict(sys.modules)
+        # A same-named module from elsewhere would be used instead of the copy.
+        for name in self._before:
+            if self._supplied(name):
+                del sys.modules[name]
+
+    def close(self):
+        """Call before the folder is deleted: a deleted short path can't resolve."""
+        dropped = [
+            name
+            for name, module in list(sys.modules.items())
+            if module is not self._before.get(name)
+            and (self._supplied(name) or self._in_scratch(module))
+        ]
+        for name in dropped:
+            del sys.modules[name]
+        for name, module in self._before.items():
+            if name in dropped or self._supplied(name):
+                sys.modules[name] = module
+
+    def _supplied(self, name):
+        return name.partition(".")[0] in self._names
+
+    def _in_scratch(self, module):
+        # Read the dict: getattr can trigger a lazy module's import.
+        found = getattr(module, "__dict__", {})
+        paths = [found.get("__file__"), *(found.get("__path__") or ())]
+        return any(
+            isinstance(path, str) and self._real(path).startswith(self._scratch)
+            for path in paths
+        )
+
+    @staticmethod
+    def _real(path):
+        return os.path.normcase(os.path.realpath(path))
+
+
 class _SkillCall:
     """One call: checked first, then run once the native app has its approval."""
 
@@ -212,6 +261,7 @@ class _SkillCall:
         self._call = None
         self._bound = None
         self._entry = None
+        self._imports = None
 
     def close(self):
         if self._bound is not None:
@@ -222,6 +272,9 @@ class _SkillCall:
 
             self._entry = None
             unregister_skill_tools(self._name)
+        if self._imports is not None:
+            self._imports.close()
+            self._imports = None
         self._scratch.cleanup()
 
     def prepare(self):
@@ -265,6 +318,7 @@ class _SkillCall:
         from gaia.skills.loader import register_skill_tools
 
         host, qualified = self._host, self._skill.namespaced_tool_name(self._tool)
+        self._imports = _SkillImports(self._skill.directory, self._scratch.name)
         host.tools = register_skill_tools(self._skill)
         self._entry = host.tools[qualified]
         if self._params.get("session"):
