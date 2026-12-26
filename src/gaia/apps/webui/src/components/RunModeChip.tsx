@@ -16,7 +16,7 @@ import {
 } from '../stores/modelStore';
 import { MODE_ICONS, RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
-import { SupportTag } from './SupportTag';
+import { ProviderModelWarning, SupportTag } from './SupportTag';
 import { formatPrice } from './settings/cloudPrice';
 import { useT, type Translate } from '../i18n/useT';
 import { LOCAL_PROVIDER, providerName, providerNotice, runModeOfModelId, runModeOfProvider, shownInModelMenus } from '../utils/providerText';
@@ -199,6 +199,11 @@ export function RunModeChip() {
     const closeInfo = useCallback(() => setInfoRow(null), []);
     // Stable, so Popover's focus-on-open doesn't re-run (and refocus its first button) on each render.
     const close = useCallback(() => setOpen(false), []);
+    useEffect(() => {
+        const show = () => setOpen(true);
+        window.addEventListener('gaia:open-model-menu', show);
+        return () => window.removeEventListener('gaia:open-model-menu', show);
+    }, []);
     // Set when a fresh list lands after opening, so focus moves to the current model once.
     const focusOnLoad = useRef(false);
     // Set when the Fireworks list expands, so focus moves to its first newly visible model.
@@ -892,6 +897,7 @@ export function RunModeChip() {
                                             </span>
                                             <span className="popover-item-body is-inline">
                                                 <span className="popover-item-title is-model">{modelName}</span>
+                                                {provider.remote && <ProviderModelWarning model={m} />}
                                                 {!provider.remote && <SupportTag support={m.support} experimental={!!m.experimental} backendUntested={!!m.backend_untested} />}
                                                 {!provider.remote && m.size_gb ? (
                                                     <span className="popover-item-meta"><bdi dir="ltr">{m.size_gb} GB</bdi></span>
