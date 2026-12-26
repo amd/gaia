@@ -67,6 +67,8 @@ def test_a_report_is_rewritten_and_says_why():
         ("| a | b |\n| 1 | 2 |\n", "tables"),
         ("Figure 3 shows the trend.\nFigure 3. Weekly sales.", "charts or figures"),
         ("It grew[1] again.", "footnotes"),
+        ("The fee is 5%.\nFootnote: Except in January.", "footnotes"),
+        ("Rent | 900 Endnote: Paid monthly.", "footnotes"),
         ("Write to jane@example.com today.", "web or email addresses"),
         ("Order part QX-4471-B now.", "reference codes"),
     ],
@@ -516,3 +518,38 @@ def test_an_unsupported_or_empty_file_is_refused_by_name(tmp_path):
     empty.write_text("  \n", encoding="utf-8")
     with pytest.raises(DictationError, match="no text to dictate"):
         document_text(str(empty))
+
+
+@pytest.mark.parametrize("asked", ["MP3", " Mp3 ", "mp3"])
+def test_the_audio_format_is_read_in_any_case(asked):
+    from gaia.agents.tools.dictation_tools import DictationToolsMixin
+
+    where, fmt, refusal = DictationToolsMixin()._dictation_destinations(
+        "note", "", asked
+    )
+    assert (where, fmt, refusal) == (None, "mp3", None)
+
+
+def test_an_audio_format_it_cannot_write_is_refused():
+    from gaia.agents.tools.dictation_tools import DictationToolsMixin
+
+    _where, _fmt, refusal = DictationToolsMixin()._dictation_destinations(
+        "note", "", "ogg"
+    )
+    assert refusal["status"] == "error" and "got 'ogg'" in refusal["error"]
+
+
+def test_audio_is_never_saved_where_the_chat_deletes_it(tmp_path, monkeypatch):
+    import tempfile
+
+    from gaia.agents.tools.dictation_tools import DictationToolsMixin
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    scratch = tmp_path / "gaia-scratch-abc123"
+    scratch.mkdir()
+    where, _fmt, refusal = DictationToolsMixin()._dictation_destinations(
+        "note", str(scratch / "note.mp3"), "mp3"
+    )
+    assert where is None
+    assert "deleted when the chat ends" in refusal["error"]
+    assert "Leave output_path empty" in refusal["error"]

@@ -218,21 +218,14 @@ def test_autonomous_execution_restores_and_persists_real_database(monkeypatch, f
     db.add_message(session["id"], "assistant", "answer", model_messages=_trace())
     captured = []
 
-    class TickAgent:
-        conversation_history = []
-        device = "npu"
-        system_prompt = "test"
+    def dispatch(handler, request, **kwargs):
+        captured.extend(kwargs["turns"])
+        if fails:
+            raise RuntimeError("injected tick error")
+        handler.relayed_model_messages = _trace(request.message)
+        handler._emit({"type": "answer", "content": "done"})
 
-        def _register_tools(self):
-            pass
-
-        def process_query(self, query):
-            captured.append(self.conversation_history)
-            if fails:
-                raise RuntimeError("injected tick error")
-            return {"result": "done", "model_messages": _trace(query)}
-
-    monkeypatch.setattr(helpers, "_get_cached_agent", lambda *args: TickAgent())
+    monkeypatch.setattr(helpers, "_dispatch_sidecar_query", dispatch)
     loop = AgentLoop()
     loop._db = db
     monkeypatch.setattr(loop, "_get_actionable_goals", lambda: [])
@@ -324,7 +317,7 @@ def test_a_relayed_chat_says_once_when_older_turns_leave_the_view(monkeypatch):
     from gaia.ui.sidecar import daemon_client, relay
     from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
-    proxy = SimpleNamespace(init=lambda: (200, {}))
+    proxy = SimpleNamespace(init=lambda: (200, {}), capabilities=lambda: {})
     handle = SimpleNamespace(api_version="2.17", proxy=lambda: proxy)
     monkeypatch.setattr(daemon_client, "acquire_handle", lambda _id: handle)
     monkeypatch.setattr(relay, "relay_query", lambda *a, **kw: None)

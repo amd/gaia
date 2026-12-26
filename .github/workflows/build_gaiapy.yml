@@ -46,6 +46,8 @@ on:
       - 'setup.py'
       - 'pyproject.toml'
       - 'hub/agents/gaia/python/pyproject.toml'
+      - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'src/gaia/harness_cli.py'
       - 'hub/agents/gaia/python/packaging/**'
       # How sherpa-onnx is loaded depends on freeze.py's ALSA relink.
       - 'src/gaia/audio/diarize.py'
@@ -81,19 +83,17 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Empty for every row but linux-x64, which builds on the glibc floor.
     container: ${{ matrix.container }}
-    # darwin-x64 (Intel) is BEST-EFFORT, built on macos-26-intel (the latest
-    # Intel image; macos-13 retired Dec 2025, Intel images supported through
-    # Aug 2027). TRADE-OFF: building on the newest macOS can raise the frozen
-    # binary's minimum-OS, so Intel-Mac users on older macOS may not be able to
-    # run it; switch to macos-15-intel if broad backward-compat matters more
-    # than a current toolchain. PyInstaller can't cross-compile, so an Intel
-    # binary needs an Intel host. The leg may fail without failing the release
+    # darwin-x64 (Intel) is BEST-EFFORT, built on macos-15-intel. macos-26-intel
+    # machines stop answering mid-job, where no step limit can fire
+    # (actions/runner-images#15596). GitHub retires macos-15-intel on
+    # 2027-11-29 (actions/runner-images#15456). PyInstaller can't cross-compile,
+    # so an Intel binary needs an Intel host. The leg may fail without failing the release
     # (continue-on-error + required:false); `publish` gates only on the 3
     # REQUIRED platforms. A miss is announced LOUDLY (::warning:: + job summary)
     # and Intel users still fail loudly at install — never silent.
     continue-on-error: ${{ !matrix.required }}
-    # About twice a healthy freeze, so a dead runner fails in minutes: the Intel
-    # Mac leg freezes in 10-12 minutes and has hung for 49 with no log.
+    # The wrapper now builds a native engine and exercises it after freezing.
+    # Keep a separate cap on a stalled PyInstaller process.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       # Never let one slow/stuck leg cancel the others — each platform freezes
@@ -131,13 +131,13 @@ jobs:
             # The container has no alsa-lib, so speaker labelling must name it.
             smoke_args: --alsa missing
           # darwin-x64 (Intel) BEST-EFFORT — see the job-level comment above.
-          - os: macos-26-intel
+          - os: macos-15-intel
             platform: darwin-x64
             key: darwin-x64
             artifact: gaia-agent-darwin-x64
             frozen: gaia-agent
             required: false
-            timeout: 25
+            timeout: 45
     steps:
       # Job-level `if` can't see the matrix, so each leg checks it was asked for.
       - name: Is this platform wanted
@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           dnf install -y --setopt=install_weak_deps=False \
-            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils
+            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils cmake make
           ln -sf /usr/bin/python3.12 /usr/local/bin/python
           echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
           # The image declares no PATH, so once setup-uv adds to GITHUB_PATH the
@@ -229,6 +229,7 @@ jobs:
             -e hub/agents/gaia/python
 
       - name: Freeze one-file binary
+        timeout-minutes: 25
         if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
@@ -254,6 +255,42 @@ jobs:
           set -euo pipefail
           .venv-freeze/bin/python "${PACKAGING}/check_glibc.py" \
             "${FREEZE_DIST}/${{ matrix.frozen }}" --max "${{ matrix.glibc_floor }}"
+
+      # publish.yml builds the release engine independently. This local HTTP
+      # test build also works on the wrapper's older glibc floor and Intel Mac.
+      # Keep it out of every release artifact and the freeze environment.
+      - name: Build gaiacpp for wrapper tests
+        if: steps.want.outputs.build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Intel Macs can time out optimizing a throwaway smoke-test engine.
+          # Keep release semantics without spending the test budget on -O3.
+          flags=(-DCMAKE_BUILD_TYPE=Release)
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            flags+=("-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG")
+          fi
+          cmake -S cpp -B cpp/build "${flags[@]}" \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_TESTING_LIB=OFF \
+            -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
+          cmake --build cpp/build --config Release --target gaiacpp --parallel 3
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            native="$GITHUB_WORKSPACE/cpp/build/Release/gaiacpp.exe"
+          else
+            native="$GITHUB_WORKSPACE/cpp/build/gaiacpp"
+          fi
+          "$native" --version
+          echo "GAIA_GAIACPP_PATH=$native" >> "$GITHUB_ENV"
+
+      - name: Share the test engine with the Linux distro checks
+        if: steps.want.outputs.build == 'true' && matrix.key == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: cpp/build/gaiacpp
+          if-no-files-found: error
+          retention-days: 2
 
       # The gate that matters: the FROZEN binary must actually boot and serve.
       # An import that only resolves in the dev venv (a hidden import PyInstaller
@@ -346,7 +383,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_1
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: gaia-agent-linux-x64
           path: agent
@@ -354,10 +391,27 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_1.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: gaia-agent-linux-x64
           path: agent
+
+      - name: Download the matching local test engine
+        uses: actions/download-artifact@v8
+        id: download_engine
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: test-engine
+
+      - name: Download the test engine (second try)
+        uses: actions/download-artifact@v8
+        if: steps.download_engine.outcome == 'failure'
+        timeout-minutes: 3
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: test-engine
 
       # The bare image has no ALSA: the agent must still start, and speaker
       # labelling must name the package to install.
@@ -365,7 +419,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x agent/gaia-agent-linux-x64
+          chmod +x agent/gaia-agent-linux-x64 test-engine/gaiacpp
+          export GAIA_GAIACPP_PATH="$PWD/test-engine/gaiacpp"
           python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64 --alsa missing
 
       - name: Install the system ALSA library

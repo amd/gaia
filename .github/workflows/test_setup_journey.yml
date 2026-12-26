@@ -6,10 +6,8 @@
 # the real backend with an empty HOME and GAIA_HOME against a fake Lemonade
 # (installer/headless/fake_model_server.py --catalog), then drives the real app
 # with Playwright. `gaia init`, the Test step's checks and a real turn through the
-# installed GAIA assistant binary (the hub's published build) all run for real;
-# only the model server is fake. The assistant is fetched from the hub once per
-# job and served locally: ~20 live 150 MB downloads per OS stalled tests on a
-# slow or dropped one.
+# native gaiacpp binary all run for real. Only the model server is fake.
+# An unavailable Hub proves the optional Python launcher is never required.
 #
 # This layer is Chromium against the UI the backend serves, not the Electron
 # shell: installers, the tray and window controls are test_installers_headless.yml's,
@@ -19,6 +17,7 @@
 # Covered, in English and Arabic (src/gaia/apps/webui/e2e/setup.journey.ts):
 # checks finish with no click; Download and start reaches Test and Ready;
 # Customize and its Verified/Untested labels; the gateway greyed, then offered;
+# native setup and first chat, and an agent-only failure on all three systems;
 # a second launch; Settings' Setup run again; a failed download, a full disk and
 # a server that won't start, each recovered with a button; no GPU change unless
 # chosen; and a chat with no models prompting to download. Screenshots of every
@@ -55,9 +54,14 @@ on:
       - 'src/gaia/ui/setup*'
       - 'tests/conftest.py'
       - 'tests/setup_journey/**'
-      # The journeys that pick gaiacpp: how it is fetched, found and listed.
+      # The native agent's discovery, launch, and first chat.
       - 'util/fetch_ci_gaiacpp.py'
       - 'src/gaia/daemon/sidecars/fetch.py'
+      - 'src/gaia/daemon/sidecars/gaiacpp_fetch.py'
+      - 'src/gaia/daemon/sidecars/manager.py'
+      - 'src/gaia/daemon/sidecars/native_launch.py'
+      - 'src/gaia/ui/_chat_helpers.py'
+      - 'src/gaia/ui/sidecar/relay.py'
       - 'src/gaia/ui/routers/agent_programs.py'
   workflow_dispatch:
 
@@ -100,7 +104,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
@@ -114,20 +118,16 @@ jobs:
       - name: Build the web UI
         working-directory: src/gaia/apps/webui
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
           npx -y npm@11 ci
           npm run build
+          npx tsc --noEmit -p e2e/tsconfig.json
 
       - name: Install Chromium
         working-directory: src/gaia/apps/webui
         run: npx playwright install --with-deps chromium
 
-      - name: Mirror the GAIA assistant from the hub
-        run: python installer/headless/hub_mirror.py --out "$RUNNER_TEMP/hub-mirror"
-
-      # For the journeys that choose gaiacpp on Customize: the real program, as
-      # main last built it for this platform. build_agents.yml tests a pull
-      # request's own cpp/ changes.
+      # Every journey starts the native program main last built for this
+      # platform. build_agents.yml tests a pull request's own cpp/ changes.
       - name: Fetch main's gaiacpp
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,8 +138,6 @@ jobs:
 
       - name: Walk first-run setup
         working-directory: src/gaia/apps/webui
-        env:
-          GAIA_E2E_HUB_MIRROR: ${{ runner.temp }}/hub-mirror
         run: npx playwright test -c e2e/playwright.config.ts
 
       - uses: actions/upload-artifact@v7

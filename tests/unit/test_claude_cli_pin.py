@@ -125,9 +125,51 @@ def test_no_workflow_installs_the_cli_unpinned_for_an_eval():
     assert not offenders, offenders
 
 
-def test_every_cli_install_uses_the_one_pin():
-    """Non-eval workflows and the account probe install the same CLI as the eval."""
+def _action_cli() -> str:
+    """The CLI version every pinned claude-code-action names in its comment."""
+    uses = re.compile(r"anthropics/claude-code-action@([0-9a-f]{40})  # .*")
+    found = {
+        m.group(0)
+        for path in WORKFLOWS.glob("*.yml")
+        for m in uses.finditer(path.read_text(encoding="utf-8"))
+    }
+    assert len(found) == 1, f"claude-code-action is pinned several ways: {found}"
+    cli = re.search(r"\(CLI (\d+\.\d+\.\d+)\)", found.pop())
+    assert cli, "name the bundled CLI in the pin's comment: `# <version> (CLI x.y.z)`"
+    return cli.group(1)
+
+
+def test_the_walkthrough_runs_the_same_cli_as_the_action():
+    versions = [
+        (step.get("with") or {}).get("version")
+        for _, steps in _steps("claude-weekly-doc-walkthrough.yml")
+        for step in steps
+        if step.get("uses") == INSTALL_USES
+    ]
+    assert versions == [_action_cli()]
+
+
+def test_every_claude_job_names_its_model_and_effort():
+    """Without --effort the CLI picks one, and its pick changes between versions."""
+    checked = 0
+    for path in WORKFLOWS.glob("claude*.yml"):
+        for job in (_load(path).get("jobs") or {}).values():
+            for holder in [job, *(job.get("steps") or [])]:
+                args = (holder.get("with") or {}).get("claude_args")
+                if args is None or args.strip().startswith("${{ inputs."):
+                    continue
+                checked += 1
+                assert re.search(r"--model \S+", args), path.name
+                assert re.search(
+                    r"--effort (low|medium|high|xhigh|max)\b", args
+                ), f"{path.name}: a claude_args has no --effort"
+    assert checked >= 10
+
+
+def test_every_cli_install_uses_one_of_the_two_pins():
+    """The account probe runs the eval's CLI; review jobs run the action's."""
     pin = _pin()
+    allowed = {pin, _action_cli()}
     credential = _load(
         REPO / ".github" / "actions" / "claude-credential" / "action.yml"
     )
@@ -142,12 +184,12 @@ def test_every_cli_install_uses_the_one_pin():
                 continue
             versions = literal.findall(line)
             if not versions or any(
-                not v.startswith("$") and v != pin for v in versions
+                not v.startswith("$") and v not in allowed for v in versions
             ):
                 offenders.append(f"{path.relative_to(REPO)}: {line.strip()}")
     assert (
         not offenders
-    ), f"install-claude-cli pins {pin}; these install another version: {offenders}"
+    ), f"the pins are {sorted(allowed)}; these install another version: {offenders}"
 
 
 def _probe_snippet(workflow: str) -> str:

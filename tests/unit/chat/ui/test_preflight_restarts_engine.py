@@ -228,7 +228,7 @@ def test_an_engine_that_will_not_start_says_why_and_how_to_repair_it(
     )
     assert "GAIA's AI engine couldn't start" in shown
     assert MISSING in shown
-    assert "Settings > Setup" in shown
+    assert "Settings > Models > Setup" in shown
     assert "`" not in shown and "gaia init" not in shown
     assert "local LLM" not in shown
     assert "Send the message again" not in shown

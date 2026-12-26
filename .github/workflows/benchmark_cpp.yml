@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # the baseline is an artifact of main's last run
 
 jobs:
   benchmark:
@@ -46,23 +47,6 @@ jobs:
           path: cpp/build-bench/_deps
           key: fetchcontent-bench-${{ matrix.os }}-${{ hashFiles('cpp/CMakeLists.txt') }}
           restore-keys: fetchcontent-bench-${{ matrix.os }}-
-
-      # Restore baseline from last main-branch run (prefix match gets latest)
-      - name: Restore benchmark baseline
-        id: restore-baseline
-        uses: actions/cache/restore@v6
-        with:
-          path: cpp/benchmark-results.json
-          key: benchmark-baseline-${{ matrix.os }}-dummy
-          restore-keys: benchmark-baseline-${{ matrix.os }}-
-
-      # Rename restored results to baseline path so the compare step can find it
-      - name: Rename restored cache to baseline
-        shell: bash
-        run: |
-          if [ -f cpp/benchmark-results.json ]; then
-            mv cpp/benchmark-results.json cpp/benchmark-baseline.json
-          fi
 
       # Build static library + examples + benchmarks
       - name: Configure CMake (static + benchmarks)
@@ -98,7 +82,6 @@ jobs:
 
       # Measure sizes and run all benchmarks on Linux
       - name: Run benchmarks (Linux)
-        id: bench-linux
         if: runner.os == 'Linux'
         run: |
           STATIC=$(stat -c%s cpp/build-bench/libgaia_core.a)
@@ -115,7 +98,6 @@ jobs:
 
       # Measure sizes and run all benchmarks on Windows
       - name: Run benchmarks (Windows)
-        id: bench-windows
         if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -130,6 +112,53 @@ jobs:
             --static-lib-size $static `
             --shared-lib-size $shared `
             --exe-size $exe
+
+      # The baseline is the artifact of main's newest earlier push run, not a cache: the
+      # repository's caches pass GitHub's 10 GB limit, which evicted it within hours.
+      # Only this repository's own pushes count, so no pull request can supply one.
+      - name: Fetch main's benchmark baseline
+        id: baseline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: cpp-benchmark-${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build_cpp.yml/runs?branch=main&event=push&per_page=50" \
+            --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\" and .id != $GITHUB_RUN_ID) | .id")" \
+            || { echo "::error::Not measured: could not list main's C++ runs (error above). The token needs actions: read."; exit 1; }
+          for run in ${runs//$'\r'/}; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$ARTIFACT" --jq '[.artifacts[] | select(.expired | not)] | length')" \
+              || { echo "::error::Not measured: could not list the artifacts of main's run $run (error above)."; exit 1; }
+            [ "${count//$'\r'/}" -gt 0 ] || continue
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D cpp/benchmark-baseline \
+              || { echo "::error::Not measured: could not download $ARTIFACT from main's run $run (error above)."; exit 1; }
+            mv cpp/benchmark-baseline/benchmark-results.json cpp/benchmark-baseline.json
+            echo "Baseline: $ARTIFACT from main's run $run"
+            exit 0
+          done
+          echo "No earlier push run on main keeps a $ARTIFACT artifact."
+          echo "missing=true" >> "$GITHUB_OUTPUT"
+
+      # Only a successful search with no retained measurement may use the
+      # PR's exact base. A permissions or download failure still fails the job.
+      - name: Check out the PR base for a cold size comparison
+        if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .benchmark-base
+          persist-credentials: false
+
+      - name: Measure binary sizes at the PR base
+        if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test -n "$BASE_SHA"
+          test "$(git -C .benchmark-base rev-parse HEAD)" = "$BASE_SHA"
+          bash cpp/benchmarks/rebuild_size_baseline.sh .benchmark-base cpp/benchmark-baseline.json
 
       # Compare current results against baseline (binary size: 10%, timing _us
       # metrics: 50%, memory_per_step_growth: 75%, all others: 15%)
@@ -151,8 +180,14 @@ jobs:
               only_sizes='.results |= map(select(.name | startswith("binary_size_")))'
               jq "$only_sizes" "$BASELINE" > cpp/benchmark-baseline-sizes.json
               jq "$only_sizes" "$CURRENT" > cpp/benchmark-results-sizes.json
-              [ "$(jq '.results | length' cpp/benchmark-results-sizes.json)" = 3 ] || {
-                echo "::error::expected 3 binary_size_* metrics in cpp/benchmark-results.json"; exit 1; }
+              for file in cpp/benchmark-{baseline,results}-sizes.json; do
+                jq -e '
+                  (.results | map(.name) | sort) ==
+                    ["binary_size_example_exe_bytes", "binary_size_shared_lib_bytes", "binary_size_static_lib_bytes"] and
+                  all(.results[]; .unit == "bytes" and (.value | type == "number") and .value > 0)
+                ' "$file" >/dev/null || {
+                  echo "::error::Expected three positive binary sizes in $file"; exit 1; }
+              done
               BASELINE=cpp/benchmark-baseline-sizes.json
               CURRENT=cpp/benchmark-results-sizes.json
             fi
@@ -161,22 +196,15 @@ jobs:
               --baseline "$BASELINE" \
               --current  "$CURRENT"
           elif [ "$SIZES_ONLY" = "true" ]; then
-            echo "::error::No benchmark baseline from main to compare binary sizes against (cache benchmark-baseline-${{ matrix.os }}-* missing or expired). The next push to main that touches cpp/ and passes C++ Benchmarks saves one; re-run this job after that."
+            echo "::error::Not measured: no benchmark baseline from main to compare binary sizes against (no recent push run on main keeps a cpp-benchmark-${{ matrix.os }} artifact). The next push to main that touches cpp/ and passes C++ Benchmarks uploads one; re-run this job after that."
             exit 1
           else
             echo "::warning::No benchmark baseline found — this run establishes the baseline"
           fi
 
-      # Save new baseline only on pushes to main (immutable cache: unique key per run). Saved even when the
-      # comparison above fails: main is what merged, and skipping the save leaves PRs measured against an old size.
-      - name: Save benchmark baseline
-        if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && (steps.bench-linux.outcome == 'success' || steps.bench-windows.outcome == 'success')"
-        uses: actions/cache/save@v6
-        with:
-          path: cpp/benchmark-results.json
-          key: benchmark-baseline-${{ matrix.os }}-${{ github.run_id }}
-
-      # Always upload results as an artifact for inspection
+      # Always upload results: for inspection, and on main as the next runs' baseline.
+      # Uploaded even when the comparison above fails: main is what merged, and
+      # skipping it would leave PRs measured against an old size.
       - name: Upload benchmark results
         uses: actions/upload-artifact@v7
         if: always()

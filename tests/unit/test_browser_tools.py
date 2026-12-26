@@ -14,7 +14,7 @@ import pytest
 # WebClient / BrowserToolsMixin tests below don't need it, so import it lazily
 # and skip only the ChatAgent integration class when the wheel is absent.
 try:
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 except ImportError:
     ChatAgent = ChatAgentConfig = None
 
@@ -1365,8 +1365,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
         assert agent._web_client is not None
@@ -1381,8 +1381,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
         assert agent._web_client is None
@@ -1399,8 +1399,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
         assert agent._web_client._timeout == 60
@@ -1417,8 +1417,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
 
@@ -1438,8 +1438,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
 
@@ -1535,3 +1535,172 @@ class TestDuckDuckGoFailuresAreNotEmptyResults:
 
         assert "No results found" not in str(result)
         assert "429" in str(result)
+
+
+class TestSnapshotHrefRendering:
+    """Snapshot JS and renderer carry clean link hrefs for anchor elements."""
+
+    def test_render_includes_href_arrow_and_caps_at_max_length(self):
+        from gaia.browser.snapshot import MAX_HREF_CHARS, render
+
+        long_url = "https://example.com/" + "a" * 250
+        snap = {
+            "title": "Docs",
+            "url": "https://example.com/",
+            "elements": [
+                {
+                    "ref": "g1e1",
+                    "role": "link",
+                    "name": "Guide",
+                    "href": "https://example.com/guide",
+                },
+                {
+                    "ref": "g1e2",
+                    "role": "link",
+                    "name": "Long",
+                    "href": long_url,
+                },
+                {
+                    "ref": "g1e3",
+                    "role": "button",
+                    "name": "Submit",
+                },
+            ],
+            "text": "",
+        }
+        out = render(snap, include_text=False)
+        assert 'g1e1 link "Guide" -> https://example.com/guide' in out
+        assert f'g1e2 link "Long" -> {long_url[:MAX_HREF_CHARS]}' in out
+        assert long_url not in out
+        assert 'g1e3 button "Submit"' in out
+        assert 'g1e3 button "Submit" ->' not in out
+
+    def test_snapshot_js_filters_noisy_hrefs_and_caps_length(self):
+        from gaia.browser.snapshot import _SNAPSHOT_JS, MAX_HREF_CHARS, snapshot_args
+
+        assert snapshot_args(1)["maxHrefChars"] == MAX_HREF_CHARS
+        assert "javascript:" in _SNAPSHOT_JS
+        assert "mailto:" in _SNAPSHOT_JS
+        assert "startsWith('#')" in _SNAPSHOT_JS
+        assert "rec.href" in _SNAPSHOT_JS
+
+    def test_snapshot_js_marks_aria_disabled_and_fieldset_disabled(self):
+        import json as _json
+        import shutil
+        import subprocess
+
+        from gaia.browser.snapshot import _SNAPSHOT_JS, render, snapshot_args
+
+        assert "aria-disabled" in _SNAPSHOT_JS
+        assert "fieldset[disabled]" in _SNAPSHOT_JS
+        assert "closestDeep" in _SNAPSHOT_JS
+
+        node = shutil.which("node")
+        if node:
+            # Execute the real _SNAPSHOT_JS against a minimal DOM + open Shadow DOM mock.
+            driver = f"""
+const fn = {_SNAPSHOT_JS};
+const makeEl = (opts) => {{
+  const attrs = opts.attrs || {{}};
+  const el = {{
+    nodeType: 1,
+    tagName: (opts.tag || 'DIV').toUpperCase(),
+    disabled: Boolean(opts.disabled),
+    checked: false,
+    innerText: opts.text || '',
+    textContent: opts.text || '',
+    children: opts.children || [],
+    childNodes: opts.children || [],
+    shadowRoot: opts.shadowRoot || null,
+    parentElement: null,
+    _root: null,
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    getBoundingClientRect() {{ return {{ width: 100, height: 30, top: 10, left: 10, right: 110, bottom: 40 }}; }},
+    matches(sel) {{
+      if (sel === 'fieldset[disabled]') return el.tagName === 'FIELDSET' && el.disabled;
+      if (sel.includes('[role=option]') && attrs.role === 'option') return true;
+      if (sel.includes('button') && el.tagName === 'BUTTON') return true;
+      return false;
+    }},
+    closest(sel) {{
+      let cur = el;
+      while (cur) {{
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }}
+      return null;
+    }},
+    getRootNode() {{ return el._root || document; }},
+    querySelectorAll() {{ return []; }},
+  }};
+  return el;
+}};
+const prod = makeEl({{ tag: 'LI', text: 'Productivity', attrs: {{ role: 'option', 'aria-disabled': 'true' }} }});
+const tools = makeEl({{ tag: 'LI', text: 'Developer Tools', attrs: {{ role: 'option', 'aria-disabled': 'false' }} }});
+const shadowBtn = makeEl({{ tag: 'BUTTON', text: 'Shadow Action' }});
+const host = makeEl({{ tag: 'DIV' }});
+const shadowRoot = {{ host, querySelectorAll: () => [shadowBtn], children: [shadowBtn], childNodes: [shadowBtn] }};
+shadowBtn._root = shadowRoot;
+host.shadowRoot = shadowRoot;
+const fieldset = makeEl({{ tag: 'FIELDSET', disabled: true, children: [host] }});
+host.parentElement = fieldset;
+
+global.Node = {{ TEXT_NODE: 3, ELEMENT_NODE: 1 }};
+global.window = {{
+  location: {{ href: 'https://chrome.google.com/webstore/devconsole/edit' }},
+  getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1' }}),
+}};
+global.location = global.window.location;
+global.getComputedStyle = global.window.getComputedStyle;
+global.document = {{
+  title: 'Store Listing',
+  body: {{ innerText: 'Productivity Developer Tools Shadow Action', children: [prod, tools, fieldset] }},
+  querySelectorAll(sel) {{
+    if (sel.includes('data-gaia-ref')) return [];
+    if (sel === 'table') return [];
+    if (sel === '*') return [prod, tools, fieldset, host];
+    return [prod, tools];
+  }},
+}};
+const snap = fn({_json.dumps(snapshot_args(1))});
+process.stdout.write(JSON.stringify(snap));
+"""
+            out = subprocess.check_output([node, "-e", driver], text=True)
+            snap = _json.loads(out)
+            by_name = {e["name"]: e for e in snap["elements"]}
+            assert by_name["Productivity"].get("disabled") is True
+            assert not by_name["Developer Tools"].get("disabled")
+            assert by_name["Shadow Action"].get("disabled") is True
+            rendered = render(snap, include_text=False)
+            assert 'option "Productivity" (disabled)' in rendered
+            assert 'option "Developer Tools" (disabled)' not in rendered
+            assert 'button "Shadow Action" (disabled)' in rendered
+
+    def test_pane_driver_upload_sends_upload_action(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        from gaia.browser.pane_driver import PaneDriver
+
+        img = tmp_path / "shot.png"
+        img.write_bytes(b"png")
+        driver = PaneDriver.__new__(PaneDriver)
+        driver._act = MagicMock()
+        driver._target = MagicMock(
+            return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'}
+        )
+        driver.snapshot = MagicMock(
+            return_value={
+                "url": "https://chrome.google.com",
+                "elements": [],
+                "text": "",
+            }
+        )
+
+        snap = driver.upload("g9e29", [str(img)])
+        driver._act.assert_called_once_with(
+            {"kind": "upload", "files": [str(img.resolve())]},
+            {"frameId": None, "selector": '[data-gaia-ref="g9e29"]'},
+        )
+        assert snap["url"] == "https://chrome.google.com"

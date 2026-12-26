@@ -215,9 +215,23 @@ const (
 // renameLock is swapped in tests to simulate a lock that cannot be moved aside.
 var renameLock = os.Rename
 
+// One settings file per app. Queue local readers and writers before they
+// contend with the desktop updater. Otherwise every local waiter polls the
+// same file, and a burst of writes can exhaust the wait on a busy disk.
+var configSlot = make(chan struct{}, 1)
+
 func withConfigLock(path string, readOnly bool, fn func() error) error {
-	lock := path + ".lock"
 	deadline := time.Now().Add(lockWait)
+	timer := time.NewTimer(lockWait)
+	defer timer.Stop()
+	select {
+	case configSlot <- struct{}{}:
+		defer func() { <-configSlot }()
+	case <-timer.C:
+		return fmt.Errorf("%s is busy in this app — try again in a moment", path)
+	}
+	// Waiting for the other app uses only the time left after queuing.
+	lock := path + ".lock"
 	var lastErr error
 	for {
 		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

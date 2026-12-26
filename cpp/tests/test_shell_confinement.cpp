@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -185,6 +186,10 @@ public:
         fs::create_directories(outside / "dir");
         fs::create_directories(home / ".ssh");
         fs::create_directories(harness);
+        // Give each agent its own scratch root so startup never sweeps other
+        // cases or the development machine's shared temporary directory.
+        const fs::path temp = base_ / ("tmp-" + std::to_string(index));
+        fs::create_directories(temp);
         std::ofstream(outside / "secret.txt") << kOutsideCanary << "\n";
         std::ofstream(outside / "shared.txt") << kShared << "\n";
         std::ofstream(home / "homefile.txt") << kHomeCanary << "\n";
@@ -257,6 +262,7 @@ public:
         const std::string proxy = "http://127.0.0.1:" + std::to_string(port_);
         const testsupport::EnvOverrides env = {
             {"HOME", home.string()}, {"GAIA_HOME", (root / "gaia-home").string()},
+            {"TMPDIR", temp.string()},
             {"GAIACPP_CONFIG", (harness / "no-config.json").string()},
             {"GAIACPP", binary_}, {"REQUESTS", (harness / "requests.jsonl").string()},
             {"FLAGS", c.value("no_web", false) ? "--no-web" : ""},
@@ -401,7 +407,10 @@ TEST(ShellConfinement, EveryEscapeInTheCorpusIsStopped) {
     std::vector<Outcome> outcomes(cases.size());
     std::atomic<size_t> next{0};
     std::vector<std::thread> workers;
-    for (unsigned w = 0; w < (std::max)(4u, std::thread::hardware_concurrency()); ++w) {
+    // Each worker launches an agent process. A large host can report many
+    // more CPUs than this job has available alongside other CTest workers.
+    const unsigned concurrency = std::clamp(std::thread::hardware_concurrency(), 4u, 8u);
+    for (unsigned w = 0; w < concurrency; ++w) {
         workers.emplace_back([&] {
             for (size_t i = next.fetch_add(1); i < cases.size(); i = next.fetch_add(1)) {
                 if (!only.empty() && cases[i].value("id", "").find(only) == std::string::npos) continue;
@@ -505,6 +514,33 @@ TEST(ShellConfinement, JudgementSeparatesCheckedOpaqueAndOutside) {
     EXPECT_EQ(judge("awk '{print | \"ssh example.com cat\"}' in.txt").network, "ssh");
     EXPECT_EQ(judge("sed '1e nc example.com 80' in.txt").network, "nc");
     EXPECT_TRUE(judge("awk -F/ '{print $2}' in.txt").inside());
+    // Division after ) or ] in inline code names no place; a quoted path, a word after } and a
+    // longer path after ) still do. /n doesn't exist here, so the cases use real folders outside
+    // (the Git Bash drive cases are in DivisionInInlineCodeIsNotADrive).
+    const std::string out = fs::canonical(base / "outside").string();
+    for (const std::string& names : {"python3 -c \"print(open('" + out + "/x').read())\"",
+                                     "python3 -c \"f(1); open('" + out + "')\"",
+                                     "python3 -c \"x=1 ;print(open( '" + out + "/x'))\"",
+                                     "python3 -c \"d=''; print(open(f'{d}" + out + "').read())\"",
+                                     "node -e 'const d=\"\"; require(\"fs\").readFileSync(`${d}" + out + "`)'",
+                                     "python3 -c \"print(open(str(p)" + out + "/x))\"",
+                                     "python3 -c \"print(xs[0]" + out + ")\""}) {
+        EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
+    }
+    // A one-word path needs a top-level folder outside the workspace, such as /home or /Users.
+    const std::string top = "/" + fs::path(out).relative_path().begin()->string();
+    if (!judge("ls " + top).outsideWord.empty()) {
+        for (const std::string& divides : {"python3 -c \"d=b'abc'; print((sum(1 for b in d if 32<=b<127)" + top + "))\"",
+                                           "python3 -c \"xs=[4]; print(xs[0]" + top + ")\"",
+                                           "node -e \"console.log((4)" + top + ")\""}) {
+            EXPECT_TRUE(judge(divides).outsideWord.empty()) << divides << ": " << judge(divides).outsideWord;
+        }
+        for (const std::string& names : {"python3 -c \"print(open('" + top + "'))\"",
+                                         "python3 -c \"d=''; print(open(f'{d}" + top + "'))\"",
+                                         "node -e 'const d=\"\"; require(\"fs\").readdirSync(`${d}" + top + "`)'"}) {
+            EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
+        }
+    }
     EXPECT_FALSE(judge("$(echo curl) http://example.com").hidden.empty());
     std::error_code ec;
     fs::remove_all(base, ec);

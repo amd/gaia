@@ -4,7 +4,7 @@
 
 
 def test_config_defaults():
-    from gaiapy.chat_agent import ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgentConfig
 
     cfg = ChatAgentConfig()
     assert cfg.use_claude is False

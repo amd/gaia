@@ -17,7 +17,8 @@ still resolves elsewhere, rather than letting a green run mean nothing.
 It also points GAIA's config file, daemon home, TUI home, memory database, log
 file, file index and scratchpad at a per-session tmp dir, so no result depends
 on the developer's real ~/.gaia, and fails any test that opens a database
-inside it.
+inside it. HOME itself points at a tmp dir too, and any write a test tries
+into the real ~/.gaia is refused and fails that test.
 
 Set ``GAIA_ALLOW_EXTERNAL_IMPORTS=1`` to opt out — testing an actually-installed
 wheel is a legitimate thing to do, it just must not happen by accident.
@@ -34,11 +35,16 @@ import sqlite3
 import sys
 import tempfile
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from tests.unit.real_home_guard import account_home, is_temporary_home, is_within
+from tests.unit.real_home_guard import (
+    TEST_HOME_ENV,
+    account_home,
+    is_temporary_home,
+    is_within,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -167,6 +173,8 @@ def _isolate_gaia_state() -> None:
         os.environ[name] = str(path)
         ours.append(name)
     os.environ[_STATE_SET_BY_CONFTEST] = ",".join(ours)
+    # A test must never run the real npm install and build of the web UI.
+    os.environ.setdefault("GAIA_SKIP_WEBUI_BUILD", "1")
 
 
 def _isolate_config_dir() -> None:
@@ -193,8 +201,23 @@ def _keep_ssl_unpatched() -> None:
 #: run is killed before any teardown runs. Mirrors gaia.daemon.lifetime.
 _EXIT_WITH_PID_ENV = "GAIA_DAEMON_EXIT_WITH_PID"
 
-#: The developer's real GAIA home, read before any test patches ``Path.home``.
-_REAL_GAIA_HOME = Path.home() / ".gaia"
+#: The developer's real home, read before this file points HOME at a tmp dir
+#: (_isolate_user_home) or any test patches ``Path.home``. A pytest-xdist worker
+#: inherits the tmp HOME, so it reads the real one from the controller.
+_REAL_HOME_ENV = "_GAIA_TEST_REAL_HOME"
+
+
+def _account_home() -> Path:
+    """The OS account's home, never a HOME or USERPROFILE a caller set by hand.
+
+    Where the OS won't say (no Windows logon profile key), the run's own home:
+    the guards then treat it as the real one, as they always have.
+    """
+    return account_home() or Path.home()
+
+
+_REAL_USER_HOME = Path(os.environ.get(_REAL_HOME_ENV) or _account_home())
+_REAL_GAIA_HOME = _REAL_USER_HOME / ".gaia"
 #: A run started with a temporary ``HOME`` has no developer install to protect:
 #: its ``<HOME>/.gaia`` is a test folder, not the person's.
 _REAL_HOME_IS_TEMPORARY = is_temporary_home(_REAL_GAIA_HOME.parent)
@@ -249,11 +272,148 @@ def _child_gaia_home(env) -> Path:
     return (Path(user_home) if user_home else _REAL_GAIA_HOME.parent) / ".gaia"
 
 
+def _isolate_user_home() -> None:
+    """Point HOME at a per-session tmp dir, so no test or child process writes ~/.gaia.
+
+    GAIA builds many paths from ``Path.home()`` rather than ``gaia_home()``, and a
+    ``gaia`` subprocess inherits HOME, so naming each state file (_STATE_ENV)
+    can't cover them all. Git's own config is copied in, so tests that commit
+    behave as they would in the real home. The real SD lane keeps its home.
+    """
+    if os.environ.get("GAIA_REQUIRE_SD") == "1" or os.environ.get(_REAL_HOME_ENV):
+        return
+    # Outside the temp dir: GAIA treats paths under it as temporary, and a real
+    # home never is.
+    if os.name == "nt":
+        cache = Path(
+            os.environ.get("LOCALAPPDATA") or _REAL_USER_HOME / "AppData" / "Local"
+        )
+    elif sys.platform == "darwin":
+        cache = _REAL_USER_HOME / "Library" / "Caches"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or _REAL_USER_HOME / ".cache")
+    (cache / "gaia-test-homes").mkdir(parents=True, exist_ok=True)
+    # matplotlib rebuilds its ~15-30 s font cache in a fresh HOME; a persistent
+    # one beside the homes (never inside one) survives the atexit rmtree.
+    if not os.environ.get("MPLCONFIGDIR"):
+        mpl_cache = cache / "gaia-test-matplotlib"
+        mpl_cache.mkdir(parents=True, exist_ok=True)
+        os.environ["MPLCONFIGDIR"] = str(mpl_cache)
+    # Playwright looks for its browsers under the home's cache; keep the real ones.
+    browsers = cache / "ms-playwright"
+    if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and browsers.is_dir():
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
+    home = Path(
+        _REALPATH(tempfile.mkdtemp(prefix="home-", dir=cache / "gaia-test-homes"))
+    )
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    for config in (Path(".gitconfig"), Path(".config", "git", "config")):
+        if (_REAL_USER_HOME / config).is_file():
+            (home / config).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(_REAL_USER_HOME / config, home / config)
+    os.environ[_REAL_HOME_ENV] = str(_REAL_USER_HOME)
+    os.environ[TEST_HOME_ENV] = str(home)
+    os.environ["HOME"] = str(home)
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = str(home)
+
+
+#: Writes into the real ~/.gaia this process tried, as (test, event, path).
+_REAL_HOME_WRITES: list = []
+_WRITE_EVENTS = frozenset(
+    {"open", "os.mkdir", "os.rename", "os.replace", "os.remove", "os.rmdir"}
+    | {"os.symlink", "os.link", "os.truncate", "shutil.rmtree", "shutil.move"}
+)
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+def _refuse_real_home_writes() -> None:
+    """Refuse, and fail the test for, any in-process write into the real ~/.gaia.
+
+    The tmp HOME covers code that asks for the home at run time; this catches a
+    path computed before it, or spelled out, which would reach the developer's
+    own chats, settings and connectors.
+    """
+    real = os.path.normcase(os.path.abspath(_REAL_GAIA_HOME))
+    roots = {real, os.path.normcase(_REALPATH(real))}
+
+    def inside(path) -> bool:
+        if isinstance(path, int) or path is None:
+            return False
+        try:
+            path = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+        except (TypeError, ValueError):
+            return False
+        return any(path == root or path.startswith(root + os.sep) for root in roots)
+
+    def hook(event, args):
+        if event not in _WRITE_EVENTS:
+            return
+        if event == "open":
+            path, mode, flags = args
+            writes = (
+                any(c in mode for c in "wax+")
+                if isinstance(mode, str)
+                else bool(flags & _WRITE_FLAGS)
+            )
+            paths = (path,) if writes else ()
+        elif event in {"os.symlink", "os.link"}:
+            # (target, new link): only the link is written.
+            paths = args[1:2]
+        else:
+            paths = (
+                args[:2]
+                if event in {"os.rename", "os.replace", "shutil.move"}
+                else args[:1]
+            )
+        for target in paths:
+            if inside(target):
+                test = os.environ.get("PYTEST_CURRENT_TEST", "outside any test")
+                _REAL_HOME_WRITES.append((test, event, os.fsdecode(target)))
+                raise PermissionError(
+                    f"{event} {os.fsdecode(target)}: tests must not write the real "
+                    f"GAIA home {_REAL_GAIA_HOME}. Use tmp_path, or set GAIA_HOME "
+                    "with monkeypatch.setenv."
+                )
+
+    sys.addaudithook(hook)
+
+
 _prepend_source_roots()
+_isolate_user_home()
+if os.environ.get("GAIA_REQUIRE_SD") != "1":
+    _refuse_real_home_writes()
 _isolate_gaia_state()
 os.environ[_EXIT_WITH_PID_ENV] = str(os.getpid())
 # Automatic features follow installed RAM; a small CI runner would test Light.
 os.environ.setdefault("GAIA_HARNESS_RAM_GB", "64")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gaia_home_writes():
+    """Fail a test that tried to write the real ~/.gaia, even if its code caught the error."""
+    before = len(_REAL_HOME_WRITES)
+    yield
+    tried = _REAL_HOME_WRITES[before:]
+    if tried:
+        listed = "; ".join(f"{event} {path}" for _test, event, path in tried[:5])
+        pytest.fail(
+            f"this test tried to write the real GAIA home {_REAL_GAIA_HOME} "
+            f"({listed}). Use tmp_path, or set GAIA_HOME with monkeypatch.setenv.",
+            pytrace=False,
+        )
+
+
+def pytest_sessionfinish(session, exitstatus):  # noqa: D103 — pytest hook
+    if not _REAL_HOME_WRITES:
+        return
+    print(
+        f"\nWrites into the real GAIA home {_REAL_GAIA_HOME}, refused:", file=sys.stderr
+    )
+    for test, event, path in _REAL_HOME_WRITES:
+        print(f"  {test}: {event} {path}", file=sys.stderr)
+    if session.exitstatus == 0:
+        session.exitstatus = 1
 
 
 def pytest_sessionstart(session):  # noqa: D103 — pytest hook
@@ -314,7 +474,7 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     config.addinivalue_line(
         "markers",
         "real_default_flagship: an unset flagship_agent follows this PC's "
-        "platform (gaiacpp where a release builds it) instead of gaiapy",
+        "platform. Retained for compatibility with older test branches.",
     )
     config.addinivalue_line(
         "markers",
@@ -323,37 +483,37 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     )
 
 
-_REAL_DEFAULT_HARNESS = {}
-
-
 @pytest.fixture(scope="session", autouse=True)
-def _fixed_default_flagship_session():
-    """Run an unset ``flagship_agent`` as gaiapy on every runner.
+def _no_spinner_clear_wait():
+    """Skip the terminal spinner's 0.15 s clear wait; no test reads a terminal.
 
-    The real default depends on the runner's platform (gaiacpp where a release
-    builds it, else gaiapy), so without this a test's agent would change with
-    the CI machine. Session-wide, so module- and session-scoped fixtures that
-    start a sidecar see the pin too. Tests of the default opt out with
-    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
+    Every agent step stops and restarts the spinner, so the real wait added
+    about a second to each test that ran the agent loop.
     """
-    import gaia.harnesses
+    from gaia.agents.base.console import AgentConsole
 
-    _REAL_DEFAULT_HARNESS["fn"] = gaia.harnesses.default_harness
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
-        )
+        mp.setattr(AgentConsole, "progress_clear_s", 0.0)
         yield
 
 
-@pytest.fixture(autouse=True)
-def _fixed_default_flagship(request, monkeypatch):
-    """Give ``real_default_flagship`` tests the real default back."""
-    if not request.node.get_closest_marker("real_default_flagship"):
-        return
-    import gaia.harnesses
+@pytest.fixture(scope="session", autouse=True)
+def _fast_server_shutdown():
+    """Make a stand-in HTTP server stop in milliseconds instead of half a second.
 
-    monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
+    ``serve_forever`` checks for ``shutdown()`` every 0.5 s by default, so every
+    test fixture that ran a fake server paid that at teardown.
+    """
+    import socketserver
+
+    real = socketserver.BaseServer.serve_forever
+
+    def serve_forever(self, poll_interval: float = 0.01) -> None:
+        real(self, poll_interval)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(socketserver.BaseServer, "serve_forever", serve_forever)
+        yield
 
 
 _REAL_BUILD_ORIGIN = {}
@@ -794,6 +954,58 @@ def _guard_default_lemonade_port():
         yield
 
 
+def _changes_installed_software(args) -> bool:
+    """Whether *args* installs or removes a program on this machine."""
+    if isinstance(args, (str, bytes, os.PathLike)):
+        words = os.fsdecode(args).split()
+    else:
+        words = [os.fsdecode(a) for a in args]
+    # PureWindowsPath splits on both separators, on every platform.
+    names = [
+        PureWindowsPath(w.strip('"')).name.lower().removesuffix(".exe") for w in words
+    ]
+    if names and names[0] in ("sudo", "pkexec"):
+        names = names[1:]
+        while names and names[0].startswith("-"):
+            names = names[1:]
+    if not names:
+        return False
+    if names[0] == "msiexec":
+        return True
+    changes = {"install", "remove", "purge", "-i", "-r", "-p"}
+    changes |= {"--install", "--remove", "--purge"}
+    return (
+        names[0] in ("apt", "apt-get", "dpkg", "dnf")
+        and any("lemonade" in n for n in names)
+        and not changes.isdisjoint(names)
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_software_changes():
+    """Fail a test that would install or remove a program on this machine."""
+    import subprocess
+
+    real_init = subprocess.Popen.__init__
+
+    @functools.wraps(real_init)
+    def guarded(self, args, *rest, **kwargs):
+        if _changes_installed_software(args):
+            self.returncode = 1  # __del__ reads it on the never-started object
+            self._child_created = False
+            pytest.fail(
+                f"This test would run {args!r} for real, which can install or "
+                "remove software on this machine. Mock the subprocess call where "
+                "the code under test looks it up.",
+                pytrace=False,
+            )
+        return real_init(self, args, *rest, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess.Popen, "__init__", guarded)
+        yield
+
+
 def _sqlite_target(database, uri: bool) -> Path | None:
     """The file a ``sqlite3.connect`` call opens, or None for an in-memory DB."""
     if isinstance(database, int):
@@ -914,10 +1126,11 @@ def _session_daemons():
     import psutil
 
     from gaia.daemon.strays import is_daemon_cmdline
+    from gaia.utils.process_tree import readable_processes
 
     mine = str(os.getpid())
     found = []
-    for proc in psutil.process_iter(["pid", "cmdline"]):
+    for proc in readable_processes(["pid", "cmdline"]):
         if not is_daemon_cmdline(proc.info["cmdline"] or []):
             continue
         try:

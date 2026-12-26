@@ -418,7 +418,7 @@ describe('DocumentLibrary path box', () => {
         const notice = await screen.findByRole('status');
         expect(notice.textContent).toContain('Added 2 files from "documents".');
         expect(notice.textContent).toContain("Skipped 1 file of a type GAIA can't add.");
-        expect(mockedApi.indexFolder).toHaveBeenCalledWith('C:\\Users\\me\\.gaia\\documents', false);
+        expect(mockedApi.indexFolder).toHaveBeenCalledWith('C:\\Users\\me\\.gaia\\documents', false, expect.any(Function));
         expect(notice.textContent).toContain("Subfolders aren't included.");
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-ok-1', 'doc-ok-2']);
         expect(screen.queryByRole('alert')).toBeNull();
@@ -436,7 +436,7 @@ describe('DocumentLibrary path box', () => {
         submitPath('/home/me/projects');
 
         const notice = await screen.findByRole('status');
-        expect(mockedApi.indexFolder).toHaveBeenCalledWith('/home/me/projects', true);
+        expect(mockedApi.indexFolder).toHaveBeenCalledWith('/home/me/projects', true, expect.any(Function));
         expect(notice.textContent).not.toContain("Subfolders aren't included.");
     });
 
@@ -727,6 +727,8 @@ describe('DocumentLibrary notices follow the interface language', () => {
         ['corrupted', 'يبدو أن «broken.pdf» تالف.'],
         ['empty_file', 'الملف «broken.pdf» فارغ.'],
         ['model_server_down', 'ينتظر «broken.pdf» خادم النماذج في GAIA لأنه لا يستجيب.'],
+        ['model_server_failed', 'توقّف خادم النماذج في GAIA أثناء قراءة «broken.pdf». حاول إضافته مرة أخرى.'],
+        ['embedder_missing', 'الإعدادات ← النماذج ← مزوّد النموذج'],
     ])("reads a folder's %s file in Arabic, not the indexer's English", async (kind, reason) => {
         setUiLocale('ar');
         mockedApi.listDocuments.mockResolvedValue(emptyList);

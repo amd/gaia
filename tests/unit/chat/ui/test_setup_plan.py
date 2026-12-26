@@ -360,15 +360,145 @@ def test_a_16gb_laptop_gets_the_2b_and_keeps_10gb_for_other_apps(running):
     assert by_id[TINY_DEFAULT_MODEL_NAME]["tight"] is False
 
 
-def test_an_8gb_laptop_is_not_asked_to_confirm_its_own_pick(running):
-    """Nothing is left once other apps get 10 GB, but the floor is never tight:
-    there is no smaller model to offer instead."""
-    laptop = MachineCapacity(memory_gb=4.2, memory_source="AMD iGPU", disk_free_gb=500)
-    running(laptop, ram_gb=8)
-    plan = sp.build_plan()
-    assert plan["recommended_model"] == TINY_DEFAULT_MODEL_NAME
-    pick = next(e for e in plan["catalog"] if e["id"] == TINY_DEFAULT_MODEL_NAME)
-    assert pick["fits"] is True and pick["tight"] is False
+@pytest.mark.parametrize(
+    "ram, budget, pick, tight",
+    [
+        (8, 0, TINY_DEFAULT_MODEL_NAME, True),
+        (12, 2, TINY_DEFAULT_MODEL_NAME, True),
+        (16, 6, TINY_DEFAULT_MODEL_NAME, False),
+        (24, 13, DEFAULT_MODEL_NAME, False),
+    ],
+)
+def test_small_pc_plan_uses_the_budget_after_other_apps(
+    client, running, config_file, ram, budget, pick, tight
+):
+    pool = 2 + (ram - 2) / 2
+    running(MachineCapacity(pool, "AMD iGPU", 500), ram_gb=ram, carve_out=2)
+    response = client.get("/api/setup/plan", headers=UI)
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["chat_model"]["id"] == plan["recommended_model"] == pick
+    assert plan["capacity_gb"] == round(budget * GB_PER_GIB, 1)
+    entry = next(e for e in plan["catalog"] if e["id"] == pick)
+    assert entry["fits"] is True and entry["tight"] is tight
+    option = next(e for e in plan["options"] if e["id"] == pick)
+    assert option["fits"] is not tight
+    if tight:
+        assert "kept for other apps" in option["reason"]
+        body = {"model_id": pick}
+        ask = client.post("/api/setup/chat-model", json=body, headers=UI)
+        assert ask.status_code == 409
+        assert "other apps" in ask.json()["detail"]["message"]
+        assert ask.json()["detail"]["capacity_gb"] == plan["capacity_gb"]
+        assert not config_file.exists()
+        body["acknowledge_no_fit"] = True
+        assert (
+            client.post("/api/setup/chat-model", json=body, headers=UI).status_code
+            == 200
+        )
+        assert json.loads(config_file.read_text())["default_model"] == pick
+        cloud = client.get("/api/setup/plan?skip_chat_model=true", headers=UI)
+        assert cloud.status_code == 200
+        assert pick not in _plan_ids(cloud.json())
+
+
+def test_full_server_counts_the_warm_2b_and_only_a_resident_embedder(
+    running, config_file
+):
+    running(MachineCapacity(9, "AMD iGPU", 500), ram_gb=16, carve_out=2)
+
+    def floor(mode, skipped=(), **parts):
+        config_file.write_text(
+            json.dumps(
+                {
+                    "harness_mode": mode,
+                    "harness_parts": parts,
+                    "skipped_models": skipped,
+                }
+            )
+        )
+        return _entry(sp.build_plan(), TINY_DEFAULT_MODEL_NAME)
+
+    # The 64K, three-slot vision server peaked at 5,674 MiB, including its KV.
+    full = floor("full")
+    assert full["need_gb"] == round((5674 + 795) / 1024 * GB_PER_GIB, 1)
+    assert full["fits"] and full["tight"]
+    option = next(
+        o for o in sp.build_plan()["options"] if o["id"] == TINY_DEFAULT_MODEL_NAME
+    )
+    assert option["fits"] is False
+    assert "needs ~6.3 GB" in option["reason"]
+    no_search = floor("full", document_search=False)
+    assert no_search["need_gb"] == round(5674 / 1024 * GB_PER_GIB, 1)
+    assert not no_search["tight"]
+    skipped = floor("full", skipped=[DEFAULT_EMBEDDING_MODEL])
+    assert skipped["need_gb"] == no_search["need_gb"]
+    light = floor("light")
+    assert not light["tight"]
+    assert light["need_gb"] < no_search["need_gb"]
+    balanced = floor("balanced")
+    assert balanced["need_gb"] < full["need_gb"]
+    assert floor("full", full_model_server=False)["need_gb"] == balanced["need_gb"]
+    assert floor("full", image_reading=False)["need_gb"] < full["need_gb"]
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_search_download_preview_respects_installed_embedder_and_never_saves(
+    client, running, config_file, installed
+):
+    running(
+        MachineCapacity(9, "AMD iGPU", 500),
+        ram_gb=16,
+        carve_out=2,
+        downloaded=[DEFAULT_EMBEDDING_MODEL] if installed else [],
+    )
+    saved = json.dumps(
+        {"harness_mode": "full", "skipped_models": [DEFAULT_EMBEDDING_MODEL]}
+    )
+    config_file.write_text(saved)
+
+    def check(query, selected):
+        response = client.get("/api/setup/plan" + query, headers=UI)
+        assert response.status_code == 200
+        plan = response.json()
+        assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["selected"] is selected
+        tiny = _entry(plan, TINY_DEFAULT_MODEL_NAME)
+        option = next(o for o in plan["options"] if o["id"] == tiny["id"])
+        search = selected or installed
+        assert tiny["need_gb"] == round(
+            (5674 + (795 if search else 0)) / 1024 * GB_PER_GIB, 1
+        )
+        assert tiny["tight"] is search
+        assert option["fits"] is not search
+
+    check("", False)
+    check("?skip_chat_model=false&skip_embedding_model=false", True)
+    check("?skip_embedding_model=true", False)
+    assert config_file.read_text() == saved
+    if installed:
+        ask = client.post(
+            "/api/setup/chat-model",
+            json={"model_id": TINY_DEFAULT_MODEL_NAME},
+            headers=UI,
+        )
+        assert ask.status_code == 409
+        assert "other apps" in ask.json()["detail"]["message"]
+        assert config_file.read_text() == saved
+
+
+def test_full_2b_peak_includes_reported_weights_and_never_caps_a_larger_load(
+    config_file,
+):
+    from gaia.installer.model_choice import memory_fit
+
+    config_file.write_text(json.dumps({"harness_mode": "full"}))
+    cap = MachineCapacity(9, "AMD iGPU", 500, installed_ram_gb=16)
+    small = memory_fit(TINY_DEFAULT_MODEL_NAME, 1.9, cap)
+    assert small["need_gb"] == round((5674 + 795) / 1024 * GB_PER_GIB, 1)
+    large = memory_fit(TINY_DEFAULT_MODEL_NAME, 4.5, cap)
+    assert large["need_gb"] > small["need_gb"]
+    card = MachineCapacity(9, "AMD GPU", 500, installed_ram_gb=16)
+    assert memory_fit(TINY_DEFAULT_MODEL_NAME, 1.9, card)["need_gb"] < small["need_gb"]
 
 
 def test_left_for_apps_never_counts_the_gpu_carve_out(running):
@@ -1132,7 +1262,7 @@ def image_box(flm_box, monkeypatch):
 
 
 def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
-    """Settings > Image creation offers them, so Manage downloads must list them."""
+    """Settings > Models > Image creation offers them, so Manage downloads must list them."""
     catalog = sp.build_plan()["catalog"]
     for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
         row = next(e for e in catalog if e["id"] == model_id)
@@ -1898,20 +2028,27 @@ def test_a_model_server_the_installer_carries_is_marked_bundled(
 def test_a_release_candidates_plan_names_its_own_pre_release_for_the_agent(
     running, monkeypatch
 ):
-    from gaia.hub import prerelease
+    from gaia import version
+    from gaia.daemon.sidecars import gaiacpp_fetch
 
     running(BIG_GPU)
-    monkeypatch.delenv(prerelease.ASSETS_URL_ENV, raising=False)
+    monkeypatch.delenv(gaiacpp_fetch.ASSETS_URL_ENV, raising=False)
 
     def agent_source():
         return next(c for c in sp.build_plan()["components"] if c["id"] == "agent")[
             "source"
         ]
 
-    monkeypatch.setattr(prerelease, "CORE_VERSION", "0.26.0")
-    assert agent_source() == "hub.amd-gaia.ai"
-    monkeypatch.setattr(prerelease, "CORE_VERSION", "0.26.0rc32")
+    monkeypatch.setattr(version, "__version__", "0.26.0")
+    assert agent_source() == "github.com/amd/gaia/releases/tag/v0.26.0"
+    monkeypatch.setattr(version, "__version__", "0.26.0rc32")
     assert agent_source() == "github.com/amd/gaia/releases/tag/v0.26.0-rc32"
+    monkeypatch.setenv(
+        gaiacpp_fetch.ASSETS_URL_ENV, "https://user:pass@mirror.invalid/gaia"
+    )
+    assert agent_source() == "mirror.invalid"
+    monkeypatch.setenv(gaiacpp_fetch.ASSETS_URL_ENV, "file:///local/testing")
+    assert agent_source() == "local files"
 
 
 def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
@@ -2001,7 +2138,7 @@ def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
 
 
 def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
-    """A model Lemonade labels vision is described as such, never used for images."""
+    """A model Lemonade labels vision is not auto-trusted, but can be chosen."""
     fake = flm_box()
     listed = fake.list_models
 
@@ -2017,6 +2154,83 @@ def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
     flm = _entry(plan, FLM)
     assert flm["vision_label"] is True and flm["reads_images"] is False
     assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False
+
+
+def test_user_can_choose_untested_vision_labeled_model(running, config_file):
+    """A downloaded model Lemonade labels vision can be chosen for images only with
+    untested backends on."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model, vision_reader
+
+    custom = "My-Custom-VLM-GGUF"
+    fake = running(BIG_GPU)
+    listed = fake.list_models
+
+    def with_custom(show_all=False):
+        data = listed(show_all)["data"]
+        data.append(
+            {
+                "id": custom,
+                "downloaded": True,
+                "recipe": "llamacpp",
+                "labels": ["chat", "vision"],
+                "size": 5.0,
+            }
+        )
+        return {"data": data}
+
+    fake.list_models = with_custom
+    plan = sp.build_plan()
+    entry = _entry(plan, custom)
+    assert entry["vision_label"] is True
+    assert entry["reads_images"] is False
+    assert plan["vision_model"] is None
+
+    # Untested backends off: the untested model is refused.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(custom)
+
+    # Untested backends on: choosing it succeeds and saves vision_model.
+    saved = json.loads(config_file.read_text()) if config_file.exists() else {}
+    config_file.write_text(json.dumps({**saved, "experimental_backends": True}))
+    sp.choose_vision_model(custom)
+    assert sp.build_plan()["vision_model"] == custom
+    assert resolve_default_vision_model(custom) == custom
+    assert vision_reader(custom, fake) == (custom, None)
+
+    # A model without reads_images, vision role, or vision_label is still rejected.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_npu_chat_honors_explicit_self_vision_model_only(flm_box, config_file):
+    """On NPU, an untested vision-labeled chat model works when explicitly chosen,
+    while a different second model still never loads beside the NPU chat model."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model
+
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+    saved = json.loads(config_file.read_text()) if config_file.exists() else {}
+    config_file.write_text(json.dumps({**saved, "experimental_backends": True}))
+
+    # Default (nothing chosen): untested NPU model is not auto-trusted.
+    assert resolve_default_vision_model(FLM) is None
+
+    # Explicitly choosing the NPU chat model itself is honored.
+    sp.choose_vision_model(FLM)
+    assert resolve_default_vision_model(FLM) == FLM
+
+    # Explicitly choosing a different GPU model still does not load beside NPU chat.
+    sp.choose_vision_model(DEFAULT_MODEL_NAME)
+    assert resolve_default_vision_model(FLM) is None
 
 
 def test_a_downloaded_large_model_needs_no_free_disk(running):
@@ -2036,3 +2250,36 @@ def test_an_undownloaded_large_model_still_needs_free_disk(running):
     assert plan["recommended_model"] != LARGE_DEFAULT_MODEL_NAME
     options = {o["id"]: o for o in plan["options"]}
     assert "disk" in options[LARGE_DEFAULT_MODEL_NAME]["reason"]
+
+
+class _CountedLemonade(_FakeLemonade):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.asked = []
+
+    def health_check(self):
+        self.asked.append("health")
+        return super().health_check()
+
+    def get_system_info(self, timeout=None):
+        self.asked.append("system-info")
+        return super().get_system_info(timeout)
+
+    def list_models(self, show_all=False):
+        self.asked.append(f"models {show_all}")
+        return super().list_models(show_all)
+
+
+def test_a_plan_asks_the_server_for_each_thing_once(monkeypatch):
+    """A busy server takes seconds per answer, and every read delays the page."""
+    fake = _CountedLemonade(BIG_GPU, downloaded=[LARGE_DEFAULT_MODEL_NAME])
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+
+    plan = sp.build_plan(skip_chat_model=False)
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    assert sorted(fake.asked) == ["health", "models True", "system-info"]
+
+    # The next plan reads again: a download may have finished in between.
+    fake.downloaded.add(DEFAULT_MODEL_NAME)
+    again = {m["id"]: m["downloaded"] for m in sp.build_plan()["catalog"]}
+    assert again[DEFAULT_MODEL_NAME] is True

@@ -77,6 +77,25 @@ _DAEMON_SECRET = (
     "from the environment the shells it starts inherit"
 )
 
+
+class TableError(RuntimeError):
+    """The code and the catalog in this script disagree."""
+
+
+def headless_reasoning_budget(root: Path = REPO_ROOT) -> int:
+    """The reasoning budget gaiacpp gives a ``-p`` run, read from its code."""
+    main = root / "cpp" / "agents" / "gaiacpp" / "main.cpp"
+    set_to = re.findall(
+        r'merged\["reasoningBudget"\] = (\d+);', main.read_text(encoding="utf-8")
+    )
+    if len(set_to) != 1:
+        raise TableError(
+            f"Cannot tell the -p reasoning budget from {main}: update "
+            "headless_reasoning_budget in util/gen_cpp_doc_tables.py to match it."
+        )
+    return int(set_to[0])
+
+
 # One entry per variable the code names. Defaults are the ones the code states;
 # "-" means unset, and what happens then is in the description.
 ENV_VARS: dict[str, EnvVar] = {
@@ -85,8 +104,28 @@ ENV_VARS: dict[str, EnvVar] = {
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
         "gaiacpp's settings file. The file tools refuse to write it",
     ),
+    "GAIA_AGENT_CHILD": EnvVar(
+        "-",
+        "Not read. gaiacpp sets it to `1` for every process a tool starts, except with "
+        "full access, and `gaia skill`, `gaia trust` and `gaia project` refuse to run "
+        "under it",
+    ),
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
+    ),
+    "GAIA_BROWSER_PANE_DISCOVERY": EnvVar(
+        "`<gaiaHome>/run/browser-pane.json`",
+        "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
+    ),
+    "GAIA_BROWSER_TRACE_LOG": EnvVar(
+        "-",
+        "Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. "
+        "Set to `off` or `0` to disable logging.",
+    ),
+    "GAIA_AGENT_SURFACE": EnvVar(
+        "`tui`",
+        "The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, "
+        "`cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging`",
     ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
@@ -131,10 +170,59 @@ ENV_VARS: dict[str, EnvVar] = {
         "Daemon sidecar: how long an approval card waits before its call is refused. "
         "`--stdio` waits 15 minutes",
     ),
+    "GAIA_NOTIFY_TITLE": EnvVar(
+        "-", "Title passed only to the approved desktop notification command"
+    ),
+    "GAIA_NOTIFY_MESSAGE": EnvVar(
+        "-", "Body passed only to the approved desktop notification command"
+    ),
+    "GAIA_NOTIFY_MS": EnvVar("-", "Duration requested from notify-send on Linux"),
+    "GAIA_DEVELOPER_MODE": EnvVar(
+        "`0`",
+        "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks",
+    ),
+    "GAIA_BROWSER_PYTHON": EnvVar(
+        "-",
+        "Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane",
+    ),
+    "GAIA_MEDIA_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA audio decoder for long recordings and videos",
+    ),
+    "GAIA_DATA_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA tabular analysis service",
+    ),
+    "GAIA_SKILL_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA skill package service",
+    ),
+    "GAIA_MAIL_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA read-only mailbox service",
+    ),
+    "GAIA_ENGINEERING_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA engineering service for developer mode",
+    ),
+    "GAIA_NO_DOTENV": EnvVar(
+        "-",
+        "Set internally to `1` for isolated Python helpers so they do not load a local .env file",
+    ),
+    "GAIA_WORKSPACE_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA workspace guard. Linux only. Commands ask without the guard or bubblewrap",
+    ),
+    "GAIA_COPY_TEXT": EnvVar(
+        "-",
+        "Internal to the clipboard writer on Linux and macOS. The agent sets it "
+        "only for the approved copy command. Setting it in your shell has no effect",
+    ),
     "GAIA_CONTEXT_EVICTION": EnvVar(
         "`auto`",
         "Evict old tool results from a request past half the loaded window: `off`, `on`, "
-        "or `auto` (on for a local model). Read at each turn's start",
+        "or `auto` (on for a local model; an online model with very cheap cached input "
+        "waits until the window is full). Read at each turn's start",
     ),
     "GAIA_CONTEXT_SIZE": EnvVar(
         "gaiacpp `32768`, library `16384`", "Context window in tokens, as `--ctx-size`"
@@ -143,6 +231,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_CTX_SIZE": EnvVar(
+        "-",
+        "Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` "
+        "sets one. Takes precedence over the size saved in Settings",
+    ),
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
@@ -164,6 +257,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),
+    "GAIA_FAST": EnvVar(
+        "off",
+        "`1` starts a short conversational session with shell, CLI setup and optional search tools",
+    ),
     "GAIA_FINAL_CHECK": EnvVar(
         "`1`",
         "`0` takes a `-p` run's first answer as given, as `--no-final-check`",
@@ -173,6 +270,10 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_GAIA_SIDECAR_TOKEN_FILE": EnvVar(
         "-", "Set by the GAIA daemon: a file holding the sidecar token"
+    ),
+    "GAIA_GATEWAY_FILE": EnvVar(
+        "`$GAIA_HOME/gateway.json`",
+        "Where GAIA records which hosted models reason",
     ),
     "GAIA_HOME": EnvVar(
         "`~/.gaia`", "GAIA's data folder: memory, sessions, skills, automations"
@@ -191,6 +292,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
     ),
+    "GAIA_HISTORY_FILE": EnvVar(
+        "unset",
+        "The SQLite file a `--stdio` session keeps its conversation in, when "
+        "`--history-file` is not passed",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -200,11 +306,16 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
         "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"
     ),
+    "GAIA_LLM_STREAM_IDLE_TIMEOUT": EnvVar(
+        "`120`",
+        "Seconds a hosted model's streamed reply may send nothing, keep-alives included, "
+        "before gaiacpp gives up on it. A local model is not held to it. The Python "
+        "agent reads it too",
+    ),
     "GAIA_MCP_IDLE_SECONDS": EnvVar(
         "`900`",
-        "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
-        "on this PC stop. The next call to one starts it again. The Python agent "
-        "reads it too",
+        "Seconds an idle sidecar chat keeps its local MCP servers running. "
+        "The next call restarts the server",
     ),
     "GAIA_LEMONADE_EMBEDDED": EnvVar(
         "-",
@@ -223,6 +334,30 @@ ENV_VARS: dict[str, EnvVar] = {
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_PROJECT_CONTEXT": EnvVar(
+        "auto",
+        "Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply.",
+    ),
+    "GAIA_PROJECT_MAP_AUTO_INDEX": EnvVar(
+        "0",
+        "Set `1` to start a local code index on the first turn in a trusted repository. The default waits for `search_code`.",
+    ),
+    "GAIA_PROJECT_ROOT": EnvVar(
+        "-",
+        "Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder.",
+    ),
+    "GAIA_DYNAMIC_SKILLS": EnvVar(
+        "configured local embedder",
+        "`0` keeps all skill-set bodies in the prompt. Always-on and user-pinned skills stay visible",
+    ),
+    "GAIA_DYNAMIC_SKILLS_TAU": EnvVar(
+        "`0.20`", "Minimum similarity to include a skill-set body on this turn"
+    ),
+    "GAIA_DYNAMIC_TOOLS": EnvVar(
+        "on",
+        "Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable.",
+    ),
+    "GAIA_MEMORY_DISABLED": EnvVar("-", "`1` turns memory off, as `--no-memory`"),
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_ID": EnvVar(
@@ -235,7 +370,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
     "GAIA_REASONING_BUDGET": EnvVar(
-        "gaiacpp `-p` `16384`, otherwise `0` (none)",
+        f"gaiacpp `-p` `{headless_reasoning_budget()}`, otherwise `0` (none)",
         "Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget`",
     ),
     "GAIA_REASONING_EFFORT": EnvVar(
@@ -243,11 +378,36 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
-        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+        "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off",
+    ),
+    "GAIA_SESSION_KIND": EnvVar(
+        "unset",
+        "Keeps a listing beside the history file so a host can show and reopen the "
+        "`--stdio` session, when `--session-kind` is not passed",
     ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
+    ),
+    "GAIA_SKILL_AUTOLOAD": EnvVar(
+        "off", "`1` loads strong, trusted skill matches before the turn"
+    ),
+    "GAIA_SKILL_AUTOLOAD_MARGIN": EnvVar(
+        "`0.03`", "Minimum lead over unrelated skills for automatic loading"
+    ),
+    "GAIA_SKILL_AUTOLOAD_TAU": EnvVar(
+        "`0.40`", "Minimum similarity for automatic loading"
+    ),
+    "GAIA_SKILL_DISCOVERY": EnvVar(
+        "on",
+        "`0` hides the skill catalogue and stops filtering, suggestions and automatic loading",
+    ),
+    "GAIA_SKILL_SUGGEST": EnvVar(
+        "configured local embedder",
+        "`1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model",
+    ),
+    "GAIA_SKILL_SUGGEST_TAU": EnvVar(
+        "`0.37`", "Minimum similarity for a skill suggestion"
     ),
     "GAIA_STEP_LOG": EnvVar(
         "-",
@@ -265,6 +425,12 @@ ENV_VARS: dict[str, EnvVar] = {
         "`0` (none)",
         "The whole task's time limit in seconds, as `--time-limit`",
     ),
+    "GAIA_TOOL_RESULT_SUMMARIES": EnvVar(
+        "`on`",
+        "`off` keeps every large tool result clipped instead of summarizing it (over a quarter "
+        "of the loaded window, hosted models only) or saving it to a file (over half, or over a "
+        "quarter on a local model). Read at each turn's start",
+    ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
         "`~/.gaia/connectors/vault.enc`",
@@ -272,8 +438,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_WEB_ALLOWED_HOSTS": EnvVar(
         "-",
-        "Comma-separated host names the web tools may reach on this machine, as the "
-        "Python agent reads it",
+        "Comma-separated host names the web tools may reach on this machine",
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
         "-",
@@ -316,10 +481,6 @@ BLOCKS = {
         "docs/cpp/integration.mdx",
     ),
 }
-
-
-class TableError(RuntimeError):
-    """The code and the catalog in this script disagree."""
 
 
 def scan_env_vars(root: Path = REPO_ROOT) -> dict[str, list[str]]:

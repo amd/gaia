@@ -55,10 +55,16 @@ PROTECTED_CATEGORIES = frozenset(
 FULL_EVAL_RE = re.compile(r"\[full eval\]", re.IGNORECASE)
 MEMORY_TIERS = ("memory", "memory-full")
 DISPATCH_TIERS = ("smoke", "full", "backlog", *MEMORY_TIERS)
-DEFAULT_HARNESS = "gaiapy"
+DEFAULT_HARNESS = "gaiacpp"
+# Unlabelled baseline files predate native scoring. Never relabel historical results.
+LEGACY_BASELINE_HARNESS = "gaiapy"
 VALID_HARNESSES = ("gaiapy", "gaiacpp")
 #: Uploaded by a full sweep's aggregate job; verify-final looks for it.
 FULL_MARKER = "flagship-tier-full"
+#: A scenario lane job, and its step that drives the scenarios. The marker is
+#: uploaded even when every lane stopped before this step (e.g. no Claude quota).
+SCENARIO_LANE_JOB_PREFIX = "Scenario eval - "
+SCENARIO_RUN_STEP = "Run this lane's categories serially"
 
 
 class TierError(ValueError):
@@ -254,7 +260,7 @@ def check(
         )
     harness_baselines = doc.get("harness_baselines") or {}
     baseline_checks: list[tuple[str, str, str]] = [
-        (DEFAULT_HARNESS, model, rel) for model, rel in baselines.items()
+        (LEGACY_BASELINE_HARNESS, model, rel) for model, rel in baselines.items()
     ]
     for harness, model_map in harness_baselines.items():
         if harness not in VALID_HARNESSES:
@@ -280,7 +286,7 @@ def check(
                 f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
                 f"{meta.get('model')!r}. A run would be compared with another model."
             )
-        meta_harness = meta.get("harness") or DEFAULT_HARNESS
+        meta_harness = meta.get("harness") or LEGACY_BASELINE_HARNESS
         if meta_harness != harness:
             problems.append(
                 f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
@@ -443,7 +449,7 @@ def resolve_model(doc: dict, requested: str, harness: str = "") -> tuple[str, st
     harness_baselines = doc.get("harness_baselines") or {}
     if chosen_harness in harness_baselines:
         baselines = harness_baselines[chosen_harness] or {}
-    elif chosen_harness == DEFAULT_HARNESS:
+    elif chosen_harness == LEGACY_BASELINE_HARNESS:
         baselines = doc["baselines"]
     else:
         raise TierError(
@@ -698,6 +704,25 @@ class Verification:
     lines: list[str]
 
 
+def _lanes_that_ran(repo: str, run_id, api) -> tuple[int, int]:
+    """How many of a run's scenario lanes ran their scenario step, of how many.
+
+    A lane whose step was skipped (it stopped earlier, e.g. no Claude account had
+    quota) scored nothing. One that failed in the step still drove scenarios.
+    """
+    jobs = api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
+    lanes_total, ran = 0, 0
+    for job in jobs:
+        steps = job.get("steps") or []
+        step = next((s for s in steps if s.get("name") == SCENARIO_RUN_STEP), None)
+        if not job.get("name", "").startswith(SCENARIO_LANE_JOB_PREFIX) or not step:
+            continue
+        lanes_total += 1
+        if step.get("conclusion") in ("success", "failure"):
+            ran += 1
+    return ran, lanes_total
+
+
 def verify_final(
     repo: str, tag: str, sha: str, rc_shas: dict, current_run: str, api=gh_api
 ) -> Verification:
@@ -705,6 +730,7 @@ def verify_final(
     candidates = [(tag, sha)] + [(rc, s) for rc, s in rc_shas.items()]
     lines = [f"## Final tag {tag}: was this release measured by a full sweep?", ""]
     found = []
+    empty = []
     measured_final = False
     looked = set()
     for name, commit in candidates:
@@ -726,17 +752,28 @@ def verify_final(
             artifacts = api(
                 f"repos/{repo}/actions/runs/{run['id']}/artifacts?name={FULL_MARKER}"
             ).get("artifacts", [])
-            if artifacts:
-                measured_final = measured_final or commit == sha
-                same = (
-                    "same commit as the final"
-                    if commit == sha
-                    else f"commit {commit[:9]}"
+            if not artifacts:
+                continue
+            ran, lanes_total = _lanes_that_ran(repo, run["id"], api)
+            if not ran:
+                why = (
+                    f"none of its {lanes_total} scenario lanes ran any scenarios"
+                    if lanes_total
+                    else f"no scenario lane job has a `{SCENARIO_RUN_STEP}` step; "
+                    "if the step was renamed, update SCENARIO_RUN_STEP in "
+                    "util/eval_tiers.py"
                 )
-                found.append(
-                    f"- {run['html_url']} ({run.get('event')}, {same}, via {name}, "
-                    f"conclusion `{run.get('conclusion')}`)"
-                )
+                empty.append(f"- {run['html_url']} (via {name}): {why}")
+                continue
+            measured_final = measured_final or commit == sha
+            same = (
+                "same commit as the final" if commit == sha else f"commit {commit[:9]}"
+            )
+            found.append(
+                f"- {run['html_url']} ({run.get('event')}, {same}, via {name}, "
+                f"conclusion `{run.get('conclusion')}`, "
+                f"{ran} of {lanes_total} scenario lanes ran)"
+            )
     if found:
         lines.append("Yes. Full-sweep runs found:")
         lines += found
@@ -747,12 +784,23 @@ def verify_final(
                 "RC's commit unchanged; if this final was built from a different commit, "
                 "its diff from the measured RC was never evaluated.",
             ]
+        if empty:
+            lines += ["", "Not counted, because they measured nothing:"] + empty
         return Verification(True, lines)
     tried = ", ".join(f"{n} ({c[:9]})" for n, c in candidates)
     lines += [
         f"**No.** No completed eval_flagship.yml run of {tried} uploaded the "
-        f"`{FULL_MARKER}` marker, so no full sweep measured this release.",
+        f"`{FULL_MARKER}` marker and ran its scenarios, so no full sweep measured "
+        "this release.",
         "",
+    ]
+    if empty:
+        lines += [
+            "These full sweeps uploaded the marker but measured nothing:",
+            *empty,
+            "",
+        ]
+    lines += [
         "The RC smoke tier is 30 scenarios, not a release verdict. Dispatch the full "
         f"sweep on the commit you are releasing: `gh workflow run {WORKFLOW_FILE} "
         f"--ref {tag} -f tier=full`, and nominate the next release's RC with "

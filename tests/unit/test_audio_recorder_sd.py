@@ -195,6 +195,20 @@ class TestGetDeviceName:
         assert "Error" in name
 
 
+CHUNK = 2048
+LOUD_CHUNKS = 15
+#: The recorder queues a phrase after this many quiet chunks.
+QUIET_CHUNKS = 10
+
+
+def _speak_once(mock_stream):
+    """Feed the recorder one loud phrase, then silence for good."""
+    loud = np.full((CHUNK, 1), 0.1, dtype=np.float32)
+    silence = np.zeros((CHUNK, 1), dtype=np.float32)
+    phrase = iter([loud] * LOUD_CHUNKS)
+    mock_stream.read.side_effect = lambda _: (next(phrase, silence), False)
+
+
 class TestRecording:
     def test_start_stop_recording(self, recorder, mock_sd):
         """Test that start/stop recording works without errors."""
@@ -259,7 +273,7 @@ class TestRecording:
         recorder.start_recording()
         try:
             recorder.audio_queue.put(np.zeros(16, dtype=np.float32))
-            deadline = time.monotonic() + 2.0
+            deadline = time.monotonic() + 30.0
             while not recorder.audio_queue.empty() and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert recorder.audio_queue.empty()
@@ -281,36 +295,19 @@ class TestRecording:
 
     def test_speech_detection_queues_audio(self, recorder, mock_sd):
         """Test that speech above threshold gets queued."""
-        mock_stream = mock_sd.InputStream.return_value
-
-        # Create audio data that exceeds the silence threshold
-        chunk_size = 2048
-        loud_audio = np.full((chunk_size, 1), 0.1, dtype=np.float32)
-        silence = np.zeros((chunk_size, 1), dtype=np.float32)
-
-        # Return loud audio for enough chunks, then silence to trigger queue
-        call_count = [0]
-
-        def read_side_effect(n):
-            call_count[0] += 1
-            if call_count[0] <= 15:  # Enough for speech + min length
-                return (loud_audio, False)
-            return (silence, False)
-
-        mock_stream.read.side_effect = read_side_effect
+        _speak_once(mock_sd.InputStream.return_value)
 
         # Only start the record thread (not the process thread which drains the queue)
         recorder.is_recording = True
         recorder.record_thread = threading.Thread(target=recorder._record_audio)
         recorder.record_thread.start()
+        try:
+            phrase = recorder.audio_queue.get(timeout=30.0)
+        finally:
+            recorder.is_recording = False
+            recorder.record_thread.join(timeout=30.0)
 
-        # Wait for speech detection and silence timeout
-        time.sleep(2.0)
-        recorder.is_recording = False
-        recorder.record_thread.join(timeout=2.0)
-
-        # Should have detected speech and queued it
-        assert not recorder.audio_queue.empty()
+        assert len(phrase) == (LOUD_CHUNKS + QUIET_CHUNKS) * CHUNK
 
     def test_pause_resume(self, recorder, mock_sd):
         """Test pause and resume functionality."""
@@ -334,20 +331,23 @@ class TestPauseAndCaptureFailure:
     def test_pause_discards_mic_audio_but_keeps_draining(self, recorder, mock_sd):
         """While paused the device is read and thrown away, never queued."""
         mock_stream = mock_sd.InputStream.return_value
-        loud_audio = np.full((2048, 1), 0.1, dtype=np.float32)
-        mock_stream.read.return_value = (loud_audio, False)
+        _speak_once(mock_stream)
 
         recorder.pause_recording()
         recorder.is_recording = True
         recorder.record_thread = threading.Thread(target=recorder._record_audio)
         recorder.record_thread.start()
+        # One read more than a whole phrase, which would be queued by then.
+        enough = LOUD_CHUNKS + QUIET_CHUNKS + 1
+        deadline = time.monotonic() + 30.0
         try:
-            time.sleep(0.5)
+            while mock_stream.read.call_count < enough and time.monotonic() < deadline:
+                time.sleep(0.02)
         finally:
             recorder.is_recording = False
-            recorder.record_thread.join(timeout=2.0)
+            recorder.record_thread.join(timeout=30.0)
 
-        assert mock_stream.read.call_count > 1
+        assert mock_stream.read.call_count >= enough
         assert recorder.audio_queue.empty()
 
     def test_dead_capture_thread_reads_as_not_recording(self, recorder, mock_sd):

@@ -11,6 +11,7 @@ each one unloaded and reloaded the embedder: 2.9 s of loading against
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 
 import pytest
@@ -116,11 +117,19 @@ def test_index_folder_indexes_on_one_embedder_load(fake_rag, tmp_path, monkeypat
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
     folder = home / "lib"
     _files(folder, 6)
-    client = TestClient(create_app(db_path=":memory:"))
+    # The folder is added by a background job, so the client keeps its loop.
+    with TestClient(create_app(db_path=":memory:")) as client:
+        resp = client.post(
+            "/api/documents/index-folder", json={"folder_path": str(folder)}
+        )
+        assert resp.status_code == 200, resp.text
+        job_id = resp.json()["job_id"]
+        deadline = time.monotonic() + 30
+        while resp.json()["state"] == "running":
+            assert time.monotonic() < deadline, "folder job did not end"
+            time.sleep(0.05)
+            resp = client.get(f"/api/documents/index-jobs/{job_id}")
 
-    resp = client.post("/api/documents/index-folder", json={"folder_path": str(folder)})
-
-    assert resp.status_code == 200, resp.text
     assert resp.json()["indexed"] == 6
     assert fake_rag.loads == 1
 

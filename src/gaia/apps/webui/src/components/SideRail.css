@@ -11,7 +11,7 @@
     margin: 0;
     padding: 4px 0 6px;
     font-size: 11.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
 }
 
@@ -88,32 +88,6 @@
     white-space: nowrap;
 }
 
-.side-rail-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 2px;
-}
-
-.side-rail-action {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    font-size: 11.5px;
-    color: var(--text-secondary);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-full);
-    background: var(--bg-secondary);
-}
-
-.side-rail-action:hover { color: var(--text-primary); background: var(--bg-hover); }
-
-.side-rail-item-gone .side-rail-name {
-    color: var(--text-muted);
-    text-decoration: line-through;
-}
-
 .side-rail-error {
     margin: 8px 0 0;
     font-size: 11.5px;
@@ -143,7 +117,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .side-rail-where.remote { color: var(--accent-yellow); }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -142,22 +143,45 @@ func TestFailedClipboardPasteSaysSo(t *testing.T) {
 	}
 }
 
-// Windows Terminal over ConPTY does not bracket its pastes: it types the
-// clipboard text out, newlines included, as ordinary keystrokes with a real
-// Enter between the lines (microsoft/terminal#395, and the same failure reported
-// against zellij and Git Bash on Windows). So on those terminals a multi-line
-// paste into the composer DOES send the first line, and this test pins that as
-// the accepted behaviour rather than pretending otherwise.
-//
-// The alternative was inferring a paste from keystroke timing — "this Enter came
-// too fast to be a person". That was tried and reverted: it also swallows the
-// Enter of a fast typist and of every programmatic driver, including this TUI's
-// own control API, which took the capability ladder from 7/7 to 0/7 with no
-// error anywhere. An Enter key that sometimes does nothing is a worse defect
-// than a paste that needs a different key.
-//
-// Ctrl+V is that key: it reads the clipboard directly, so multi-line paste works
-// on these terminals without guessing.
+func TestWindowsConsolePasteWaitsForEnter(t *testing.T) {
+	for name, text := range map[string]string{
+		"three lines": "first\rsecond\rthird",
+		"long log":    strings.Repeat("log line 🙂 with enough text to cross a console read\r\n", 59) + "last\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newTestChat(t)
+			m.streaming = false
+			var vt tea.ConsoleVT
+			units := utf16.Encode([]rune("\x1b[200~" + text + "\x1b[201~"))
+			// Split both delimiters, CRLF and the surrogate pair across reads.
+			last := len(units) - 1
+			for i := range units[:last] {
+				if msgs := vt.Decode(units[i:i+1], true); len(msgs) != 0 {
+					t.Fatalf("incomplete paste produced %v at offset %d", msgs, i)
+				}
+			}
+			msgs := tea.JoinTypedRuns(vt.Decode(units[last:], false))
+			if len(msgs) != 1 {
+				t.Fatalf("paste produced %d events", len(msgs))
+			}
+			updated, cmd := m.Update(msgs[0])
+			m = updated.(ChatModel)
+			if cmd != nil || len(m.messages) != 0 || m.input.Value() != normalizePastedText(text) {
+				t.Fatalf("paste sent or changed the draft: %q, messages %v", m.input.Value(), m.messages)
+			}
+			for _, msg := range vt.Decode([]uint16{'\r'}, false) {
+				updated, _ := m.Update(msg)
+				m = updated.(ChatModel)
+			}
+			if len(m.messages) != 1 || m.messages[0].Role != RoleUser ||
+				m.messages[0].Content != strings.TrimSpace(normalizePastedText(text)) {
+				t.Fatalf("Enter should send the whole draft once: %+v", m.messages)
+			}
+		})
+	}
+}
+
+// Unmarked input is indistinguishable from typing or a control API submission.
 func TestAnUnbracketedPasteSendsItsFirstLine(t *testing.T) {
 	m := newTestChat(t)
 	m.streaming = false
@@ -321,6 +345,9 @@ func TestWriteClipboardImageToTempWritesARealFile(t *testing.T) {
 		t.Fatalf("writeClipboardImageToTemp: %v", err)
 	}
 	defer os.Remove(path)
+	if want := filepath.Join(os.Getenv("GAIA_HOME"), ".gaia", "paste"); filepath.Dir(path) != want {
+		t.Fatalf("the paste went to %s, want the test home %s", filepath.Dir(path), want)
+	}
 
 	got, err := os.ReadFile(path)
 	if err != nil {

@@ -6,6 +6,7 @@
 import type { Translate } from '../i18n/translator';
 import type { MessageKey } from '../i18n/types';
 import { failureHint } from './documentLibrary.core';
+import { DISK_FULL, localizeDiskFull } from './diskFull.core';
 import { serverFailureText, serverNotAddedText } from './documentFailure';
 import { DOCUMENTS_OFF } from './requestErrors.core';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './mediaFiles';
@@ -125,22 +126,21 @@ export function getUnsupportedCategory(extension: string): FileTypeCategory | nu
 /**
  * Set of all supported extensions for document indexing.
  *
- * Keep this in sync with ``ALLOWED_EXTENSIONS`` in
- * ``src/gaia/ui/utils.py``. Only list extensions that have a real extractor
- * in ``src/gaia/rag/sdk.py::_extract_text_from_file`` — listing one without
- * a backend handler causes the RAG pipeline to index binary garbage.
- * .pptx and .docx ARE supported (python-pptx / python-docx ship with GAIA);
- * legacy .doc/.ppt/.xls are intentionally excluded. Raster images are read by
- * the vision model.
+ * Mirrors ``ALLOWED_EXTENSIONS`` in ``src/gaia/ui/utils.py``, which takes the
+ * reader's own list (``src/gaia/utils/document_formats.py``).
+ * ``test_markdown_extensions.py`` fails when the two differ.
  */
 export const SUPPORTED_EXTENSIONS = new Set([
     '.pdf', '.pptx', '.docx', '.epub',
     '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff',
     '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.tsv', '.json', '.xlsx',
     '.html', '.htm', '.xml', '.svg',
-    '.yaml', '.yml', '.py', '.js', '.ts', '.java', '.c', '.cpp',
-    '.h', '.rs', '.go', '.rb', '.sh', '.bat', '.ps1', '.log',
-    '.cfg', '.ini', '.toml',
+    '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.properties', '.log',
+    '.py', '.pyw', '.java', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.cs',
+    '.go', '.rs', '.rb', '.php', '.swift', '.kt', '.kts', '.scala', '.r', '.sql',
+    '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte', '.astro',
+    '.css', '.scss', '.sass', '.less', '.styl', '.stylus',
+    '.sh', '.bash', '.bat', '.ps1', '.gradle', '.cmake', '.mk', '.make',
 ]);
 
 /** Check if a file extension is supported for indexing. */
@@ -200,14 +200,37 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
         // The sentence already says where to turn it back on.
         return { title: t('docs.offInFeatures'), detail: '', icon: 'warning', report: null };
     }
+    // A folder job's own refusals and endings: the folder is fine, so nothing to report.
+    if (kind === 'folder_job_running') {
+        return { title: t('docs.job.busy'), detail: t('docs.job.busyDetail'), icon: 'warning', report: null };
+    }
+    if (kind === 'folder_job_interrupted') {
+        return { title: t('docs.job.interrupted', { name: filename }), detail: t('docs.job.interruptedDetail'), icon: 'warning', report: null };
+    }
+    if (kind === 'folder_job_expired') {
+        return { title: t('docs.job.expired', { name: filename }), detail: t('docs.job.expiredDetail'), icon: 'warning', report: null };
+    }
+    // The file is in the library; only the chat doesn't have it, and the sentence says why.
+    if (kind === 'attach_failed') {
+        return { title: error, detail: '', icon: 'warning', report: null };
+    }
+    // The detail already carries the reason; matching words in it must not retitle it.
+    if (kind === 'folder_job_failed') {
+        return { title: t('docs.uploadError.failed', { name: filename }), detail: error, icon: 'bug', report: { kind: 'bug', title: 'Folder indexing job failed' } };
+    }
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
     if (permanentHint) {
         return { title: t('docs.cantBeRead', { name: filename }), detail: permanentHint, icon: 'warning', report: null };
     }
     const serverReason = serverFailureText(kind, t);
     if (serverReason) {
-        // The file is fine; the model server didn't answer.
+        if (kind === 'embedder_missing') {
+            return { title: t('docs.uploadError.failed', { name: filename }), detail: serverReason, icon: 'warning', report: null };
+        }
         return { title: serverNotAddedText(kind, filename, t) ?? t('docs.notAddedServer', { name: filename }), detail: serverReason, icon: 'warning', report: null };
+    }
+    if (kind === DISK_FULL) {
+        return { title: t('docs.uploadError.failed', { name: filename }), detail: localizeDiskFull(t, error), icon: 'warning', report: null };
     }
     if (kind === 'too_large') {
         return { title: t('docs.tooLarge', { name: filename }), detail: error, icon: 'warning', report: null };

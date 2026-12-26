@@ -9,6 +9,7 @@ import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as providersApi from '../../../services/providersApi';
 import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis, NO_AGENT_DOWNLOAD, SETTINGS } from '../../../test/setupApiMocks';
 import { runModesView } from '../../../test/runModes';
@@ -20,9 +21,11 @@ vi.mock('../../../services/api', async (importOriginal) => {
     // The error class stays real, so a tagged 409 reads as one.
     return { ...mocked, ApiError: real.ApiError };
 });
+vi.mock('../../../services/providersApi');
 vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedProvidersApi = vi.mocked(providersApi);
 const mockedThinking = vi.mocked(thinkingApi);
 
 const LOCAL_ACTIVE: ActiveModel = {
@@ -68,15 +71,11 @@ beforeEach(() => {
 });
 
 describe('AgentSettings', () => {
-    it('picks the agent at the top of the page; the comparison says when a switch applies', async () => {
-        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+    it('shows a single agent without a switch', async () => {
         render(<AgentSettings />);
         const card = await screen.findByRole('region', { name: 'Agent' });
-        fireEvent.click(await within(card).findByRole('button', { name: 'Compare the two' }));
-        expect(within(card).getByText('A switch applies from the next message in every chat.')).toBeVisible();
-        fireEvent.click(await within(card).findByRole('radio', { name: /gaiacpp/ }));
-        expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
-        await waitFor(() => expect(within(card).getByRole('radio', { name: /gaiacpp/ })).toHaveAttribute('aria-checked', 'true'));
+        expect(await within(card).findByText('gaiacpp')).toBeVisible();
+        expect(within(card).queryByRole('radio')).toBeNull();
     });
 });
 
@@ -228,9 +227,8 @@ describe('ModelSettings provider keys', () => {
             active: LOCAL_ACTIVE,
             lemonade_error: null,
         };
-        // The run-mode cards at the top read the providers first, then the provider tabs.
+        // The run-mode cards and the provider tabs share the one read.
         mockedApi.listProviders
-            .mockResolvedValueOnce(waiting)
             .mockResolvedValueOnce(waiting)
             .mockResolvedValue({ providers: [LOCAL, fireworks({ key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null });
         const card = await openFireworks();
@@ -589,6 +587,57 @@ describe('ModelSettings in Arabic', () => {
     });
 });
 
+describe('ModelSettings refresh cloud models', () => {
+    it('refreshes a connected cloud provider list and displays newly discovered models', async () => {
+        withProviders(fireworks({ models_discovered: true, key_source: 'stored' }));
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'fireworks'
+                ? [{ id: 'fireworks.old-model', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null, display_name: 'old-model' }]
+                : [],
+        }));
+        mockedProvidersApi.refreshProviderModels.mockResolvedValue({
+            provider: 'fireworks',
+            models: [
+                { id: 'fireworks.old-model', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null, display_name: 'old-model' },
+                { id: 'fireworks.deepseek-v4.1-flash-1214', context_length: null, downloaded: true, labels: [], rank: 2, note: null, evidence: null, display_name: 'deepseek-v4.1-flash-1214' },
+            ],
+        });
+
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Fireworks AI/ }));
+        const card = await screen.findByRole('region', { name: 'Fireworks AI' });
+        expect(await within(card).findByText('old-model')).toBeInTheDocument();
+
+        fireEvent.click(within(card).getByRole('button', { name: 'Refresh' }));
+        await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('fireworks'));
+        expect(await within(card).findByText('deepseek-v4.1-flash-1214')).toBeInTheDocument();
+    });
+
+    it('says a refresh that found no models may be the key or the provider', async () => {
+        withProviders(fireworks({ models_discovered: true, key_source: 'stored' }));
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'fireworks'
+                ? [{ id: 'fireworks.old-model', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null, display_name: 'old-model' }]
+                : [],
+        }));
+        mockedProvidersApi.refreshProviderModels.mockRejectedValue(
+            new api.ApiError('no models', 502, 'Fireworks AI found no models', 'cloud_no_models'),
+        );
+
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Fireworks AI/ }));
+        const card = await screen.findByRole('region', { name: 'Fireworks AI' });
+        expect(await within(card).findByText('old-model')).toBeInTheDocument();
+
+        fireEvent.click(within(card).getByRole('button', { name: 'Refresh' }));
+        expect(await within(card).findByText(
+            "Fireworks AI found no models: the key may be wrong, or Fireworks AI didn't answer. Try again, or check the key.",
+        )).toBeInTheDocument();
+    });
+});
+
 describe('ModelSettings on the AMD LLM Gateway with Lemonade run by the user', () => {
     // The state that crashed the page: chat on the gateway, a server the user runs, and a
     // gaiacpp this build can't download, with a reason code the page names in its own words.
@@ -622,6 +671,8 @@ describe('ModelSettings on the AMD LLM Gateway with Lemonade run by the user', (
         mockedApi.getRunModes.mockResolvedValue(runModesView('gateway'));
         const agent = render(<AgentSettings />);
         const card = await screen.findByRole('region', { name: 'Agent' });
+        expect(await within(card).findByText('gaiacpp')).toBeVisible();
+        expect(within(card).queryByRole('radio')).toBeNull();
         expect(await within(card).findByText(/this custom build of GAIA has none to download/)).toBeInTheDocument();
         agent.unmount();
         render(<ModelSettings />);

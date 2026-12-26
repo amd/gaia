@@ -8,7 +8,7 @@
 # The id keeps its legacy name: published R2 paths are immutable.
 id: terminal-hub
 name: GAIA Terminal UI
-version: 0.28.1
+version: 0.28.3
 description: "Chat with the GAIA agent from your terminal"
 author: AMD
 license: MIT
@@ -25,10 +25,8 @@ icon: terminal
 tools_count: 0
 models: []
 
-# Needs daemon host API v1.1; released 0.22.0 ships v1, so the first core that
-# can serve this binary is the next release. util/check_component_core_api.py
-# enforces it and blocks a publish under an older core.
-min_gaia_version: "0.28.1"
+# The daemon must route the flagship to the native engine.
+min_gaia_version: "0.28.3"
 
 requirements:
   # The binary is statically linked with CGO_ENABLED=0 and holds no model. The

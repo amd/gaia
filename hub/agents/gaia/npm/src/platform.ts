@@ -8,15 +8,12 @@
  * and what their SHA-256 must be. Platform keys are
  * `${process.platform}-${process.arch}`.
  *
- * The lock is keyed by COMPONENT first (`sidecar` and `tui`), because
- * `npx @amd-gaia/gaia` needs both and they differ in three ways: platform
- * coverage (the Go TUI cross-compiles to arm64 Linux/Windows, the frozen Python
- * sidecar does not), version, and — since schemaVersion 3.0 — the hub lane they
- * are published in.
+ * The lock is keyed by COMPONENT first (`gaiacpp`, `sidecar` and `tui`), because
+ * they differ in three ways: platform coverage, version, and — since
+ * schemaVersion 3.0 — where they are published:
  *
- * The two lanes:
- *
- *   sidecar  agents/gaia/<agentVersion>/          built by this package's release
+ *   gaiacpp  the core GAIA release on GitHub      the native agent engine
+ *   sidecar  agents/gaia/<agentVersion>/          optional Python wrapper
  *   tui      agents/terminal-hub/<tuiVersion>/    the `terminal-hub` component,
  *                                                 published by the core release
  *
@@ -36,8 +33,8 @@ import fs from "node:fs";
 
 import { PlatformError } from "./errors.js";
 
-/** The two binaries `npx @amd-gaia/gaia` needs. */
-export const COMPONENTS = ["sidecar", "tui"] as const;
+/** The engine, its optional compatibility wrapper and the terminal UI. */
+export const COMPONENTS = ["gaiacpp", "sidecar", "tui"] as const;
 export type ComponentName = (typeof COMPONENTS)[number];
 
 /** The lock schema this package reads. Loading any other major fails loudly. */
@@ -72,7 +69,19 @@ export interface BinaryLock {
 }
 
 /**
- * Platform keys the sidecar publishes for. PyInstaller freezes on the host it
+ * GAIA release assets, keyed by Node's platform and architecture. Like
+ * TUI_ARTIFACT_NAMES, this describes supported builds. Only a verified entry
+ * in the package's lock authorizes a download for a particular release.
+ */
+export const GAIACPP_ARTIFACT_NAMES = {
+  "win32-x64": "gaiacpp-windows-x64.exe",
+  "linux-x64": "gaiacpp-linux-x64",
+  "darwin-arm64": "gaiacpp-darwin-arm64",
+  "darwin-x64": "gaiacpp-darwin-x64",
+} as const;
+
+/**
+ * Platform keys the wrapper publishes for. PyInstaller freezes on the host it
  * runs on and there is no arm64 Linux/Windows CI runner for it, so this is a
  * strict subset of the TUI's coverage.
  */
@@ -154,14 +163,14 @@ export function loadLock(lockPath: string = defaultLockPath()): BinaryLock {
       `binaries.lock.json at ${lockPath} declares schemaVersion ` +
         `'${parsed.schemaVersion ?? "(absent)"}', but this package reads ` +
         `${SCHEMA_MAJOR}.x — where each component carries its own baseUrl ` +
-        "(the sidecar from the gaia lane, the TUI from the terminal-hub lane). " +
+        "(the engine, wrapper and TUI are published separately). " +
         "Reinstall @amd-gaia/gaia so the lock and the code ship together.",
     );
   }
   if (!parsed.components || typeof parsed.components !== "object") {
     throw new PlatformError(
       `binaries.lock.json at ${lockPath} is missing a "components" map. ` +
-        `Expected schemaVersion ${SCHEMA_MAJOR}.x with components.sidecar and components.tui.`,
+        `Expected schemaVersion ${SCHEMA_MAJOR}.x with ${COMPONENTS.join(", ")}.`,
     );
   }
   for (const component of COMPONENTS) {
@@ -169,8 +178,7 @@ export function loadLock(lockPath: string = defaultLockPath()): BinaryLock {
     if (!lane || typeof lane !== "object") {
       throw new PlatformError(
         `binaries.lock.json at ${lockPath} has no "${component}" component. ` +
-          `Both of ${COMPONENTS.join(" and ")} are required — \`gaia\` launches the ` +
-          "TUI against the sidecar and cannot run with only one of them.",
+          `All of ${COMPONENTS.join(", ")} are required by the package lock schema.`,
       );
     }
     if (!lane.platforms || typeof lane.platforms !== "object") {
@@ -237,11 +245,10 @@ export function resolveEntry(
       `no '${component}' binary for platform '${platformKey}'. ` +
         `Published '${component}' platforms: ${available}. ` +
         (component === "sidecar"
-          ? "The frozen agent sidecar has no arm64 Linux or arm64 Windows build, so " +
-            "`gaia` cannot run there yet. Run it on one of the platforms above, or " +
-            "run the agent from source (see hub/agents/gaia/python/) and drive the " +
-            "TUI against it."
-          : "Run `gaia` on one of the platforms above."),
+          ? "The Python wrapper is unavailable on this platform. Use a native gaiacpp build."
+          : component === "gaiacpp"
+            ? "This lock lacks a native pin. Upgrade to a release with this target or set GAIA_GAIACPP_PATH to your own build on the target host."
+            : "Run `gaia` on one of the platforms above."),
     );
   }
   if (!entry.sha256 || !entry.filename || !entry.executable) {

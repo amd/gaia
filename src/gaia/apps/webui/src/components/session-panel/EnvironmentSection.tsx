@@ -10,12 +10,13 @@
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
+    ChevronRight, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, GitBranch, Globe, HelpCircle, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { requestErrorText } from '../../utils/requestErrors';
+import { lostModelShort, lostModelText } from '../../utils/lostModel';
 import { log } from '../../utils/logger';
 import { useInferencePlace, useModelStore, selectChipModel, displayModelName, UNKNOWN_PLACE_TITLE } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -26,7 +27,7 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES, pendingNoteKey, commandsAskNote, useOfferedModes } from '../PermissionModeChip';
+import { MODES, pendingNoteKey, commandsAskNote, rereadPermissionMode } from '../PermissionModeChip';
 import { MODE_ICONS, formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
@@ -276,6 +277,15 @@ function RunsOn({ sessionId, busy, usage }: { sessionId: string; busy: boolean; 
         return () => clearInterval(timer);
     }, [warming, load]);
 
+    if (active?.lost && chatModel === active.model) {
+        const LostIcon = active.place === 'cloud' ? MODE_ICONS.cloud : HelpCircle;
+        return (
+            <>
+                <Row icon={<LostIcon size={ICON} />} label={lostModelShort(t, active.lost)} title={lostModelText(t, active.lost)} />
+                <Row icon={<Cpu size={ICON} />} label={<bdi dir="ltr">{active.lost.name}</bdi>} title={active.model ?? undefined} />
+            </>
+        );
+    }
     if (remote) {
         const RemoteIcon = MODE_ICONS[place?.gateway ? 'gateway' : 'cloud'];
         return (
@@ -612,12 +622,11 @@ function Permission({ sessionId }: { sessionId: string }) {
             setCommandsAsk(commandsAskNote(view));
             announcePermissionMode(sessionId, view.mode, view.commands_ask ?? null);
         } catch (err) {
-            setError(requestErrorText(err));
+            setError(await rereadPermissionMode(sessionId, err, t));
         }
     };
 
     const note = MODES.find((m) => m.mode === mode)?.note;
-    const offered = useOfferedModes(mode);
     return (
         <Row
             className="sp-row-permission"
@@ -642,7 +651,7 @@ function Permission({ sessionId }: { sessionId: string }) {
             )}
         >
             <RadioGroup className="sp-segmented" aria-label={t('env.permission')}>
-                {offered.map((m) => (
+                {MODES.map((m) => (
                     <button
                         key={m.mode}
                         type="button"

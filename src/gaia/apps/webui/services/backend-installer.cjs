@@ -42,7 +42,7 @@ const os = require("os");
 const https = require("https");
 const http = require("http");
 const tls = require("tls");
-const { daemonInstanceFile, gaiaAgentsDir } = require("./gaia-home.cjs");
+const { daemonInstanceFile, gaiaAgentsDir, gaiaHome } = require("./gaia-home.cjs");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -69,9 +69,15 @@ const APPIMAGE_CORE_DONE = ".copied";
 
 const STATE_FILE = path.join(GAIA_HOME, "electron-install-state.json");
 const LOG_FILE = path.join(GAIA_HOME, "electron-install.log");
-// hub/installer.py writes this once the flagship is installed; first-run setup installs it.
-const FLAGSHIP_SENTINEL = path.join(gaiaAgentsDir(), "gaia", ".installed");
-/** `gaia init --agent-only` kept the installed agent: the hub couldn't be reached. */
+// A native install has no Hub sentinel. Refresh older launcher installs too,
+// and repair an interrupted native install that left only its record.
+function hasInstalledAgent() {
+  const bin = path.join(gaiaHome(), "bin");
+  return fs.existsSync(path.join(bin, process.platform === "win32" ? "gaiacpp.exe" : "gaiacpp")) ||
+    fs.existsSync(path.join(bin, "gaiacpp.install.json")) ||
+    fs.existsSync(path.join(gaiaAgentsDir(), "gaia", ".installed"));
+}
+/** `gaia init --agent-only` reported a recoverable issue and needs a retry. */
 const AGENT_KEPT_EXIT = 5;
 
 // Room for what this installer writes: Python 3.12, uv's wheel cache and the
@@ -232,9 +238,16 @@ function openLog({ truncate = false } = {}) {
       // rotating again (preserving the original failure log for bug reports).
       logRotatedThisSession = true;
     }
-    logStream = fs.createWriteStream(LOG_FILE, {
+    const stream = fs.createWriteStream(LOG_FILE, {
       flags: "a",  // always append now (rotation handled above)
     });
+    // The file opens asynchronously, so EPERM arrives here, not in the catch below.
+    stream.on("error", (err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[backend-installer] Could not write log ${LOG_FILE}:`, err.message);
+      if (logStream === stream) logStream = null;
+    });
+    logStream = stream;
     log(`──── backend-installer opened (${new Date().toISOString()}) ────`);
     log(`platform=${process.platform} arch=${process.arch} node=${process.version}`);
   } catch (err) {
@@ -1208,7 +1221,7 @@ async function runPreChecks(opts = {}) {
 // ── uv install ───────────────────────────────────────────────────────────────
 
 class InstallError extends Error {
-  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState } = {}) {
+  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState, stderr } = {}) {
     super(message);
     this.name = "InstallError";
     this.stage = stage || null;
@@ -1217,6 +1230,8 @@ class InstallError extends Error {
     this.reason = reason || null;
     // The files another program held open, for main to find who holds them.
     this.lockedFiles = lockedFiles || null;
+    // What the failed `gaia` wrote, which may name a damaged file (damaged-file.cjs).
+    this.stderr = stderr || null;
     // Nothing was touched, so the recorded state still holds.
     this.keepState = Boolean(keepState);
   }
@@ -1736,7 +1751,7 @@ async function installBackend(opts = {}) {
  */
 async function refreshAgent(gaiaBin, opts = {}) {
   const version = resolveBackendVersion(opts);
-  if (!fs.existsSync(FLAGSHIP_SENTINEL)) {
+  if (!hasInstalledAgent()) {
     log("No GAIA agent installed yet — first-run setup installs it");
     // Nothing to refresh: a refresh recorded earlier is done, not pending forever.
     setState(STATES.READY, { version, installedVersion: getInstalledVersion(gaiaBin) });
@@ -1752,15 +1767,15 @@ async function refreshAgent(gaiaBin, opts = {}) {
   });
   const lastLine = `${result.stderr || ""}`.trim().split(/\r?\n/).pop();
   if (result.code === AGENT_KEPT_EXIT) {
-    // Offline: the working agent stays, and the next launch tries the update again.
-    log(`Kept the installed GAIA agent; the update runs again next launch: ${lastLine}`);
+    // Preserve the failure so the next launch retries the update.
+    log(`GAIA agent update incomplete, retrying next launch: ${lastLine}`);
     setState(STATES.PARTIAL, { stage: STAGES.AGENT_REFRESH, version, message: lastLine });
     return;
   }
   if (result.code !== 0) {
     throw new InstallError(
       lastLine ? lastLine.replace(/^Error:\s*/, "") : `The GAIA agent update exited ${result.code}.`,
-      { stage: STAGES.AGENT_REFRESH, code: result.code }
+      { stage: STAGES.AGENT_REFRESH, code: result.code, stderr: result.stderr }
     );
   }
   setState(STATES.READY, { version, installedVersion: getInstalledVersion(gaiaBin) });
@@ -1863,7 +1878,7 @@ function isBackendCurrent() {
     if (!bundledGaiaBin()) return false;
     const prev = getState();
     if (!prev) {
-      if (fs.existsSync(FLAGSHIP_SENTINEL)) return false;
+      if (hasInstalledAgent()) return false;
       // Record this version now, or the agent first-run setup installs reads as an update next launch.
       const version = appVersion();
       setState(STATES.READY, { version, installedVersion: toPep440(version) });

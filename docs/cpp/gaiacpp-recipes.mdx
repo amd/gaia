@@ -20,7 +20,7 @@ stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p))
 | `--disallowed-tools` / `--allowed-tools` | Withhold the named tools, or allow only those |
 | `--no-web` | No web tools, and shell fetches are refused |
 | `--no-skills` | Leave out installed skills |
-| `--no-memory` | Don't remember or recall facts across sessions |
+| `--no-memory` | Don't remember or recall facts across sessions. `GAIA_MEMORY_DISABLED=1` does the same |
 | `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
 | `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
 
@@ -301,11 +301,11 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
 | `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
 | `-p and --stdio are different ways to run gaiacpp: pick one` (exit 2) | Two modes given | Pass one |
-| `--accept-edits goes with --stdio or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p` or `--stdio` |
+| `--accept-edits goes with --stdio, acp or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p`, `--stdio` or `acp` |
 | `--dev goes with --stdio` (exit 2) | `--dev` is for the terminal UI's protocol | Drop it, or add `--stdio` |
 | An answer ending in `Raise the limit (--max-tokens; at most half the context window, --ctx-size)` | The reply used its whole token limit before finishing | Raise `--max-tokens`, and `--ctx-size` if the limit is already half the window |
 | `the model put its whole reply in its reasoning and left the answer empty. This model likely needs native tool calls` | The model can't follow the text tool protocol | `--native-tools always` |
 | `<url> didn't say whether <model> takes native tool calls (…), so tools are called through the JSON text protocol.` | The server answered none of the checks for tool-calling support | `--native-tools always` if the model calls tools, `never` to silence it |
 | `<url> answered without advertising native tool calls for <model> (…), so tools are called through the JSON text protocol.` | The server answered, but labels the model as not taking tools | `--native-tools always` if the model does take tool calls |
-| `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | A long session is past the window, with chat summaries off or a window under about 20K | Start a new chat for a new topic, raise `--ctx-size`, or turn summaries back on (`GAIA_HISTORY_COMPACTION=on`) |
+| `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | The conversation exceeds the window. Summaries may be off, the window may be too small for a summary, or the model server may have refused the first request as too long | Start a new chat for a new topic, raise `--ctx-size`, or turn summaries back on (`GAIA_HISTORY_COMPACTION=on`) |
 | `Couldn't summarize earlier messages (...), so the oldest N turns are no longer sent to the model.` | The call that summarizes old turns failed or took over 5 minutes, and the chat no longer fits | Check the model server; repeat what the model should still know. It tries again once the chat outgrows the window |

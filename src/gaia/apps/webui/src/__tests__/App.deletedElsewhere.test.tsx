@@ -226,9 +226,18 @@ describe('the list poll, when the event stream missed the delete', () => {
             useChatStore.getState().addSession(fresh);
             useChatStore.getState().setCurrentSession(fresh.id);
         });
-        await advance(5_100);
+        // Each response changes the list. A local row only counts as server-listed
+        // once the server includes it, even after several stale snapshots.
+        for (const sessions of [[OPEN, OLDER], [OPEN, NEWER], [fresh, OPEN, NEWER]]) {
+            mocked.listSessions.mockResolvedValue({ sessions, total: sessions.length });
+            await advance(5_100);
+            expect(useChatStore.getState().currentSessionId).toBe(fresh.id);
+            expect(useChatStore.getState().sessions.filter((s) => s.id === fresh.id)).toHaveLength(1);
+        }
 
-        expect(useChatStore.getState().currentSessionId).toBe(fresh.id);
-        expect(useChatStore.getState().sessions.some((s) => s.id === fresh.id)).toBe(true);
+        mocked.listSessions.mockResolvedValue({ sessions: [OPEN, NEWER], total: 2 });
+        await advance(5_100);
+        expect(useChatStore.getState().currentSessionId).toBe(OPEN.id);
+        expect(useChatStore.getState().sessions.map((s) => s.id)).toEqual([OPEN.id, NEWER.id]);
     });
 });

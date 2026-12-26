@@ -192,6 +192,9 @@ private:
     std::function<void()>* previous_;
 };
 
+/// Publish a complete download without replacing an existing file.
+GAIA_API void saveDownload(const std::string& path, const std::string& bytes);
+
 /// Pre-built file I/O tool callbacks for agents.
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///
@@ -254,13 +257,15 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
-    ///           "incomplete"?: true, "note"?: string}
-    /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
-    /// counted in ignored_skipped, so a thin result set is explained rather
-    /// than mysterious.
+    ///           "searched": string, "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
+    ///           "incomplete"?: true, "unreadable_folders"?: int, "unreadable_files"?: int,
+    ///           "metadata_unavailable"?: int, "note"?: string}
+    /// ignored_skipped counts entries excluded by ignore rules. The walk also skips .git itself.
     /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
     /// matches found so far come back with "incomplete" and a note saying which ended it.
+    /// "searched" names the file or folder targeted, including on a miss or partial result.
+    /// Listing, metadata and content read failures also mark the result incomplete.
+    /// When the folder contains the user's home, its branch is searched first.
     /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
     /// On error: {"error": string}
     static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
@@ -271,11 +276,24 @@ public:
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
 
+    /// The grants over an offerableFolder(): new files put in it, and reading the files in it.
+    static constexpr const char* kNewFilesFamily = "new_files";
+    static constexpr const char* kFileReadsFamily = "file_reads";
+
     /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
     /// folder the file sits directly in, or "" when no folder grant is safe (a
     /// home or root folder, a hidden or .git part, a folder on PATH, a link out
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
+
+    /// Whether a write to `path` may share a card with others: false for one that needs its own
+    /// question (a hidden or .git part, a folder on PATH, a program, a credential file, a link).
+    static bool sharesCard(const std::string& path);
+
+    /// The folder one answer about files may cover for `path`, as changeScope() writes it, or ""
+    /// where that would be too broad or too private: changeScope()'s places, a drive root, home,
+    /// Documents, Desktop or Downloads themselves, system, program, app-data and credential folders.
+    static std::string offerableFolder(const std::string& path);
 
     /// The line break a new_line append puts before `content` on a file holding
     /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text

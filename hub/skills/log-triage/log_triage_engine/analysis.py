@@ -1050,6 +1050,9 @@ def _anomaly_window(tpl: _Tpl) -> Optional[set]:
 def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Buckets where error and anomaly lines rise far above their median.
 
+    Ranked by the worst severity that rose in the burst, then excess lines,
+    then hosts hit.
+
     Baseline templates are left out of the series: steady error lines
     would otherwise raise the median until a real burst disappears into it. A baseline template that spikes is an anomaly,
     so it still counts.
@@ -1101,13 +1104,18 @@ def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, 
             continue
         wlen = b1 - b0 + 1
         rows = []
+        ranks = {}
         for t in contrib:
-            w_count = sum(c[0] for idx, c in t.cells.items() if b0 <= idx <= b1)
-            if not w_count:
+            cells = [c for idx, c in t.cells.items() if b0 <= idx <= b1]
+            if not cells:
                 continue
-            share = w_count / max(1, sum(c[0] for c in t.cells.values()))
+            w_count = sum(c[0] for c in cells)
+            share = w_count / t.m["timed"]
             expected = t.m.get("median_all", 0.0) * wlen
             elevated = w_count >= 3 and w_count >= 3 * expected + 3
+            # Keep distinctive templates first, then favor failures across hosts.
+            peak_hosts = max(len(c[4]) for c in cells)
+            ranks[t] = (elevated, t.sev, share >= 0.5, peak_hosts, share, w_count)
             rows.append((t, w_count, share, elevated))
         unique = [r for r in rows if r[2] >= 0.5 and r[3]]
         elevated = [r for r in rows if r[3]]
@@ -1123,7 +1131,7 @@ def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, 
                         lo_ts, lo_loc = cell[1], cell[3]
                     hi_ts = cell[2] if hi_ts is None else max(hi_ts, cell[2])
                     hosts |= cell[4]
-        rows.sort(key=lambda r: (-r[3], -r[0].sev, -r[2], -r[1]))
+        rows.sort(key=lambda r, ranks=ranks: ranks[r[0]], reverse=True)
         bursts.append(
             {
                 "b0": b0,
@@ -1133,6 +1141,7 @@ def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, 
                 "start_loc": lo_loc,
                 "lines": lines,
                 "excess": round(lines - med * wlen),
+                "sev": max(t.sev for t, _, _, _ in basis),
                 "hosts": sorted(hosts),
                 "templates": rows,
             }
@@ -1140,7 +1149,8 @@ def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, 
     hot_all = {i for b in bursts for i in range(b["b0"], b["b1"] + 1)}
     for b in bursts:
         b["quiet"] = compare_with_quiet(an, b["b0"], b["b1"], hot_all, nb)
-    bursts.sort(key=lambda b: -b["excess"])
+    # A FATAL across many nodes outranks a larger flood of lesser noise.
+    bursts.sort(key=lambda b: (-b["sev"], -b["excess"], -len(b["hosts"])))
     return bursts, stats
 
 

@@ -110,9 +110,12 @@ export async function withDocument(page: Page, scene: DocumentScene = {}): Promi
             json: { path, name, kind: /\.txt$/i.test(path) ? 'text' : 'markdown', content: text, version, size: text.length, modified: 0, read_only_reason: scene.readOnlyReason ?? null },
         });
     });
+    await page.route((url) => url.pathname === `${base}/previews`, (route) =>
+        route.fulfill({ json: { items: [{ path, status: scene.refusal === 'gone' ? 'gone' : 'ok', text: scene.refusal ? '' : text.slice(0, 2048) }] } }),
+    );
     // The watcher is an EventSource the test drives by hand.
     await page.addInitScript(() => {
-        const sources: Array<{ url: string; onmessage: ((e: MessageEvent) => void) | null }> = [];
+        const sources: Watched[] = [];
         const Real = window.EventSource;
         class Watched {
             url: string;
@@ -183,6 +186,84 @@ export function holdOnDraft([path, text]: [string, string]): void {
             start(controller) {
                 for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
             },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+}
+
+const FOLDER = 'C:\\Users\\me\\Documents\\harbour\\';
+
+/** Eight documents one answer wrote, short and long names, each with its own first lines. */
+export const GROUP_DOCUMENTS: ReadonlyArray<readonly [name: string, text: string]> = [
+    ['quarterly-report-north.md', '# Quarterly report: north basin\n\nTraffic rose **6%** on last quarter, mostly weekend visitors.\n\n## Berths\n\n- 42 of 48 berths in use\n- Two pontoons due for repair\n\n## Next\n\nAgree the winter dredging dates.\n'],
+    ['quarterly-report-south.md', '# Quarterly report: south basin\n\nA quiet quarter. Fuel sales held steady while the slipway was closed.\n\n| Month | Vessels |\n| --- | ---: |\n| October | 118 |\n| November | 96 |\n| December | 74 |\n'],
+    ['crew-rota-january.md', '# Crew rota, January\n\n- Week 1: Maya, Devon\n- Week 2: Priya, Sam\n- Week 3: Maya, Sam\n- Week 4: Devon, Priya\n\nSwap shifts by the Friday before.\n'],
+    ['a.md', '# A\n\nOne line.\n'],
+    ['mooring-fees-and-discounts-for-visiting-vessels-2027.md', '# Mooring fees and discounts for visiting vessels\n\nFees are per metre, per night, and include water.\n\n## Discounts\n\n1. Three nights or more: 10%\n2. Club members: 15%\n'],
+    ['tide-table.md', '# Tide table\n\n| Day | High | Low |\n| --- | --- | --- |\n| Mon | 06:12 | 12:20 |\n| Tue | 06:58 | 13:05 |\n| Wed | 07:44 | 13:51 |\n'],
+    ['pilot-notes.txt', 'Approach from the east in anything over force 5.\nKeep the church tower open of the breakwater.\nVHF 12 before the fairway buoy.\n'],
+    ['lighthouse-maintenance.md', '# Lighthouse maintenance\n\nLamp, lens and fog-signal checks carried out each quarter.\n\n## Lamp\n\nReplace the bulb at 4,000 hours.\n'],
+];
+
+export const groupPath = (name: string): string => FOLDER + name;
+
+/** The answer chat whose answer wrote *documents*; *gone* names ones no longer on disk. */
+export async function withDocumentGroup(
+    page: Page,
+    documents: ReadonlyArray<readonly [name: string, text: string]> = GROUP_DOCUMENTS,
+    gone: readonly string[] = [],
+): Promise<void> {
+    const paths = documents.map(([name]) => groupPath(name));
+    await withDocument(page, { path: paths[0], text: documents[0][1] });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                ...MESSAGES,
+                messages: MESSAGES.messages.map((m) => (m.role === 'assistant'
+                    ? { ...m, turn_summary: { ...summary(paths[0]), files: paths.flatMap((path) => summary(path).files) } }
+                    : m)),
+            },
+        }),
+    );
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/artifacts/previews`, (route) =>
+        route.fulfill({
+            json: {
+                items: new URL(route.request().url()).searchParams.getAll('path').map((path) => {
+                    const found = documents.find(([name]) => groupPath(name) === path);
+                    return found && !gone.includes(found[0]) ? { path, status: 'ok', text: found[1] } : { path, status: 'gone', text: '' };
+                }),
+            },
+        }),
+    );
+    await page.route('**/api/files/status', (route) => route.fulfill({ json: { files: paths.map((path) => ({ path, exists: true, mtime: null })) } }));
+}
+
+/** A turn that writes *documents*, then streams its answer until the page closes. `__pauseStream` holds the text. */
+export function streamAfterDocuments(documents: ReadonlyArray<readonly [path: string, text: string]>): void {
+    // A headless page under load counts as hidden, and Chromium then slows its timers to one a second.
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+    const realFetch = window.fetch.bind(window);
+    const w = window as unknown as { __pauseStream: boolean };
+    w.__pauseStream = true;
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const encoder = new TextEncoder();
+        let timer: ReturnType<typeof setInterval>;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                const send = (event: unknown) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+                for (const [target, text] of documents) {
+                    send({ type: 'tool_start', tool: 'write_file' });
+                    send({ type: 'draft', tool: 'write_file', text, target });
+                    send({ type: 'tool_result', tool: 'write_file', success: true, title: 'Write file', summary: 'Wrote it' });
+                }
+                timer = setInterval(() => {
+                    if (!w.__pauseStream) send({ type: 'chunk', content: 'The crew checked every marker post along the ridge.\n\n' });
+                }, 40);
+            },
+            cancel() { clearInterval(timer); },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };

@@ -75,6 +75,7 @@ KNOWN_TOOLS: Dict[str, tuple] = {
     ),
     "wait": ("gaia.agents.tools.wait_tools", "WaitToolsMixin"),
     "app_help": ("gaia.agents.tools.app_help_tools", "AppHelpToolsMixin"),
+    "plan": ("gaia.agents.tools.plan_tools", "PlanToolsMixin"),
     "user_input": ("gaia.agents.tools.user_input_tools", "UserInputToolsMixin"),
     "dictation": ("gaia.agents.tools.dictation_tools", "DictationToolsMixin"),
     "reasoning_effort": (
@@ -255,6 +256,23 @@ def class_factory(agent_class: type) -> Callable[..., Any]:
         return agent_class(**{k: v for k, v in kwargs.items() if k in accepted})
 
     return factory
+
+
+def flagship_factory(**kwargs):
+    """Build a :class:`GaiaAgent`, honouring the registry's ``model_tier`` kwarg."""
+    tier = kwargs.pop("model_tier", None)
+    if tier:
+        preset = _select_tier_model(build_model_tiers("Full"), tier)
+        if preset:
+            kwargs.setdefault("model_id", preset)
+
+    from gaia.gaiacpp_client import GaiaAgent
+
+    # Native MCP activation and learned skills are scoped to this identity.
+    identity = kwargs.pop("namespaced_agent_id", "installed:gaia")
+    if identity != "installed:gaia":
+        raise ValueError(f"gaiacpp cannot assume another agent identity: {identity!r}")
+    return GaiaAgent(**kwargs)
 
 
 def _wrap_factory_with_namespaced_id(
@@ -795,9 +813,8 @@ class AgentRegistry:
     def refresh_installed(self) -> None:
         """Register agents installed since :meth:`discover` ran, without a restart.
 
-        Covers both install kinds: a hub wheel (entry points under its own
-        site-packages) and a hub binary sidecar such as the flagship, which
-        ``gaia init`` installs while the Agent UI is already running.
+        Includes the native flagship installed by ``gaia init`` while the UI
+        is running, plus Hub wheels and binary sidecars.
         Idempotent — already-registered ids are left alone.
         """
         from gaia.hub.installer import register_installed_sidecars
@@ -903,14 +920,22 @@ class AgentRegistry:
                 "an Agent subclass"
             )
         namespaced_id = f"installed:{registration.id}"
+        # Upgrading core can leave an older Hub wheel on sys.path. Keep its
+        # metadata, but never run its Python loop for the installed flagship.
+        factory = registration.factory
+        if registration.id == "gaia":
+            if factory is not flagship_factory:
+                logger.warning(
+                    "registry: using gaiacpp for installed:gaia. Upgrade "
+                    "gaia-agent-gaia for matching Python imports and launchers."
+                )
+            factory = flagship_factory
         registration = dataclasses.replace(
             registration,
             namespaced_agent_id=namespaced_id,
             source="installed",
             version=registration.version or _distribution_version(entry_point),
-            factory=_wrap_factory_with_namespaced_id(
-                registration.factory, namespaced_id
-            ),
+            factory=_wrap_factory_with_namespaced_id(factory, namespaced_id),
         )
         return registration
 

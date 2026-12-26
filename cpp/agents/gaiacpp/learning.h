@@ -43,6 +43,7 @@ struct LearningProposal {
     std::string section;
     std::string replaces;
     std::string correctedText;
+    bool wholeSection = false;  // Only an explicit tool call may request this, never an idle review.
 };
 
 class SkillLearner {
@@ -67,7 +68,7 @@ public:
     static constexpr size_t kMaxSkillBytes = 16000;
     static constexpr size_t kMaxPending = 20;
     static constexpr int kMaxFailures = 2;
-    /// The most text one side of a suggestion may hold: the approval card shows all of it.
+    /// Single-line snippet limit. Section rewrites use the skill overlay payload limit.
     static constexpr size_t kMaxShownChars = 300;
 
     /// Whether GAIA_LEARNING turns learning on ("1", "true", "yes", "on").
@@ -120,7 +121,9 @@ public:
     /// Stops every learned change to `skill` applying; rows are kept. Returns how many.
     static size_t undoAll(MemoryStore& store, const std::string& skill);
 
-    /// Words in `correctedText` that neither the user's message nor the section has.
+    /// Words in `correctedText` that neither the user nor the section has. Text the user handed over
+    /// (a long quote, labelled updates, a transcript) is not the user's; a word counts in any of its
+    /// common English forms, and one way of saying no stands for another where both negate the same word.
     static std::vector<std::string> wordsFromNowhere(const std::string& correctedText, const std::string& userMessage,
                                                      const std::string& sectionText);
 

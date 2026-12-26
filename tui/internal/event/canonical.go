@@ -69,6 +69,10 @@ type CanonicalStatusEvent struct {
 	LemonadeReachable *bool  `json:"lemonade_reachable,omitempty"`
 	LemonadeVersion   string `json:"lemonade_version,omitempty"`
 	LemonadeBaseURL   string `json:"lemonade_base_url,omitempty"`
+	// LemonadeStatus says WHY an unreachable server is unreachable: a bad
+	// address, a rejected key, a server error or a timeout are not a stopped
+	// server. Empty from an older agent, which renders as the plain down chip.
+	LemonadeStatus string `json:"lemonade_status,omitempty"`
 	// AgentVersion/GaiaVersion are what the running agent says it is — the
 	// only version the header may show. Empty from an agent that predates them.
 	AgentVersion string `json:"agent_version,omitempty"`
@@ -122,8 +126,9 @@ type SkillCommand struct {
 	Description string `json:"description"`
 }
 
-// ContextMeasured is the model server's own count of the latest request:
-// its prompt, what it wrote back, and the window one request gets there.
+// ContextMeasured is the exact count of the latest request: its prompt, what
+// it wrote back, and the window one request gets there. Source is who counted
+// it: "lemonade", or "provider" for an online model.
 type ContextMeasured struct {
 	Source           string `json:"source"`
 	Model            string `json:"model,omitempty"`
@@ -247,6 +252,8 @@ type CanonicalNeedsConfirmationEvent struct {
 	// AlwaysLabel is the grant in words ("Run `gh issue list`"), from an agent
 	// whose AlwaysScope is its own key (bash_execute:exact:…). Empty otherwise.
 	AlwaysLabel string `json:"always_label,omitempty"`
+	// ChangesScope is the separate, wider folder grant offered over HTTP.
+	ChangesScope string `json:"-"`
 	// Risk is what the agent read the call as doing: read, write, execute or
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
@@ -292,18 +299,26 @@ type CanonicalInputOption struct {
 	Description string `json:"description,omitempty"`
 }
 
-// CanonicalFinalEvent — terminal success. Usage is an optional
+// ProviderError identifies the model refused inside a provider's stream.
+type ProviderError struct {
+	StatusCode int    `json:"status_code"`
+	Model      string `json:"model"`
+}
+
+// CanonicalFinalEvent — terminal answer. Usage is an optional
 // {steps?, tools_used?, elapsed?, tokens?, ttft?} object.
 //
 // Context is the HTTP sidecar's context measurement: it sends no
 // context_usage event to a caller that pushes no turns. ContextError is why
 // it has none.
 type CanonicalFinalEvent struct {
-	Type         string          `json:"type"`
-	Answer       string          `json:"answer"`
-	Usage        json.RawMessage `json:"usage,omitempty"`
-	Context      json.RawMessage `json:"context,omitempty"`
-	ContextError string          `json:"context_error,omitempty"`
+	Type          string          `json:"type"`
+	Answer        string          `json:"answer"`
+	Failed        bool            `json:"failed,omitempty"`
+	ProviderError *ProviderError  `json:"provider_error,omitempty"`
+	Usage         json.RawMessage `json:"usage,omitempty"`
+	Context       json.RawMessage `json:"context,omitempty"`
+	ContextError  string          `json:"context_error,omitempty"`
 }
 
 // ContextUsage is the measurement a final carries, when it has one.

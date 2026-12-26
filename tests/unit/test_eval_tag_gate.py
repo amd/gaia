@@ -245,12 +245,55 @@ def test_every_self_hosted_job_waits_on_the_gate(name):
         assert "needs.eval-gate.outputs.run == 'true'" in job.get("if", ""), job_id
 
 
+def test_code_retrieval_checks_the_baseline_before_the_hardware_job(tmp_path):
+    workflow = _load("eval_code_retrieval.yml")
+    jobs = workflow["jobs"]
+    assert "github.event_name == 'push' && 'nightly'" in workflow["env"]["SUITE"]
+    check = next(
+        step for step in jobs["eval-gate"]["steps"] if step.get("id") == "baseline"
+    )
+    assert check["if"] == "steps.gate.outputs.run == 'true' && env.SUITE != 'scale'"
+    assert check["shell"] == "python"
+
+    def validate(suite):
+        return subprocess.run(
+            [sys.executable, "-c", check["run"]],
+            env={**os.environ, "SUITE": suite},
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    assert validate("invalid").returncode != 0
+    for suite in ("pr", "nightly"):
+        relative = Path(f"tests/fixtures/eval_baselines/code-retrieval/{suite}.json")
+        missing = validate(suite)
+        assert missing.returncode != 0
+        assert relative.name in missing.stderr
+        target = tmp_path / relative
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_text(json.dumps({"suite": suite}), encoding="utf-8")
+        assert validate(suite).returncode != 0
+        target.write_bytes((REPO_ROOT / relative).read_bytes())
+        present = validate(suite)
+        assert present.returncode == 0, present.stderr
+
+    # A missing baseline must never turn a gated run into a reporting-only run.
+    steps = jobs["retrieval"]["steps"]
+    script = next(s["run"] for s in steps if "gaia eval retrieval" in s.get("run", ""))
+    assert "Test-Path" not in script
+    assert "if ($env:SUITE -ne 'scale') { $gate = @('--gate', $baseline) }" in script
+    assert "--out $env:OUT @gate" in script
+
+
 def test_failing_tag_run_files_an_issue_but_a_skipped_one_does_not():
     job = _load("eval_flagship.yml")["jobs"]["release-escalation"]
     condition = job["if"]
     assert "github.event_name == 'push'" in condition
     assert "github.ref_type == 'tag'" in condition
-    assert "needs.eval-gate.outputs.run == 'true'" in condition
+    # A gate that crashed sets no output: the run must still say nothing was measured.
+    assert "needs.eval-gate.outputs.run != 'false'" in condition
 
 
 # --- release evals report, they never gate (#5172) ----------------------------

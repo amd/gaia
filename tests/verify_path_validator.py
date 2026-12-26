@@ -3,23 +3,19 @@
 
 import os
 import sys
+from pathlib import Path
 
-# Add src to path
-sys.path.append(os.path.join(os.getcwd(), "src"))
+# Standalone scripts run outside pytest's checkout-path setup. The reference
+# ChatAgent is a test fixture and is deliberately absent from both wheels.
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "src"))
+sys.path.insert(0, str(_ROOT / "hub" / "agents" / "gaia" / "python"))
 
-# DockerAgent and CodeAgent were removed in the agent-collapse (#1102,
-# #1397); the chat/rag cases below still exercise the shared PathValidator
-# contract here. ChatAgent ships in the flagship gaia-agent-gaia wheel
-# (#6099).
-try:
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
-except ImportError:
-    raise SystemExit(
-        "gaia-agent-gaia is not installed — run: pip install -e hub/agents/gaia/python"
-    )
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
-from gaia.rag.sdk import RAGSDK, RAGConfig
-from gaia.security import PathValidator
+from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
+from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
+from gaia.security import PathValidator  # noqa: E402
 
 
 def test_path_validator_direct():
@@ -37,9 +33,6 @@ def test_path_validator_direct():
     print("Disallowed path check passed")
 
 
-from gaia.agents.base.tools import _TOOL_REGISTRY
-
-
 def test_chat_agent():
     print("\n--- Testing ChatAgent ---")
     config = ChatAgentConfig(allowed_paths=[os.getcwd()])
@@ -50,10 +43,9 @@ def test_chat_agent():
     add_watch_fn = _TOOL_REGISTRY["add_watch_directory"]["function"]
 
     result = add_watch_fn(os.getcwd())
-    # It might fail if directory doesn't exist or other reasons, but we check if it passed validation logic
-    # If it returns error "Access denied", then validation failed (which is good if we pass disallowed)
-
     print(f"ChatAgent add_watch_directory result: {result}")
+    # Indexing may fail for other reasons here; being denied is what is wrong.
+    assert "Access denied" not in str(result.get("error", "")), result
 
     # Test disallowed
     disallowed = os.path.abspath(os.path.join(os.getcwd(), ".."))
@@ -75,10 +67,11 @@ def test_rag_sdk():
 
     try:
         sdk._safe_open("somefile.txt")
-        print("RAGSDK failed to block disallowed path")
     except PermissionError as e:
         print(f"RAGSDK blocked disallowed path: {e}")
         assert "Access denied" in str(e)
+    else:
+        raise AssertionError("RAGSDK opened a path outside its allowed folders")
 
 
 if __name__ == "__main__":

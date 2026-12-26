@@ -14,9 +14,10 @@ import (
 // out of it: "ctx 64%" in the status bar, the breakdown on /context, and one
 // line under the answer before a message would push turns out. Nothing is
 // summarised or compacted — GAIA keeps long conversations in memory and
-// documents, so this only makes the limit visible. When Lemonade counted the
-// latest request, the meter is instead what the server holds of its window,
-// updated after every model call. That is the only report gaiacpp sends.
+// documents, so this only makes the limit visible. When the
+// latest request was counted, by Lemonade or by an online model's provider, the
+// meter is instead that count against its window, updated after every model
+// call. That is the only report gaiacpp sends.
 
 // contextNearFull is the fill at which the meter outranks the scroll hints.
 const contextNearFull = 80
@@ -129,9 +130,10 @@ func (m ChatModel) contextBreakdown() string {
 			return "No context report: " + c.failure
 		}
 		if m.nativeAgent() {
-			// gaiacpp reports only what the model server counted.
-			return "No context report yet. gaiacpp sends one after each model call Lemonade counts; " +
-				"another model server doesn't count them, so there is none."
+			// gaiacpp reports only what Lemonade or the provider counted.
+			return "No context report yet. gaiacpp sends one after each model call that comes back with a count: " +
+				"from the provider for an online model, from Lemonade for a local one. " +
+				"Another local model server doesn't send a count GAIA can use."
 		}
 		return "No context report yet. It arrives with the agent's first answer."
 	}
@@ -151,14 +153,18 @@ func (m ChatModel) contextBreakdown() string {
 	}
 	var b strings.Builder
 	if r.Measured != nil {
-		fmt.Fprintf(&b, "Model server load: %s of %s tokens (%d%%), counted by %s on the latest request. Parts are estimates.\n",
-			thousands(c.used()), thousands(c.capacity()), c.percent(), measuredBy(r.Measured.Source))
+		fmt.Fprintf(&b, "%s: %s of %s tokens (%d%%), counted by %s on the latest request. Parts are estimates.\n",
+			loadTitle(r.Measured.Source), thousands(c.used()), thousands(c.capacity()), c.percent(), measuredBy(r.Measured.Source))
 	} else {
 		fmt.Fprintf(&b, "Context for your next message: %s of %s tokens (%d%%)\n",
 			thousands(c.used()), thousands(c.capacity()), c.percent())
 	}
 	for _, row := range rows {
 		fmt.Fprintf(&b, "  %-30s %6s\n", row[0], row[1])
+	}
+	if r.HistoryBudget <= 0 {
+		// gaiacpp sends no history budget, so there is no point to name.
+		return strings.TrimRight(b.String(), "\n")
 	}
 	fmt.Fprintf(&b, "Past %s tokens of history, the oldest turns leave the model's view. "+
 		"They stay saved, and GAIA can recall them. The %s-token window keeps the rest for the answer.",
@@ -168,8 +174,20 @@ func (m ChatModel) contextBreakdown() string {
 
 // measuredBy names who counted a measured request.
 func measuredBy(source string) string {
-	if source == "lemonade" {
+	switch source {
+	case "lemonade":
 		return "Lemonade"
+	case "provider":
+		return "the online provider"
 	}
 	return "the model server"
+}
+
+// loadTitle names what a measured count fills: a server's memory, or for an
+// online model only the window its request had.
+func loadTitle(source string) string {
+	if source == "provider" {
+		return "Context in use"
+	}
+	return "Model server load"
 }

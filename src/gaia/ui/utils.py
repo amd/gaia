@@ -33,10 +33,13 @@ from gaia.config import (
 )
 from gaia.home import DOCUMENT_COPIES_SUBDIR
 from gaia.llm import lemonade_embedded
+from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
+from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
+from .chat_icons import icon_of
 from .models import (
     DocumentResponse,
     FileEntry,
@@ -51,65 +54,8 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-# Allowed document extensions for upload.
-#
-# IMPORTANT: Only include extensions that have a real extractor in
-# ``src/gaia/rag/sdk.py::_extract_text_from_file``. Adding an extension here
-# without a corresponding extractor causes the RAG pipeline to fall through
-# to the "unknown file type, read as text" branch, which silently indexes
-# binary garbage (Word/PowerPoint are ZIP containers, legacy .xls is BIFF,
-# etc.) and poisons retrieval quality.
-#
-# Notable intentional exclusions (no parser ships with GAIA today):
-#   .doc/.ppt — legacy binary formats; python-docx/python-pptx read only the
-#               modern XML formats (.docx/.pptx)
-#   .xls (legacy BIFF) — openpyxl only handles .xlsx; would raise on open
-# NOTE: .pptx and .docx ARE supported — python-pptx and python-docx ship with
-# GAIA. See ``_UNSUPPORTED_CATEGORIES`` below for the user-facing rejection hint.
-#
-# FOLDER_INDEX_EXTENSIONS is what a folder walk indexes. Images are indexable
-# only when the user picks the file (see ``gaia.utils.image_formats``).
-FOLDER_INDEX_EXTENSIONS = frozenset(
-    {
-        ".pdf",
-        ".pptx",
-        ".docx",
-        ".txt",
-        ".md",
-        ".mdx",
-        ".markdown",
-        ".rst",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".xlsx",
-        ".epub",
-        ".html",
-        ".htm",
-        ".xml",
-        ".svg",
-        ".yaml",
-        ".yml",
-        ".py",
-        ".js",
-        ".ts",
-        ".java",
-        ".c",
-        ".cpp",
-        ".h",
-        ".rs",
-        ".go",
-        ".rb",
-        ".sh",
-        ".bat",
-        ".ps1",
-        ".log",
-        ".cfg",
-        ".ini",
-        ".toml",
-    }
-)
-
+# What the reader extracts, plus images, which are indexed only when picked.
+# Never .env files: they hold secrets.
 ALLOWED_EXTENSIONS = FOLDER_INDEX_EXTENSIONS | IMAGE_EXTENSIONS
 
 # Text file extensions for preview endpoint
@@ -169,6 +115,12 @@ def unsupported_type_message(filename: str) -> str:
 # Threshold for switching to background indexing
 LARGE_FILE_THRESHOLD = 5 * 1024 * 1024  # 5 MB
 
+# Both an explicit add and a watched edit leave the same retryable library row.
+EMBEDDER_MISSING_HINT = (
+    "The document search model isn't downloaded. Add it in "
+    "Settings › Models › Model provider, then retry."
+)
+
 
 # ── Data Conversion Helpers ────────────────────────────────────────────────────
 
@@ -177,10 +129,14 @@ def session_to_response(
     session: dict, effective_model: Optional[str] = None
 ) -> SessionResponse:
     """Convert database session dict to response model."""
+    icon = icon_of(session)
     return SessionResponse(
         id=session["id"],
         title=session["title"],
         title_is_custom=bool(session.get("title_is_custom", 0)),
+        icon=icon.name,
+        icon_hue=icon.hue,
+        icon_is_custom=icon.chosen,
         created_at=session["created_at"],
         updated_at=session["updated_at"],
         model=session["model"],
@@ -201,6 +157,46 @@ def session_to_response(
     )
 
 
+def mark_running_call_auto_approved(steps: list, auto_approved: dict) -> bool:
+    """Mark the call still running as one that ran without asking.
+
+    False when no call is running or the mode is unknown; the caller then keeps
+    the status line as its own row, so nothing is lost.
+    """
+    mode = auto_approved.get("mode") or "full_access"
+    if mode not in UNASKED_NOTICES:
+        logger.warning("Unknown auto-approval mode %r; showing it as a row", mode)
+        return False
+    for step in reversed(steps):
+        if step.get("type") != "tool":
+            continue
+        if "result" in step or "success" in step:
+            return False
+        step["autoApproved"] = mode
+        return True
+    return False
+
+
+def fold_auto_approved_rows(steps: list) -> list:
+    """Turn the rows older turns saved for unasked calls into a mark on the call before each."""
+    folded: list = []
+    call = None
+    for step in steps:
+        is_dict = isinstance(step, dict)
+        mode = (
+            unasked_mode(str(step.get("label") or ""))
+            if is_dict and step.get("type") == "status"
+            else None
+        )
+        if mode and call is not None:
+            call["autoApproved"] = mode
+            continue
+        if is_dict and step.get("type") == "tool":
+            call = step
+        folded.append(step)
+    return folded
+
+
 def _steps_to_response(msg: dict, step_model) -> Optional[list]:
     """A message's persisted steps; one unreadable step never hides the rest."""
     raw_steps = msg["agent_steps"]
@@ -211,7 +207,7 @@ def _steps_to_response(msg: dict, step_model) -> Optional[list]:
             logger.error("Message %s has unreadable agent_steps: %s", msg.get("id"), e)
             return None
     steps = []
-    for raw in raw_steps:
+    for raw in fold_auto_approved_rows(raw_steps):
         try:
             steps.append(step_model(**raw))
         except (TypeError, ValueError) as e:
@@ -303,6 +299,9 @@ def message_to_response(msg: dict) -> MessageResponse:
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
         retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
+        retry_of=msg.get("retry_of"),
+        no_answer=bool(msg.get("no_answer")),
+        automation=msg.get("automation"),
     )
 
 
@@ -688,7 +687,8 @@ def format_size(size_bytes: int) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     i = 0
     size = float(size_bytes)
-    while size >= 1024 and i < len(units) - 1:
+    # Compare the rounded value, so 1048575 B reads 1.0 MB, not 1024.0 KB.
+    while round(size, 1) >= 1024 and i < len(units) - 1:
         size /= 1024
         i += 1
     return f"{size:.1f} {units[i]}"

@@ -19,10 +19,10 @@ import psutil
 import pytest
 
 from gaia.llm.retry import StreamCancelledError, StreamStalledError, model_retry_notices
+from gaia.llm.stream_http import activity_http_client
 from gaia.llm.stream_watchdog import (
     ByteActivity,
     StallLimits,
-    activity_http_client,
     watch_stream,
 )
 
@@ -124,12 +124,13 @@ def _readers():
     return [t for t in threading.enumerate() if t.name == "gaia-model-stream"]
 
 
-def _stream(port, activity, limits):
-    client = activity_http_client(activity)
+def _stream(port, activity, limits, base=None):
+    base = base or f"http://127.0.0.1:{port}"
+    client = activity_http_client(activity, base)
 
     def produce():
         try:
-            with client.stream("POST", f"http://127.0.0.1:{port}/v1/x", json={}) as r:
+            with client.stream("POST", f"{base}/v1/x", json={}) as r:
                 for line in r.iter_lines():
                     if line:
                         yield line
@@ -218,7 +219,7 @@ def test_an_abort_before_connecting_never_opens_a_socket():
         port = listener.getsockname()[1]
         activity = ByteActivity()
         activity.abort()
-        client = activity_http_client(activity)
+        client = activity_http_client(activity, "http://127.0.0.1")
         with pytest.raises(httpx.ConnectError):
             client.post(f"http://127.0.0.1:{port}/v1/x", json={})
         client.close()
@@ -247,7 +248,7 @@ def test_a_live_stream_is_not_cut_by_the_short_read_slices():
 def test_the_read_timeout_still_fires_when_nothing_aborts():
     """Slicing must not turn the HTTP client's own read timeout into forever."""
     with SilentServer(headers_then_silence) as server:
-        client = activity_http_client(ByteActivity())
+        client = activity_http_client(ByteActivity(), "http://127.0.0.1")
         started = time.monotonic()
         with pytest.raises(httpx.ReadTimeout):
             with client.stream(
@@ -260,3 +261,48 @@ def test_the_read_timeout_still_fires_when_nothing_aborts():
         client.close()
         took = time.monotonic() - started
     assert 0.7 < took < 3, f"read timeout fired after {took:.1f}s"
+
+
+def test_a_stall_behind_a_proxy_ends_the_reader_and_its_socket(monkeypatch):
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    with SilentServer(half_a_chunk) as proxy:
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.port}")
+        activity = ByteActivity()
+        with pytest.raises(StreamStalledError):
+            list(_stream(proxy.port, activity, HOSTED, "http://models.example"))
+        _assert_clean(proxy)
+
+
+@pytest.mark.parametrize(
+    "host, proxied", [("models.example", True), ("127.0.0.1", False)]
+)
+def test_a_stream_uses_the_proxy_except_for_this_pc(monkeypatch, host, proxied):
+    """Streaming honours HTTP_PROXY as ordinary calls do, and still reports bytes."""
+    asked = []
+
+    def answer(conn):
+        conn.sendall(HEADERS + _chunk(FRAME) + _chunk(b""))
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                asked.append(conn.recv(65536).split(b"\r\n", 1)[0].decode())
+                answer(conn)
+
+        threading.Thread(target=serve, daemon=True).start()
+        port = server.getsockname()[1]
+        for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        # For the direct case the proxy is a port nothing listens on.
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{port if proxied else 9}")
+        url = f"http://{host}/v1" if proxied else f"http://{host}:{port}/v1"
+        activity = ByteActivity()
+        activity.last = 0.0
+        with activity_http_client(activity, url) as client:
+            assert client.get(url, timeout=5).content == FRAME
+
+    assert asked == [f"GET {url if proxied else '/v1'} HTTP/1.1"]
+    assert activity.last > 0.0

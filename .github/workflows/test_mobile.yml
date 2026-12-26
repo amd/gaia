@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 # The phone app's own checks: design tokens, types, lint and its jest suites
-# (iOS, Android and web projects). No device build runs here.
+# (iOS, Android and web projects), plus the native transport unit tests on iOS
+# and Android. No device build runs here.
 
 name: Test Phone App
 
@@ -47,10 +48,9 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       # Type-checking follows @webui imports into the Agent UI, which resolves its own packages.
-      # npm 11 writes both lockfiles; Node 22 bundles npm 10.
       - name: Install Agent UI dependencies
         working-directory: src/gaia/apps/webui
         run: npx -y npm@11 ci
@@ -86,3 +86,39 @@ jobs:
 
       - name: Test native iOS transport code
         run: swift test --package-path src/gaia/apps/mobile/modules/gaia-transport
+
+  test-android-transport:
+    name: Android Transport Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '>=26.15.1 <27'
+
+      # The generated Android project builds the module with a JDK 17 toolchain.
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install phone app dependencies
+        working-directory: src/gaia/apps/mobile
+        run: npx -y npm@11 ci
+
+      # android/ is generated, never committed; the module's Gradle project lives in it.
+      - name: Generate the Android project
+        working-directory: src/gaia/apps/mobile
+        run: APP_ENV=development npx expo prebuild --platform android --no-install
+
+      - name: Test native Android transport code
+        working-directory: src/gaia/apps/mobile/android
+        run: ./gradlew :gaia-transport:testDebugUnitTest

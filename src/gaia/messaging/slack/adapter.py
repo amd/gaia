@@ -32,7 +32,6 @@ Three further rules, each load-bearing:
 
 from __future__ import annotations
 
-import os
 import re
 import threading
 import uuid
@@ -40,16 +39,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.messaging.bridge import (
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    PLAN_TOOL,
     AgentChannel,
     StreamThrottle,
     Turn,
+    attachment_path,
+    stage_line,
     written_file_path,
 )
+from gaia.security import SENSITIVE_EXTENSIONS, SENSITIVE_FILE_NAMES, is_scratch_path
 
 log = get_logger(__name__)
 
@@ -161,28 +165,14 @@ def _is_slack_file_url(url: str) -> bool:
 
 def inbox_dir() -> Path:
     """Where files shared over Slack are saved for the agent to read."""
-    base = os.environ.get("GAIA_CONFIG_DIR")
-    root = Path(base) if base else Path.home() / ".gaia"
-    return root / "slack" / "inbox"
+    return gaia_home() / "slack" / "inbox"
 
 
-#: How to bring the bridge back once its agent has been given up on. A second
-#: `gaia slack start` while this one runs would open a second connection.
-def slack_restart_hint(background: bool = False) -> str:
-    """How to restart this bridge, matching how it was started."""
-    if background:
-        return (
-            "Stop the Slack bridge with `gaia slack stop`, then start it again "
-            "with `gaia slack start --allowed-users <your member id> "
-            "--background`."
-        )
-    return (
-        "Stop the Slack bridge with Ctrl+C, then start it again with "
-        "`gaia slack start --allowed-users <your member id>`."
-    )
-
-
-SLACK_RESTART_HINT = slack_restart_hint()
+#: Shown in Slack once the bridge has given up on its agent.
+SLACK_RESTART_HINT = (
+    "On the PC running GAIA, stop the Slack bridge and start it again. How: "
+    "https://amd-gaia.ai/docs/guides/slack"
+)
 
 
 class SlackAllowlistError(ValueError):
@@ -199,6 +189,17 @@ class SlackDependencyError(RuntimeError):
 
 class SlackPostError(RuntimeError):
     """Slack did not accept a message GAIA tried to post."""
+
+
+@dataclass
+class _Confirmation:
+    """Track a prompt from the start of posting until a single decision."""
+
+    channel: str
+    label: str
+    timer: threading.Timer
+    ts: str = ""
+    early_click: Optional[tuple[str, str]] = None
 
 
 @dataclass
@@ -219,6 +220,7 @@ class ReplyTarget:
     #: Path the most recent write tool was asked to write, uploaded when its
     #: result arrives.
     pending_upload: str = ""
+    last_tool: str = ""
 
 
 def _truncate(text: str) -> str:
@@ -322,9 +324,7 @@ class SlackAdapter:
         self._channel: Optional[AgentChannel] = None
         self._targets: Dict[str, ReplyTarget] = {}
         self._lock = threading.RLock()
-        #: Message ts of each posted confirmation, keyed by confirm_id, so the
-        #: buttons can be replaced with the decision once one is made.
-        self._confirmations: Dict[str, tuple] = {}
+        self._confirmations: Dict[str, _Confirmation] = {}
         audit.info(
             "Slack adapter configured for %d allowed member id(s)%s",
             len(self.allowed_users),
@@ -397,6 +397,7 @@ class SlackAdapter:
         self._channel = self._channel_factory(
             on_event=self._on_agent_event,
             argv=self._agent_argv,
+            inbox=inbox_dir(),
             on_busy=self._on_busy,
             restart_hint=self.restart_hint,
         )
@@ -445,8 +446,8 @@ class SlackAdapter:
         with self._lock:
             pending = list(self._confirmations.values())
             self._confirmations.clear()
-        for *_, timer in pending:
-            timer.cancel()
+        for prompt in pending:
+            prompt.timer.cancel()
         if self._channel is not None:
             self._channel.close()
 
@@ -659,50 +660,60 @@ class SlackAdapter:
             if decision is None:
                 continue
             confirm_id = action.get("value") or ""
-            posted = self._take_confirmation(confirm_id)
-            if posted is None:
-                # Already answered, expired, or never ours. Sending it anyway
-                # could resolve a different prompt than the one clicked.
-                log.info("Ignored a click for confirmation %r: not pending", confirm_id)
-                continue
-            audit.warning(
-                "Slack member %s answered %r for confirmation %s",
-                user,
-                decision,
-                confirm_id,
-            )
-            self._agent().decide(decision, confirm_id)
-            channel, ts, label, _ = posted
-            verb = {
-                DECISION_ALLOW: "Allowed",
-                DECISION_ALWAYS: "Always allowed",
-                DECISION_DENY: "Denied",
-            }[decision]
-            self._edit(channel, ts, f"*{verb}* — {label}  (by <@{user}>)", blocks=[])
+            with self._lock:
+                prompt = self._confirmations.get(confirm_id)
+                if prompt is None:
+                    log.info(
+                        "Ignored a click for confirmation %r: not pending", confirm_id
+                    )
+                    continue
+                if not prompt.ts:
+                    # Slack can deliver a click before chat.postMessage returns.
+                    # Only the first authorized click counts, after a successful post.
+                    if prompt.early_click is None:
+                        prompt.early_click = (user, decision)
+                    continue
+                del self._confirmations[confirm_id]
+            self._answer_confirmation(confirm_id, prompt, user, decision)
 
-    def _take_confirmation(self, confirm_id: str) -> Optional[tuple]:
-        """Claim a pending prompt exactly once and stop its timeout."""
-        with self._lock:
-            posted = self._confirmations.pop(confirm_id, None)
-        if posted is not None:
-            posted[3].cancel()
-        return posted
+    def _answer_confirmation(
+        self, confirm_id: str, prompt: _Confirmation, user: str, decision: str
+    ) -> None:
+        prompt.timer.cancel()
+        audit.warning(
+            "Slack member %s answered %r for confirmation %s",
+            user,
+            decision,
+            confirm_id,
+        )
+        self._agent().decide(decision, confirm_id)
+        verb = {
+            DECISION_ALLOW: "Allowed",
+            DECISION_ALWAYS: "Always allowed",
+            DECISION_DENY: "Denied",
+        }[decision]
+        self._edit(
+            prompt.channel,
+            prompt.ts,
+            f"*{verb}* — {prompt.label}  (by <@{user}>)",
+            blocks=[],
+        )
 
     def _expire_confirmation(self, confirm_id: str) -> None:
         """Deny a prompt nobody answered, so the agent can move on."""
-        posted = self._take_confirmation(confirm_id)
-        if posted is None:
+        with self._lock:
+            prompt = self._confirmations.pop(confirm_id, None)
+        if prompt is None:
             return
-        channel, ts, label, _ = posted
         audit.warning(
-            "Denied %r: no answer within %ss", label, int(self.confirm_timeout)
+            "Denied %r: no answer within %ss", prompt.label, int(self.confirm_timeout)
         )
         self._agent().decide(DECISION_DENY, confirm_id)
         self._edit(
-            channel,
-            ts,
+            prompt.channel,
+            prompt.ts,
             f"*Denied — no answer within {int(self.confirm_timeout // 60)} "
-            f"minutes* — {label}",
+            f"minutes* — {prompt.label}",
             blocks=[],
         )
 
@@ -735,10 +746,14 @@ class SlackAdapter:
             # replacing the answer with a status line is a regression.
             if target.throttle is not None and not target.throttle.text:
                 self._update(target, f"_{event.get('message') or 'Working…'}_")
+        elif etype == "tool_call" and event.get("tool") == PLAN_TOOL:
+            self._note_stage(target, event.get("args"))
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
             self._note_tool(target, tool)
             self._remember_written_file(target, tool, event.get("args"))
+        elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
+            pass
         elif etype == "tool_result":
             self._maybe_upload(target, event)
         elif etype == "needs_confirmation":
@@ -763,6 +778,14 @@ class SlackAdapter:
         if target.throttle is not None and not target.throttle.text:
             self._update(target, f"_Using `{tool}`…_")
 
+    def _note_stage(self, target: ReplyTarget, args: Any) -> None:
+        """Show the stage being worked on; the stage list is not a tool the user used."""
+        line = stage_line(args)
+        if line and target.throttle is not None and not target.throttle.text:
+            # Model-written, so a "<!channel>" in it must not ping anyone.
+            safe = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self._update(target, f"_{safe}…_")
+
     def _ask_confirmation(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
         """Post the approval buttons — or refuse outright when locked down."""
         action = str(event.get("action") or "run a tool")
@@ -780,6 +803,10 @@ class SlackAdapter:
                 thread_ts=target.thread_ts,
             )
             return
+        if not confirm_id:
+            audit.warning("Denied %r: the approval request carried no id", action)
+            self._agent().decide(DECISION_DENY, None)
+            return
         blocks = confirmation_blocks(
             action, summary, str(event.get("always_scope") or "")
         )
@@ -791,6 +818,16 @@ class SlackAdapter:
                 # click resolves whatever confirmation replaced the one it was
                 # typed for.
                 element["value"] = confirm_id
+        timer = threading.Timer(
+            self.confirm_timeout, self._expire_confirmation, args=(confirm_id,)
+        )
+        timer.daemon = True
+        prompt = _Confirmation(target.channel, action, timer)
+        with self._lock:
+            if confirm_id in self._confirmations:
+                log.warning("Ignoring duplicate pending confirmation %r", confirm_id)
+                return
+            self._confirmations[confirm_id] = prompt
         try:
             ts = self._post(
                 target.channel,
@@ -799,24 +836,25 @@ class SlackAdapter:
                 blocks=blocks,
             )
         except SlackPostError as e:
-            # Nobody can press a button that never posted, and the agent waits
-            # forever — deny rather than block every later message.
+            # Never authorize a tool if the prompt failed to post.
+            with self._lock:
+                if self._confirmations.get(confirm_id) is not prompt:
+                    return  # Closed while posting.
+                del self._confirmations[confirm_id]
             audit.warning(
                 "Denied %r: the approval prompt failed to post: %s", action, e
             )
-            self._agent().decide(DECISION_DENY, confirm_id or None)
+            self._agent().decide(DECISION_DENY, confirm_id)
             return
-        if not confirm_id:
-            audit.warning("Denied %r: the approval request carried no id", action)
-            self._agent().decide(DECISION_DENY, None)
-            return
-        timer = threading.Timer(
-            self.confirm_timeout, self._expire_confirmation, args=(confirm_id,)
-        )
-        timer.daemon = True
         with self._lock:
-            self._confirmations[confirm_id] = (target.channel, ts, action, timer)
-        timer.start()
+            if self._confirmations.get(confirm_id) is not prompt:
+                return  # Closed while posting.
+            prompt.ts = ts
+            if prompt.early_click is None:
+                timer.start()
+                return
+            del self._confirmations[confirm_id]
+        self._answer_confirmation(confirm_id, prompt, *prompt.early_click)
 
     def _refuse_question(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
         """Show a mid-run question and end the turn.
@@ -844,29 +882,18 @@ class SlackAdapter:
 
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
         """Note the path a file-writing tool was asked to write."""
-        path = written_file_path(tool, args)
-        if path is not None:
-            target.pending_upload = path
+        target.last_tool = tool
+        target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
-        """Send back the file the preceding write tool produced.
-
-        Only a path a write tool was called with, only after its result says it
-        did not fail, only under an upload root, only once per turn, and only
-        within the size cap. The write was approved through the confirmation
-        gate; a path outside the roots is still refused, because that approval
-        covered a write, not a transfer off the machine.
-        """
-        raw = target.pending_upload
-        target.pending_upload = ""
+        """Send a successful write or approved media output once, within upload limits."""
+        raw = attachment_path(target.last_tool, target.pending_upload, event)
+        target.pending_upload = target.last_tool = ""
         if not raw:
-            return
-        data = event.get("data")
-        if isinstance(data, dict) and data.get("success") is False:
             return
         try:
             path = Path(raw).expanduser().resolve()
-        except OSError:
+        except (OSError, ValueError, RuntimeError):
             return
         key = str(path)
         if key in target.uploaded or not path.is_file():
@@ -877,6 +904,13 @@ class SlackAdapter:
                 path,
                 ", ".join(str(r) for r in self.upload_roots),
             )
+            return
+        if (
+            is_scratch_path(path)
+            or path.name.lower() in {n.lower() for n in SENSITIVE_FILE_NAMES}
+            or path.suffix.lower() in SENSITIVE_EXTENSIONS
+        ):
+            audit.warning("Refused to upload sensitive or temporary file %s", path)
             return
         if path.stat().st_size > MAX_UPLOAD_BYTES:
             log.info("Skipped uploading %s — larger than the 25 MB cap", path)

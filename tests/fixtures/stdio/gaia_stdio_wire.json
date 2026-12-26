@@ -12,6 +12,8 @@
       "clear_history": { "fields": [], "sent_by_tui": false }
     },
     "decisions": ["allow", "deny", "always", "timeout"],
+    "surface_env": "GAIA_AGENT_SURFACE",
+    "surfaces": ["agent_ui", "cli", "messaging", "tui"],
     "query_sentinels": {
       "clear_conversation": { "query": "\u0000gaia:clear_conversation\u0000", "ack_answer": "conversation_cleared" },
       "memory_dump": { "query": "\u0000gaia:memory_dump\u0000" },
@@ -29,6 +31,7 @@
         "lemonade_reachable",
         "lemonade_version",
         "lemonade_base_url",
+        "lemonade_status",
         "agent_version",
         "gaia_version",
         "skills",
@@ -36,10 +39,16 @@
         "commands_ask"
       ],
       "phase_extension": ["phase", "words", "chars"],
+      "command_output_extension": ["lines"],
       "warning_extension": ["level"],
+      "keyed_warning_extension": ["key", "params"],
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
       "retracts_answer_extension": ["retracts_answer"],
+      "native_extension": [
+        "skill_controls", "skill", "loaded", "skill_error", "tool_catalog", "tools_info",
+        "document_controls", "document_control", "path", "ok", "document_error"
+      ],
       "event_inbox_extension": ["event_inbox"]
     },
     "token": { "fields": ["delta"] },
@@ -63,7 +72,9 @@
       ]
     },
     "final": {
+      "native_extension": ["status", "stop_reason"],
       "fields": ["answer", "usage", "context", "context_error"],
+      "stdio_extension": ["failed", "provider_error"],
       "not_sent_over_stdio": ["context", "context_error"]
     },
     "error": { "fields": ["detail", "status", "source"], "not_sent_over_stdio": ["source"] },
@@ -104,5 +115,15 @@
     "statuses": ["running", "waiting", "done", "failed"],
     "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns"],
     "transcript_fields": ["user", "answer", "error"]
-  }
+  },
+  "samples": {
+    "keyed_warning": {
+      "type": "status",
+      "message": "MCP servers that could not start: notes (it did not answer). Check notes in Settings > Connectors.",
+      "level": "warning",
+      "key": "chat.mcpFailedConnectors",
+      "params": { "reasons": "notes (it did not answer)", "connectors": "notes" }
+    }
+  },
+  "lemonade_status_values": ["ok", "bad-address", "unauthorized", "server-error", "not-running", "unresponsive", "unreachable"]
 }

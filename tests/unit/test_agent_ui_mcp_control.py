@@ -264,6 +264,11 @@ class FakeBackend:
                         )
                     backend.attaches += 1
                     return self._stream(run)
+                if url.path.startswith("/api/sessions/"):
+                    sid = url.path.rsplit("/", 1)[-1]
+                    if sid in backend.sessions:
+                        return self._json(200, {"id": sid})
+                    return self._json(404, {"detail": "Session not found"})
                 return self._json(404, {"detail": "not found"})
 
             def do_POST(self):
@@ -674,6 +679,17 @@ def test_stop_with_nothing_running_is_an_error(backend, turns):
     assert turns.stop("nobody")["status"] == "error"
 
 
+def test_an_unknown_session_is_an_error_not_idle(backend, turns):
+    assert "Session not found" in turns.status("ghost")["detail"]
+    assert turns.wait("ghost", until="idle")["status"] == "error"
+
+
+def test_a_session_with_no_turn_yet_is_idle(backend, turns):
+    backend.sessions["s1"] = "plain"
+    assert turns.status("s1")["state"] == "idle"
+    assert turns.wait("s1", until="idle")["matched"] is True
+
+
 def test_start_reports_missing_and_busy_sessions(backend, turns):
     assert "Session not found" in turns.start("ghost", "hi")["detail"]
     backend.sessions["s1"] = "write"
@@ -947,6 +963,48 @@ def test_settings_tools_hit_the_ui_endpoints(monkeypatch):
         ("get", "/providers/active", None),
         ("get", "/lemonade/target", None),
     ]
+
+
+def test_index_folder_says_why_a_second_folder_was_refused(monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 409
+    resp._content = (
+        b'{"detail": {"status": "folder_job_running", "message": '
+        b'"A folder is already being added", "folder": "C:/reports"}}'
+    )
+    resp.raise_for_status = MagicMock(
+        side_effect=requests.exceptions.HTTPError(response=resp)
+    )
+    tools = _server(monkeypatch)._tool_manager._tools
+    with (
+        patch("gaia.mcp.servers.agent_ui_mcp.auth_headers", return_value={}),
+        patch("gaia.mcp.servers.agent_ui_mcp.requests.post", return_value=resp),
+    ):
+        result = tools["index_folder"].fn(folder_path="C:/minutes")
+
+    assert result == {"status": "error", "detail": "A folder is already being added"}
+
+
+def test_index_folder_stops_polling_on_an_error(monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(
+        "gaia.mcp.servers.agent_ui_mcp.INDEX_FOLDER_POLL_S", 0, raising=True
+    )
+    replies = [
+        {"job_id": "j1", "state": "running"},
+        {"status": "error", "detail": "Cannot connect to GAIA backend. Is it running?"},
+    ]
+    tools = _server(monkeypatch)._tool_manager._tools
+    with patch("gaia.mcp.servers.agent_ui_mcp._api", side_effect=replies) as api:
+        result = tools["index_folder"].fn(folder_path="C:/reports")
+
+    assert result["status"] == "error"
+    assert api.call_count == 2
 
 
 def _http_app(monkeypatch, host="localhost"):

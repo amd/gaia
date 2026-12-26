@@ -38,7 +38,7 @@
 # summary, same principle the gaia-testing skill states explicitly). See design
 # doc "Job structure".
 #
-# Both now run claude-opus-5-5. This used to be a cost split (Sonnet executes,
+# Both now run claude-opus-5-6. This used to be a cost split (Sonnet executes,
 # Opus judges); the repo standardised every Claude workflow on Opus 5. The split
 # that matters is STRUCTURAL, not model-tier -- the judge must be a fresh context
 # that never sees the executor's self-assessment. Keep the two roles separate even
@@ -158,8 +158,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  WALKTHROUGH_EXECUTOR_MODEL: claude-opus-5-5
-  WALKTHROUGH_JUDGE_MODEL: claude-opus-5-5
+  WALKTHROUGH_EXECUTOR_MODEL: claude-opus-5-6
+  WALKTHROUGH_JUDGE_MODEL: claude-opus-5-6
   # Dedicated port for this workflow's own Lemonade instance -- never touches
   # the shared 13305 port the other self-hosted-runner workflows use.
   WALKTHROUGH_LEMONADE_PORT: 13405
@@ -294,7 +294,7 @@ jobs:
       # Most runners have it under Program Files; the xsj-aimlab-stxp images have no Git
       # for Windows at all (runs 37310122629, 39252387512 -- only WSL's bash.exe launcher,
       # which the action cannot use), so there a pinned, checksum-verified PortableGit is
-      # unpacked, the same way the uv step below installs uv when it is missing.
+      # unpacked.
       - name: Ensure bash is on PATH (claude-code-action requires it)
         shell: powershell
         run: |
@@ -341,10 +341,13 @@ jobs:
       - name: Set up Node (provides npm for the Claude Code install below)
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code (npm — the action's own installer refuses Windows)
         uses: ./.github/actions/install-claude-cli
+        with:
+          # The pinned action's CLI: the eval pin predates Opus 5.6.
+          version: '2.1.358'
 
       # The native claude.exe, not npm's claude.cmd shim: the action's SDK spawns the
       # path without a shell, and Node refuses to spawn a .cmd that way (EINVAL).
@@ -386,25 +389,10 @@ jobs:
           "" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           "- **Start:** $(Get-Date -Format o), clean run dir: ``$runDir``" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      # FOUND ON A LIVE RUN (2026-08-10, run 31387768076): this runner has no
-      # `python` on PATH, so the venv step below died with CommandNotFound before
-      # any doc was walked. Every other STX workflow gets its interpreter through
-      # uv (see .github/actions/setup-venv), so do the same here rather than
-      # depending on a system Python that isn't there.
-      - name: Ensure uv is on PATH (provides the interpreter for the venv below)
-        shell: powershell
-        run: |
-          $uvBin = "$env:USERPROFILE\.local\bin"
-          if (-not (Test-Path "$uvBin\uv.exe")) {
-            Write-Host "uv not present -- installing."
-            irm https://astral.sh/uv/install.ps1 | iex
-          }
-          if (-not (Test-Path "$uvBin\uv.exe")) {
-            Write-Host "::error::uv install did not produce $uvBin\uv.exe -- cannot create the walkthrough venv."
-            exit 1
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $uvBin
-          Write-Host "uv on PATH at $uvBin"
+      - name: Install uv
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Fresh venv, real-user install (no -e install, no hub packages)
         shell: powershell
@@ -487,7 +475,7 @@ jobs:
       - name: "Executor: walk ${{ matrix.doc.path }}"
         id: executor
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           anthropic_api_key: ${{ needs.discover.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.discover.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -573,7 +561,9 @@ jobs:
           claude_args: |
             --max-turns 150
             --model ${{ env.WALKTHROUGH_EXECUTOR_MODEL }}
+            --effort medium
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # continue-on-error above means a crashed executor still lets cleanup
       # run -- which is correct -- but it also means the job can look green
@@ -634,7 +624,7 @@ jobs:
         id: judge
         if: always()
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           anthropic_api_key: ${{ needs.discover.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.discover.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -736,7 +726,9 @@ jobs:
           claude_args: |
             --max-turns 100
             --model ${{ env.WALKTHROUGH_JUDGE_MODEL }}
+            --effort medium
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # Same rationale as "Report executor status": continue-on-error hides a
       # judge crash from the job's pass/fail color. Also this is the one place
@@ -973,7 +965,7 @@ jobs:
       - name: Synthesize and file one issue per defect
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           anthropic_api_key: ${{ needs.discover.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.discover.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -1105,7 +1097,9 @@ jobs:
           claude_args: |
             --max-turns 100
             --model ${{ env.WALKTHROUGH_JUDGE_MODEL }}
+            --effort medium
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       - name: Prove the dry run filed nothing
         if: always() && github.event.inputs.dry_run == 'true'

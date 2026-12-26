@@ -16,11 +16,12 @@ from gaia.eval.code_retrieval import (
     instances,
     lexical,
     metrics,
+    quality,
     report,
     robustness,
 )
 from gaia.eval.code_retrieval.runner import load_result, run, suite_parts
-from gaia.eval.code_retrieval.suites import SUITES
+from gaia.eval.code_retrieval.suites import SUITES, Suite
 
 BASE = """import os
 
@@ -256,11 +257,62 @@ def test_compare_flags_robustness_and_incremental_regressions():
     assert any("faiss-empty: no longer passed" in r for r in regs)
 
 
+@pytest.mark.parametrize(
+    "group, label, name",
+    [("scenarios", "robustness", "faiss-empty"), ("tree", "hostile tree", "huge")],
+)
+def test_gate_flags_a_missing_robustness_check(group, label, name):
+    current = _result()
+    cases = current["robustness"][group]
+    cases[0]["name"] = "different-case"
+    regressions = report.compare(_result(), current, 0.05)["regressions"]
+    assert regressions == [f"{label} {name} did not run"]
+
+
 def test_compare_refuses_runs_that_are_not_comparable():
     with pytest.raises(ValueError, match="same suite"):
         report.compare(_result(suite="pr"), _result(suite="nightly"), 0.05)
     with pytest.raises(ValueError, match="different queries"):
         report.compare(_result(), _result(ids=("a", "c")), 0.05)
+
+
+def test_quality_report_names_the_measured_repository_representative():
+    result = _result()
+    result["quality"]["queries"] = [
+        {
+            "id": "django__django-11211",
+            "repo": "django__django",
+            "gold": {"files": []},
+            "semantic": {"files": {"rr": 1}},
+            "lexical": {"files": {"rr": 0}},
+            "index": {"seconds": 1.0, "files_reparsed": 1},
+        }
+    ]
+    result["quality"]["excluded"] = []
+    result["quality"]["summary"]["all"]["semantic_vs_lexical_file_rr"] = {
+        "wins": 1,
+        "losses": 0,
+        "ties": 1,
+    }
+    result["quality"]["size_checks"] = [
+        {
+            "repo": "django__django",
+            "representative_id": "django__django-11211",
+            "base_commit": "a" * 40,
+            "chunks": 19_999,
+            "seconds": 38.4,
+            "limit": 20_000,
+            "selection_rule": "lexicographically smallest candidate issue ID",
+        }
+    ]
+
+    text = "\n".join(report._quality(result["quality"]))
+
+    assert "lexicographically smallest candidate issue ID" in text
+    assert "django__django-11211" in text
+    assert "a" * 40 in text
+    assert "19,999" in text and "20,000" in text
+    assert "38.40" in text
 
 
 def test_robustness_classifies_silence_as_failure():
@@ -419,6 +471,118 @@ def test_verified_queries_carry_the_gold_patch_the_bench_cache_drops(tmp_path):
     assert "patch" not in json.loads(cached.read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize(
+    "draw_order",
+    [
+        ["django__django-11211", "django__django-16569"],
+        ["django__django-16569", "django__django-11211"],
+    ],
+)
+def test_nightly_size_representative_is_independent_of_draw_order(
+    tmp_path, monkeypatch, draw_order
+):
+    queries = {
+        "django__django-11211": instances.Query(
+            id="django__django-11211",
+            source="swebench-verified",
+            repo="django__django",
+            base_commit="a" * 40,
+            text="first issue",
+            patch="",
+        ),
+        "django__django-16569": instances.Query(
+            id="django__django-16569",
+            source="swebench-verified",
+            repo="django__django",
+            base_commit="b" * 40,
+            text="second issue",
+            patch="",
+        ),
+    }
+    measured_commits = []
+    chunk_counts = {"a" * 40: 19_999, "b" * 40: 25_000}
+
+    monkeypatch.setattr(instances.swebench, "all_instance_ids", lambda: draw_order)
+    monkeypatch.setattr(instances, "seeded_order", lambda ids, seed: list(draw_order))
+    monkeypatch.setattr(
+        instances,
+        "verified",
+        lambda ids, root: [queries[instance_id] for instance_id in ids],
+    )
+
+    def checkout(pin, workdir, work_root):
+        measured_commits.append(pin.commit)
+
+    monkeypatch.setattr(quality, "checkout_at", checkout)
+    monkeypatch.setattr(
+        quality,
+        "parse_only_chunks",
+        lambda workdir: chunk_counts[measured_commits[-1]],
+    )
+    selected, excluded, checks = quality.select_queries(
+        Suite(name="nightly-test", verified_sample=2, max_repo_chunks=20_000),
+        tmp_path,
+        lambda _message: None,
+    )
+
+    assert [query.id for query in selected] == sorted(draw_order)
+    assert excluded == []
+    assert len(checks) == 1
+    assert checks[0]["seconds"] >= 0
+    assert {key: value for key, value in checks[0].items() if key != "seconds"} == {
+        "repo": "django__django",
+        "representative_id": "django__django-11211",
+        "base_commit": "a" * 40,
+        "chunks": 19_999,
+        "limit": 20_000,
+        "selection_rule": "lexicographically smallest candidate issue ID",
+    }
+    assert measured_commits == ["a" * 40]
+
+
+def test_nightly_sizes_repeated_queries_at_the_same_base_once(tmp_path, monkeypatch):
+    queries = {
+        f"django__django-{number}": instances.Query(
+            id=f"django__django-{number}",
+            source="swebench-verified",
+            repo="django__django",
+            base_commit="c" * 40,
+            text="issue",
+            patch="",
+        )
+        for number in (1, 2, 3)
+    }
+    measured_commits = []
+    monkeypatch.setattr(instances.swebench, "all_instance_ids", lambda: list(queries))
+    monkeypatch.setattr(instances, "seeded_order", lambda ids, seed: list(queries))
+    monkeypatch.setattr(
+        instances,
+        "verified",
+        lambda ids, root: [queries[instance_id] for instance_id in ids],
+    )
+    monkeypatch.setattr(
+        quality,
+        "checkout_at",
+        lambda pin, workdir, work_root: measured_commits.append(pin.commit),
+    )
+    monkeypatch.setattr(
+        quality,
+        "parse_only_chunks",
+        lambda workdir: 12_345 if measured_commits[-1] == "c" * 40 else 0,
+    )
+
+    selected, _excluded, checks = quality.select_queries(
+        Suite(name="nightly-test", verified_sample=3, max_repo_chunks=20_000),
+        tmp_path,
+        lambda _message: None,
+    )
+
+    assert len(selected) == 3
+    assert checks[0]["base_commit"] == "c" * 40
+    assert checks[0]["chunks"] == 12_345
+    assert measured_commits == ["c" * 40]
+
+
 def test_a_verified_row_without_the_patch_is_named():
     row = json.loads(VERIFIED_ROW.read_text(encoding="utf-8"))
     del row["patch"]
@@ -438,7 +602,14 @@ def test_ci_baseline_covers_the_suite(name):
     assert all(result[part] for part in result["parts"])
     expected = len(suite.verified_ids) + suite.verified_sample + suite.rebench_sample
     assert len(result["quality"]["queries"]) == expected
-    assert not report.compare(result, result, 0.05)["regressions"]
+    comparison = report.compare(result, result, 0.05)
+    assert comparison["quality"]
+    assert not comparison["regressions"]
+    if name == "nightly":
+        # An older capture silently returned wrong results on re-index
+        # after one row went missing. Preserve coverage for the recovery.
+        checks = {s["name"]: s for s in result["robustness"]["scenarios"]}
+        assert checks["metadata-chunk-dropped"]["recovers"]
 
 
 def test_missing_gate_stops_before_embedding(tmp_path):

@@ -129,3 +129,41 @@ test("after-pack.cjs writes this wrapper", () => {
   expect(launchWrapper(REAL)).toMatch(/^#!\/bin\/sh\n/);
   expect(launchWrapper(REAL)).toContain(`exec "$bin" --no-sandbox "$@"`);
 });
+
+jest.mock("@electron/fuses", () => ({
+  FuseVersion: { V1: "1" },
+  FuseV1Options: { EnableCookieEncryption: 1 },
+}), { virtual: true });
+
+test("afterPack enables cookie encryption on Electron before replacing it with the Linux launcher", async () => {
+  const afterPack = require("../../src/gaia/apps/webui/scripts/after-pack.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-fuses-"));
+  const binary = path.join(root, "gaia-ui");
+  const packager = {
+    executableName: "gaia-ui",
+    addElectronFuses: jest.fn(async () => {
+      await Promise.resolve();
+      expect(fs.readFileSync(binary, "utf8")).toBe("electron");
+      fs.writeFileSync(binary, "encrypted");
+    }),
+  };
+  const context = { appOutDir: root, electronPlatformName: "linux", packager };
+  try {
+    fs.writeFileSync(binary, "electron");
+    await afterPack(context);
+    expect(packager.addElectronFuses).toHaveBeenCalledWith(context, { version: "1", 1: true });
+    expect(fs.readFileSync(path.join(root, REAL), "utf8")).toBe("encrypted");
+    expect(fs.readFileSync(binary, "utf8")).toBe(launchWrapper(REAL));
+    const config = fs.readFileSync(path.join(__dirname, "../../src/gaia/apps/webui/electron-builder.yml"), "utf8");
+    expect(config).toMatch(/^afterPack: .\/scripts\/after-pack\.cjs$/m);
+    expect(config).not.toMatch(/^electronFuses:/m);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("afterPack stops packaging if the cookie encryption fuse fails", async () => {
+  const afterPack = require("../../src/gaia/apps/webui/scripts/after-pack.cjs");
+  const packager = { addElectronFuses: jest.fn().mockRejectedValue(new Error("missing fuse")) };
+  await expect(afterPack({ packager, electronPlatformName: "linux" })).rejects.toThrow("missing fuse");
+});

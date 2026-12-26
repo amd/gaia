@@ -23,6 +23,7 @@ func TestColdStartThroughTheRealGaiaDaemonStart(t *testing.T) {
 		t.Skip("spawns a real daemon")
 	}
 	python := os.Getenv("GAIA_E2E_PYTHON")
+	required := python != ""
 	if python == "" {
 		p, err := exec.LookPath("python3")
 		if err != nil {
@@ -34,13 +35,25 @@ func TestColdStartThroughTheRealGaiaDaemonStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep the daemon and its managed server together. A daemon-only override
+	// makes "daemon stop" refuse to act on the user's default GAIA home.
 	home := t.TempDir()
-	t.Setenv(daemon.EnvHome, home)
-	env := append(os.Environ(), "PYTHONPATH="+src, daemon.EnvHome+"="+home)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	profile := filepath.Join(home, ".gaia")
+	t.Setenv("GAIA_HOME", profile)
+	t.Setenv("GAIA_CONFIG_DIR", profile)
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(profile, "config.json"))
+	t.Setenv(daemon.EnvHome, filepath.Join(profile, "host"))
+	t.Setenv("PYTHONPATH", src)
+	env := os.Environ()
 
 	probe := exec.Command(python, "-c", "import gaia.cli, gaia.daemon.server")
 	probe.Env = env
 	if out, err := probe.CombinedOutput(); err != nil {
+		if required {
+			t.Fatalf("GAIA_E2E_PYTHON=%s cannot import the GAIA daemon from %s: %v\n%s", python, src, err, out)
+		}
 		t.Skipf("%s cannot import the GAIA daemon from %s: %v\n%s", python, src, err, out)
 	}
 

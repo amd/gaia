@@ -6,6 +6,13 @@ cpp/tests/fixtures/*.jpg binary
 # would change the hash and fail the vectors on Windows only.
 tests/fixtures/skill_audit_digest/** -text
 
+# An undo record holds exact copies of files, with their checksums.
+tests/fixtures/undo_record/** -text
+
+# The skill-lock fixture's digest covers raw bytes (one file holds a CRLF on
+# purpose), and both agents' tests hash the checkout.
+tests/fixtures/skill_lock/** -text
+
 # Chunk-boundary fixtures are a byte-exact cross-runtime contract; a CRLF
 # checkout rewrites the documents the committed chunks were generated from.
 cpp/tests/fixtures/chunking/* -text
@@ -32,6 +39,7 @@ scripts/dev/bin/gaia-agent text eol=lf
 # Every shell script is run by a POSIX shell, which reads a CRLF line ending as
 # part of the word (`case ... in\r` is a syntax error), so keep them LF.
 *.sh text eol=lf
+installer/tui/macos/scripts/postinstall text eol=lf
 
 # Generated from the Agent UI backend models; regenerate, never hand-edit.
 src/gaia/apps/webui/src/types/api.gen.ts linguist-generated=true

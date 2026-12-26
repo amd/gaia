@@ -1,57 +1,65 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""`gaia chat` where the agent ships as its own binary: through the daemon relay.
-
-The frozen gaia the apps ship carries no gaiapy package, so `gaia chat`
-talks to the agent's binary the way the Agent UI does.
-"""
+"""The frozen command uses the same native agent as a source install."""
 
 import pytest
 
-from gaia import cli
-
-
-class _Outcome:
-    exit_code = 0
+from gaia import cli, harness_cli
 
 
 @pytest.fixture
-def calls(monkeypatch):
-    seen = []
-
-    def run_query(agent_id, query, **kwargs):
-        seen.append((agent_id, query, kwargs))
-        return _Outcome()
-
-    monkeypatch.setattr("gaia.daemon.agent_query.run_query", run_query)
-    return seen
+def calls(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: tmp_path / "gaiacpp")
+    monkeypatch.setattr(
+        harness_cli, "run_program", lambda argv: started.append(argv) or 0
+    )
+    return started
 
 
 def test_one_query_runs_on_the_agent_binary_in_this_folder(
     calls, tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    assert cli._gaia_chat_relay({"query": "hi", "model": "m"}) == 0
-    [(agent_id, query, kwargs)] = calls
-    assert (agent_id, query, kwargs["model"]) == ("gaia", "hi", "m")
-    assert kwargs["working_directory"] == str(tmp_path)
+    assert (
+        cli._run_flagship_chat({"query": "hi", "model": "m", "no_lemonade_check": True})
+        == 0
+    )
+    assert calls == [
+        [str(tmp_path / "gaiacpp"), "--model", "m", "-p", "--deny-gated", "--", "hi"]
+    ]
 
 
-def test_the_repl_keeps_one_session_across_turns(calls, monkeypatch):
-    replies = iter(["first", "second", "/quit"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(replies))
-    assert cli._gaia_chat_relay({}) == 0
-    assert [q for _, q, _ in calls] == ["first", "second"]
-    sessions = {kw["session_id"] for _, _, kw in calls}
-    assert len(sessions) == 1 and None not in sessions
+def test_the_repl_keeps_one_session_across_turns(calls, tmp_path):
+    assert cli._run_flagship_chat({"no_lemonade_check": True}) == 0
+    assert calls == [[str(tmp_path / "gaiacpp")]]
 
 
-@pytest.mark.parametrize(
-    "key, flag",
-    [("index", "--index"), ("use_claude", "--use-claude"), ("device", "--device")],
-)
-def test_options_only_an_in_process_agent_has_are_refused(calls, capsys, key, flag):
-    assert cli._gaia_chat_relay({"query": "hi", key: ["x"]}) == 1
-    assert flag in capsys.readouterr().err
+def test_claude_query_uses_the_native_provider(calls, tmp_path):
+    assert (
+        cli._run_flagship_chat(
+            {"query": "hi", "use_claude": True, "claude_model": "test-model"}
+        )
+        == 0
+    )
+    assert calls == [
+        [
+            str(tmp_path / "gaiacpp"),
+            "--use-claude",
+            "--claude-model",
+            "test-model",
+            "-p",
+            "--deny-gated",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+def test_unsupported_options_are_refused(calls, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli._run_flagship_chat({"query": "hi", "claude_model": "test"})
+    assert exc.value.code == 2
+    assert "--claude-model" in capsys.readouterr().err
     assert calls == []

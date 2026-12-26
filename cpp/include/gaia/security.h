@@ -37,13 +37,25 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// What an "always allow" for a shell command covers: the program for a short
 /// list of single-purpose programs ("pytest", "mkdir") unless a flag makes it
 /// run another program or write a file (rg --pre, sort -o), program + subcommand
-/// for tools whose subcommands differ in risk ("git status", "npm test"), and
+/// for tools whose subcommands differ in risk ("git status", "npm test") unless
+/// a build tool or runner (make, npm, cmake) is given a quoted argument, git is given
+/// --output, or a command that may run or save its input is given text there other than
+/// plain words (echo y | npm init), and
 /// the exact command for everything else: interpreters, wrappers, unknown
 /// programs, and anything that quotes, substitutes or redirects. A line joined
 /// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd
 /// or read filter (| head) only where isReadOnlyShellCommand() would run that
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
+/// A brace list is covered only as written, except for plain file commands inside the folder.
+/// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m http.server".
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
+
+/// shellCommandScope() for a call that may be granted, or "" for one approved a single time only
+/// (approvedOneTimeOnly()) or that GAIA can't read with certainty (ShellJudgement::uncertain).
+GAIA_API std::string shellGrantScope(const std::string& command, bool posixShell = true);
+
+/// Whether a yes to `command` covers that one run only (`gh auth token`, `git push`), so no "always".
+GAIA_API bool approvedOneTimeOnly(const std::string& command, bool posixShell = true);
 
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
@@ -56,27 +68,50 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
 /// `command` without the redirections that only discard output or merge stderr
-/// into it (2>/dev/null, >/dev/null, 2>&1; nul under cmd.exe), so what is left
+/// into it (2>/dev/null, >/dev/null, 2>&1; nul under cmd.exe and Git Bash), so what is left
 /// can go to splitShellCommand(). Any other redirection stays.
 GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixShell);
+
+/// `command` with each `$?` in the words of a bash `echo` written as a number, which is all
+/// it can expand to, so the line can go to splitShellCommand(). Every other `$` stays.
+GAIA_API std::string echoedExitStatusAsNumber(const std::string& command);
 
 /// True for a command that only reads: programs from a short list that have
 /// no flag that writes or runs code (ls, cat, grep, find without
 /// -exec/-delete...), or used in a form that has none (sort with ordering flags,
-/// uniq with flags only, sed -n '1,5p'), piped or chained, no expansion, no network share, and no
+/// uniq with flags only, sed -n '1,5p'), piped or chained, no expansion but `$?` in an echo, no network share, and no
 /// redirection except discarding output to that shell's own null device.
+/// A word that names a dot-file or dot-folder (.env.staging, .config/x) is false:
+/// no list of credential names keeps up with them. `.` and `./x` are plain.
 /// Under cmd.exe (`posixShell` false) only the built-ins dir, type, cd and
 /// echo. It says nothing about where the command reads; see
-/// Workspace::readsStayInside(). Anything uncertain is false.
-GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
+/// Workspace::readsStayInside(). Anything uncertain is false. `cwd` is where the shell stands
+/// (the process's folder when empty): on Windows a dot-folder written with backslashes is
+/// looked for there.
+GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true,
+                                     const std::string& cwd = "");
 
 /// Why `command` may not run because it reads a credential file, or "" when it names none.
 /// Counts a file given to a program that prints, searches, copies, encodes or uploads it
 /// (cat, grep, sed, cp, base64, openssl, Get-Content, curl -F x=@f...), one read with `<`,
 /// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
-/// word counts only when that file exists, since grep's pattern is no file. A wildcard
-/// is left to the workspace check, which asks. No approval lifts this refusal.
+/// word counts only when that file exists, since grep's pattern is no file. A wildcard or a
+/// folder search is left to shellFolderWideCredentialRefusal() in gaia/workspace.h.
+/// No approval lifts this refusal.
 GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
+
+/// Set to "1" in every process an agent's tool starts, and inherited by what that starts.
+/// `gaia skill`, `gaia trust` and `gaia project` refuse to run under it (gaia.skills.human_only).
+inline constexpr const char* kAgentChildEnvVar = "GAIA_AGENT_CHILD";
+
+/// The `gaia` command in `command` that only the user may run from their own terminal:
+/// "gaia skill", "gaia trust" or "gaia project", however `gaia` is spelled (a path, a shim,
+/// python -m gaia) and inside a script handed to an interpreter; kAgentChildEnvVar when the
+/// line names that variable; "" otherwise. An early check: the commands refuse an agent too.
+GAIA_API std::string humanOnlyShellCommand(const std::string& command);
+
+/// The refusal for `command`, which runs what humanOnlyShellCommand() gave as `spelled`.
+GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::string& spelled);
 
 /// The approval note for `command` when a fetcher on it (curl, wget, fetch, or a
 /// PowerShell Invoke-WebRequest/Invoke-RestMethod under any spelling) reaches
@@ -183,6 +218,9 @@ public:
 
     /// Check whether toolName has been permanently allowed.
     bool isAlwaysAllowed(const std::string& toolName) const;
+
+    /// Whether the answers kept cover `key`: the key itself, or every program a shell key names.
+    bool covers(const std::string& key) const;
 
     /// Add toolName to the always-allowed set and persist to disk.
     void addAlwaysAllowed(const std::string& toolName);

@@ -12,14 +12,17 @@
 // PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
 // by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
 // page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
-// parts, with slide numbers for .pptx and sheet headers for .xlsx. Other formats go through
+// parts, with slide numbers for .pptx and sheet headers for .xlsx. EPUB chapters follow the
+// package spine, with one-based chapter numbers. Other formats go through
 // gaia::extractFile (plain text, Markdown, source) or registerExtractor().
 
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -69,10 +72,15 @@ public:
     /// @param embed  Vector embedder, or empty for keyword-only retrieval.
     /// @param embeddingModel  Name recorded with the vectors (reported by tools).
     explicit DocumentIndex(EmbedFunction embed = {}, std::string embeddingModel = "",
-                           ChunkingConfig chunking = {});
+                           ChunkingConfig chunking = {}, bool retainText = false);
+
+    /// Configure before indexing. A zero limit leaves that dimension unbounded.
+    void setCapacity(size_t maxFiles, size_t maxTotalChunks);
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
-    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path);
+    /// `withoutText`, if given, collects the PDF pages that hold no text: blank, or a scan.
+    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
+                                                                 std::vector<int>* withoutText = nullptr);
 
     /// A PDF page's text with each run of unreadable glyphs (U+FFFD, e.g. a
     /// table's dot leaders) and stray control characters made one space.
@@ -80,6 +88,11 @@ public:
 
     /// Index (or re-index) a file. Returns the number of chunks added.
     size_t indexFile(const std::string& path);
+
+    /// With retainText, authorize a particular indexed revision, then export only
+    /// that revision's extracted pages without repeating overlapping chunks.
+    uint64_t exportRevision(const std::string& file) const;
+    std::string exportText(const std::string& file, uint64_t revision) const;
 
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
@@ -97,12 +110,58 @@ public:
                           const std::function<bool()>& shouldStop = {},
                           DirectoryIndexReport* report = nullptr);
 
+    /// Recheck each candidate against the current workspace before reading.
+    /// The cancellation check also runs periodically while scanning large trees.
+    size_t indexDirectoryChecked(const std::string& root, std::vector<std::string>* failures,
+                                 const std::function<bool()>& shouldStop, DirectoryIndexReport* report,
+                                 const std::function<std::string(const std::string&)>& checkPath,
+                                 size_t* evictedFiles = nullptr);
+
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
+    /// With exactFile, match the full indexed name verbatim.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
-                                   const std::string& fileFilter = "") const;
+                                   const std::string& fileFilter = "", bool exactFile = false) const;
+
+    /// Use the foreground caller's cancellable embedding request for a
+    /// completed index. The callback is never retained by the index.
+    std::vector<DocumentHit> queryWithEmbedder(const std::string& query, size_t k, const std::string& fileFilter,
+                                               const EmbedFunction& embed) const;
+
+    /// What bringing watched folders up to date changed.
+    struct WatchChange {
+        std::vector<std::string> added, updated, removed, evicted;
+        std::vector<std::pair<std::string, std::string>> failed;  // file, reason
+        bool empty() const { return added.empty() && updated.empty() && removed.empty() && evicted.empty() && failed.empty(); }
+    };
+
+    /// Watch a folder: index the supported files in it now, and from then on index what is
+    /// added or changed and drop what is deleted each time refreshWatched() runs. `check`
+    /// (may be empty) returns a refusal for a path that may not be read. Throws when `dir`
+    /// is not a folder.
+    WatchChange watchDirectory(const std::string& dir, const std::function<std::string(const std::string&)>& check = {},
+                               bool chatOnly = false);
+
+    /// Forget watches added in chat and the passages they introduced. Keep launch-time watches.
+    /// Report files held only by chat grants, including those already evicted.
+    bool clearChatWatches(std::set<std::string>* removed = nullptr);
+
+    /// Stop refreshing folders. Retain the current index for explicit searches.
+    void stopWatching();
+    std::vector<std::string> watchedDirectories() const;
+
+    /// Bring every watched folder up to date, judging new files with the check its folder
+    /// was added with. The CLI calls it before each turn, so no background
+    /// thread is needed.
+    WatchChange refreshWatched();
 
     /// Indexed files and their chunk counts.
     std::map<std::string, size_t> files() const;
+
+    /// The PDF pages of an indexed file that held no text, so nothing on them can be found.
+    std::vector<int> pagesWithoutText(const std::string& path) const;
+
+    /// One file's chunk texts, in order; empty when it isn't indexed.
+    std::vector<std::string> passages(const std::string& path) const;
 
     bool usesEmbeddings() const { return static_cast<bool>(embed_); }
     const std::string& embeddingModel() const { return embeddingModel_; }
@@ -112,6 +171,9 @@ public:
     /// index_document also refuses a credential file, as file_read does.
     void registerTools(ToolRegistry& registry,
                        std::function<std::string(const std::string&)> checkPath = {});
+    /// Bound query_documents results even when the model requests more. Zero keeps automatic coverage.
+    void registerTools(ToolRegistry& registry, std::function<std::string(const std::string&)> checkPath,
+                       size_t maxChunks);
 
 private:
     struct Term {
@@ -123,6 +185,10 @@ private:
         uint32_t count = 0;
     };
 
+    // Expand natural-language document questions only. Code search keeps the original identifiers.
+    std::vector<DocumentHit> rank(const std::string& query, size_t k, const std::string& fileFilter,
+                                  bool exactFile, bool expand, size_t maxChunks, const EmbedFunction& embed) const;
+    size_t indexFile(const std::string& path, std::vector<std::string>& evicted);
     void removeFileLocked(const std::string& file);
     /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.
     std::vector<TermCount> countTermsLocked(const std::vector<std::string>& toks);
@@ -131,6 +197,9 @@ private:
     EmbedFunction embed_;
     std::string embeddingModel_;
     ChunkingConfig chunking_;
+    bool retainText_;
+    uint64_t nextRevision_ = 0;
+    std::map<std::string, std::pair<uint64_t, std::string>> extracts_;
 
     mutable std::mutex mutex_;
     std::vector<DocumentChunk> chunks_;
@@ -140,8 +209,30 @@ private:
     std::unordered_map<std::string, Term> terms_;
     std::vector<const std::string*> termText_;  // by id; null for an id in `freeTerms_`
     std::vector<uint32_t> freeTerms_;
-    std::map<std::string, size_t> fileChunks_;
+    size_t maxFiles_ = 0, maxTotalChunks_ = 0;
+    mutable uint64_t accessOrder_ = 0;
+    // Keep the original UTF-8 spelling for display. On Windows, re-reading
+    // the same path with different casing must replace the previous chunks.
+    struct FileLess {
+        bool operator()(const std::string& a, const std::string& b) const;
+    };
+    mutable std::map<std::string, uint64_t, FileLess> lastUsed_;
+    std::map<std::string, std::vector<int>, FileLess> pagesWithoutText_;
     std::unique_ptr<VectorIndex> vectors_;
+
+    struct WatchedFolder {
+        std::string dir;
+        // Each file seen there and when it was last written; a file that failed stays
+        // listed so it is not retried until it changes.
+        std::map<std::string, std::filesystem::file_time_type, FileLess> seen;
+        std::map<std::string, bool, FileLess> indexed;
+        std::function<std::string(const std::string&)> check;
+        bool chatOnly;
+        std::map<std::string, bool, FileLess> preexisting;
+    };
+    void syncWatched(WatchedFolder& folder, WatchChange& change);
+    mutable std::mutex watchMutex_;
+    std::vector<WatchedFolder> watched_;
 };
 
 } // namespace gaia

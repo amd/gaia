@@ -5,7 +5,7 @@
 
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
-import type { AgentStep } from '../types';
+import type { AgentStep, StageStatus } from '../types';
 import { markStrayDirection, visibleName } from './calendarApproval.core';
 import { localizeNarration } from './liveStatus';
 
@@ -14,7 +14,7 @@ export const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 // Silent memory reads stay in the background unless they fail; memory writes always show.
 const BACKGROUND_TOOLS = new Set(['recall']);
 
-function isBackgroundStep(step: AgentStep): boolean {
+export function isBackgroundStep(step: AgentStep): boolean {
     return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
 }
 
@@ -297,6 +297,47 @@ export function planStatuses(
         i < current ? 'done' : i === current ? currentStatus : 'pending');
 }
 
+/** A call with no outcome once the turn ended was cut short (Stop, timeout). */
+export function cutShort(calls: AgentStep[]): boolean {
+    const last = calls[calls.length - 1];
+    return !!last && !last.active && last.success == null && !last.result;
+}
+
+/**
+ * The model's stage list as the checklist shows it. Once the turn is over a stage is
+ * done if the model ticked it off, work ran under it (`worked`), or it was the one under
+ * way when the answer came (the answer closes it); the rest were never started. A list
+ * the model posted once and never ticked (`neverTicked`) says nothing about which stages
+ * it did, so an answer closes all of them. A failed stage shows failed, and the stage a
+ * turn stopped on shows stopped.
+ */
+export function stageItemStatuses(
+    statuses: StageStatus[],
+    running: boolean,
+    stoppedShort: boolean,
+    failedIndices?: boolean[],
+    worked?: boolean[],
+    neverTicked = false,
+): PlanItemStatus[] {
+    const activeIndex = stageUnderWay(statuses);
+    const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
+    return statuses.map((s, i) => {
+        if (!running && failedIndices?.[i]) return 'failed';
+        if (s === 'completed') return 'done';
+        if (running) return s === 'in_progress' ? 'running' : 'pending';
+        if (neverTicked && !stoppedShort && !anyFailed) return 'done';
+        if (i === activeIndex && !anyFailed) return stoppedShort ? 'stopped' : 'done';
+        return worked?.[i] ? 'done' : 'pending';
+    });
+}
+
+/** The stage a list has under way: the one in progress, else the first not done, else its last. */
+export function stageUnderWay(marks: StageStatus[]): number {
+    const at = marks.indexOf('in_progress');
+    const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
+    return next >= 0 ? next : marks.length - 1;
+}
+
 /**
  * Fold the raw step stream into display rows: merge runs of thinking/status,
  * keep one row per plan (the agent re-sends it before every step), and merge
@@ -323,6 +364,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             if (lastPlan && samePlan(lastPlan.planSteps, step.planSteps)) {
                 if (step.currentStep != null) lastPlan.currentStep = step.currentStep;
                 if (step.planNarrations) lastPlan.planNarrations = step.planNarrations;
+                if (step.stageStatuses) lastPlan.stageStatuses = step.stageStatuses;
                 planSpan.get(lastPlan.id)!.anchor = rawIdx;
                 return;
             }
@@ -379,7 +421,9 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         const callsSince = steps.slice(span.anchor + 1, span.end).filter((s) => s.type === 'tool');
         // A plan the agent replaced is no longer running, whatever the turn is doing.
         const running = isActive && row === lastPlan;
-        row.planStatuses = planStatuses(row.planSteps.length, row.currentStep, callsSince, running);
+        row.planStatuses = row.stageStatuses
+            ? stageItemStatuses(row.stageStatuses, running, !running && cutShort(callsSince))
+            : planStatuses(row.planSteps.length, row.currentStep, callsSince, running);
     }
     return result;
 }
@@ -396,27 +440,50 @@ export type TimelineItem =
     | { kind: 'note'; row: ActivityRow }
     | { kind: 'steps'; id: number; rows: ActivityRow[] };
 
+function isBrowserTool(tool?: string): boolean {
+    if (typeof tool !== 'string') return false;
+    const bare = tool.slice(tool.lastIndexOf('/') + 1);
+    return bare.startsWith('browser_');
+}
+
+function isPreBrowserCommentary(rows: ActivityRow[], index: number): boolean {
+    for (let i = index + 1; i < rows.length; i++) {
+        const candidate = rows[i];
+        if (candidate.type === 'status' || candidate.type === 'thinking' || candidate.type === 'commentary') {
+            continue;
+        }
+        return candidate.type === 'tool' && isBrowserTool(candidate.tool);
+    }
+    return false;
+}
+
 /**
  * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
+ * Pre-tool browser commentary folds into the steps group rather than cluttering the chat thread.
  * A note the answer opens with is left out: text written beside a closing call leads the answer.
  */
 export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
     const items: TimelineItem[] = [];
-    for (const row of rows) {
-        if (row.type === 'commentary') {
-            const text = row.detail?.trim();
-            if (text && !answer.trimStart().startsWith(text)) items.push({ kind: 'note', row });
-            continue;
-        }
+    const pushStep = (row: ActivityRow) => {
         const last = items[items.length - 1];
         if (last?.kind === 'steps') last.rows.push(row);
         else items.push({ kind: 'steps', id: row.id, rows: [row] });
-    }
+    };
+    rows.forEach((row, index) => {
+        if (row.type === 'commentary') {
+            const text = row.detail?.trim();
+            if (!text || answer.trimStart().startsWith(text)) return;
+            if (isPreBrowserCommentary(rows, index)) pushStep(row);
+            else items.push({ kind: 'note', row });
+            return;
+        }
+        pushStep(row);
+    });
     return items;
 }
 
 /** The skill a skill pickup's narration names. */
-function skillName(row: ActivityRow): string | undefined {
+export function skillName(row: ActivityRow): string | undefined {
     if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return undefined;
     return /:\s*(.+)$/.exec(row.narration ?? '')?.[1]?.trim() || undefined;
 }

@@ -38,23 +38,29 @@ except ImportError:
 
 from gaia import config as gaia_config
 from gaia.chat.sdk import AgentConfig, AgentSDK
+from gaia.credential_shapes import redact_config_secrets
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
     EMBEDDER_LLAMACPP_ARGS,
+    EMBEDDER_MODELS,
     EMBEDDER_UBATCH_TOKENS,
     RERANK_QUERY_MAX_CHARS,
     RERANKER_LLAMACPP_ARGS,
+    model_load_id,
     resident_vision_model,
     resolve_default_vision_model,
+    resolve_lemonade_base_url,
     resolve_local_chat_model,
     vision_off_reason,
 )
+from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
+from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -67,6 +73,10 @@ from gaia.rag.text_units import (
 )
 from gaia.security import PathValidator
 from gaia.utils.document_formats import (
+    CODE_EXTENSIONS,
+    FOLDER_INDEX_EXTENSIONS,
+    SETTINGS_EXTENSIONS,
+    TEXT_DOCUMENT_EXTENSIONS,
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
@@ -81,6 +91,7 @@ from gaia.utils.file_lock import (
 )
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
+from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
@@ -91,83 +102,6 @@ _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
-
-
-#: Plain-text documents, read as text.
-TEXT_DOCUMENT_EXTENSIONS = frozenset(
-    {".txt", ".md", ".mdx", ".markdown", ".rst", ".log"}
-)
-
-#: Source, markup and config files, read as text for Q&A.
-CODE_EXTENSIONS = frozenset(
-    {
-        ".py",
-        ".pyw",
-        ".java",
-        ".cpp",
-        ".cc",
-        ".cxx",
-        ".hpp",
-        ".h",
-        ".c",
-        ".cs",
-        ".go",
-        ".rs",
-        ".rb",
-        ".php",
-        ".swift",
-        ".kt",
-        ".kts",
-        ".scala",
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".mjs",
-        ".cjs",
-        ".vue",
-        ".svelte",
-        ".astro",
-        ".css",
-        ".scss",
-        ".sass",
-        ".less",
-        ".styl",
-        ".stylus",
-        ".html",
-        ".htm",
-        ".svg",
-        ".sh",
-        ".bash",
-        ".ps1",
-        ".r",
-        ".sql",
-        ".yaml",
-        ".yml",
-        ".xml",
-        ".toml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        ".env",
-        ".properties",
-        ".gradle",
-        ".cmake",
-        ".mk",
-        ".make",
-    }
-)
-
-#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
-STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
-)
-
-#: What a folder walk indexes. Images need the vision model, and *.env files
-#: hold secrets, so both are indexed only when picked one at a time.
-FOLDER_INDEX_EXTENSIONS = (
-    STRUCTURED_DOCUMENT_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS | CODE_EXTENSIONS
-) - {".env"}
 
 
 def folder_index_skip_reason(file_path) -> Optional[str]:
@@ -320,6 +254,9 @@ class SpreadsheetReadError(ValueError):
     def __init__(self, message: str, status: str):
         super().__init__(message)
         self.status = status
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.status))
 
 
 class PresentationReadError(ValueError):
@@ -566,6 +503,33 @@ _EMBEDDER_SWAP = _EmbedderSwapLock()
 EMBEDDER_RELEASE_DELAY_S = 20.0
 
 
+class _MissingEmbedderError(RuntimeError):
+    """The server answered but didn't list the requested model as downloaded."""
+
+
+def _require_downloaded_embedder(client: Any, model: str) -> None:
+    """Check the same server that will embed the document, before any model swap."""
+    catalog = client.list_models(show_all=True)
+    # /unload and /embeddings use the configured id, but /load may add
+    # user. for a registered model. Check both before disturbing either.
+    targets = dict.fromkeys((model, model_load_id(model)))
+    if not all(downloaded_on_this_pc(name, catalog=catalog) for name in targets):
+        # Setup knows how to register the default embedder, but an SDK
+        # caller's base_url can point at a different server than setup uses.
+        hint = "Download it in that server's Model Manager."
+        if model in EMBEDDER_MODELS and client.base_url == resolve_lemonade_base_url():
+            hint = f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+        raise _MissingEmbedderError(
+            f"The embedding model {model} isn't downloaded on this Lemonade server. "
+            f"{hint}"
+        )
+    if not all(runs_on_this_pc(name, catalog=catalog) for name in targets):
+        raise RuntimeError(
+            "Lemonade can't confirm it runs locally. Choose a downloaded local "
+            "embedding model for document search."
+        )
+
+
 class _EmbedderRelease:
     """Reloads the embedder once indexing has gone quiet, freeing what it grew.
 
@@ -598,6 +562,7 @@ class _EmbedderRelease:
         from gaia.daemon.broker_client import model_lease
 
         try:
+            _require_downloaded_embedder(client, model)
             with model_lease(model, priority="background"), _EMBEDDER_SWAP.swap():
                 client.unload_model(model, ignore_if_not_loaded=True)
                 client.load_model(model, llamacpp_args=EMBEDDER_LLAMACPP_ARGS)
@@ -621,13 +586,18 @@ class EmbeddingUnavailableError(RuntimeError):
     ``unreachable`` is True when Lemonade Server itself could not be reached,
     as opposed to the server answering with an error. ``busy`` is True when
     the server was reached but did not answer in time — the hardware it runs
-    on is shared with other work.
+    on is shared with other work. ``missing`` means the model must be
+    downloaded on the server before a retry can work.
     """
 
     def __init__(self, model: str, cause: BaseException):
         self.model = model
+        self.missing = isinstance(cause, _MissingEmbedderError)
         self.unreachable = _is_connection_failure(cause)
         self.busy = not self.unreachable and _is_read_timeout(cause)
+        if self.missing:
+            super().__init__(str(cause))
+            return
         if self.unreachable:
             what = (
                 f"Lemonade Server is not reachable, so the embedding model "
@@ -1135,6 +1105,9 @@ class RAGSDK:
         self.embedder = None
         self.llm_client = None
         self.use_lemonade_embeddings = False
+        # Set by a host to read and chunk documents elsewhere (see
+        # gaia.rag.extraction_worker); None reads them on this thread.
+        self.extraction_runner: Optional[Callable[..., tuple]] = None
         self._embedding_cache = None  # content-keyed query-embed cache (lazy)
         self._reranking_model: Optional[str] = None
         self._reranking_checked = False
@@ -1647,37 +1620,17 @@ class RAGSDK:
                 raise EmbeddingUnavailableError(self.config.embedding_model, e) from e
 
     def _start_embedder(self):
-        """Register, download and load the embedder; ``_load_embedder`` wraps it."""
+        """Load a downloaded local embedder. Setup owns registration and downloads."""
         self.log.info(
             f"Loading embedding model via Lemonade: {self.config.embedding_model}"
         )
 
-        from gaia.llm.lemonade_client import MODELS, LemonadeClient
+        from gaia.llm.lemonade_client import LemonadeClient
 
         if not hasattr(self, "llm_client") or self.llm_client is None:
             self.llm_client = LemonadeClient(base_url=self.config.base_url)
 
-        # Register + download the embedder before loading. Custom
-        # (``user.``) embedders aren't Lemonade built-ins — they need
-        # checkpoint + recipe + the embedding label on first pull. Fail
-        # loudly if registration fails (no silent fall-back to another model).
-        mr = next(
-            (m for m in MODELS.values() if m.model_id == self.config.embedding_model),
-            None,
-        )
-        if mr and self.config.embedding_model.startswith("user."):
-            if not self.llm_client.ensure_model_downloaded(
-                self.config.embedding_model,
-                checkpoint=mr.checkpoint,
-                recipe=mr.recipe,
-                embedding=mr.embedding,
-            ):
-                raise RuntimeError(
-                    f"Failed to register/download embedding model "
-                    f"{self.config.embedding_model!r}. Ensure Lemonade Server "
-                    f"is running and reachable, then retry "
-                    f"(or run `gaia init --profile rag`)."
-                )
+        _require_downloaded_embedder(self.llm_client, self.config.embedding_model)
 
         # Serialize the whole unload→load swap through the broker (#2248).
         # Not an eviction guard — per #1544 the embedder is co-resident in
@@ -2086,16 +2039,7 @@ class RAGSDK:
         # extracts as empty text (#451). Owner-password-only PDFs (permission
         # restrictions, common in SEC filings) open with the empty password.
         if getattr(reader, "is_encrypted", False) and not reader.decrypt(""):
-            msg = (
-                f"PDF is password-protected: {file_name}\n"
-                "GAIA cannot index PDFs that need a password to open.\n"
-                "Suggestions:\n"
-                "  1. Remove the password with qpdf:\n"
-                "     qpdf --decrypt --password=YOUR_PASSWORD input.pdf output.pdf\n"
-                "  2. Or with pdftk:\n"
-                "     pdftk input.pdf input_pw YOUR_PASSWORD output output.pdf\n"
-                "  3. Then re-index the decrypted file"
-            )
+            msg = password_protected_message(file_name)
             self.log.error(f"Encrypted PDF rejected: {pdf_path}")
             raise EncryptedPDFError(msg)
 
@@ -2985,20 +2929,18 @@ These positions indicate where to split the text."""
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
-            rows = list(reader)
-
-            if not rows:
+            # Let csv handle record boundaries, including CR and quoted newlines.
+            reader = csv.reader(StringIO(decoded, newline=""), delimiter=delimiter)
+            header = next((row for row in reader if any(c.strip() for c in row)), None)
+            if header is None:
                 raise ValueError(f"{fmt} file is empty")
 
-            # Include header as context
-            header = rows[0]
             text_parts.append(
                 _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
             )
 
             # Convert rows to readable text
-            for row in rows[1:]:
+            for row in reader:
                 # Create a readable row format
                 row_text = []
                 for i, cell in enumerate(row):
@@ -3010,13 +2952,16 @@ These positions indicate where to split the text."""
 
             text = "\n".join(text_parts)
 
+            row_count = len(text_parts)  # Header plus one entry per data record.
             if self.config.show_stats:
-                print(f"  ✅ Loaded CSV file ({len(rows)} rows, {len(header)} columns)")
+                print(
+                    f"  ✅ Loaded {fmt} file ({row_count} rows, {len(header)} columns)"
+                )
 
-            self.log.info(f"📊 Extracted {len(rows)} rows from CSV")
+            self.log.info(f"📊 Extracted {row_count} rows from {fmt}")
             return text
         except Exception as e:
-            self._log_read_failure(e, csv_path, f"Error reading CSV {csv_path}: {e}")
+            self._log_read_failure(e, csv_path, f"Error reading {fmt} {csv_path}: {e}")
             raise
 
     def _extract_text_from_json(self, json_path: str) -> str:
@@ -3523,6 +3468,32 @@ These positions indicate where to split the text."""
         )
         return text
 
+    def _extract_and_chunk(self, file_path: str, file_type: str) -> tuple:
+        """Read *file_path* and cut it into chunks: ``(text, metadata, chunks)``.
+
+        Runs through ``self.extraction_runner`` when the host set one and the
+        format allows it (``runner(config, file_path, heartbeat)``), so a big
+        spreadsheet is read in another process; else here. ``chunks`` is
+        empty when the text is blank.
+        """
+        runner = self.extraction_runner
+        if runner is not None and file_type in OFFLOADABLE_EXTENSIONS:
+            return runner(self.config, file_path, _beat)
+        return self._extract_and_chunk_here(file_path, file_type)
+
+    def _extract_and_chunk_here(self, file_path: str, file_type: str) -> tuple:
+        """:meth:`_extract_and_chunk` in this process."""
+        text, file_metadata = self._extract_text_from_file(file_path)
+        if not text.strip():
+            return text, file_metadata, []
+        if file_type == ".json" and self.config.json_loader is not None:
+            new_chunks = self._chunk_json_records(text)
+        elif file_type in (".csv", ".tsv"):
+            new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
+        else:
+            new_chunks = self._split_text_into_chunks(text)
+        return text, file_metadata, new_chunks
+
     def _extract_text_from_file(self, file_path: str) -> tuple:
         """
         Extract text from file based on type.
@@ -3601,6 +3572,11 @@ These positions indicate where to split the text."""
         elif file_type in HTML_EXTENSIONS:
             metadata["html_text"] = True
             return self._extract_text_from_html(file_path), metadata
+
+        elif file_type in SETTINGS_EXTENSIONS:
+            metadata["secrets_masked"] = True
+            text = self._extract_text_from_text_file(file_path)
+            return redact_config_secrets(text), metadata
 
         # Code files (treat as text for Q&A purposes)
         elif file_type in CODE_EXTENSIONS:
@@ -4789,6 +4765,10 @@ These positions indicate where to split the text."""
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
+                if file_type in SETTINGS_EXTENSIONS and not cached_metadata.get(
+                    "secrets_masked"
+                ):
+                    raise ValueError("cached settings file may hold secret values")
 
                 # Check if cache might be missing VLM content
                 # If metadata doesn't have VLM info, it's an old cache
@@ -4967,9 +4947,11 @@ These positions indicate where to split the text."""
         self.log.info(f"📄 Indexing document: {file_path} ({file_type})")
 
         try:
-            # Extract text based on file type
+            # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata = self._extract_text_from_file(file_path)
+                text, file_metadata, new_chunks = self._extract_and_chunk(
+                    file_path, file_type
+                )
             except Exception as e:
                 stop = _stop_behind(e)
                 if stop is not None:
@@ -5005,14 +4987,6 @@ These positions indicate where to split the text."""
                 )
                 stats["error"] = "No text content found"
                 raise ValueError(error_msg)
-
-            # Split into chunks
-            if file_type == ".json" and self.config.json_loader is not None:
-                new_chunks = self._chunk_json_records(text)
-            elif file_type in (".csv", ".tsv"):
-                new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
-            else:
-                new_chunks = self._split_text_into_chunks(text)
 
             new_index, _, file_embeddings = self._create_vector_index(
                 list(new_chunks),
@@ -5306,6 +5280,7 @@ These positions indicate where to split the text."""
         stats["error_type"] = "embedding_unavailable"
         stats["lemonade_unreachable"] = error.unreachable
         stats["embedder_busy"] = error.busy
+        stats["embedder_missing"] = error.missing
         return stats
 
     def _retrieve_chunks_from_file(self, query: str, file_path: str) -> tuple:

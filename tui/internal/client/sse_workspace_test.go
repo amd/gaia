@@ -205,3 +205,22 @@ func TestOnlyTheFlagshipIsOfferedWorkspace(t *testing.T) {
 		t.Error("another sidecar's 2.35 is not the flagship's")
 	}
 }
+
+func TestWorkspaceCapabilityOnNativeContract(t *testing.T) {
+	f, c, folder := workspaceRelay(t, "2.27")
+	f.versionBody = `{"apiVersion":"2.27","capabilities":{"workspace_folders":true,"workspace_commands_ask":"blocked"}}`
+	defer c.Close()
+	if err := c.ProbeCapabilities(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !c.SupportsWorkspace() || c.WorkspaceCommandsAsk() != "blocked" {
+		t.Fatal("missing native workspace capability")
+	}
+	if err := c.SetWorkspace(true); err != nil {
+		t.Fatal(err)
+	}
+	sendAndWait(t, c)
+	if q := f.lastQuery(); q.WorkspaceFolders == nil || len(*q.WorkspaceFolders) != 1 || (*q.WorkspaceFolders)[0] != folder {
+		t.Fatal(f.lastRawBody())
+	}
+}

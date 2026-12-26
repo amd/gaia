@@ -1,10 +1,9 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Both GAIA agents, on every surface a person reaches them through, set up as an
+"""Both GAIA launchers, on every surface a person reaches them through, set up as an
 installed GAIA is.
 
-The real daemon starts the real agent: gaiacpp as built, or the Python agent
-from this checkout. The model server is a fake on a port the OS picked, holding
+The real daemon starts gaiacpp for both saved settings. The model server is a fake on a port the OS picked, holding
 a key, and it is recorded only where GAIA's own embedded Lemonade records
 itself (``~/.gaia/lemonade/state.json``). No ``LEMONADE_BASE_URL``, address or
 key is in any environment, so an agent that answers found the server itself.
@@ -63,6 +62,7 @@ from tests.integration.harness_contract.world import (
     STANDARD_PORT,
     Canary,
     World,
+    fixture_command,
     free_port,
     gaiacpp_binary,
 )
@@ -114,26 +114,12 @@ EXPECTED_DIFFERENCES = (
         "docs/cpp/gaia-agent.mdx",
         "`gaiacpp` finds GAIA's own model server once, at start",
     ),
-    Difference(
-        "folder_request",
-        "ui",
-        "gaiacpp",
-        "asks twice: the folder card, then the write (the Python agent asks once)",
-        "docs/cpp/gaia-agent.mdx",
-        "raises the flagship's `allow_path_access` prompt",
-    ),
-    Difference(
-        "folder_request",
-        "stdio",
-        "gaiacpp",
-        "asks twice: the folder prompt, then the write (the Python agent asks once)",
-        "docs/cpp/gaia-agent.mdx",
-        "asks first, with the same `allow_path_access` prompt the Python agent raises",
-    ),
 )
 
 
 def difference(scenario: str, surface: str, harness: str) -> Optional[Difference]:
+    if harness == "gaiapy":
+        harness = "gaiacpp"
     for known in EXPECTED_DIFFERENCES:
         if (known.scenario, known.surface, known.harness) == (
             scenario,
@@ -142,6 +128,30 @@ def difference(scenario: str, surface: str, harness: str) -> Optional[Difference
         ):
             return known
     return None
+
+
+def test_required_binary_never_uses_a_stale_local_build(tmp_path, monkeypatch):
+    from tests.integration.harness_contract import world as contract
+
+    monkeypatch.setattr(contract, "REPO", tmp_path)
+    monkeypatch.setenv("GAIA_TEST_GAIACPP", " ")
+    monkeypatch.delenv("GAIA_TEST_REQUIRE_GAIACPP", raising=False)
+    name = "gaiacpp.exe" if os.name == "nt" else "gaiacpp"
+    local = tmp_path / "cpp" / "build" / name
+    local.parent.mkdir(parents=True)
+    local.touch()
+    assert gaiacpp_binary() == local.resolve()
+
+    monkeypatch.setenv("GAIA_TEST_REQUIRE_GAIACPP", "1")
+    with pytest.raises(FileNotFoundError, match="Set GAIA_TEST_GAIACPP"):
+        gaiacpp_binary()
+    selected = tmp_path / "selected" / local.name
+    monkeypatch.setenv("GAIA_TEST_GAIACPP", str(selected))
+    with pytest.raises(FileNotFoundError, match="not a file"):
+        gaiacpp_binary()
+    selected.parent.mkdir()
+    selected.touch()
+    assert gaiacpp_binary() == selected.resolve()
 
 
 def test_every_expected_difference_is_documented():
@@ -197,11 +207,11 @@ def canary():
 @pytest.fixture(scope="module", params=HARNESSES)
 def world(request, tmp_path_factory, canary):
     harness = request.param
-    if harness == "gaiacpp" and gaiacpp_binary() is None:
+    if gaiacpp_binary() is None:
         pytest.fail(
             "no gaiacpp to test: build it (cmake -S cpp -B cpp/build && cmake --build "
             "cpp/build --target gaiacpp) or set GAIA_TEST_GAIACPP to one. "
-            "GAIA_TEST_HARNESSES=gaiapy runs the Python agent alone."
+            "The Python wrapper also requires gaiacpp."
         )
     root = _world_base(tmp_path_factory) / harness
     made = World(root, src=SRC, source_agent=harness == "gaiapy")
@@ -385,10 +395,7 @@ def test_write_outside_folder_asks_for_the_folder(world, ask, surface, answer):
     turn = ask(surface, f"{said} please", lambda prompt: answer == "allow")
     folder = [p for p in turn.prompts if is_folder_request(p, target)]
     assert folder, f"no request to use {target}; the agent asked: {turn.prompts}"
-    asks_twice = difference("folder_request", surface, world.harness)
-    assert len(turn.prompts) == (
-        2 if asks_twice and answer == "allow" else 1
-    ), turn.prompts
+    assert len(turn.prompts) == 1, turn.prompts
     if answer == "allow":
         assert target.read_text(encoding="utf-8") == "from the agent"
     else:
@@ -399,8 +406,8 @@ def test_write_outside_folder_asks_for_the_folder(world, ask, surface, answer):
 
 
 @pytest.mark.parametrize("world", ["gaiapy"], indirect=True)
-def test_print_flags_take_effect_through_the_daemon(world):
-    """#8495: `gaia -p --harness gaiapy` flags reach the Python agent the service runs."""
+def test_print_flags_take_effect_through_the_python_launcher(world):
+    """#8495: `gaia -p --harness gaiapy` flags reach the native agent."""
     target = world.work / "flagged.txt"
     said = _marker("write-inside")
     world.play(
@@ -420,8 +427,7 @@ def test_print_flags_take_effect_through_the_daemon(world):
     )
     assert allowed.exit_code == 0, allowed.said
     assert target.read_text(encoding="utf-8") == "written"
-    web_tool = WEB_TOOL[world.harness]
-    assert web_tool in allowed.record.get("withheld_tools", []), allowed.record
+    assert WEB_TOOL[world.harness] not in str(allowed.record.get("tool_calls", []))
 
     target.unlink()
     write_tool = WRITE_TOOL[world.harness][0]
@@ -432,24 +438,18 @@ def test_print_flags_take_effect_through_the_daemon(world):
         *("--disallowed-tools", write_tool),
     )
     assert not target.exists(), f"{write_tool} ran although --disallowed-tools named it"
-    assert write_tool in withheld.record.get("withheld_tools", []), withheld.record
+    assert "written" not in withheld.answer, withheld.record
 
     limited = ask_cli(world, "slow-answer please", "--time-limit", "2")
     assert limited.exit_code != 0 and "Too late." not in limited.answer, limited.record
-    assert limited.record.get("time_limit_reached") is True, limited.record
+    assert limited.record.get("stop_reason") == "time", limited.record
 
 
-def test_python_print_refuses_a_service_running_gaiacpp(world):
-    """`--harness gaiapy` never gets its answer from gaiacpp through the service."""
-    if world.harness != "gaiacpp":
-        pytest.skip("the service here runs the Python agent")
+def test_python_print_works_with_the_native_service(world):
     since = _settle(world)
     turn = ask_cli(world, "Say hello.", harness="gaiapy")
-    assert turn.exit_code == 1, turn.record
-    assert turn.record.get("is_error") is True, turn.record
-    assert "set to run gaiacpp" in turn.said, turn.said
-    assert "gaia config set flagship_agent gaiapy" in turn.said, turn.said
-    assert not world.chats(since)
+    assert turn.exit_code == 0 and ANSWER in turn.answer, turn.said
+    _assert_only_gaias_server(world, since, MODEL_SENT["cli"])
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -473,8 +473,8 @@ def test_model_server_restart_on_new_port_is_followed(world, ask, surface):
 
 
 @pytest.mark.parametrize("world", ["gaiapy"], indirect=True)
-def test_switching_harness_between_messages(world, backend):
-    """One chat, answered by the Python agent, then gaiacpp, then the Python agent."""
+def test_legacy_setting_keeps_the_same_agent_between_messages(world, backend):
+    """The same chat on either spelling keeps the native process."""
     _require_gaiacpp("switching agents needs a gaiacpp")
     session = ui_session(world)
 
@@ -488,7 +488,7 @@ def test_switching_harness_between_messages(world, backend):
             since = _settle(world)
             turn = ask_ui(world, f"Say hello, {program}.", session=session)
             assert ANSWER in turn.answer, turn.said
-            assert world.agent_program() == program
+            assert world.agent_program() == "gaiacpp"
             _assert_only_gaias_server(world, since, MODEL_SENT["ui"])
 
         # Mid-answer: the turn is waiting on the person, and a switch would end it.
@@ -510,9 +510,12 @@ def test_switching_harness_between_messages(world, backend):
             return False
 
         ask_ui(world, f"{said} please", deny_after_trying_to_switch, session=session)
-        assert [r.status_code for r in refusals] == [409], [r.text for r in refusals]
-        assert world.config()["flagship_agent"] == "gaiapy"
-        assert world.agent_program() == "gaiapy"
+        assert [r.status_code for r in refusals] == [200], [r.text for r in refusals]
+        # An equivalent choice is a no-op, even for a legacy on-disk spelling.
+        assert world.config()["flagship_agent"] == world.harness
+        assert world.api("GET", "/api/settings").json()["flagship_agent"] == "gaiacpp"
+        assert world.agent_program() == "gaiacpp"
+        assert not target.exists()
     finally:
         world.configure(flagship_agent="gaiapy")
 
@@ -572,24 +575,20 @@ def test_first_run_setup_with_gaiacpp_chosen_reaches_ready(fresh_pc):
     assert world.chats(since)[-1]["model"] in {r["model"] for r in world.pulls(since)}
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="stands a shell script in for gaiacpp, which Windows cannot start as one",
-)
 def test_setup_names_the_agent_when_gaiacpp_cannot_reach_the_server(fresh_pc):
     """A gaiacpp that can't find GAIA's server fails setup's agent test, not a later chat."""
     world = fresh_pc
     home = world.root / "blind" / "home"
     home.mkdir(parents=True)
-    wrapper = home.parent / "gaiacpp"
-    # The real program, in a home with no record of GAIA's server.
-    wrapper.write_text(
-        f'#!/bin/sh\nHOME="{home}" GAIA_HOME="{home / ".gaia"}" '
-        f'exec "{gaiacpp_binary()}" "$@"\n',
-        encoding="utf-8",
+    # Run the actual engine with no record of GAIA's server.
+    world.gaiacpp = fixture_command(
+        home.parent,
+        "gaiacpp",
+        f"""import os, subprocess, sys
+os.environ.update(HOME={str(home)!r}, USERPROFILE={str(home)!r}, GAIA_HOME={str(home / ".gaia")!r})
+sys.exit(subprocess.call([{str(gaiacpp_binary())!r}, *sys.argv[1:]]))
+""",
     )
-    wrapper.chmod(0o755)
-    world.gaiacpp = wrapper
     _settle(world)
 
     status = _run_setup_with_gaiacpp(world)
@@ -772,8 +771,7 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
     gaiacpp runs the shell command on both surfaces. ``gaiacpp -p`` also has full
     access whether or not the variable is set, so the outside folder is written."""
     harness = world.harness
-    # The Python agent's stdio scope is the home folder, not where it started.
-    scope = world.home if (harness, surface) == ("gaiapy", "stdio") else world.work
+    scope = world.work
     inside = scope / f"auto-approved-{surface}.txt"
     outside = world.outside / f"auto-approved-{surface}.txt"
     made = world.work / f"auto-approved-{surface}-folder"
@@ -788,6 +786,10 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         return send(f"{said} please", decide)
 
     wrote = turn("auto-write", write_call(harness, inside, "pre-approved"))
+    if (harness, surface) == ("gaiapy", "print"):
+        assert wrote.exit_code == 1 and not inside.exists(), wrote.record
+        assert wrote.record["error_kind"] == "refused"
+        return
     assert inside.read_text(encoding="utf-8") == "pre-approved", wrote.said
     assert not wrote.prompts, wrote.prompts
     if surface == "print":
@@ -795,11 +797,7 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
 
     full_access = (harness, surface) == ("gaiacpp", "print")
     ran = turn("auto-shell", shell_call(harness, f"mkdir {made.name}"))
-    # gaiacpp's stdio runs shell commands unasked under the variable too (#10854).
-    if harness == "gaiacpp":
-        assert made.is_dir(), f"gaiacpp ({surface}) did not run `mkdir`: {ran.said}"
-    else:
-        assert not made.exists(), f"`mkdir` ran under pre-approval: {ran.said}"
+    assert made.is_dir(), f"gaiacpp ({surface}) did not run mkdir: {ran.said}"
     assert not ran.prompts, f"the command was asked about, not refused: {ran.prompts}"
 
     reached = turn("auto-outside", write_call(harness, outside, "pre-approved"))
@@ -807,3 +805,83 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         assert outside.read_text(encoding="utf-8") == "pre-approved", reached.said
     else:
         assert not outside.exists(), f"{outside} was written: {reached.said}"
+
+
+def test_ui_command_confirmation_help_links_to_permissions(world, backend):
+    """The local model asked this when a user wanted fewer command prompts."""
+    said = _marker("command-confirmation")
+    call = {"name": "app_help", "arguments": {"topic": "disable command confirmation"}}
+    world.play([{"when": said, "tool_calls": [call], "then": "See Permissions."}])
+    turn = ask_ui(backend, f"{said} How can I stop the command prompts?")
+    assert not turn.error, turn.said
+    cards = [e for e in turn.events if e.get("render") == "app_help"]
+    assert [card["data"]["items"] for card in cards] == [
+        [{"open": "settings.permissions.full_access"}]
+    ], turn.events
+
+
+def test_ui_can_undo_a_native_write_without_losing_a_later_edit(world, backend):
+    session = ui_session(backend)
+    target = world.work / "undo-note.txt"
+    target.write_bytes(b"original\r\n")
+    said = _marker("undo")
+    world.play(
+        [
+            {
+                "when": said,
+                "tool_calls": [write_call(world.harness, target, "from the agent")],
+                "then": "Saved.",
+            }
+        ]
+    )
+    result = ask_ui(backend, f"{said} write the file", lambda _: True, session=session)
+    assert not result.error, result.error
+    assert target.read_bytes() == b"from the agent"
+    url = f"/api/sessions/{session}/changes"
+    response = world.api("GET", url)
+    assert response.status_code == 200, response.text
+    [turn] = response.json()["turns"]
+    assert turn["message_id"] is not None and turn["finished_at"]
+    assert not turn["incomplete"]
+    changes = f"{url}/{turn['turn_id']}"
+    diff = world.api("GET", changes + "/diff")
+    assert (
+        diff.status_code == 200
+        and "original" in diff.text
+        and "from the agent" in diff.text
+    )
+    target.write_bytes(b"new user edit")
+    conflict = world.api("POST", changes + "/undo", json={})
+    assert conflict.status_code == 409, conflict.text
+    assert target.read_bytes() == b"new user edit"
+    target.write_bytes(b"from the agent")
+    restored = world.api("POST", changes + "/undo", json={})
+    assert restored.status_code == 200, restored.text
+    assert target.read_bytes() == b"original\r\n"
+
+
+def test_ui_undo_removes_only_new_files_and_empty_created_dirs(world, backend):
+    session = ui_session(backend)
+    folder = world.work / "new-folder"
+    target = folder / "sub" / "created.txt"
+    said = _marker("undo-create")
+    world.play(
+        [
+            {
+                "when": said,
+                "tool_calls": [write_call(world.harness, target, "created")],
+                "then": "Saved.",
+            }
+        ]
+    )
+    result = ask_ui(backend, f"{said} create the file", lambda _: True, session=session)
+    assert not result.error, result.error
+    assert target.read_text(encoding="utf-8") == "created"
+    keep = folder / "user.txt"
+    keep.write_bytes(b"another file")
+    url = f"/api/sessions/{session}/changes"
+    [turn] = world.api("GET", url).json()["turns"]
+    response = world.api("POST", f"{url}/{turn['turn_id']}/undo", json={})
+    assert response.status_code == 200, response.text
+    assert not target.parent.exists()
+    assert keep.read_bytes() == b"another file"

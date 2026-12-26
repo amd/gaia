@@ -1,9 +1,8 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-# This workflow tests ChatAgent, which ships in the flagship gaia-agent-gaia
-# wheel (#6099), plus the framework-side session, RAG, and path-validation
-# suites.
+# Exercise the source-only ChatAgent baseline, the native wrapper and the
+# framework's session, RAG and path-validation suites.
 
 name: Chat Agent Tests
 
@@ -18,9 +17,12 @@ on:
       # test_registry.py's importorskip cases actually run (#2240).
       - 'src/gaia/agents/registry.py'
       - 'tests/unit/agents/test_registry.py'
+      - 'src/gaia/browser/**'
       - 'src/gaia/web/**'
       - 'src/gaia/rag/**'
+      - 'src/gaia/filesystem/index.py'
       - 'src/gaia/chat/**'
+      - 'src/gaia/gaiacpp_client/**'
       - 'src/gaia/llm/**'
       - 'src/gaia/ui/**'
       - 'tests/unit/chat/ui/**'
@@ -67,6 +69,7 @@ on:
       - 'tests/unit/rag/test_retrieval_bench_harness.py'
       - 'setup.py'
       - '.github/workflows/test_chat_agent.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -109,9 +112,12 @@ on:
       # test_registry.py's importorskip cases actually run (#2240).
       - 'src/gaia/agents/registry.py'
       - 'tests/unit/agents/test_registry.py'
+      - 'src/gaia/browser/**'
       - 'src/gaia/web/**'
       - 'src/gaia/rag/**'
+      - 'src/gaia/filesystem/index.py'
       - 'src/gaia/chat/**'
+      - 'src/gaia/gaiacpp_client/**'
       - 'src/gaia/llm/**'
       - 'src/gaia/ui/**'
       - 'tests/unit/chat/ui/**'
@@ -158,6 +164,7 @@ on:
       - 'tests/unit/rag/test_retrieval_bench_harness.py'
       - 'setup.py'
       - '.github/workflows/test_chat_agent.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -215,15 +222,16 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
           uv pip install --system -e .[dev,rag,ui,api]
           # Install pytest-mock for mocking tests
           uv pip install --system pytest-mock
-          # ChatAgent ships in the flagship wheel (#6099), which the retrieval
-          # harness also binds.
+          # The registry tests need the installed flagship entry point.
           uv pip install --system -e hub/agents/gaia/python
 
       - name: Check no test file skips wholesale

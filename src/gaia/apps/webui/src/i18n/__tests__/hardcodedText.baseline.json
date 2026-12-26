@@ -1,9 +1,8 @@
 {
-  "components/AgentActivity.tsx": 2,
+  "components/AgentActivity.tsx": 1,
   "components/ConnectionBanner.tsx": 1,
   "components/ConnectorsSection.tsx": 1,
   "components/ContextPanel.tsx": 1,
-  "components/FolderChip.tsx": 2,
   "components/MemoryDashboard.tsx": 1,
   "components/MessageBubble.tsx": 1,
   "components/RetryWithMenu.tsx": 1,

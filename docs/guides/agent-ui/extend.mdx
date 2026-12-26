@@ -4,17 +4,26 @@ description: "Skills, connectors, memory, scheduled tasks, automations, Discord 
 icon: "plug"
 ---
 
-Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you on Discord.
+Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord once it is connected.
 
 ## Skills
 
-A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.
+A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Abilities → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.
+
+Some skills include Python tools. Opening a skill shows its instructions.
+GAIA asks before a call that changes or sends something, and shows what it will
+do, such as the whole email. For a skill you installed yourself it asks before
+every Python call. Only approve code you trust. It runs with your account's access to files and
+the network. See [Python skill tools](/reference/harnesses#python-tools-supplied-by-skills)
+for details about installation and trust.
 
 <Accordion title="Where skills come from, plugins and changes to open chats">
 
 You don't turn a skill on. GAIA loads one when it fits, and the chat shows a highlighted line when it does. Skills cover summarizing, coding, working with files and more.
 
-**Settings → Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.
+**Settings → Abilities → Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.
+
+GAIA checks which tools a skill needs before loading it. If image generation is unavailable, for example, GAIA explains why it cannot load the image-gen skill. See [What each model can do](/guides/agent-ui/control#what-each-model-can-do).
 
 See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guides/starter-skills#add-skills-from-a-link).
 
@@ -24,9 +33,11 @@ See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guide
 
 A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.
 
+What you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.
+
 Mail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.
 
-See [Connectors](/connectors/index) for each one's setup.
+For [Google](/connectors/google), the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See [Connectors](/connectors/index) for each service's setup.
 
 ### MCP servers
 
@@ -52,11 +63,11 @@ Misconfigured MCP servers can cause slow responses. If you experience timeouts, 
 
 ## Memory
 
-GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. See the [Agent Memory guide](/guides/memory).
+GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the [Agent Memory guide](/guides/memory).
 
 <Accordion title="The embedding model and its device">
 
-**Settings → Memory** also shows the embedding model, which turns documents and memories into vectors for search, and the device it runs on. It runs on the GPU, on a PC with an NPU too, and every chat uses the same one. The NPU is listed but can't be chosen yet: its embedder's search results aren't reliable. A device this PC can't use is shown but can't be chosen either. Changing it waits for a running reply, and stored memory is re-embedded with the new model.
+**Settings → Memory** shows the embedding model and the device it runs on. GAIA uses this model for document search and for searching by meaning on the Memory page. In a chat, GAIA recalls memories by keyword without loading an embedding model. The device setting applies across chats. Unavailable devices and the NPU are listed but cannot be selected. A device change waits for the current reply to finish. If it changes the model, GAIA rebuilds the Memory page's search vectors.
 
 </Accordion>
 
@@ -127,11 +138,13 @@ The REST API lives at `/api/schedules` (create/list/get), `/api/schedules/{name}
 
 ## Automations
 
-Automations are reminders, summaries, alerts and triggers that GAIA runs on its own and sends to your Discord DM. Ask GAIA in chat to add one or change it, and manage them in **Settings → Automations**. They need [Discord](#discord) connected first. See [Automations](/guides/automations).
+Automations are reminders, summaries, alerts and triggers that GAIA runs on its own. Ask GAIA in chat to add one or change it ("remind me at 5pm to call Sam"), and manage them in **Settings → Abilities → Automations**. See [Automations](/guides/automations).
+
+Each one arrives as a card in the chat where you asked for it, with the time it was due, or in **Notifications** if that chat is gone. One that came due while the app was closed shows when you open it, marked **Late**. Once [Discord](#discord) is connected you get it there too.
 
 ## Discord
 
-Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings → Messaging**; see [Discord](/guides/discord) for the steps.
+Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings → Connectors → Messaging**; see [Discord](/guides/discord) for the steps.
 
 <Accordion title="Who can use it">
 

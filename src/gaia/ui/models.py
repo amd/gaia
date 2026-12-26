@@ -297,7 +297,7 @@ class ExperimentalBackendsRequest(BaseModel):
 
 
 class WarmUpStatus(BaseModel):
-    """Whether a new chat's first turn will find its prompt already read."""
+    """Whether a new chat's local model is ready for its first turn."""
 
     state: str  # idle | warming | ready | failed | skipped
     elapsed_seconds: Optional[float] = None
@@ -398,7 +398,8 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it.
     developer_mode_locked: bool = False
     # Why it is not running for a new chat: "" (nothing), "model" (the chat
-    # model is not DeepSeek on Fireworks) or "harness" (the agent is not gaiapy).
+    # model is not DeepSeek on Fireworks) or "harness" (the native agent or
+    # its Python engineering service is unavailable).
     developer_mode_blocked_by: Literal["", "model", "harness"] = ""
     # The model a new chat starts on, which developer_mode_blocked_by judged.
     developer_mode_chat_model: Optional[str] = None
@@ -467,8 +468,8 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
-            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "The native GAIA agent (gaiacpp). The legacy gaiapy name is "
+            "accepted as an alias. Applies "
             "from the next message. Choosing gaiacpp where it is not installed "
             "is refused. Omit the field to leave the choice unchanged."
         ),
@@ -476,9 +477,10 @@ class SettingsUpdateRequest(BaseModel):
     developer_mode: Optional[bool] = Field(
         None,
         description=(
-            "Developer mode: GAIA can work on its own source through its "
-            "engineering skill and tools. Runs only when the chat model is a "
-            "DeepSeek model served by Fireworks and the agent is gaiapy. "
+            "Developer mode lets GAIA work on its own source through its "
+            "engineering skill and tools. It requires the native GAIA agent, "
+            "its Python engineering service and a DeepSeek chat model served "
+            "by Fireworks. "
             "Applies from the next message. GAIA_DEVELOPER_MODE overrides the "
             "saved value. Omit the field to leave it unchanged."
         ),
@@ -626,6 +628,10 @@ class UpdateSessionRequest(BaseModel):
     # (a rename is explicit). The webui's client-side auto-title sends False
     # so the server-side LLM titler can still improve the title later.
     title_is_custom: Optional[bool] = None
+    # The user's own icon, or "auto" to let GAIA pick again; names and hues
+    # are in chat_icons.py. No icon_hue = the icon's own hue.
+    icon: Optional[str] = Field(None, max_length=32)
+    icon_hue: Optional[str] = Field(None, max_length=32)
     system_prompt: Optional[str] = None
     document_ids: Optional[List[str]] = None
     private: Optional[bool] = None
@@ -642,6 +648,11 @@ class SessionResponse(BaseModel):
     # True when the title was explicitly set (user rename / API caller) and
     # is therefore pinned against auto-retitling (#2165).
     title_is_custom: bool = False
+    # What the chat list draws beside the title, always resolved (chat_icons.py).
+    icon: str = "chat"
+    icon_hue: str = "neutral"
+    # True when the user picked it, so nothing automatic changes it.
+    icon_is_custom: bool = False
     created_at: str
     updated_at: str
     # The chat model: what this chat is set to use, not what answered. The
@@ -727,6 +738,9 @@ class ChatRequest(BaseModel):
     page_elements: Optional[List[PageElement]] = Field(
         None, max_length=_MAX_PAGE_ELEMENTS
     )
+    #: Id of the earlier question this message asks again. It and everything after
+    #: it are replaced once this one is answered, and kept if it never is.
+    replace_from: Optional[int] = None
 
 
 class SourceInfo(BaseModel):
@@ -807,6 +821,8 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # It ran without asking: "full_access" or "accept_edits" was on.
+    autoApproved: Optional[Literal["full_access", "accept_edits"]] = None
     # A structured warning's locale key and params (#7116), so a reopened chat
     # renders the saved warning in the reader's language, not its English label.
     key: Optional[str] = None
@@ -815,7 +831,11 @@ class AgentStepResponse(BaseModel):
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
+    # An update_plan list: each stage's "pending", "in_progress" or "completed".
+    stageStatuses: Optional[List[Literal["pending", "in_progress", "completed"]]] = None
     narration: Optional[str] = None
+    # The narration is the model's own words for the step, shown untranslated.
+    modelTitle: Optional[bool] = None
     timestamp: int = 0
     commandOutput: Optional[CommandOutputResponse] = None
     fileList: Optional[FileListResponse] = None
@@ -954,6 +974,16 @@ class TurnSummaryResponse(BaseModel):
     error: Optional[str] = None
 
 
+class AutomationOrigin(BaseModel):
+    """The automation a message came from, and when it was due (epoch seconds)."""
+
+    name: str
+    #: One of ``gaia.automations.store.KINDS``; "" for a notice from GAIA itself.
+    kind: str
+    due_at: float
+    late: bool
+
+
 class MessageResponse(BaseModel):
     """A single message."""
 
@@ -973,12 +1003,19 @@ class MessageResponse(BaseModel):
     stopped: bool = False
     # A model failure ended this reply's turn; its content says why.
     failed: bool = False
-    # The flagship program that answered this turn (gaiapy or gaiacpp), if any.
+    # The native program that answered, or the recorded id on a historical turn.
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
     # Whether asking again could succeed, when the failure was classified; None is unknown.
     retryable: Optional[bool] = None
+    # On a question asked again without getting an answer: the earlier question,
+    # still in the chat with its answer.
+    retry_of: Optional[int] = None
+    # This reply holds only the reason its question got no answer.
+    no_answer: bool = False
+    # Set when an automation delivered this message rather than a turn.
+    automation: Optional[AutomationOrigin] = None
 
 
 class MessageListResponse(BaseModel):
@@ -1010,7 +1047,9 @@ class DocumentResponse(BaseModel):
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
     # (nothing to index), "unsupported_workbook" (.xls or password-protected)
     # or "workbook_too_large" (past the .xlsx size, row or cell caps).
-    # "model_server_down" / "model_server_busy": the file is fine; retry later.
+    # "model_server_down" / "model_server_busy" / "model_server_failed": the
+    # file is fine; retry later. "disk_full": free some space, then retry.
+    # "embedder_missing": download the document search model before retrying.
     error_kind: Optional[str] = None
 
 
@@ -1107,8 +1146,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down`` or
-    # ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
+    # ``model_server_busy``, ``model_server_failed``, ``embedder_missing`` or ``disk_full``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 
@@ -1130,6 +1169,64 @@ class IndexFolderResponse(BaseModel):
     errors: List[str] = Field(default_factory=list)
     # One entry per ``errors`` entry, in the same order.
     failures: List[FolderFailure] = Field(default_factory=list)
+
+
+IndexJobFileState = Literal[
+    "queued", "extracting", "embedding", "done", "failed", "cancelled"
+]
+
+
+class IndexJobFile(BaseModel):
+    """One file of a folder indexing job, and how far it has got."""
+
+    # Shown to the user: the path relative to the folder.
+    file: str
+    state: IndexJobFileState
+    # The library row, once the file is indexed.
+    doc_id: Optional[str] = None
+    chunk_count: int = 0
+    # While embedding: chunks embedded so far, and how many there are.
+    chunks_done: Optional[int] = None
+    chunks_total: Optional[int] = None
+    # While extracting a PDF: pages read so far, and the page count.
+    pages_done: Optional[int] = None
+    pages_total: Optional[int] = None
+    # Why the file failed, in words, and the kind the UI translates.
+    error: Optional[str] = None
+    error_kind: Optional[str] = None
+
+
+class IndexFolderJobResponse(IndexFolderResponse):
+    """A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.
+
+    ``POST /api/documents/index-folder`` answers with it at once, while
+    ``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``
+    returns the same shape as the job goes on. ``documents`` lists the files
+    indexed so far, and the library lists them as soon as each finishes.
+    """
+
+    job_id: str
+    state: Literal["running", "done", "cancelled", "failed"]
+    # Why the job as a whole failed (``state`` is ``failed``); per-file
+    # failures are in ``errors``.
+    error: Optional[str] = None
+    folder: str
+    recursive: bool = True
+    files: List[IndexJobFile] = Field(default_factory=list)
+    total: int = 0
+
+
+class IndexJobListResponse(BaseModel):
+    """The folder jobs the server knows, running ones first."""
+
+    jobs: List[IndexFolderJobResponse] = Field(default_factory=list)
+
+
+class IndexJobCancelResponse(BaseModel):
+    """Confirmation that a folder job was told to stop; files already added stay."""
+
+    cancelled: bool
+    job_id: str
 
 
 # ── File Search & Preview ─────────────────────────────────────────────

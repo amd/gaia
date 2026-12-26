@@ -233,10 +233,10 @@ on:
         options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
-        description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'
+        description: 'Score the native GAIA harness against its own model-specific baseline.'
         required: false
         type: choice
-        options: [gaiacpp, gaiapy]
+        options: [gaiacpp]
         default: gaiacpp
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
@@ -458,6 +458,14 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  native:
+    needs: lanes
+    if: >-
+      success() && (needs.lanes.outputs.has_lanes == 'true' ||
+      needs.lanes.outputs.outcomes == 'true' ||
+      (github.event_name == 'push' && github.ref_type == 'tag'))
+    uses: ./.github/workflows/build_eval_gaiacpp.yml
+
   # The flagship GaiaAgent on outcome-scored tasks (`gaia eval tasks`, docs:
   # docs/reference/eval.mdx), served by GAIA's own embedded Lemonade. Three steps
   # with separate environments: the agent runs with no credentials (it runs
@@ -490,12 +498,13 @@ jobs:
   # decides (`outcomes` output) for every event.
   flagship-tasks:
     name: Scenario eval - outcomes
-    needs: [eval-gate, lanes]
+    needs: [eval-gate, lanes, native]
     outputs:
       failed_suites: ${{ steps.gate.outputs.failed }}
     if: >-
       !cancelled() && needs.eval-gate.result == 'success' &&
       needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      needs.native.result == 'success' &&
       needs.lanes.outputs.outcomes == 'true'
     concurrency:
       group: ${{ github.workflow }}-outcomes-${{ github.ref }}
@@ -518,11 +527,17 @@ jobs:
       # The local model the expectations were measured on. Changing it means
       # measuring and committing new expectations for it first.
       TASK_MODEL: Qwen4-35B-A3B-GGUF
+      # Not the model the review jobs run: the pinned eval CLI predates Opus 5.6 and
+      # would judge with a 200K window and 32K output. Move both in one change.
       TASK_JUDGE_MODEL: claude-opus-5-5
       TASKS_OUT: eval-out\tasks
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
 
       - name: Setup Python Environment
         id: venv
@@ -558,7 +573,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the judge)
         uses: ./.github/actions/install-claude-cli
@@ -595,7 +610,7 @@ jobs:
           # One suite crashing must not stop the next from being measured.
           $crashed = @()
           foreach ($suite in ($env:TASK_SUITES -split ' ')) {
-            & $env:VENV_GAIA eval tasks run --suite $suite --model $env:TASK_MODEL --no-judge --out "$env:TASKS_OUT\$suite"
+            & $env:VENV_GAIA eval tasks run --harness gaiacpp --suite $suite --model $env:TASK_MODEL --no-judge --out "$env:TASKS_OUT\$suite"
             if ($LASTEXITCODE -ne 0) { $crashed += "$suite (exit $LASTEXITCODE)" }
           }
           if ($crashed.Count -gt 0) { throw "gaia eval tasks run crashed for: $($crashed -join ', '). A harness failure, not a verdict." }
@@ -657,7 +672,7 @@ jobs:
       # needs no stored seconds; it fails if the first turn stops being cheaper,
       # the prompt cache breaks mid-session, or the short tool list costs steps.
       - name: Measure dynamic tool loading
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           $ErrorActionPreference = "Continue"
@@ -734,11 +749,12 @@ jobs:
   # v0.28.1's prompt grew a third with nothing to say so (#10995).
   gaiacpp-release-compare:
     name: gaiacpp against the last release
-    needs: [eval-gate, lanes]
+    needs: [eval-gate, lanes, native]
     # Release and RC tags only: the nightly and weekly runs share a scarce pool.
     if: >-
       !cancelled() && needs.eval-gate.result == 'success' &&
       needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      needs.native.result == 'success' &&
       github.event_name == 'push' && github.ref_type == 'tag'
     concurrency:
       group: ${{ github.workflow }}-release-compare-${{ github.ref }}
@@ -760,6 +776,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
+
       - name: Setup Python Environment
         id: venv
         uses: ./.github/actions/setup-venv
@@ -776,21 +796,6 @@ jobs:
             exit 1
           }
           if (-not (Test-Path $env:VENV_GAIA)) { Write-Host "::error::$env:VENV_GAIA is missing - the venv install did not complete."; exit 1 }
-
-      - name: Build gaiacpp from the checked-out ref
-        run: |
-          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
-          $cmakeArgs = @('-B', 'cpp/build', '-S', 'cpp')
-          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
-            $cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
-          }
-          cmake @cmakeArgs
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for cpp/" }
-          cmake --build cpp/build --config Release --parallel --target gaiacpp
-          if ($LASTEXITCODE -ne 0) { throw "cmake build failed for cpp/" }
-          $bin = Get-ChildItem -Path 'cpp/build' -Recurse -Filter 'gaiacpp.exe' | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $bin) { throw "cmake build produced no gaiacpp.exe under cpp/build" }
-          "NEW_GAIACPP=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # The newest final release that is not this ref, so a final tag compares
       # with the one before it.
@@ -839,8 +844,9 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           . "$HOME\.gaia\lemonade\env.ps1"
           New-Item -ItemType Directory -Force -Path $env:COMPARE_OUT | Out-Null
-          & $env:VENV_PY util/compare_gaiacpp_release.py --new $env:NEW_GAIACPP --old $env:OLD_GAIACPP --models ($env:COMPARE_MODELS -split ' ') --out "$env:COMPARE_OUT\compare.json"
-          if ($LASTEXITCODE -ne 0) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+          & $env:VENV_PY util/compare_gaiacpp_release.py --new $env:GAIA_GAIACPP_PATH --old $env:OLD_GAIACPP --models ($env:COMPARE_MODELS -split ' ') --out "$env:COMPARE_OUT\compare.json"
+          if ($LASTEXITCODE -eq 3) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+          if ($LASTEXITCODE -ne 0) { throw "Not measured: gaiacpp could not be compared with the last release on every model, and no regression was found. The error is above." }
 
       - name: Stop the embedded Lemonade
         if: always()
@@ -857,7 +863,7 @@ jobs:
 
   agent-eval:
     name: Scenario eval - ${{ matrix.lane }}
-    needs: [eval-gate, lanes]
+    needs: [eval-gate, lanes, native]
     strategy:
       # One lane's failure must not cancel the others. They measure different
       # categories on different machines, and a lane that dies is exactly when
@@ -880,6 +886,7 @@ jobs:
     if: >-
       !cancelled() && needs.eval-gate.result == 'success' &&
       needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      needs.native.result == 'success' &&
       needs.lanes.outputs.has_lanes == 'true'
     # `Windows` is load-bearing, not decoration: self-hosted pool labels here also
     # match a Linux box (xsj-aimlab-stxp-04), and every step below is PowerShell +
@@ -1016,6 +1023,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
+
       # The Claude model drives every scenario as well as judging it, so it must
       # be the one the model's baseline was captured under: its meta.json is the
       # single source. A dispatch input overrides it.
@@ -1129,7 +1140,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the eval's scenario driver)
         uses: ./.github/actions/install-claude-cli
@@ -1218,23 +1229,6 @@ jobs:
         run: |
           & $env:VENV_PY -m pytest tests/integration/test_large_default_model_live.py -v -rA -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { throw "Live checks for $env:AGENT_MODEL failed on this machine; the test output above names the check." }
-
-      - name: Build gaiacpp from the checked-out ref
-        if: needs.lanes.outputs.harness == 'gaiacpp'
-        run: |
-          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
-          $cmakeArgs = @('-B', 'cpp/build', '-S', 'cpp')
-          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
-            $cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
-          }
-          cmake @cmakeArgs
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for cpp/" }
-          cmake --build cpp/build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake build failed for cpp/" }
-          $bin = Get-ChildItem -Path 'cpp/build' -Recurse -Filter 'gaiacpp.exe' | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $bin) { throw "cmake build produced no gaiacpp.exe under cpp/build" }
-          "GAIA_GAIACPP_PATH=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Built gaiacpp: $bin"
 
       - name: Preflight — judge key, baselines, Lemonade
         env:
@@ -1722,6 +1716,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Staging the gaia_* fixtures failed; the output above says which part." }
 
       - name: Run this lane's categories serially
+        # verify-final matches this name (SCENARIO_RUN_STEP in util/eval_tiers.py).
         # Own timeout so an overrun fails HERE, by name, with the collect /
         # integrity / compare / upload steps still running on the partial results.
         # A job-level timeout instead CANCELS, which skips every `!cancelled()`
@@ -1872,24 +1867,13 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py - the gaia_* web and skill-hub scenarios depend on it."
               exit 1
             }
-            # The provider fault proxy fronts Lemonade for the gaia_resilience
-            # scenarios, which arm it per scenario (src/gaia/eval/provider_fault.py).
-            # Forwarding is transparent until armed, so pointing this lane's
-            # backend at it changes nothing for the other gaia_* scenarios.
-            $lemonadeUpstream = $env:LEMONADE_BASE_URL
-            $env:LEMONADE_BASE_URL = "http://127.0.0.1:13306"
-            $env:GAIA_PROVIDER_FAULT_URL = "http://127.0.0.1:13306"
-            $providerFault = Start-Isolated @("src/gaia/eval/provider_fault.py","--port","13306","--upstream","$lemonadeUpstream") "$PWD" `
-              (Join-Path $PWD "eval-out\provider-fault.log") (Join-Path $PWD "eval-out\provider-fault.err.log")
-            if (-not $providerFault) {
-              Write-Host "::error::Could not start src/gaia/eval/provider_fault.py - the gaia_resilience provider fault scenarios depend on it."
-              exit 1
-            }
             # live: hits a real external service.
             $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {
+            $providerFault = & .\util\start_eval_proxy.ps1
+            if (-not $providerFault) { exit 1 }
             if ($fixture) {
               $served = $false
               foreach ($attempt in 1..6) {
@@ -1903,20 +1887,6 @@ jobs:
                 exit 1
               }
               Write-Host "Fixture server healthy."
-            }
-            if ($providerFault) {
-              $faultServed = $false
-              foreach ($attempt in 1..6) {
-                if ($providerFault.HasExited) { break }
-                try { Invoke-RestMethod -Uri "http://127.0.0.1:13306/__provider_fault__/state" -TimeoutSec 10 | Out-Null; $faultServed = $true; break }
-                catch { Start-Sleep -Seconds 5 }
-              }
-              if (-not $faultServed) {
-                Write-Host "::error::Provider fault proxy not serving on port 13306 - see eval-out\provider-fault*.log. The gaia_resilience provider fault scenarios depend on it."
-                Get-Content (Join-Path $PWD "eval-out\provider-fault.err.log") -ErrorAction SilentlyContinue
-                exit 1
-              }
-              Write-Host "Provider fault proxy healthy."
             }
 
             # Deliberately not asserting a literal "gaia": the id is read from
@@ -2044,7 +2014,7 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
-              # Pinned even for gaiapy: an unset flagship_agent runs gaiacpp on this pool.
+              # Pin the measured harness explicitly so local settings cannot change this lane.
               if ($env:EVAL_HARNESS) {
                 & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
                 if ($LASTEXITCODE -ne 0) {
@@ -2381,16 +2351,6 @@ jobs:
             Write-Host "${category}: $runDir"
           }
 
-          # Lemonade writes outside the workspace, so it is not swept up by the
-          # upload path. Without this the only record of a model that would not
-          # load dies with the machine.
-          $lemonadeLogs = "C:\ProgramData\GaiaLemonadeServer"
-          if (Test-Path $lemonadeLogs) {
-            New-Item -ItemType Directory -Force -Path "eval-out\lemonade" | Out-Null
-            Get-ChildItem -Path $lemonadeLogs -Filter "lemonade-task-*.log" -ErrorAction SilentlyContinue |
-              ForEach-Object { Copy-Item $_.FullName "eval-out\lemonade\$($_.Name)" -Force }
-          }
-
       - name: Integrity gate — did we actually measure?
         if: ${{ !cancelled() }}
         run: |
@@ -2453,7 +2413,7 @@ jobs:
           & $env:VENV_PY -m gaia.eval.integrity_gate @gateArgs
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Write-Host "::error::Integrity gate failed (exit $code) with enforce=$env:ENFORCE for lane '$env:EVAL_LANE'. Download this run's 'eval-$env:EVAL_LANE' artifact: it carries the traces, the backend logs (backend-<category>.err.log) and the Lemonade task logs from this machine, which no longer exists."
+            Write-Host "::error::Integrity gate failed (exit $code) with enforce=$env:ENFORCE for lane '$env:EVAL_LANE'. Download this run's 'eval-$env:EVAL_LANE' artifact: it carries the traces, the backend logs (backend-<category>.err.log) and per-scenario model diagnostics."
             exit 1
           }
 
@@ -2961,7 +2921,7 @@ jobs:
     needs: [eval-gate, lanes, agent-eval, flagship-tasks, aggregate, verify-final]
     if: >-
       always() && github.event_name == 'push' && github.ref_type == 'tag' &&
-      needs.eval-gate.outputs.run == 'true'
+      needs.eval-gate.outputs.run != 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -3001,6 +2961,7 @@ jobs:
           TIER: ${{ needs.eval-gate.outputs.tier }}
           MATRIX: ${{ needs.lanes.outputs.matrix }}
           BASELINE_DIR: ${{ needs.lanes.outputs.baseline_dir }}
+          GATE_JOB: ${{ needs.eval-gate.result }}
           LANES_JOB: ${{ needs.lanes.result }}
           LANES_RESULT: ${{ needs.agent-eval.result }}
           OUTCOMES_RESULT: ${{ needs.flagship-tasks.result }}
@@ -3013,7 +2974,7 @@ jobs:
           [ -n "$MATRIX" ] || MATRIX='{"include": []}'
           args=(--target flagship --tier "$TIER" --ref "$REF" --run-url "$RUN_URL"
             --matrix-json "$MATRIX" --artifacts-dir lane-artifacts
-            --job "lanes=$LANES_JOB" --job "scenarios=$LANES_RESULT"
+            --job "gate=$GATE_JOB" --job "lanes=$LANES_JOB" --job "scenarios=$LANES_RESULT"
             --job "outcomes=$OUTCOMES_RESULT" --job "verify=$VERIFY_RESULT"
             --outcomes-failed "$OUTCOMES_FAILED"
             --out-dir notice --github-output "$GITHUB_OUTPUT"

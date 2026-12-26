@@ -34,12 +34,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from gaia.agents.install_hints import agent_import_error_message
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.ui import spending
 from gaia.ui.agent_threads import run_in_own_thread, wait_until_off_the_model
 from gaia.ui.run_manager import run_manager
-from gaia.ui.session_environment import apply_environment, held_internet_off
+from gaia.ui.session_environment import held_internet_off
 from gaia.ui.session_environment import load as load_environment
 from gaia.ui.turn_queue import turn_queue
 
@@ -551,145 +550,46 @@ class AgentLoop:
         db = self._db
 
         def _run_agent() -> None:
-            fresh_agent = None  # built for this tick alone, so closed after it
             try:
                 import gaia.ui._chat_helpers as _helpers
 
-                # Reuse cached agent if available; build fresh if not.
-                # We bypass the full _stream_chat_response pipeline to avoid
-                # yielding SSE events (nothing is consuming them in background mode).
-                # The SSEOutputHandler still captures events for the activity log.
-
-                # Resolve type + model as the chat path does; a mismatched
-                # lookup evicts the user's cached agent.
-                agent_type = session.get("agent_type") or "chat"
-                registry = _helpers._agent_registry
-                flagship = registry.get("gaia") if registry is not None else None
-                if (
-                    flagship is not None and flagship.is_sidecar
-                ) or _helpers._native_flagship_chosen():
-                    # The agent runs as its own binary (packaged Python flagship or gaiacpp):
-                    # the tick goes to it through the daemon, as scheduled prompts do.
-                    # Its set_loop_state call reaches sse_handler through the relay.
-                    model_id = db.get_setting("custom_model") or session.get("model")
-                    if not _may_spend(model_id):
-                        return
-                    # The goal's chat sets what the agent may reach, as in process.
-                    rag_paths, lib_paths = _helpers._resolve_rag_paths(
-                        db, session.get("document_ids", [])
-                    )
-                    env = load_environment(db, session_id)
-                    try:
-                        answer = _helpers.relay_one_prompt(
-                            sse_handler,
-                            tick_prompt,
-                            agent_type="gaia",
-                            model_id=model_id,
-                            memory=_helpers._memory_mode(session, db),
-                            max_steps=None,
-                            stats=result_holder["stats"],
-                            allowed_paths=_helpers._with_attachments(
-                                _helpers._compute_allowed_paths(rag_paths + lib_paths),
-                                _helpers._chat_upload_paths(db, session_id, []),
-                            ),
-                            folders=env["folders"],
-                            withheld=env["withheld"],
-                            internet_off=env["internet_off"],
-                            hold_internet_off=functools.partial(
-                                held_internet_off, db, session_id
-                            ),
-                        )
-                    finally:
-                        result_holder["route"] = getattr(
-                            sse_handler, "relayed_route", None
-                        )
-                    result_holder["result"] = {"result": answer or ""}
-                    return
-                model_id = session.get("model")
-                custom_model = db.get_setting("custom_model")
-                if custom_model:
-                    model_id = custom_model
-                elif registry:
-                    model_id = registry.resolve_model(agent_type) or model_id
-                model_id, device_ctx = _helpers._apply_device_model(
-                    session, agent_type, model_id, custom_model, registry
-                )
+                model_id = db.get_setting("custom_model") or session.get("model")
                 if not _may_spend(model_id):
                     return
-
-                cached_agent = _helpers._get_cached_agent(
-                    session_id,
-                    model_id,
-                    agent_type,
-                    session.get("document_ids", []),
+                # The goal session owns its history and workspace.
+                rag_paths, lib_paths = _helpers._resolve_rag_paths(
+                    db, session.get("document_ids", [])
                 )
-                if cached_agent is not None:
-                    agent = cached_agent
-                    # A prior streaming turn leaves its fired cancel event behind.
-                    agent._cancel_event = None
-                    agent.console = sse_handler
-                    with _helpers.writing_tool_registry():
-                        agent._register_tools()
-                else:
-                    # Run the heavier sync work inline (we're in a thread).
-                    try:
-                        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-                    except ImportError as e:
-                        raise RuntimeError(
-                            agent_import_error_message(
-                                e,
-                                "The GAIA agent is not installed",
-                                "gaia-agent-gaia",
-                                next_step="Then restart the server.",
-                            )
-                        ) from e
-
-                    rag_paths, lib_paths = _helpers._resolve_rag_paths(
-                        db, session.get("document_ids", [])
-                    )
-                    allowed = _helpers._with_attachments(
-                        _helpers._compute_allowed_paths(rag_paths + lib_paths),
-                        _helpers._chat_upload_paths(db, session_id, []),
-                    )
-                    config = GaiaAgentConfig(
+                env = load_environment(db, session_id)
+                try:
+                    answer = _helpers.relay_one_prompt(
+                        sse_handler,
+                        tick_prompt,
+                        agent_type="gaia",
                         model_id=model_id,
-                        streaming=False,
-                        silent_mode=True,
-                        debug=False,
-                        device=session.get("device"),
-                        min_context_size=device_ctx,
-                        allowed_paths=allowed,
-                        ui_session_id=session_id,
-                        memory_incognito=_helpers._memory_off(session, db),
-                        surface="agent_ui",
+                        memory=_helpers._memory_mode(session, db),
+                        max_steps=None,
+                        stats=result_holder["stats"],
+                        history=_helpers.model_context_messages(db, session_id),
+                        allowed_paths=_helpers._with_attachments(
+                            _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                            _helpers._chat_upload_paths(db, session_id, []),
+                        ),
+                        folders=env["folders"],
+                        withheld=env["withheld"],
+                        internet_off=env["internet_off"],
+                        hold_internet_off=functools.partial(
+                            held_internet_off, db, session_id
+                        ),
                     )
-                    with _helpers.writing_tool_registry():
-                        agent = fresh_agent = GaiaAgent(config)
-                    _helpers._register_agent_memory_ops(agent)
-                    agent.console = sse_handler
-                    # The tick's input is GAIA's own goal prompt, not the user's words;
-                    # a queued extraction would also keep this throwaway agent alive.
-                    agent._auto_extract_enabled = False
-
-                _helpers._restore_model_history(agent, db, session_id, tick_prompt)
-
-                # A private chat stays private; a tick must not switch memory on.
-                _helpers._apply_memory_state(agent, session, db)
-                apply_environment(agent, session_id, db)
-
-                # Also replaces a prior streaming turn's fired cancel event.
-                agent._cancel_event = cancel_event
-                result_holder["agent"] = agent
-                result = agent.process_query(tick_prompt)
-                result_holder["result"] = result
-                result_holder["route"] = _helpers._turn_route(result)
-                if isinstance(result, dict):
-                    result_holder["stats"].update(
-                        (k, result[k])
-                        for k in ("input_tokens", "output_tokens", "cached_tokens")
-                        if k in result
-                    )
-
+                finally:
+                    result_holder["route"] = getattr(sse_handler, "relayed_route", None)
+                result_holder["result"] = {
+                    "result": answer or "",
+                    "model_messages": getattr(
+                        sse_handler, "relayed_model_messages", None
+                    ),
+                }
             except Exception as exc:
                 logger.error("AgentLoop tick execution failed: %s", exc, exc_info=True)
                 result_holder["error"] = str(exc)
@@ -706,23 +606,13 @@ class AgentLoop:
                         )
                 finally:
                     sse_handler.signal_done()
-                    # After done: a slow MCP server stopping must not delay the tick.
-                    if fresh_agent is not None:
-                        try:
-                            fresh_agent.close()
-                        except Exception as exc:  # noqa: BLE001 — logged, tick ended
-                            logger.warning(
-                                "AgentLoop: closing the tick's agent failed: %s", exc
-                            )
 
         def _billed_model() -> Optional[str]:
             """The model the tick ran on; a hybrid tick bills its route's model."""
             from gaia.ui._chat_helpers import _ran_on
 
             model = result_holder["model"]
-            ran_on = _ran_on(
-                model, result_holder.get("route"), result_holder.get("agent")
-            )
+            ran_on = _ran_on(model, result_holder.get("route"), None)
             if ran_on != model or not is_hybrid_model(model):
                 return ran_on
             logger.warning(

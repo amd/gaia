@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { addMenuRow, pickFromAddMenu } from '../test/addMenu';
 vi.mock('../services/api');
 vi.mock('../services/memoryApi');
 vi.mock('../services/scheduleApi');
@@ -16,6 +17,7 @@ import App from '../App';
 import * as api from '../services/api';
 import * as memoryApi from '../services/memoryApi';
 import * as scheduleApi from '../services/scheduleApi';
+import { chatDraftKey, readSavedDraft } from '../utils/savedDraft';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
 import type { DefaultPermissionMode, PermissionMode, Session, SetupCheck, StartCard } from '../types';
@@ -279,9 +281,10 @@ describe('a new chat', () => {
 
     it('offers the Internet switch before the first message, and keeps that turn offline', async () => {
         render(<App />);
-        const chip = await screen.findByRole('button', { name: 'Internet for this chat' });
-        expect(chip).toHaveAttribute('aria-pressed', 'true');
-        await userEvent.click(chip);
+        expect(await addMenuRow('Internet off for this chat')).toHaveAttribute('aria-pressed', 'false');
+        expect(screen.queryByRole('button', { name: 'Internet for this chat' })).not.toBeInTheDocument();
+        await pickFromAddMenu('Internet off for this chat');
+        const chip = screen.getByRole('button', { name: 'Internet for this chat' });
         expect(chip).toHaveAttribute('aria-pressed', 'false');
         expect(chip).toHaveTextContent('Internet: Off');
         await sendFirstMessage('compare these datasheets');
@@ -446,15 +449,42 @@ describe('a new chat sent several times before it opens', () => {
 });
 
 describe('a private new chat', () => {
+    it('keeps the private chat and its unsent draft when an older list arrives', async () => {
+        let showHistory!: () => void;
+        mocked.listSessions.mockImplementationOnce(() => new Promise((resolve) => {
+            showHistory = () => resolve({ sessions: [session()], total: 1 });
+        }));
+        const fresh = session({ id: 'sess-fresh-0004', title: 'Fresh chat', private: true, message_count: 0 });
+        mocked.createSession.mockResolvedValue(fresh);
+        render(<App />);
+        await pickFromAddMenu('Private chat');
+        await sendFirstMessage('hello');
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
+        expect(mocked.createSession).toHaveBeenCalledWith(expect.objectContaining({ private: true }));
+        const box = screen.getByLabelText('Message');
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            fireEvent.change(box, { target: { value: 'private follow-up' } });
+            await act(async () => showHistory());
+            expect(useChatStore.getState().currentSessionId).toBe(fresh.id);
+            expect(useChatStore.getState().sessions.map((s) => s.id)).toEqual([fresh.id, session().id]);
+            expect(screen.getByRole('button', { name: 'Turn off private chat' })).toBeInTheDocument();
+            expect(box).toHaveValue('private follow-up');
+            fireEvent.change(box, { target: { value: 'still private' } });
+            expect(readSavedDraft(chatDraftKey(fresh.id))).toBe('');
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/private follow-up|still private/));
+        } finally {
+            writes.mockRestore();
+        }
+    });
+
     it('is created private before its first message goes out', async () => {
         mocked.createSession.mockImplementation(async (data) => session({
             id: 'sess-new-0001', title: 'New Task', message_count: 0, agent_type: 'gaia', private: !!data?.private,
         }));
         render(<App />);
-        const chip = await screen.findByRole('button', { name: 'Memory for this chat: Remember across chats: on' });
-        await userEvent.click(chip);
-        await userEvent.click(screen.getByRole('button', { name: /Private chat/ }));
-        expect(chip).toHaveAccessibleName('Memory for this chat: Private');
+        await pickFromAddMenu('Private chat');
+        expect(screen.getByRole('button', { name: 'Memory for this chat: Private' })).toHaveTextContent('Private');
         await sendFirstMessage('Please remember: my bank PIN hint is the dog');
 
         await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
@@ -492,7 +522,7 @@ describe('first-run setup', () => {
         expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
 
         answer(NOT_READY);
-        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
         expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
     });
 
@@ -642,7 +672,7 @@ describe('first-run setup', () => {
         mocked.checkSetup.mockResolvedValue(NOT_READY);
         render(<App />);
 
-        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
         // Setup reads as progress: the check's reason is not shown as a problem.
         expect(screen.queryByText('The local model server is not installed.')).not.toBeInTheDocument();
         expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
@@ -672,6 +702,24 @@ describe('opening the app on a chat link', () => {
     afterEach(() => {
         window.history.replaceState(null, '', '/');
         useChatStore.setState({ sessions: [], currentSessionId: null });
+    });
+
+    it.each(['?view=home#2676152', '?session=2676152&view=home'])('honours New chat before %s resolves', async (link) => {
+        const chat = session({ id: '2676152b-4c2d-4b6e-af47-c790ffd3f2b7' });
+        let showHistory!: () => void;
+        mocked.listSessions.mockImplementationOnce(() => new Promise((resolve) => {
+            showHistory = () => resolve({ sessions: [chat], total: 1 });
+        }));
+        window.history.replaceState(null, '', '/' + link);
+        localStorage.setItem('gaia:last-session', chat.id);
+        render(<App />);
+        await userEvent.click(await screen.findByRole('button', { name: 'New chat' }));
+        await act(async () => showHistory());
+        expect(useChatStore.getState().currentSessionId).toBeNull();
+        expect(window.location.search).toBe('?view=home');
+        expect(window.location.hash).toBe('');
+        expect(localStorage.getItem('gaia:last-session')).toBeNull();
+        expect(screen.getByLabelText('Message')).toBeEnabled();
     });
 
     it('opens that chat and keeps its link', async () => {

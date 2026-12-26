@@ -139,6 +139,16 @@
         ],
         "title": "Label"
       },
+      "lost": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/LostModel"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "model": {
         "anyOf": [
           {
@@ -149,6 +159,21 @@
           }
         ],
         "title": "Model"
+      },
+      "place": {
+        "anyOf": [
+          {
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Place"
       },
       "provider": {
         "title": "Provider",
@@ -183,15 +208,230 @@
       "is_default",
       "config_error",
       "downloaded",
+      "lost",
       "restore"
     ],
     "title": "ActiveModelResponse",
+    "type": "object"
+  },
+  "ActiveRunActivity": {
+    "additionalProperties": true,
+    "description": "How long a turn has run, and its step when known.",
+    "properties": {
+      "ask": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ActiveRunAsk"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "elapsed_ms": {
+        "title": "Elapsed Ms",
+        "type": "integer"
+      },
+      "step": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ActiveRunStep"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "elapsed_ms"
+    ],
+    "title": "ActiveRunActivity",
+    "type": "object"
+  },
+  "ActiveRunAsk": {
+    "additionalProperties": true,
+    "description": "What a paused turn wants from the user.",
+    "properties": {
+      "model_title": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model Title"
+      },
+      "narration": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Narration"
+      },
+      "path_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path Kind"
+      },
+      "question": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Question"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool"
+      }
+    },
+    "title": "ActiveRunAsk",
+    "type": "object"
+  },
+  "ActiveRunStep": {
+    "additionalProperties": true,
+    "description": "The step a turn is on, with what the chat's own live line needs to word it.",
+    "properties": {
+      "detail": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Detail"
+      },
+      "kind": {
+        "enum": [
+          "thinking",
+          "writing",
+          "tool",
+          "status"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "mcp_server": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Server"
+      },
+      "mcp_server_label": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Server Label"
+      },
+      "mcp_tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Tool"
+      },
+      "model_title": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model Title"
+      },
+      "narration": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Narration"
+      },
+      "status": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Status"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool"
+      }
+    },
+    "required": [
+      "kind"
+    ],
+    "title": "ActiveRunStep",
     "type": "object"
   },
   "ActiveRunsResponse": {
     "additionalProperties": true,
     "description": "Chats with a turn in flight, those waiting in line, and those paused on the user.",
     "properties": {
+      "activity": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ActiveRunActivity"
+        },
+        "title": "Activity",
+        "type": "object"
+      },
       "awaiting_user": {
         "additionalProperties": {
           "enum": [
@@ -221,7 +461,8 @@
     "required": [
       "session_ids",
       "queued",
-      "awaiting_user"
+      "awaiting_user",
+      "activity"
     ],
     "title": "ActiveRunsResponse",
     "type": "object"
@@ -663,6 +904,21 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoApproved": {
+        "anyOf": [
+          {
+            "enum": [
+              "full_access",
+              "accept_edits"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autoapproved"
+      },
       "autoDeclined": {
         "anyOf": [
           {
@@ -831,6 +1087,17 @@
         ],
         "title": "Mcptool"
       },
+      "modelTitle": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modeltitle"
+      },
       "narration": {
         "anyOf": [
           {
@@ -985,6 +1252,25 @@
           }
         ],
         "title": "Skipped"
+      },
+      "stageStatuses": {
+        "anyOf": [
+          {
+            "items": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Stagestatuses"
       },
       "success": {
         "anyOf": [
@@ -1218,6 +1504,47 @@
     "title": "ArtifactList",
     "type": "object"
   },
+  "ArtifactPreview": {
+    "properties": {
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "status": {
+        "description": "'ok', or why there is no text.",
+        "title": "Status",
+        "type": "string"
+      },
+      "text": {
+        "default": "",
+        "description": "The file's first lines.",
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "status"
+    ],
+    "title": "ArtifactPreview",
+    "type": "object"
+  },
+  "ArtifactPreviews": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/ArtifactPreview"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "title": "ArtifactPreviews",
+    "type": "object"
+  },
   "ArtifactSave": {
     "properties": {
       "base_version": {
@@ -1320,9 +1647,97 @@
     "title": "AuthorizeRequest",
     "type": "object"
   },
+  "AutomationDeliveryList": {
+    "additionalProperties": true,
+    "properties": {
+      "deliveries": {
+        "items": {
+          "$ref": "#/components/schemas/AutomationDeliveryRow"
+        },
+        "title": "Deliveries",
+        "type": "array"
+      }
+    },
+    "required": [
+      "deliveries"
+    ],
+    "title": "AutomationDeliveryList",
+    "type": "object"
+  },
+  "AutomationDeliveryRow": {
+    "additionalProperties": true,
+    "description": "One message an automation delivered in the app.",
+    "properties": {
+      "announced": {
+        "title": "Announced",
+        "type": "boolean"
+      },
+      "delivered_at": {
+        "title": "Delivered At",
+        "type": "number"
+      },
+      "due_at": {
+        "title": "Due At",
+        "type": "number"
+      },
+      "failed": {
+        "title": "Failed",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "late": {
+        "title": "Late",
+        "type": "boolean"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "read": {
+        "title": "Read",
+        "type": "boolean"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "text": {
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "kind",
+      "text",
+      "due_at",
+      "delivered_at",
+      "late",
+      "failed",
+      "session_id",
+      "announced",
+      "read"
+    ],
+    "title": "AutomationDeliveryRow",
+    "type": "object"
+  },
   "AutomationList": {
     "additionalProperties": true,
-    "description": "Every automation; ``delivers`` is null when Discord's state can't be read.",
     "properties": {
       "automations": {
         "items": {
@@ -1330,24 +1745,41 @@
         },
         "title": "Automations",
         "type": "array"
-      },
-      "delivers": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Delivers"
       }
     },
     "required": [
-      "automations",
-      "delivers"
+      "automations"
     ],
     "title": "AutomationList",
+    "type": "object"
+  },
+  "AutomationOrigin": {
+    "description": "The automation a message came from, and when it was due (epoch seconds).",
+    "properties": {
+      "due_at": {
+        "title": "Due At",
+        "type": "number"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "late": {
+        "title": "Late",
+        "type": "boolean"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "kind",
+      "due_at",
+      "late"
+    ],
+    "title": "AutomationOrigin",
     "type": "object"
   },
   "AutomationRow": {
@@ -1706,6 +2138,21 @@
         "title": "Truncated",
         "type": "boolean"
       },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
+      },
       "unified": {
         "title": "Unified",
         "type": "string"
@@ -1796,6 +2243,17 @@
           }
         ],
         "title": "Page Elements"
+      },
+      "replace_from": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Replace From"
       },
       "session_id": {
         "title": "Session Id",
@@ -3982,6 +4440,21 @@
     "title": "DefaultPermissionModeResponse",
     "type": "object"
   },
+  "DeliveryMarked": {
+    "additionalProperties": true,
+    "description": "``first`` is false when it was marked before, e.g. by another window.",
+    "properties": {
+      "first": {
+        "title": "First",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "first"
+    ],
+    "title": "DeliveryMarked",
+    "type": "object"
+  },
   "DeviceAccessStatus": {
     "description": "What the PC shows about access from the home network. Carries no secret.",
     "properties": {
@@ -4553,6 +5026,46 @@
       "content"
     ],
     "title": "DiscoveryCommitItem",
+    "type": "object"
+  },
+  "DiskShort": {
+    "description": "A drive setup needs more free space on, in decimal GB.",
+    "properties": {
+      "free_gb": {
+        "title": "Free Gb",
+        "type": "number"
+      },
+      "free_up_gb": {
+        "title": "Free Up Gb",
+        "type": "number"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "need_gb": {
+        "title": "Need Gb",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "need_gb",
+      "free_gb",
+      "free_up_gb",
+      "path"
+    ],
+    "title": "DiskShort",
     "type": "object"
   },
   "DismissDownloadRequest": {
@@ -6808,27 +7321,8 @@
     "title": "ImageSettingsUpdate",
     "type": "object"
   },
-  "IndexFolderRequest": {
-    "description": "Request to index all supported documents in a folder.",
-    "properties": {
-      "folder_path": {
-        "title": "Folder Path",
-        "type": "string"
-      },
-      "recursive": {
-        "default": true,
-        "title": "Recursive",
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "folder_path"
-    ],
-    "title": "IndexFolderRequest",
-    "type": "object"
-  },
-  "IndexFolderResponse": {
-    "description": "Response from folder indexing operation.",
+  "IndexFolderJobResponse": {
+    "description": "A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.\n\n``POST /api/documents/index-folder`` answers with it at once, while\n``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``\nreturns the same shape as the job goes on. ``documents`` lists the files\nindexed so far, and the library lists them as soon as each finishes.",
     "properties": {
       "documents": {
         "items": {
@@ -6836,6 +7330,17 @@
         },
         "title": "Documents",
         "type": "array"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
       },
       "errors": {
         "items": {
@@ -6856,10 +7361,30 @@
         "title": "Failures",
         "type": "array"
       },
+      "files": {
+        "items": {
+          "$ref": "#/components/schemas/IndexJobFile"
+        },
+        "title": "Files",
+        "type": "array"
+      },
+      "folder": {
+        "title": "Folder",
+        "type": "string"
+      },
       "indexed": {
         "default": 0,
         "title": "Indexed",
         "type": "integer"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      },
+      "recursive": {
+        "default": true,
+        "title": "Recursive",
+        "type": "boolean"
       },
       "skipped": {
         "default": 0,
@@ -6882,9 +7407,190 @@
         "default": 0,
         "title": "Skipped Images",
         "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "running",
+          "done",
+          "cancelled",
+          "failed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "total": {
+        "default": 0,
+        "title": "Total",
+        "type": "integer"
       }
     },
-    "title": "IndexFolderResponse",
+    "required": [
+      "job_id",
+      "state",
+      "folder"
+    ],
+    "title": "IndexFolderJobResponse",
+    "type": "object"
+  },
+  "IndexFolderRequest": {
+    "description": "Request to index all supported documents in a folder.",
+    "properties": {
+      "folder_path": {
+        "title": "Folder Path",
+        "type": "string"
+      },
+      "recursive": {
+        "default": true,
+        "title": "Recursive",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "folder_path"
+    ],
+    "title": "IndexFolderRequest",
+    "type": "object"
+  },
+  "IndexJobCancelResponse": {
+    "description": "Confirmation that a folder job was told to stop; files already added stay.",
+    "properties": {
+      "cancelled": {
+        "title": "Cancelled",
+        "type": "boolean"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "cancelled",
+      "job_id"
+    ],
+    "title": "IndexJobCancelResponse",
+    "type": "object"
+  },
+  "IndexJobFile": {
+    "description": "One file of a folder indexing job, and how far it has got.",
+    "properties": {
+      "chunk_count": {
+        "default": 0,
+        "title": "Chunk Count",
+        "type": "integer"
+      },
+      "chunks_done": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chunks Done"
+      },
+      "chunks_total": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chunks Total"
+      },
+      "doc_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Doc Id"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
+      "error_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Kind"
+      },
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "pages_done": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pages Done"
+      },
+      "pages_total": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pages Total"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "extracting",
+          "embedding",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "title": "State",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file",
+      "state"
+    ],
+    "title": "IndexJobFile",
+    "type": "object"
+  },
+  "IndexJobListResponse": {
+    "description": "The folder jobs the server knows, running ones first.",
+    "properties": {
+      "jobs": {
+        "items": {
+          "$ref": "#/components/schemas/IndexFolderJobResponse"
+        },
+        "title": "Jobs",
+        "type": "array"
+      }
+    },
+    "title": "IndexJobListResponse",
     "type": "object"
   },
   "IndexProgressResponse": {
@@ -8646,6 +9352,49 @@
     "title": "LogSourcesResponse",
     "type": "object"
   },
+  "LostModel": {
+    "additionalProperties": true,
+    "description": "Why the active model is gone, worded for the user; the UI translates by code.",
+    "properties": {
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "provider_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Provider Name"
+      },
+      "reason_code": {
+        "enum": [
+          "provider_gone",
+          "provider_gone_local_only",
+          "not_offered",
+          "not_found"
+        ],
+        "title": "Reason Code",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason_code",
+      "message",
+      "name",
+      "provider_name"
+    ],
+    "title": "LostModel",
+    "type": "object"
+  },
   "MCPServerStatus": {
     "properties": {
       "connected": {
@@ -8980,6 +9729,43 @@
       "last_updated"
     ],
     "title": "MemoryEntity",
+    "type": "object"
+  },
+  "MemoryHealthResponse": {
+    "additionalProperties": true,
+    "description": "The damaged memory file, or nulls when it is sound.",
+    "properties": {
+      "damaged": {
+        "title": "Damaged",
+        "type": "boolean"
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
+      }
+    },
+    "required": [
+      "damaged"
+    ],
+    "title": "MemoryHealthResponse",
     "type": "object"
   },
   "MemoryKnowledgeItem": {
@@ -9436,6 +10222,26 @@
       "system_context"
     ],
     "title": "MemoryReinitializeResponse",
+    "type": "object"
+  },
+  "MemoryRepairResponse": {
+    "additionalProperties": true,
+    "description": "Where the damaged file is kept, and how many memories came back.",
+    "properties": {
+      "kept_at": {
+        "title": "Kept At",
+        "type": "string"
+      },
+      "memories": {
+        "title": "Memories",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "kept_at",
+      "memories"
+    ],
+    "title": "MemoryRepairResponse",
     "type": "object"
   },
   "MemorySession": {
@@ -9911,6 +10717,16 @@
         ],
         "title": "Agent Steps"
       },
+      "automation": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/AutomationOrigin"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "content": {
         "title": "Content",
         "type": "string"
@@ -9953,6 +10769,11 @@
         ],
         "title": "Library Notices"
       },
+      "no_answer": {
+        "default": false,
+        "title": "No Answer",
+        "type": "boolean"
+      },
       "page_elements": {
         "anyOf": [
           {
@@ -9980,6 +10801,17 @@
           }
         ],
         "title": "Rag Sources"
+      },
+      "retry_of": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Retry Of"
       },
       "retryable": {
         "anyOf": [
@@ -11092,6 +11924,16 @@
         ],
         "title": "Disk Free Gb"
       },
+      "disk_short": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskShort"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "gpu_name": {
         "anyOf": [
           {
@@ -11411,6 +12253,21 @@
           }
         ],
         "title": "Model"
+      },
+      "place": {
+        "anyOf": [
+          {
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Place"
       },
       "provider": {
         "title": "Provider",
@@ -11852,6 +12709,11 @@
           }
         ]
       },
+      "provider_missing": {
+        "default": false,
+        "title": "Provider Missing",
+        "type": "boolean"
+      },
       "rank": {
         "anyOf": [
           {
@@ -11991,6 +12853,17 @@
           }
         ],
         "title": "Capacity Error"
+      },
+      "capacity_gb": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Capacity Gb"
       },
       "memory_gb": {
         "anyOf": [
@@ -12188,6 +13061,28 @@
           }
         ],
         "title": "Message"
+      },
+      "moved_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Moved From"
+      },
+      "moved_to": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Moved To"
       },
       "retry": {
         "anyOf": [
@@ -13723,6 +14618,21 @@
         ],
         "title": "Effective Model"
       },
+      "icon": {
+        "default": "chat",
+        "title": "Icon",
+        "type": "string"
+      },
+      "icon_hue": {
+        "default": "neutral",
+        "title": "Icon Hue",
+        "type": "string"
+      },
+      "icon_is_custom": {
+        "default": false,
+        "title": "Icon Is Custom",
+        "type": "boolean"
+      },
       "id": {
         "title": "Id",
         "type": "string"
@@ -14149,7 +15059,7 @@
             "type": "null"
           }
         ],
-        "description": "Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
+        "description": "Developer mode lets GAIA work on its own source through its engineering skill and tools. It requires the native GAIA agent, its Python engineering service and a DeepSeek chat model served by Fireworks. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
         "title": "Developer Mode"
       },
       "dynamic_tools": {
@@ -14194,7 +15104,7 @@
             "type": "null"
           }
         ],
-        "description": "Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
+        "description": "The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
         "title": "Flagship Agent"
       },
       "history_compaction": {
@@ -14531,6 +15441,12 @@
           }
         ],
         "title": "Support"
+      },
+      "tight": {
+        "default": false,
+        "description": "Fits the device but leaves other apps less memory than GAIA reserves.",
+        "title": "Tight",
+        "type": "boolean"
       }
     },
     "required": [
@@ -15786,6 +16702,12 @@
           }
         ],
         "title": "Support"
+      },
+      "tight": {
+        "default": false,
+        "description": "Fits the device but leaves other apps less memory than GAIA reserves.",
+        "title": "Tight",
+        "type": "boolean"
       }
     },
     "required": [
@@ -15844,6 +16766,7 @@
             "type": "null"
           }
         ],
+        "description": "Memory for models after reserving space for other apps, in decimal GB.",
         "title": "Capacity Gb"
       },
       "catalog": {
@@ -15894,6 +16817,20 @@
           }
         ],
         "title": "Download Gb"
+      },
+      "left_for_apps_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Left For Apps Gb"
       },
       "lemonade": {
         "$ref": "#/components/schemas/SetupLemonade"
@@ -16082,6 +17019,7 @@
             "type": "null"
           }
         ],
+        "description": "Memory for models after reserving space for other apps, in decimal GB.",
         "title": "Capacity Gb"
       },
       "catalog": {
@@ -16143,6 +17081,20 @@
           }
         ],
         "title": "Freed Gb"
+      },
+      "left_for_apps_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Left For Apps Gb"
       },
       "lemonade": {
         "$ref": "#/components/schemas/SetupLemonade"
@@ -18416,7 +19368,7 @@
     "type": "object"
   },
   "ToolConfirmRequest": {
-    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being\nanswered, so a late click cannot approve a newer prompt.",
+    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``changes`` picks the wider \"changes to files\nin the folder\" where a prompt also offers it. ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
     "properties": {
       "always": {
         "default": false,
@@ -18425,6 +19377,11 @@
       },
       "approved": {
         "title": "Approved",
+        "type": "boolean"
+      },
+      "changes": {
+        "default": false,
+        "title": "Changes",
         "type": "boolean"
       },
       "confirm_id": {
@@ -18761,6 +19718,21 @@
           }
         ],
         "title": "Tool"
+      },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
       }
     },
     "required": [
@@ -19099,6 +20071,13 @@
         "title": "Incomplete",
         "type": "boolean"
       },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
+      },
       "kept_folders": {
         "items": {
           "type": "string"
@@ -19140,6 +20119,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -19150,9 +20130,17 @@
     "properties": {
       "force": {
         "default": false,
-        "description": "Undo even files changed after the turn, losing those changes.",
+        "description": "Undo even files changed after the turn. Those versions are saved.",
         "title": "Force",
         "type": "boolean"
+      },
+      "original_paths": {
+        "description": "For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Original Paths",
+        "type": "array"
       }
     },
     "title": "UndoRequest",
@@ -19165,6 +20153,13 @@
       "incomplete": {
         "title": "Incomplete",
         "type": "boolean"
+      },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
       },
       "kept_folders": {
         "items": {
@@ -19204,6 +20199,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -19393,6 +20389,30 @@
           }
         ],
         "title": "Document Ids"
+      },
+      "icon": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Icon"
+      },
+      "icon_hue": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Icon Hue"
       },
       "mail_provider": {
         "anyOf": [
@@ -19958,7 +20978,7 @@
     "type": "object"
   },
   "WarmUpStatus": {
-    "description": "Whether a new chat's first turn will find its prompt already read.",
+    "description": "Whether a new chat's local model is ready for its first turn.",
     "properties": {
       "cached_tokens": {
         "anyOf": [

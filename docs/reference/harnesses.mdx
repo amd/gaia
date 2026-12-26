@@ -1,123 +1,972 @@
 ---
-title: "The two harnesses: gaiapy and gaiacpp"
-description: "The GAIA agent is one agent with two programs behind it. Where each one lives in the repository, what it is called, and how the apps choose between them."
+title: "The GAIA engine and its Python client"
+description: "How the apps find gaiacpp, how to call it from Python, and how older installations migrate."
 icon: "code-branch"
 ---
 
-The GAIA agent is one agent with two interchangeable programs behind it. Each
-program is a **harness**: the loop that sends the conversation to the model,
-runs the tools it asks for, and streams the answer back. The Agent UI and the
-terminal UI drive either one through the same contract, so a chat looks the
-same whichever is answering.
+`gaiacpp` runs the flagship agent. The Agent UI and desktop app use its authenticated
+HTTP sidecar through the daemon. The terminal UI can start its JSON Lines
+transport directly. The CLI uses the same executable.
 
-| | `gaiapy` | `gaiacpp` |
+## How a turn reaches the engine
+
+Each app chooses a transport. A running session owns its conversation, so
+opening another app does not automatically attach it to the same live turn.
+
+| Entry point | Route to `gaiacpp` | Who handles the response |
 |---|---|---|
-| What it is | The Python harness | The native C++ harness |
-| Good at | Every tool and feature, and the most tested | An 11 to 19 MB binary that starts in under 50 ms and typically uses under 30 MB of memory |
-| Trade-off | 156 to 169 MB, about 5 seconds to start and about 190 MB of memory | Fewer tools and features so far, no Claude provider, and the apps can't reopen its chats (its own terminal session saves them) |
-| In the Agent UI | Everything | Shares one memory with `gaiapy`, no undo of file changes, keyword-only document search, no image creation, transcription or document-to-speech tools, no context meter. See [the list](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
-| Default in the apps | Only where no `gaiacpp` is built (Intel Mac, Windows or Linux on ARM), or once chosen | Yes, on Windows x64, Linux x64 and Apple-silicon macOS |
-| Default for `gaia -p` and `gaia --cli` | No: `gaiapy -p` or `--harness gaiapy` | Yes |
-| Agent source | `hub/agents/gaia/python/gaiapy/` | `cpp/agents/gaiacpp/` |
-| Framework it is built on | `src/gaia/` (the `amd-gaia` package) | `cpp/` (the `gaia-cpp` CMake project) |
-| Python package | `gaiapy` (importable as `gaia_agent` too, its old name) | n/a |
-| Program name | `gaia-agent` in an installed GAIA; `gaiapy` or `gaia-agent` from a `pip` install | `gaiacpp` |
-| User guide | [GAIA Agent](/guides/gaia) | [gaiacpp](/cpp/gaia-agent) |
+| Agent UI and desktop | GAIA daemon → authenticated HTTP sidecar | The UI streams progress, presents approval requests and shows recorded changes for [Undo](#undo-in-agent-ui). |
+| Terminal UI | Native child process over `--stdio` | The terminal renders events and sends user decisions back over the same connection. |
+| `gaia chat` | Native interactive process | The program reads prompts and approval decisions from the terminal. |
+| `gaia -p` | Native print run | The caller receives output and an exit status. Check the [approval defaults](#on-the-command-line) before using untrusted input. |
+| Python and `gaiapy` | The SDK starts a native session or a single run | Python translates events into callbacks and return values. A child exit before the final response raises `GaiacppExitedError` in a session. |
 
-<Note>
-  The installers still ship the Python harness's program as `gaia-agent`, so
-  that is the file an installed GAIA has on disk. The terminal UI accepts
-  `gaiapy` wherever it accepts `gaia-agent`. `gaiacpp` is both the choice and
-  the program.
-</Note>
+For example, when you ask the agent to read a project file, the client sends
+the prompt and workspace settings. The native engine builds the model context
+and exposes the tools allowed in that session. If the model requests
+`file_read`, GAIA checks the path and permissions before opening the file.
+When approval is required, an interactive client can return your decision.
+An unattended run applies its configured policy. The engine sends the tool
+result back to the model and returns the answer through the original transport.
 
-## Choosing one
+The model server runs inference. The agent process manages the turn and tool
+calls. If the agent fails to start, check `gaia agent-program status` first.
+If the agent starts but a tool is absent, inspect `gaia chat --list-tools`
+and compare the session’s model, feature flags and tool restrictions. A tool
+listed in a fresh chat can still be unavailable in a more restricted session.
 
-The choice is saved as `flagship_agent` in `~/.gaia/config.json`, with the
-value `gaiapy` or `gaiacpp`. Both apps read the same key. With nothing saved,
-`gaiacpp` runs on a PC it is built for, and the Python harness everywhere else.
-`gaia init`, the Agent UI's setup and the desktop app's update step download
-`gaiacpp` when it is the agent and missing or from another release. Someone who
-saved `gaiapy` keeps it; someone who never chose moves to `gaiacpp` with that
-download. GAIA run from a source checkout is a custom build with no `gaiacpp`
-to download, and never fetches a release's copy: it runs a `gaiacpp` built from
-the checkout's `cpp/` (`cpp/build`, or `cpp/build/Release` with Visual Studio),
-and with none built, its default is `gaiapy`. A name this version
-can't run (one a newer GAIA saved) still loads, so the Agent UI and its
-Settings open; starting the agent fails with a message saying to choose
-another, and no other harness runs in its place.
+## Upgrading an existing installation
 
-| Where | How |
-|---|---|
-| Agent UI | Settings › Agent, or the Customize screen of first-run setup. See [Settings](/guides/agent-ui/settings) |
-| Terminal UI | `/agent gaiapy` or `/agent gaiacpp`. See [Which agent program answers](/guides/tui#which-agent-program-answers) |
-| Command line | `gaia config set flagship_agent gaiacpp` |
+No selection is needed. An existing `flagship_agent` value of `gaiapy` or a
+terminal pin naming it resolves to `gaiacpp`. Unknown settings from a newer
+version remain readable and fail at launch. Reset with
+`gaia config set flagship_agent gaiacpp`.
 
-A saved or default choice whose program is missing, or no longer matches its recorded
-checksum, is an error that names the file. Neither app runs the other harness
-in its place.
+The `gaia-agent-gaia` 0.4.0 Python client requires **`amd-gaia` 0.28.3 or newer**.
+The [published 0.28.2 wheel](https://github.com/amd/gaia/issues/11590) lacks
+`gaia.gaiacpp_client`. The Agent Hub release publishes the sidecar and npm
+launcher. For Python imports, install both Python packages from the same
+checkout in a fresh virtual environment. Run these commands at the repository root.
 
-A `gaiacpp` from another GAIA release than the app, such as one an older
-installer left on `PATH`, still runs. The Agent UI's Agent card tags it
-**Out of date** and offers **Update**, which downloads this release's copy.
+```bash
+python -m pip install -e . -e hub/agents/gaia/python
+python -m pip check
+python -I -c "from gaiapy import Session; from gaia.gaiacpp_client import Session as Core; assert Session is Core"
+```
+
+If you distribute wheels internally, upgrade both wheels together and run
+the same checks. Installing the desktop app alone does not add `gaiapy`
+to your Python environment.
+
+The `gaiapy.agent` compatibility module re-exports the native SDK.
+If an old wheel remains installed, the core registry uses its description and connector
+requirements but creates a native client for `installed:gaia`. Direct Python
+imports and the `gaiapy` and `gaia-agent` console scripts still belong to the
+wheel you installed.
+
+Run `gaia init` for setup, or `gaia agent-program download` for the native
+binary alone. The release targets are Windows x64, Linux x64 and macOS
+on Apple silicon or Intel. On Intel, use a release that includes
+`gaiacpp-darwin-x64`. The macOS desktop app requires Apple silicon.
+For a checkout, [build the executable](/cpp/gaia-agent) in `cpp/build` or set
+`GAIA_GAIACPP_PATH` to a local build. Missing builds and failed download
+verification stop the launch. Installing the Python package alone is insufficient.
+
+The desktop app offers **Download** or **Update** under [Settings → Models → Agent](/guides/agent-ui/settings). The [terminal UI](/guides/tui#when-the-saved-gaiacpp-cant-start) reports a missing program or failed checksum and offers recovery where available.
 
 ## On the command line
 
-The command line doesn't choose by `flagship_agent`. Each harness has a command,
-and `gaia` is `gaiacpp`'s alias for agent runs:
-
-| Command | Runs |
+| Command | Behavior |
 |---|---|
-| `gaia -p "<prompt>"`, `gaia --cli` | `gaiacpp`, the same binary the apps run, found by its path |
-| `gaiacpp -p "<prompt>"` | `gaiacpp` itself, the program on `PATH` |
-| `gaiapy -p "<prompt>"`, `gaia -p "<prompt>" --harness gaiapy` | The Python harness, with every `gaia -p` flag but the `gaiacpp`-only ones |
-| `gaia -p "<prompt>" --harness gaiacode` | Nothing: refused until `gaiacode` ships |
+| `gaia chat --list-tools` | Show enabled native tools, parameters and approval policies without running a query |
+| `gaia chat` or `gaia --cli` | Native interactive session |
+| `gaia -p "task"` | Native unattended run with full access by default |
+| `gaiapy -p "task"` or `gaia -p "task" --harness gaiapy` | Native run that denies gated calls by default |
+| `gaiapy --json-events` or `gaia-agent` | Native stdio, one request per line |
+| `gaia-agent --serve` | Authenticated loopback sidecar on port 8141 by default |
 
-`gaia -p` never runs the other harness in place of `gaiacpp`: a missing
-`gaiacpp`, or a flag only the Python harness has (`--attempts`,
-`--verbose`, `--model hybrid`), is an error that names the
-fix. `--time-limit` reaches `gaiacpp` as its own `--time-limit`. The flags only `gaiacpp` has (`--prompt-file`, `--cwd`, `--config`,
-`--mcp-config`, `--api-key-env`, `--native-tools`, `--append-system-prompt`,
-`--append-system-prompt-file`, `--resume`, `--continue`,
-`--no-session-persistence`, `--json-schema`, `--allowed-tools`,
-`--max-turn-tokens`) pass through `gaia -p` to it, and
-are the same kind of error with `--harness gaiapy`. So does every other switch
-`gaiacpp -p` takes, such as `--api-key-header` or `--ctx-size`, as typed.
-A run that names another model server (`--base-url`, `GAIA_BASE_URL`, `baseUrl`
-in the settings file, `--provider`) is left to `gaiacpp` to reach: `gaia -p`
-starts GAIA's background service and model server only for a run that uses them.
-Nor does `--harness gaiapy` ever run `gaiacpp`:
-where the Python harness isn't in the same install as `gaia`, as in the
-desktop app, the run goes through GAIA's background service, and it is refused
-unless `flagship_agent` is `gaiapy` (Settings › Agent, or
-`gaia config set flagship_agent gaiapy`). The flags are listed in the
-[CLI reference](/reference/cli#one-shot-headless-run-gaia-p). No `gaiacpp` or
-`gaiacode` command is installed in front of the programs of those names, so
-either name on `PATH` is always the agent itself.
+Both print spellings accept native options such as `--resume`, `--cwd`,
+`--allowed-tools` and `--no-media`. The restricted default on `gaiapy -p`
+also rejects automatic approval from `--accept-edits`, `--yolo` or a saved
+`yolo` setting. Hybrid routing and `--attempts` reject options they cannot
+forward to each run.
 
-## What the two share
+Use a matching binary and Python package. An older engine that does not
+recognize `--deny-gated` rejects the restricted launch. For HTTP, the daemon
+passes `GAIA_GAIA_SIDECAR_TOKEN_FILE`. A manual launch needs that variable or
+`GAIA_GAIA_SIDECAR_TOKEN`.
 
-- **The wire contract.** The terminal UI talks to its agent over stdio, one JSON
-  event per line. The names are pinned by `tests/fixtures/stdio/gaia_stdio_wire.json`,
-  and both harnesses and the terminal UI are tested against it.
-- **The sidecar API.** Behind the daemon, `gaiacpp` serves the same API the
-  Python harness does, so the Agent UI needs no changes. See
-  [Running as the GAIA agent in the Agent UI](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui).
-- **The model table.** `tests/unit/test_cpp_model_registry_mirror.py` fails when
-  the C++ model registry drifts from the Python one.
-- **How GAIA talks.** `gaiacpp` compiles in the Python harness's always-on
-  `gaia-voice` skill, so both answer short first and go deeper only when asked,
-  and keep the same honesty rules. `GaiaVoiceTest` fails when the compiled-in
-  copy differs from the file.
+The OpenAI-compatible `gaiacpp serve` runs gated tools without asking, even
+without `--dangerously-skip-permissions`. Only give trusted clients access.
+`--mcp` denies gated tools unless you supply the skip flag.
+Both modes require `--full-access` to run shell commands GAIA cannot check.
 
-## Working on one
+### Direct Claude sessions
 
-| | `gaiapy` | `gaiacpp` |
+With a TLS-enabled build and `ANTHROPIC_API_KEY` in the environment, run
+`gaia chat --use-claude`, `gaia -p "task" --use-claude`, or start the terminal
+app with `--use-claude`. The SDK equivalent is
+`GaiaAgent(use_claude=True, claude_model="claude-haiku-4-5")`. The optional
+`--claude-model` defaults to `claude-sonnet-5`.
+
+This sends chat, tool descriptions and tool results to Anthropic through its
+[OpenAI compatibility API](https://platform.claude.com/docs/en/api/openai-sdk).
+Local-only policy blocks the launch. GAIA ignores saved local server addresses
+and uses the Anthropic key only for the fixed Anthropic endpoint. The session
+does not run Lemonade generation, transcription or embedding models. Start
+a new session to change providers. In a Claude TUI session, use
+`/model claude-haiku-4-5` to change models on the same provider. The daemon cannot use this launch flag.
+
+## Resizing a chat in Agent UI
+
+Before reducing a local model’s context window, you can summarize older turns
+from the session panel. The UI asks the chat’s current model for the summary
+and leaves the original messages intact. Raw file reads and document search
+results stay out of the summary request. The conversation itself can still
+contain quoted material.
+
+With chat summaries enabled, the next native turn receives the summary and
+the messages it leaves uncovered. Editing an earlier message invalidates
+summaries that covered it. The engine handles any further automatic folding.
+Turning summaries off restores normal window fitting from the full transcript.
+
+## Calling the engine from Python
+
+```python
+from gaiapy import Session, run
+
+result = run("Which files are in this folder?", timeout=60)
+print(result.answer)
+
+with Session() as chat:
+    print(chat.ask("What does README.md cover?").answer)
+    print(chat.ask("Summarize that in one line.").answer)
+```
+
+`Session` supports streaming, cancellation and approval decisions. Unanswered
+requests for approval are denied. Pass `args=["--history-file", "chat.sqlite3"]`
+to persist a conversation. The terminal uses `--session-kind chat` and a hex
+session ID to list and reopen transcripts saved by earlier versions.
+See the [wire protocol](/spec/gaiacpp-wire-protocol).
+
+### Stateful SDK
+
+The public `gaiapy.GaiaAgent` and the Hub registry factory own a native session.
+Close it when done. Launch options include `model_id`, `base_url`,
+`working_directory`, `allowed_paths`, `rag_documents`, `library_documents`, `watch_directories`,
+`max_steps`, `on_confirmation`, `on_question` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
+select models for those tools. For example, `transcribe_model="Whisper-Base"`
+enables `transcribe_audio` and `transcribe_media`. Set `enable_media=False` to withhold generation and transcription tools even when a model is specified. Use `max_helpers=0` to disable delegation. Pass
+`mcp_config` only for trusted server configurations since they can start local
+programs. Unknown options raise an error.
+
+```python
+from gaiapy import GaiaAgent
+
+with GaiaAgent(working_directory=".", enable_web=False) as agent:
+    result = agent.process_query("Summarize README.md", timeout=60)
+    print(result["status"], result["result"])
+```
+
+To restrict a session to two native tools, pass
+`allowed_tools=["file_read", "list_files"]`. Use `disallowed_tools` to exclude
+tools by name or `*` pattern. For example, `disallowed_tools=["git_*"]`
+withholds Git tools. Each list item is a single name or pattern. Empty
+lists and unmatched names raise errors. The engine applies the intersection
+of allowed tools with its saved settings, then removes disallowed tools.
+Pass `settings_file` to require a specific native `--config` file. For example,
+a file containing `{"allowedTools":["file_read"]}` limits `allowed_tools=["file_*"]`
+to `file_read`. The native settings file is separate from GAIA's shared
+`GAIA_CONFIG_FILE` preferences. A missing explicit file stops startup.
+A tool restriction governs calls to that tool. Other tools, including
+`bash_execute`, may provide access to the same files or programs.
+
+Choose how the native session receives documents.
+
+- `rag_documents` indexes files or folders at launch.
+- `library_documents` lists specific file paths in the model context without
+  indexing the contents. The paths can reach the configured model provider.
+  Only supply paths you are comfortable sharing. A full session accepts up
+  to 64 files and 16 KiB of quoted paths. This list is separate from the
+  desktop app’s private library. The native launch flag is `--library-document`.
+- `watch_directories` indexes folders at launch and refreshes them before
+  each turn. Call `agent.stop_watching()` between turns to stop refreshes
+  while keeping the startup index. This also ends watches approved in chat
+  and removes the documents those approvals added.
+- Call `agent.reindex_file(path)` between turns to refresh a regular file
+  immediately. The engine checks workspace and tool permissions. A failed
+  read removes the old index entry and raises `GaiacppError`.
+
+Folder indexing includes text and code files, MDX, CSV, TSV, JSON, PDF, DOCX,
+XLSX, PPTX and EPUB. It skips environment files and checks individual paths
+against the session’s permissions. Tabular and JSON files are searchable as
+text. Use `analyze_data_file` for calculations.
+
+Word search keeps nonbreaking hyphens in identifiers as ordinary hyphens.
+Search for `INV-487` even if Word keeps the number together on one line.
+Tabs and line breaks separate fields. The reader preserves table rows and
+separates adjacent cells with ` | `.
+
+The native EPUB reader follows the book’s reading order and cites chapter
+numbers starting at one. It reads local HTML and XHTML chapters from the book.
+It refuses encrypted chapters, missing chapters and books with more than
+16 MiB of chapter markup. It does not follow links to external content.
+
+When a file changes or a chat watch ends, the active session drops affected
+search hits, summaries and direct reads from the model’s context. This also
+invalidates cached pages returned by `read_tool_output`. Oversized document
+results stay in the session’s page cache instead of spilling to a file.
+Earlier assistant replies and saved transcripts remain intact. Treat those
+as a record of the earlier conversation and reread the file for current facts.
+
+Set `enable_documents=False` to turn off indexing and search. Omit all three
+document lists in that case. Set `enable_vision=False` to disable image
+analysis and attachments independently of media generation.
+
+The following switches control the same tool groups across clients. The
+Python SDK starts `gaiacpp` with the matching flags. Each group defaults to
+enabled on supported surfaces, subject to model, tier and workspace settings.
+
+| Python SDK | Native flag | Effect |
 |---|---|---|
-| Set up | [Development guide](/reference/dev) | [C++ setup](/cpp/setup) |
-| Install or build | `pip install -e hub/agents/gaia/python` | Build `cpp/` with CMake |
-| Run in the terminal UI | `gaia-cli --agent-program gaia-agent` | `gaia-cli --agent-program path/to/gaiacpp` |
-| Tests | `hub/agents/gaia/python/tests/` and `tests/` | `cpp/tests/`. See [C++ testing](/cpp/testing) |
+| `enable_browser=False` | `--no-browser` | Hide interactive browser tools. Web search and fetch remain available. |
+| `browser_timeout=8` | `--browser-timeout 8` | Give a direct fetch or download eight seconds, including waits and redirects. Accepts 1 to 30 whole seconds. |
+| `browser_max_download_size=1048576` | `--browser-max-download-size 1048576` | Save files up to 1 MiB in interactive chat. Accepts 1 byte to 100 MiB. |
+| `browser_rate_limit=0.5` | `--browser-rate-limit-ms 500` | Wait at least half a second between requests to the same host. The SDK takes 0.001 to 30 seconds and rounds up to whole milliseconds. |
+| `enable_filesystem=False` | `--no-file-tools` | Hide file read, write, edit, search, listing and bookmark tools. |
+| `enable_scratchpad=False` | `--no-scratchpad` | Hide scratchpad table tools. |
+| `enable_sd_edit_tools=True` | `--enable-sd-edit-tools` | Allow local image editing and upscaling with installed models. Off by default. |
+| `enable_3d_tools=True` | `--enable-3d-tools` | Allow an installed local TRELLIS model to turn images into GLB files. Off by default. |
+| `enable_sd_tools=False` | `--no-image-generation` | Turn off image generation and its model and history tools. |
+| `enable_audio_generation_tools=False` | `--no-audio-generation` | Turn off music, sound effects, speech synthesis and document narration. Keep configured transcription available. |
+| `step_list=False` | `--no-step-list` | Hide the app's `update_plan` tool. |
 
-The terminal UI's [developer manual](/reference/tui-dev#which-agent-program-runs)
-has the full order in which a launch picks a program.
+To limit file access by other tools, including shell commands and document
+search, set `allowed_paths`. The file tool switch alone leaves those tools
+available. `enable_media=False` disables both generation groups and transcription.
+The sidecar's `/version` response includes these switches in `harness_settings`.
+
+Set `developer_mode=True` to request engineering tools for one SDK session.
+The engine still requires the supported model and an interactive session.
+`False` overrides a saved preference. Leave it unset for the usual profile
+settings.
+
+Set `feature_tier` to `"auto"`, `"compact"` or `"full"` to select the native
+tool and prompt tier. `project_root` selects an existing folder. To include
+its `AGENTS.md`, `CLAUDE.md` and skill catalog with a local model, first
+run `gaia trust add /path/to/project` yourself and pass `project_context="full"`.
+The directory must be readable in this session. See the
+[project guide](/guides/project-map#project-instructions-and-skills) for
+`auto` and `off`.
+
+`resend_reasoning_within_turn` controls whether the engine sends reasoning
+back to the model between tool calls during one request. Leave it unset to
+use the native `GAIA_RESEND_REASONING` setting. By default, the engine drops
+these fields before the next user turn.
+
+Set `resend_reasoning_across_requests=True` to return a model's reasoning
+fields on later turns of one live SDK session. This uses the native
+`--stdio --resend-reasoning-across-requests` option. The same model endpoint
+receives those fields again, which costs input tokens. Enable it only for
+a server you trust. It requires memory and within-turn reasoning. Fast mode, a private session
+or an explicit setting that disables within-turn reasoning rejects it.
+
+The engine keeps the fields in memory separately from the visible history.
+Clearing, replacing or resuming a conversation discards them, as does
+switching models, servers or credentials. Saved transcripts omit the
+fields. Only completed turns can supply them to the next request.
+
+Use `agent.list_tools(verbose=False)` for a compact listing.
+Call `agent.get_tools_info()` between turns to inspect the tools enabled in
+that native session. The result includes descriptions, parameter metadata
+and whether each tool appears in the initial prompt. Individual calls
+still go through the agent's permission checks.
+
+From a checkout with the Python SDK installed, compare a fresh session with
+the historical Hub manifest's full profile. The comparison uses an empty MCP configuration and prints JSON without sending
+a prompt or updating the committed matrix.
+
+```sh
+python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /path/to/gaiacpp
+```
+
+Names alone cannot verify parity. For example, native `file_search` handles
+both glob and content queries, and browser tools depend on a reachable pane.
+
+### Moving existing workflows
+
+When porting a script, check the parameters returned by `gaia chat --list-tools`
+before making a call. A change of name can also mean a different argument
+schema, permission check or result format.
+
+| Previous workflow | Native entry point | What to check |
+|---|---|---|
+| Read, edit or write files | `file_read`, `file_edit`, `file_write` | Working folder and edit approvals |
+| Browse folders and find files or matching text | `list_files`, `file_search` | Use `recent_days` for recent files. Use `details` for direct file sizes and extension counts. For trees, use `tree`, `max_depth` (1–32, default 3), `dirs_only`, `show_sizes` and filename globs `include_pattern` or `exclude_pattern`. Trees skip hidden entries, common generated folders and links. Narrow the folder if the scan exceeds 4,096 entries. |
+| Inspect files | `file_read` | Set `metadata` for timestamps, size, MIME type and a text preview where available. CSV and TSV counts exclude the header. A `.log` file with recognized severity fields also gets `log_summary` with totals, explicit component labels and the unparsed line count. Above 32 distinct level and component pairs, only level totals are returned. Above 8 MiB, inspection samples the first 8,192 bytes and omits full counts. Read normally before editing. |
+| Run shell commands or Python scripts | `bash_execute` | The host needs the requested interpreter. Shell approval and workspace restrictions apply. |
+| Wait for a delay or a command | `sleep`, `wait_for_condition` | `sleep` accepts fractional seconds up to 300 and can be stopped without running a shell. For a condition, the command runs under the usual shell approval rules. |
+| Search the web or read a page | `web_search`, `web_fetch` | Use `download_file` to save the original bytes in an interactive chat. |
+| Search indexed source | `search_code` | The first search can start an in-memory index in a trusted repository. Set `auto_index=True` or `GAIA_PROJECT_MAP_AUTO_INDEX=1` to [start it on the first eligible turn](/guides/code-index). |
+| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Use `add_watch_directory` during a chat, the CLI option `--watch DIR` or SDK `watch_directories` to refresh folders before each turn. Set `chunk_size`, `chunk_overlap` and `max_chunks` in the SDK or pass `--chunk-size`, `--chunk-overlap` and `--max-chunks` to adjust passage size, shared text and the result cap. Overlap defaults to 20% of the passage size. Use zero for separate passages or a token count smaller than the size. |
+| Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
+| Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
+| Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or a whole section replacement. Review both versions before approving. A replacement section can contain up to 2,000 characters including its heading. |
+
+Each chat shares one request interval between `web_fetch` and `download_file`.
+The default is one second per host, including redirects. A cached page needs
+no new request. The default deadline is 30 seconds per transfer, and saved
+downloads have a 100 MiB ceiling. A lower download cap rejects a larger
+response without writing a partial file. These settings leave search providers,
+interactive browser controls and the page reader’s 8 MiB limit unchanged.
+
+For a direct HTTP or HTTPS download, pass `url` and a new local `path` to
+`download_file`. You can also use `save_to` (default `~/Downloads`) and an
+optional `filename`. GAIA derives an omitted name from the original URL
+before asking for approval. A redirect or server-provided filename cannot
+change the approved destination. Each download needs fresh approval and
+web access. GAIA accepts complete responses up to 100 MiB, checks every
+redirect and refuses to overwrite files. The destination filesystem needs
+hard-link support to publish the new file safely.
+
+To keep a folder current in a live chat, give `add_watch_directory` the
+`directory` to watch. Each request requires approval. GAIA indexes supported
+files in the folder and subfolders now and checks for changes before subsequent
+turns. New passages can reach the configured embedding and chat models.
+`list_indexed_documents` reports watched directories. Clearing chat history
+removes chat-added watches. Watches configured at launch remain active.
+Recreating the native session, including after changes to the chat's accessible
+folders, can end a chat-added watch.
+
+To index only the files directly inside a folder, pass `recursive=false`
+to `index_document`. The default includes subfolders. This controls which
+files are added and leaves previously indexed files in place. To search a
+single document, copy its full path from `list_indexed_documents` into
+`query_documents.exact_file`. The older `file` parameter matches part of a
+path and can return results from several files. Choose one filter per call.
+
+For comparisons across files, omit `top_k`. GAIA ranks 5 passages by default,
+10 above 50 indexed passages, 20 above 100, and 25 above 200. The count
+includes only files in the search. If their combined text fits within 2,000
+characters per slot, GAIA returns all matching passages. Otherwise it keeps
+the highest-ranked passages and can add up to half as many from other files,
+one per file. Keyword-only search requires a matching term. For a complete
+total, check which files contributed evidence and search any missing files
+individually. Set `top_k` from 1 to 20 to impose a fixed limit. If a result
+is too long for the model window, the clipping notice tells the agent how
+to read the rest with `read_tool_output`.
+
+Set `evaluate=true` in `query_documents` for a local estimate of keyword
+coverage. GAIA compares unique words in the query with the returned passages,
+ignoring case and normalizing digit variants. The heuristic reports `sufficient`
+when the passages contain more than 50 characters and match more than 30% of
+query words. Check the evidence directly. Even a high score can describe a
+passage that contradicts the proposed answer.
+
+To summarize a whole indexed document, use `summarize_document` with an exact
+`file_path` from `list_indexed_documents` or a unique filename. Choose `brief`,
+`detailed` (the default) or `bullets` for `summary_type`. You allowed the
+document when you indexed it, so a summary doesn't ask again. The configured chat model receives
+the complete indexed text, which can include private information. Long files
+use multiple model requests. The agent processes up to 24 sections, each
+bounded by `max_words_per_section` (default 20,000) and the model window.
+If the model fails on a section, or the file is longer than that, the tool
+returns a summary of the sections it finished, marked as partial, and says what
+is missing. If the index changes during processing, it reports an error.
+
+For an identifier or phrase, set `literal=true` in `query_documents`.
+This searches indexed passages without sending the query to an embedding
+model. For example, `inv-487` matches `INV-४८७` and excludes `INV 487`.
+Search folds case, decimal digits, Arabic vowel marks and individual Unicode
+compatibility characters. Results retain the original text and source path.
+The count covers all matching passages. The tool returns up to `top_k` of
+them, with a default of five and a maximum of twenty. A phrase split between
+passages may be missed.
+
+With semantic search enabled, `query_documents` embeds the original question
+and up to three variants together. For example, “What is GPU?” adds “gpu”,
+“GPU definition” and “GPU explanation”. Each passage keeps its best semantic
+score across variants. GAIA combines that ranking with keyword matches for
+the original question. Each ranking contributes up to half the hybrid score,
+based on rank and strength relative to its best match. A passage ranked first
+by both scores 1.0. A score measures relevance, not the probability that an
+answer is correct. Literal search and code search do not expand queries.
+
+To save a complete text copy, ask GAIA to export an indexed document.
+In an interactive session, `file_write` accepts `from_document` with the exact
+indexed path in place of `content`. Choose a different `.txt` or `.md`
+destination. Check both paths before approving. This replaces the destination
+if it exists. Export uses the indexed text, including any private passages.
+Reindex first if the source has changed on disk. If the document is removed
+or reindexed during approval, the export stops. Slack and Discord leave
+the exported copy on the local machine.
+
+To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
+`remove` in an interactive desktop chat with memory enabled. Bookmarks share
+`file_index.db` across chats. Adding or removing one asks first; listing doesn't. Listing shows up to
+100 bookmarks allowed in the current workspace. Removing a bookmark leaves
+the file or directory in place.
+
+In a foreground Agent UI or interactive TUI chat, `request_user_input` can show a question
+with up to four choices. Pick one or type an answer. The reply goes to the
+chat model, so keep passwords and credentials out of it. A question cannot
+grant tool approval. An expired question has no answer, even if the model
+suggested a default. Scheduled jobs and time-limited runs cannot ask.
+
+Set `memory_incognito=True` on `GaiaAgentConfig` to start one session
+without reading or writing cross-chat memory. This leaves saved facts
+available to subsequent regular sessions. It does not disable transcript
+files or diagnostic logging.
+
+For long tool turns, set `context_eviction` on `GaiaAgentConfig` to `auto`,
+`on` or `off`. The native engine can replace older tool results with short
+references while retaining the latest step. Use positive integers for
+`context_eviction_threshold_tokens`, `context_eviction_keep_steps` and
+`context_eviction_min_batch_tokens` to control when and how much it clears.
+The corresponding environment variables `GAIA_CONTEXT_EVICTION`,
+`GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and `GAIA_EVICT_MIN_BATCH`
+take precedence. Set them in the configuration's `env` mapping to override
+the process environment for just one session.
+
+The Python SDK offers clarification questions only when you pass
+`on_question` to `Session` or `GaiaAgentConfig`. The callback receives the
+question, suggested options and `timeout_seconds`. Return a non-sensitive
+text answer or `None` to leave it unanswered. The callback runs synchronously,
+so bound your input wait. A reply becomes part of the conversation. Never
+enter credentials. Approvals still use `on_confirmation`.
+
+A live `gaiacpp --stdio --stdio-questions` host can answer a `needs_input`
+event with `{"gaia_control":"question_answer","request_id":"…","value":"blue"}`.
+Use the current request ID and JSON `null` to decline. The API and messaging
+transports do not accept this option.
+
+For GitHub CLI, run `check_cli_setup` first. Interactive desktop clients with
+web access can use `sign_in_cli` when the CLI needs authorization. Review
+the exact command and scopes, including repository write access, before
+approving. Enter the displayed device code only on GitHub. GAIA checks
+the active github.com account and its scopes again after the CLI exits.
+An environment token must be managed separately.
+
+For Python, supply `Session(on_confirmation=..., on_device_login=...)`.
+The second callback receives a live status event. Display its message to
+the user without logging it. The `GaiaAgent` wrapper uses `on_event` for
+this. The code stays out of turn events and saved traces.
+
+### Library documentation
+
+`search_documentation` is available when a connected MCP server named
+`context7` offers `query-docs` or `get-library-docs`. Configure it in your
+GAIA MCP settings or pass `--mcp-config FILE`. The agent does not install
+a server during a chat. With web access off, documentation lookup is unavailable.
+
+Pass a `query` and a `library` such as `/owner/project`. A plain library name
+requires `resolve-library-id` on the same server. The agent prefers a matching
+title with a version list, then uses benchmark scores to break ties. An exact
+ID skips resolution. Each call follows the connector's own approval rules.
+The server receives the library and topic. The native adapter does not
+persist a second copy of results or manage the server's rate limits.
+
+### Browser sessions
+
+In the desktop pane, use `browser_wait_for_login` to hand control to the
+user. The standalone browser uses a separate sign-in store. It requires an
+installed Python environment with GAIA, Playwright and Chromium. The SDK
+and source daemon detect the Python package. For a direct native launch,
+set `GAIA_BROWSER_PYTHON` to the absolute interpreter path. The frozen core
+does not include Playwright.
+
+In an interactive chat without the pane, use `browser_login` with an HTTPS
+URL. Complete the sign-in yourself in the visible window. GAIA closes that
+window and saves the session encrypted only if the browser returns to the
+requested site. `browser_sessions` lists the saved sites, dates and cookie
+counts. No cookies are returned by the listing.
+
+Each `browser_open` starts a fresh browser context. Set `use_saved_login=true`
+to request access to a saved account. Review the address before approving.
+Page content goes to the selected chat model. Opening a page without a saved
+sign-in, and reading the open page, don't ask. Clicking, typing and signing in ask
+each time, and need the site from the previous result. Private chats
+and messaging integrations cannot use this helper.
+
+### Managing skills
+
+Interactive chats can search the Hub with `search_skill_hub`. Ask to install
+a named Hub skill, save pasted SKILL.md text, capture a local folder, ZIP or
+URL, or remove a user-installed skill. Review each action carefully. Removal
+deletes the installed files. Unpin a session skill before removing it.
+
+The shared package service checks Hub downloads and audits captured skills.
+Check the result for warnings. The native agent can use instructions on the
+next turn. A skill shipped with the agent takes precedence over an installed
+skill with the same name.
+
+The desktop core and Python launchers supply the service. For direct launches
+set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
+Turning off web access disables Hub lookup, installation, URL capture and
+Python skill calls.
+
+### Fast conversations
+
+For a smaller conversational session, use `GaiaAgentConfig(fast=True)`
+or set `GAIA_FAST=1` before starting the client. The environment setting
+wins in both directions. Set it to `0` to start a full session even when
+a launcher passes `fast=True`. The native session keeps GAIA’s voice,
+shell commands and their permission checks, CLI setup, and available search
+tools. It skips the skill catalogue, memory and document indexes. Start a
+new session to change modes. **Fast mode can run shell commands.** Use the
+normal workspace and tool restrictions when you need to limit access.
+
+### Instructions from a skill set
+
+With a local embedding model and memory enabled, GAIA checks which instructions
+from the selected `skill_set` fit each request. A follow-up can use the preceding
+user message for context. An unrelated skill stays loaded and listed. Its body
+leaves the prompt for that turn, and `skill_status` reports `active_this_turn` as
+`false`. Use `load_skill` to open it. The manifest's always-on `skills` list and
+skills you pin explicitly stay in the prompt.
+
+The default similarity threshold is 0.20. To adjust it, set
+`dynamic_skills_threshold` in `GaiaAgentConfig` or `GAIA_DYNAMIC_SKILLS_TAU` to a
+number from 0 to 1. To include every loaded body on every turn, set
+`dynamic_skills=False` or `GAIA_DYNAMIC_SKILLS=0`. Private sessions, disabled
+discovery and an unavailable embedding model also keep every loaded body.
+Only the current request can suggest or automatically load a new skill.
+
+### Local skill suggestions
+
+The native agent can match the current request to installed skills. It uses
+the configured embedding device or model on a local Lemonade server. Set
+`GAIA_SKILL_SUGGEST=1` to request matching with the default embedder, or
+`0` to turn it off. The agent checks the local model list before sending
+text. It never downloads a model for matching. A failed embedding pauses
+suggestions for one minute. The ordinary catalogue remains available.
+
+`GAIA_SKILL_AUTOLOAD=1` lets the strongest matches enter the prompt automatically.
+The default is off. Automatic loading requires the calibrated EmbeddingGemma
+GGUF model, memory and skill discovery. It checks the context budget and verifies
+the selected folder against the embedded files or a community or verified Hub
+installation with a recorded digest. Locally written and imported skills stay
+suggestions. A skill granting a program requires Full Access. Leaving Full Access
+revokes that automatic grant. Explicitly unloading a skill keeps automatic
+loading off for that skill in the session.
+
+The same settings are available through `gaiapy`. For example, this enables
+suggestions and leaves loading to the model or the user.
+
+```python
+from gaiapy import GaiaAgentConfig
+
+config = GaiaAgentConfig(skill_suggestions=True, skill_autoload=False)
+```
+
+See [skill matching and thresholds](/spec/agent-skills#auto-load) and
+[environment settings](/cpp/gaiacpp-reference) for the configuration fields.
+
+### Python tools supplied by skills
+
+After `load_skill`, the native agent can call a declared tool with
+`run_skill_tool`. For example, with the calculators skill open, a call can
+use these arguments.
+
+```json
+{"skill":"calculators","tool":"show_tip_calculator","arguments":{"bill":42,"people":2}}
+```
+
+Each call runs the skill's own check first. For a skill that ships with GAIA,
+the approval card then shows what that check prepared, such as the whole email
+or who will be notified, and a tool that only reads runs without asking. Code
+from a skill you installed asks before every call, and nothing in it runs until
+you approve. Python runs in a separate process with your account's permissions.
+It can access files and the network. Only approve code you trust. Results can
+go to a cloud chat model.
+
+In an interactive chat, GAIA asks before a bundled skill builds or replaces a
+deck, edits slides, exports images, saves deck preferences or adds a workbook
+chart. A deck check or log analysis can run without a prompt when it only reads.
+Choosing an output folder or file for that check adds an approval step.
+Check the destination before approving. A skill runs in a separate process, so
+the desktop marks these changes as potentially incomplete for Undo. Keep a copy
+of the original when you need to restore it.
+
+For built-in skills the executable supplies the original bytes. For installed
+skills, GAIA checks the skill lock and imports a private copy whose contents
+match the recorded digest. Captured code needs `gaia skill promote` after
+review. GAIA refuses changed packages and imported project skills. Closing
+the skill removes access to its tools. An unattended run can call the tools
+that need no approval. The rest are refused by name. The browser-pane skill
+loads only in a GAIA desktop chat, which has the pane its tools drive.
+
+A web skill such as RSS Digest can declare `network:read` without a connected
+account. A named connector needs the declared scopes granted to
+`installed:gaia`. An MCP connector needs activation for that same agent.
+GAIA checks these permissions before importing skill code. Approving a tool
+call does not grant new account scopes or activate an MCP server.
+
+The model can call `skill_status` to see the estimated prompt cost of pinned
+skills and the catalog. Skills opened in chat appear separately because
+their instructions are in the conversation history.
+
+Use `load_skill(name)` or `unload_skill(name)` between turns. The engine
+acknowledges the change before the next query. Unloading also revokes the
+skill's folder access if the model opened it. The model can close a skill
+it opened itself, but it cannot unpin a session or role skill. Earlier
+instructions remain in the chat history. `/skills` in the terminal
+lists the skills reported by the current session. In a local terminal,
+`/skills add owner/repository` previews the library, permissions and audit results.
+To install that version, repeat the command with `confirm`. For skills with
+code, include `--allow-code` in both commands only after reviewing the source.
+The terminal uses the installed `gaia skill add` command and rejects changes
+between review and installation. Restart the chat to refresh its skill list.
+For a relayed chat, add skills in Agent UI.
+
+### Undo in Agent UI
+
+Agent UI records direct writes, edits, downloads and eligible shell changes
+under the assistant message. Review the diff before restoring. If a file
+changed after the recorded result, the UI reports a conflict. Review actions
+[that Undo cannot reverse](/guides/agent-ui/documents#undo-a-turn) separately.
+The standalone terminal and print commands do not create these UI snapshots.
+
+When you edit a file during a turn, have GAIA read it again with `file_read`
+before continuing. A subsequent native edit uses the version you supplied
+as its Undo baseline. Undo still offers the original, and saves a copy of the
+version it doesn't put back. Another intervening change requires another read.
+For shell scripts, GAIA tracks recognized write targets. Check the diff
+yourself when GAIA says it could not track every change.
+
+## Developing the engine and client
+
+The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
+`src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The older `gaiapy.agent` and `gaiapy.chat_agent` imports point to the same SDK.
+Extending `GaiaAgent` or `ChatAgent` raises an error, because the native engine
+can't run a subclass's tools or prompt. Extend `gaia.agents.base.agent.Agent`
+instead ([custom agents](/guides/custom-agent)).
+An ASGI host using `gaiapy.server:app` requires the daemon and a sidecar bearer token.
+It forwards flagship requests through the daemon and rejects other agent IDs.
+
+Trace a behavior change from the client to its owner before editing it.
+
+| Behavior | Implementation | Regression check |
+|---|---|---|
+| Legacy names and native launch | `src/gaia/harness_cli.py` and `src/gaia/daemon/sidecars/native_launch.py` | `tests/integration/test_harness_surface_contract.py` |
+| Model turns and tool decisions | `cpp/src/agent.cpp` and `cpp/agents/gaiacpp/gaia_agent.cpp` | `cpp/tests/test_gaia_agent.cpp` |
+| Python session events and process exits | `src/gaia/gaiacpp_client/session.py` and `cpp/agents/gaiacpp/stdio_server.cpp` | `tests/unit/test_gaiacpp_client.py` and `tests/integration/test_gaiacpp_client.py` |
+| Desktop change tracking | `cpp/src/file_changes.cpp` and `cpp/agents/gaiacpp/sidecar.cpp` | `tests/integration/test_gaiacpp_undo_contract.py` |
+
+For a native integration run, set `GAIA_TEST_GAIACPP` to the absolute path
+of the executable you built and `GAIA_TEST_REQUIRE_GAIACPP=1` to fail when
+it is unavailable. Run the surface contract separately from the Go terminal
+suite. Both need exclusive access to loopback port 13305 to detect accidental
+requests to the default model server.
+
+The checkout keeps a regression baseline under
+`hub/agents/gaia/python/gaia_reference/`. It is excluded from the Python
+distribution and frozen launcher. Historical tool-cost tests use this baseline. The CLI runs task evaluations on the native binary.
+For historical comparisons, `gaia eval retrieval` reports the Python SDK and
+Python retrieval tool on the same chunks. It runs without the reference
+agent. These scores do not measure native document search.
+
+### Editing and upscaling local images
+
+Use `--enable-sd-edit-tools` or pass `enable_sd_edit_tools=True` to
+`gaiapy.GaiaAgent`. Keep media and image tools enabled. The agent checks
+the source against its read permissions and asks for approval. It sends
+the image only to a local Lemonade server with the selected model already
+downloaded.
+
+- `edit_image` takes `image_path` (PNG or JPEG) and `prompt`. It uses
+  `Flux-2-Klein-4B` by default. Set `size` to a width and height such as
+  `512x512`, and `n` to request one to ten results.
+- `upscale_image` takes `image_path` (PNG). It uses `RealESRGAN-x4plus`
+  by default. Both tools accept an optional `model` ID.
+
+The source stays unchanged. The tools save new PNGs in `cache/sd/images`
+under the GAIA configuration directory. `image_path` holds the first path
+and `image_paths` holds the complete list. If a reply is incomplete or a
+file cannot be written, the operation reports an error and removes any
+files it created for that request.
+
+### 3D models from a local image
+
+Install a TRELLIS model in local Lemonade. Start the native agent with
+`--enable-3d-tools` or pass `enable_3d_tools=True` to `gaiapy.GaiaAgent`.
+Leave image generation and media enabled. Fast mode omits the tool.
+
+Ask the agent to make a 3D model from an image in an allowed folder.
+`generate_3d_model` requests approval to read the image and save a new
+GLB file in GAIA's generated images folder (`cache/sd/images` under the
+configuration directory). It returns `model_path`, `format`, `model` and
+the size in `bytes`. The default model ID is `TRELLIS-3D`. Generation can
+displace the chat model from memory. GAIA checks that the selected model
+is already downloaded and uses a local recipe before sending image bytes.
+
+The tool accepts resolutions of 512, 1024 or 1536, an integer seed and
+`bg_removal` set to `threshold`, `rembg` or `none`. The defaults are 512,
+42 and `threshold`.
+
+### Speech recordings
+
+On Windows and Linux, ask GAIA to narrate text. The native
+`text_to_speech` tool uses the downloaded `kokoro-v1` model on a local
+Lemonade server. It uses your read-aloud voice and speed unless you specify
+a different voice or a speed between 0.5 and 2.0. Long passages are joined
+into a single recording in GAIA's audio cache. To keep another copy, specify
+an absolute path to a new WAV or MP3 file. An existing file is never replaced.
+
+For a whole document, use `dictate_document` with a `file_path` and optional
+PDF page range such as `2-4`. The default recording is MP3. Set `audio_format`
+to `wav` for an uncompressed file. The tool asks for approval before reading.
+
+Choose `as_written` to speak the extracted text directly. In `listening` mode
+the configured chat model rewrites the document, which may send the selected
+text to a cloud provider. The default `auto` mode requests that rewrite for
+content such as tables or links. GAIA saves the script next to the audio and
+flags figures it could not find in the script. Review it for missing details.
+
+Use `--no-media` or set `enable_media=False` in the SDK to disable speech.
+
+### Workspace edits
+
+Pass `workspace_access=True` when creating the Python agent or call
+`session.set_workspace(True)` on a running native session. Revoke the
+grant with `session.set_workspace(False)`. This covers eligible file edits
+in the working folder. Eligible Linux commands can run under bubblewrap
+through the installed GAIA workspace guard. Other commands retain their
+usual approval checks.
+See [workspace mode](/guides/tui#workspace-mode) for folder restrictions.
+
+### Clipboard and open windows
+
+Interactive chat, the TUI, the Python SDK and persistent Agent UI sessions
+ask before sharing clipboard text or window titles with the chat model, or
+replacing the clipboard. Each has its own **Always allow**. One you saved for every
+chat in an earlier version still counts.
+Clipboard text is limited to 64 KiB. The window list includes up to 100 titles
+and process IDs.
+
+Desktop notifications ask the same way. Windows displays a timed
+message in the current session. Linux uses notify-send and macOS uses osascript.
+The requested duration is 1 to 60 seconds (default 5). The desktop may control
+how long the notification stays visible.
+
+Windows uses the desktop APIs directly. macOS uses `pbcopy` and `pbpaste`.
+On Linux, the tools depend on the display and installed utilities in
+`/usr/bin` (`wl-copy` and `wl-paste` on Wayland, `xclip` on X11, and `wmctrl`
+for X11 windows). Unsupported operations are absent from the catalog.
+
+### Transcription in Agent UI
+
+For a local Lemonade server, Agent UI offers `transcribe_audio` with
+`Whisper-Large-v3-Turbo` even when a cloud model handles the chat.
+Download the model first. The default checks the server address and local
+model recipe before uploading audio. The transcript becomes part of the
+chat model's context. A remote server requires an explicit transcription
+model. Disabling media also turns off transcription.
+
+### Timed transcripts and subtitles
+
+Use `transcribe_media` for a local recording or public media link when you want a file. The
+speech endpoint must return segment times in its `verbose_json` response.
+Keep the resulting text file and its `.timing.json` companion together.
+The tools can also open timed transcripts saved by earlier GAIA versions.
+
+The Agent UI progress card shows completed sections and timestamped findings
+while analysis runs. See [supported recording formats](/guides/transcription#supported-formats)
+for the containers accepted by chat and the native decoder.
+
+| Task | Native tool | Output |
+|---|---|---|
+| Save timed speech | `transcribe_media` | Text and segment times |
+| Correct speech and label speakers | `refine_transcript` | Markdown and updated timing file |
+| Find items across the recording | `analyze_transcript` | Markdown report with times from the recording |
+| Create subtitles or timestamped text | `export_transcript` | SRT, WebVTT or TXT |
+
+Outputs default to new files beside the source. To use another folder,
+pass a new `output_path` in a writable workspace. Existing files are
+preserved. For example, ask GAIA to export `talk.txt` as WebVTT, and
+keep `talk.txt.timing.json` beside `talk.txt`.
+
+Refinement and analysis send the timed speech to the selected chat model
+in sections. This can include a cloud service. Check speaker labels and
+items that cross section boundaries. Export formats existing timings
+locally. Speaker timings from older recordings are also supported.
+
+With FFmpeg, `sherpa-onnx` and the GAIA speaker models installed,
+`transcribe_media` can separate voices locally across the whole recording.
+The default `speakers=0` detects the count when those components are present
+and reports missing components in `speaker_notice`. Set `speakers=1` to skip
+separation. A known count of two or more requires the components and
+fails before transcription if they are missing. The helper never installs
+packages or downloads models. It keeps decoded audio in temporary storage
+until separation finishes and saves the resulting spans in the timing file.
+
+For WAV, MP3, M4A, MP4, Ogg, Opus, FLAC and WebM files up to 100 MiB,
+GAIA submits the recording directly to the configured speech endpoint when local separation is off.
+For larger recordings or containers such as MKV, MOV and AVI, install
+FFmpeg on PATH. GAIA decodes the first audio stream locally into five-minute
+chunks and submits them in sequence. Each timestamp includes the elapsed
+time of preceding chunks. Check words at the boundaries. A failed chunk
+stops the operation before GAIA saves the transcript.
+
+For interactive desktop runs outside private chats, each completed decoded
+chunk leaves a temporary copy of its timed text in
+`~/.gaia/transcripts/.partial/native` (under `GAIA_HOME` if configured).
+The files contain transcript text in plain JSON. They are removed after
+both outputs are saved. A future transcription removes abandoned chunks
+older than 14 days. Repeat the request with the same source, speech server,
+model and language to reuse matching audio. Public links must be approved
+and downloaded again. The result reports `reused_chunks` when any matched.
+
+The SDK and desktop daemon pass the decoder interpreter automatically.
+For direct native launches, set `GAIA_MEDIA_PYTHON` to the absolute path
+of a Python interpreter with `amd-gaia` installed.
+
+For public links, use a complete HTTP or HTTPS URL in an interactive chat
+with web access enabled. Check the address and approve the download each
+time. GAIA checks the destination before fetching a direct media file and
+checks each redirect. For video sites such as YouTube, the Python helper
+also needs `yt-dlp` installed. The frozen core supports direct media links.
+GAIA keeps the download in temporary storage while decoding with FFmpeg.
+The transcript defaults to `recording.txt` in the working folder. Choose a
+new `output_path` if that file already exists.
+
+### Reading connected mail
+
+Ask which mailbox is connected, list folders or inbox
+previews, search for a message, read a thread or find mail waiting for a reply.
+The read access you grant in Settings covers these reads, in a chat and in a
+scheduled task, so they don't ask again. The result goes to the
+chat model, which may run in the cloud. Search terms go to the mail provider.
+The eight read tools cannot send, draft, forward or delete messages.
+
+Connect Gmail or Outlook in Settings and grant GAIA read access first. The
+service uses the existing connector grants and checks for suspicious messages.
+The SDK, CLI and daemon provide the interpreter from the installed core.
+The desktop core supplies its bundled service. For a direct terminal launch, set `GAIA_MAIL_PYTHON` to an absolute
+path to a trusted Python interpreter with `amd-gaia` installed. The service
+starts with the first mail read. The tools are absent with `--no-web` and in the
+messaging bridge.
+
+### Spreadsheet analysis
+
+Ask for totals by region in a named sheet, or monthly spending for a quarter.
+`analyze_data_file` accepts `path`, `sheet`, `columns`, `date_range`,
+`group_by` and `analysis_type` (summary, spending, trends or full).
+For example, ask “In records.xlsx, total the Sales sheet by Region for 2025-Q1.”
+GAIA reports which sheet it read and lists the others. It uses saved cell
+values and does not recalculate formulas.
+
+The native agent checks the working folder and passes a snapshot to a local
+Python service. Results can include sample rows and reach the selected chat
+model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
+uncompressed workbook limit. Split tables over 100,000 rows or 1,000,000
+cells. Convert legacy XLS to XLSX first. The Python launcher supplies the
+interpreter and the desktop core supplies its bundled service. For a direct launch, set `GAIA_DATA_PYTHON` to an
+absolute path to a trusted interpreter with `amd-gaia[ui]` installed.
+
+### Temporary tables
+
+Ask GAIA to collect rows from several documents and calculate a total. The
+agent can create a temporary SQLite table, insert rows, list tables, query
+them with a single read-only SELECT, and drop a table. For example, a table
+created as `expenses` is queried as `SELECT SUM(amount) FROM scratch_expenses`.
+
+The five tools default to `scope="chat"`. Clearing history or closing the agent
+discards those tables. Resuming a transcript does not restore them.
+
+### Existing bookmark and table databases
+
+A Python application can keep using its own GAIA databases across sessions.
+Pass separate absolute paths when you create the agent.
+
+```python
+from pathlib import Path
+from gaiapy import GaiaAgentConfig
+
+data = Path.home() / "project-data"
+config = GaiaAgentConfig(
+    filesystem_index_path=data / "file_index.db",
+    scratchpad_db_path=data / "scratchpad.db",
+)
+```
+
+For interactive or `--stdio` sessions the equivalent flags are
+`--filesystem-index-path FILE` and `--scratchpad-db-path FILE`. Omitting
+either path keeps its default under `GAIA_HOME`. The file index supplies
+bookmarks. This setting does not start a scan or expand workspace access.
+
+Use dedicated local `.db`, `.sqlite` or `.sqlite3` files in a private directory.
+The engine checks the selected database before each operation.
+It rejects unrelated schemas and linked database or journal files. The model
+cannot select a database through tool arguments. Private chats, sessions with
+memory disabled and unattended jobs cannot use either store.
+
+### Saved tables
+
+To keep rows across chats, ask GAIA to **save the table for future chats**.
+For example, ask it to save your invoice amounts in a table called
+`expenses`. In another chat, ask for the total from the saved `expenses` table.
+
+In interactive sessions with memory enabled, use `scope="saved"` on
+`create_table`, `insert_data`, `list_tables`, `query_data` and `drop_table` to
+access the same `GAIA_HOME/scratchpad.db` used by the Python agent. Creating,
+filling and deleting a saved table ask first; reading one doesn't. Private chats, unattended
+runs and sessions with memory off cannot access these tables.
+
+Clearing chat history leaves saved tables in place. To delete one, ask to
+drop that saved table and check the name before approving. This permanently
+removes its rows. The database stays on this PC. Tool arguments and results
+may appear in chat history or go to the chat model, including a cloud provider.
+
+The native tools support ordinary scratchpad tables. They reject databases
+with triggers, views or foreign keys. Back up older databases before making
+changes. Limits are 100 tables, one million rows per table and 100 MiB
+for the database.
+
+### Developer mode
+
+Start an interactive session with `GAIA_DEVELOPER_MODE=1` or turn on Developer
+mode in Settings and restart. The chat must use
+`fireworks.deepseek-v4p1-flash-1214` with web access enabled. The chat and its tool
+results go to a cloud provider. Changing to another model disables the tools
+on the next turn.
+
+The Python SDK, CLI and daemon pass the interpreter that runs the installed
+core. For a direct terminal or frozen launch, set `GAIA_ENGINEERING_PYTHON`
+to an absolute path to a trusted Python interpreter with `amd-gaia` installed.
+The service starts on the first engineering call. It uses isolated Python
+imports, so adding a checkout to `PYTHONPATH` alone is insufficient.
+
+- Ask GAIA to fix an issue in a source checkout. Review the problem, coder,
+  and model before approving. The coder runs with your permissions and
+  approves its own tools. Check the returned fix ID in the same chat and
+  review changes in the new worktree. Closing the session can interrupt a fix.
+- For a coding app handoff, review the selected snapshot before sharing it.
+  The recipient may send it to its own provider. Opening the app does not
+  submit a task. Revocation stops future reads of the snapshot.
+- Approval applies once to the displayed action. GAIA checks the job
+  revision again before allowing a coding app to edit code. Publication
+  needs a separate decision.
+
+The previous native implementation fell short of the coding evaluation
+threshold. This version still needs a repeat of the
+[developer mode evaluation](/plans/developer-mode) before release.
+
+### Migration limits
+
+Use the [capability matrix](https://github.com/amd/gaia/blob/main/hub/agents/gaia/CAPABILITY_MATRIX.md)
+to translate older tool names. Check parameters, permissions and results in
+the target session. A tool can have a different schema or need a host service.
+
+- A Python mixin registered on a custom agent does not automatically join the
+  native registry. Expose custom tools through MCP or a reviewed skill package.
+- Python skill tools require an interpreter. A call that needs approval can't
+  run unattended. Media tools depend on the available model services.
+- Connected mail is read-only. Browser sign-in requires an interactive surface.
+  Private chats cannot read or write saved scratchpad tables.
+- Legacy options without a native counterpart fail before a turn starts.
+  By default, the engine discards reasoning fields between turns. A trusted
+  [stateful SDK](#stateful-sdk) session can opt into reuse while it stays open.
+
+[Issue #9727](https://github.com/amd/gaia/issues/9727) tracks the model-quality,
+platform and installation checks required for release.

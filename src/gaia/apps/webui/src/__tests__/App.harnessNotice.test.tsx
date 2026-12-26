@@ -13,6 +13,7 @@ import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
 import { AGENT_PROGRAMS } from '../test/setupApiMocks';
+import { harnessParts } from '../test/harnessModes';
 import type { HarnessView, SetupCheck } from '../types';
 
 const mocked = vi.mocked(api);
@@ -20,17 +21,12 @@ const mocked = vi.mocked(api);
 const READY: SetupCheck = { ready: true, steps: [] };
 const MISSING: SetupCheck = { ready: false, stage: 'setup', reasons: ['Model Gemma-4-E4B-it-GGUF is not downloaded'], steps: [] };
 
-const LIGHT_UNTOLD = {
-    mode: 'light', auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 16,
-    chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780, overrides: {},
-    parts: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
-    modes: {}, applies_to: {
-        memory: ['gaiapy'], document_search: ['gaiapy'], image_reading: ['gaiapy'], web: ['gaiapy'],
-        skills: ['gaiapy'], media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy'],
-    },
-    harness: 'gaiapy', saved_mb: 2930, mode_saved_mb: { light: 2930, balanced: 1090, full: 0 }, busy: false, notice: true,
-} as unknown as HarnessView;
+const LIGHT_UNTOLD: HarnessView = {
+    ...harnessParts('light'),
+    auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 16,
+    chat_model: 'Qwen3.5 4B', image_reading_available: true,
+    saved_mb: 2930, mode_saved_mb: { light: 2930, balanced: 1090, full: 0 }, busy: false, notice: true,
+};
 
 const TITLE = 'GAIA is running in Light on this PC to save memory.';
 
@@ -96,7 +92,7 @@ describe('the Features mode notice in the app', () => {
         mocked.checkSetup.mockResolvedValue(MISSING);
         render(<App />);
         await advance(3_000);
-        expect(text()).toMatch(/Checking this PC|This PC is checked/);
+        expect(text()).toMatch(/Checking this PC|This PC is checked|This PC can run GAIA/);
         expect(text()).not.toContain(TITLE);
         expect(mocked.getHarness).not.toHaveBeenCalled();
     });

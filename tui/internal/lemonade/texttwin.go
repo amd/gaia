@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
@@ -26,8 +27,20 @@ const twinRegisterTimeout = 30 * time.Second
 var ErrTwinNeedsDownload = errors.New("its weights are not downloaded")
 
 // TwinRemedy is how image reading is turned back on from outside a chat.
-const TwinRemedy = "Check Lemonade is running, or turn image reading back on with " +
-	"`gaia config set harness_parts '{\"image_reading\": true}'` or in the app under Settings › Features"
+var TwinRemedy = twinRemedy(runtime.GOOS)
+
+func twinRemedy(goos string) string {
+	const set = "`gaia config set harness_parts "
+	how := set + `'{"image_reading":true}'` + "`"
+	if goos == "windows" {
+		// Windows PowerShell 5.1 and cmd.exe drop inner quotes that aren't escaped.
+		how = set + `'{\"image_reading\":true}'` + "` in Windows PowerShell, " +
+			set + `"{\"image_reading\":true}"` + "` in Command Prompt, " +
+			how + " in PowerShell 7.3+ and Git Bash,"
+	}
+	return "Check Lemonade is running, or turn image reading back on with " + how +
+		" or in the app under Settings › Abilities"
+}
 
 // EnsureTextTwin registers model with Lemonade when it is a text-only twin
 // (catalog/harness_modes.json) the server does not list yet: Lemonade answers

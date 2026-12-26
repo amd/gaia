@@ -55,7 +55,7 @@ def _patch_lemonade(monkeypatch, fixture_file: str):
         LemonadeClient, "get_status", lambda self: _make_status(), raising=False
     )
     monkeypatch.setattr(
-        LemonadeClient, "get_system_info", lambda self: data, raising=False
+        LemonadeClient, "get_system_info", lambda self, **_: data, raising=False
     )
 
 
@@ -137,7 +137,7 @@ class TestGpuValidatedForGroupedKeyShapes:
             LemonadeClient, "get_status", lambda self: _make_status(), raising=False
         )
         monkeypatch.setattr(
-            LemonadeClient, "get_system_info", lambda self: data, raising=False
+            LemonadeClient, "get_system_info", lambda self, **_: data, raising=False
         )
         assert LemonadeManager.ensure_ready(device="gpu") is True
 
@@ -161,7 +161,7 @@ class TestGpuValidatedForGroupedKeyShapes:
             LemonadeClient, "get_status", lambda self: _make_status(), raising=False
         )
         monkeypatch.setattr(
-            LemonadeClient, "get_system_info", lambda self: data, raising=False
+            LemonadeClient, "get_system_info", lambda self, **_: data, raising=False
         )
         with pytest.raises(HardwareRequirementError) as exc:
             LemonadeManager.ensure_ready(device="gpu")
@@ -217,7 +217,7 @@ class TestPerDeviceAvailableFlag:
             LemonadeClient, "get_status", lambda self: _make_status(), raising=False
         )
         monkeypatch.setattr(
-            LemonadeClient, "get_system_info", lambda self: data, raising=False
+            LemonadeClient, "get_system_info", lambda self, **_: data, raising=False
         )
 
     def test_available_true_passes(self, monkeypatch):
@@ -293,7 +293,7 @@ class TestDeviceValidatedAfterWarmInit:
         calls = {"n": 0}
         data = _load_fixture("npu_igpu.json")
 
-        def _counting_sysinfo(self):
+        def _counting_sysinfo(self, **_kwargs):
             calls["n"] += 1
             return data
 
@@ -317,7 +317,7 @@ class TestDeviceValidatedAfterWarmInit:
         def _down_status(self):
             return _make_status(running=False)
 
-        def _down_sysinfo(self):
+        def _down_sysinfo(self, **_kwargs):
             raise LemonadeClientError("Request failed: connection refused")
 
         monkeypatch.setattr(LemonadeClient, "get_status", _down_status, raising=False)
@@ -395,7 +395,7 @@ class TestAgentThreadsDevice:
 class TestChatAgentConfigDeviceField:
     def test_config_has_device_and_ctx(self):
         pytest.importorskip("gaiapy")
-        from gaiapy.chat_agent import ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgentConfig
 
         cfg = ChatAgentConfig(device="npu", min_context_size=4096)
         assert cfg.device == "npu"
@@ -403,7 +403,7 @@ class TestChatAgentConfigDeviceField:
 
     def test_config_device_defaults_none(self):
         pytest.importorskip("gaiapy")
-        from gaiapy.chat_agent import ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgentConfig
 
         cfg = ChatAgentConfig()
         assert cfg.device is None

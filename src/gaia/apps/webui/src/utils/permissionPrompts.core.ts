@@ -6,6 +6,7 @@
 import type { GaiaNotification } from '../types/agent';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
+import { askedFiles, askedFilesText, askedPaths } from './permissionFiles.core';
 
 /** These decisions apply to one displayed snapshot or code scope, never a tool name. */
 /** The prompt raised when a tool reaches outside the chat's files (security.py). */
@@ -31,6 +32,8 @@ export function pathAccessQuestion(
   mark: (path: string) => string = (p) => p,
 ): string {
   const { target, kind, removed } = pathAccessArgs(args);
+  const several = askedPaths(args as Record<string, unknown> | undefined);
+  if (several.length) return t('prompt.path.askFiles', { n: several.length });
   // The user took this file off the chat; say so, so an Allow is a choice to bring it back.
   if (target && removed && !followUp) {
     return t('prompt.path.askRemoved', { path: mark(target.split(/[\\/]/).pop() || target) });
@@ -46,6 +49,7 @@ export function pathAccessQuestion(
 /** The path-access prompt's heading, in the user's terms rather than the tool's name. */
 export function pathAccessTitle(args: unknown, followUp = false, t: Translate = tEn): string {
   const { kind } = pathAccessArgs(args);
+  if (kind === 'files') return t('prompt.path.title.files');
   const noun = kind === 'folder' ? 'folder' : kind === 'file' ? 'file' : 'location';
   return t(`prompt.path.${followUp ? 'titleAlso' : 'title'}.${noun}`);
 }
@@ -73,6 +77,8 @@ export function permissionPromptText(
       question: pathAccessQuestion(args, n.pathFollowUp, t, mark),
     };
   }
+  const files = askedFiles(n);
+  if (files) return { heading: askedFilesText(files, t, mark).heading, question: '' };
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
@@ -121,8 +127,23 @@ function toolAction(n: GaiaNotification, say: Say): string | null {
 
 /** The scope of a folder grant shared by writes, edits and renames. */
 const FILE_CHANGE_SCOPE = 'changes to files in ';
+/** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
+const NEW_FILES_SCOPE = 'new files in ';
+const READING_SCOPE = 'reading files in ';
+/** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
+const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
+/** Programs that run any code they are given, allowed for this chat only. */
+const CHAT_COMMAND_SCOPE = /^(?:bash_execute|wait_for_condition):chat:/;
+const CODE_LANGUAGES: Record<string, string> = {
+  python: 'Python', node: 'JavaScript', perl: 'Perl', ruby: 'Ruby', php: 'PHP', rscript: 'R',
+};
+
+/** A shell grant that ends with the chat. */
+export function chatOnlyCommand(scope: string | undefined): boolean {
+  return !!scope && CHAT_COMMAND_SCOPE.test(scope);
+}
 
 /**
  * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
@@ -138,6 +159,12 @@ export function alwaysCommandScopeRef(
   }
   if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
     const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
+    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+  }
+  if (alwaysScope && chatOnlyCommand(alwaysScope)) {
+    const command = alwaysScope.replace(CHAT_COMMAND_SCOPE, '');
+    const language = CODE_LANGUAGES[command];
+    if (language) return ref('prompt.always.code', { language });
     if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
   }
   return null;
@@ -157,6 +184,11 @@ export function alwaysScopeRef(
   if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
     return ref('prompt.always.changes', { folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
   }
+  for (const [start, key] of [[NEW_FILES_SCOPE, 'prompt.always.newFiles'], [READING_SCOPE, 'prompt.always.reading']] as const) {
+    if (n.alwaysScope?.startsWith(start)) return ref(key, { folder: formatName(n.alwaysScope.slice(start.length)) });
+  }
+  const site = n.alwaysScope && BROWSER_SCOPE.exec(n.alwaysScope)?.[1];
+  if (site) return ref('prompt.always.browser', { site: formatName(site) });
   const found = toolActionKey(n);
   const prefix = `${n.tool} `;
   if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;
@@ -248,6 +280,19 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === PROJECT_TRUST_TOOL;
 }
 
+/** The folder a chat-only grant covers, and whether it is for new files or for reading; null for any other scope. */
+export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading'; folder: string } | null {
+  if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
+  if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };
+  return null;
+}
+
+/** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
+export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
+  if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
+  return n.tool === PATH_ACCESS_TOOL && chatOnlyScope(n.alwaysScope)?.kind === 'reading' ? n.alwaysScope : undefined;
+}
+
 /**
  * How many earlier prompts in this chat asked the same thing and were allowed:
  * same tool, same "always" scope, same risk. Only counts when "always" is on
@@ -270,6 +315,10 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
 /** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
 export function summarize(n: GaiaNotification): { key: string; text: string } {
   const args = n.toolArgs ?? {};
+  // Native downloads bind approval to both the source and the new local file.
+  if (n.tool === 'download_file' && typeof args.url === 'string' && typeof args.path === 'string') {
+    return { key: 'path', text: args.url + ' → ' + args.path };
+  }
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
   const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
     .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());
@@ -309,6 +358,19 @@ export function splitCommandSummary(summary: string): { command: string; folder:
 
 /** Longest command a button shows whole; a longer one keeps both ends around a visible "…". */
 export const SCOPE_COMMAND_CHARS = 64;
+
+/**
+ * "running this exact command", for a grant of exactly the multi-line command the card shows, which
+ * one button can't show readably. Null when the grant is anything else, so the words never cover more.
+ */
+export function exactCommandRef(n: GaiaNotification): MessageRef | null {
+  if (!n.alwaysScope?.startsWith(BASH_EXACT_SCOPE)) return null;
+  const granted = n.alwaysScope.slice(BASH_EXACT_SCOPE.length).trim();
+  const arg = n.toolArgs?.command;
+  const shown = typeof arg === 'string' ? arg : splitCommandSummary(n.summary ?? '')?.command ?? '';
+  if (!granted || granted !== shown.trim()) return null;
+  return /[\r\n]/.test(granted) ? ref('prompt.always.exactCommand') : null;
+}
 
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
 export function shortScope(scope: string): string {

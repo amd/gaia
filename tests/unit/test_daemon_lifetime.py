@@ -23,6 +23,7 @@ import pytest
 from gaia.daemon import instance as instance_mod
 from gaia.daemon import lifetime
 from gaia.daemon import server as daemon_server
+from gaia.daemon import singleton
 from gaia.daemon.errors import DaemonStartError
 
 
@@ -242,7 +243,12 @@ def test_watch_exits_once_when_the_state_file_disappears(registered, caplog):
         finally:
             watch.stop()
     assert len(calls) == 1 and "instance.json" in calls[0]
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    # Only this module's records: another test's leftover thread may log too.
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and r.name == "gaia.daemon.lifetime"
+    ]
     assert len(warnings) == 1
     assert str(registered) in warnings[0].getMessage()
 
@@ -533,7 +539,11 @@ def test_a_live_daemon_in_the_record_is_found(daemon_home, monkeypatch):
     assert found is not None and (found.pid, found.port) == (4321, 5555)
 
 
-def test_a_second_daemon_exits_before_binding_a_port(daemon_home, monkeypatch, caplog):
+def test_a_second_daemon_exits_before_binding_a_port(
+    daemon_home, monkeypatch, caplog, tmp_path
+):
+    # run() locks the GAIA home first; keep that off the worker's shared one.
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     _record(4321, port=5555)
     other = instance_mod.read_instance()
     monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: other)
@@ -546,7 +556,7 @@ def test_a_second_daemon_exits_before_binding_a_port(daemon_home, monkeypatch, c
         monkeypatch.setattr(target, mock.Mock())
     for target, what in (
         ("gaia.daemon.migrate.run_migrations", "migrations ran"),
-        ("gaia.daemon.server._find_free_port", "a port was bound"),
+        ("gaia.daemon.server.find_free_port", "a port was bound"),
     ):
         monkeypatch.setattr(target, mock.Mock(side_effect=AssertionError(what)))
     with caplog.at_level(logging.WARNING, logger="gaia.daemon.server"):
@@ -555,6 +565,9 @@ def test_a_second_daemon_exits_before_binding_a_port(daemon_home, monkeypatch, c
         "another daemon (pid 4321, port 5555)" in r.getMessage() for r in caplog.records
     )
     assert instance_mod.read_instance() == other  # still the other daemon's
+    # A lock left held reads as a busy daemon to every later start in this home.
+    assert singleton._held is None
+    assert not singleton.held_elsewhere()
 
 
 # -- exit after the last app closes --------------------------------------------
@@ -712,10 +725,13 @@ def test_the_broker_reports_how_long_the_slot_sat_unused():
     ids=["pending-job", "discord", "automation", "mixed-automations", "paused", "none"],
 )
 def test_startup_keeps_the_daemon_for_work_after_apps_close(
-    registered, monkeypatch, pending, discord_running, paused, keeps_alive
+    registered, monkeypatch, tmp_path, pending, discord_running, paused, keeps_alive
 ):
     """Exercise run()'s real apps-closed callback, without starting services."""
     from gaia.automations import store as automations
+
+    # run() locks the GAIA home first; keep that off the worker's shared one.
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     from gaia.daemon.constants import BROKER_URL_ENV_VAR
     from gaia.messaging.discord import state as discord
 
@@ -736,7 +752,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
         monkeypatch.setattr(target, mock.Mock())
     monkeypatch.setenv(BROKER_URL_ENV_VAR, "test-before-startup")
     monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: None)
-    monkeypatch.setattr(daemon_server, "_find_free_port", lambda _host: 12345)
+    monkeypatch.setattr(daemon_server, "find_free_port", lambda _host: 12345)
     monkeypatch.setattr(daemon_server, "_keychain_auth", mock.Mock())
     monkeypatch.setattr(daemon_server, "_build_registry", mock.Mock())
     monkeypatch.setattr(daemon_server, "_load_extra_specs", lambda: {})
@@ -775,6 +791,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
 
     monkeypatch.setattr(lifetime, "LifetimeWatch", capture_watch)
     daemon_server.run()
+    assert singleton._held is None
     assert len(watches) == 1
     probe = watches[0]._apps_closed
     assert probe is not None

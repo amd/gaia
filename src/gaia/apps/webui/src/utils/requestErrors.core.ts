@@ -4,11 +4,20 @@
 import { ApiError } from '../services/apiErrors';
 import { ref, type Param } from '../i18n/registry';
 import type { Translate } from '../i18n/translator';
+import { diskFullRef } from './diskFull.core';
 
 const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed/i;
 
-/** The backend's refusal to add a document while Document search is off under Settings › Features. */
+/** The backend's refusal to add a document while Document search is off under Settings › Abilities. */
 export const DOCUMENTS_OFF = 'features_documents_off';
+
+/** A keyed cloud provider listed no models on refresh: a wrong key or a provider that didn't answer. */
+export const CLOUD_NO_MODELS = 'cloud_no_models';
+
+/** Whether a model refresh failed because the provider listed no models. */
+export function isCloudNoModels(err: unknown): boolean {
+    return err instanceof ApiError && err.reason === CLOUD_NO_MODELS;
+}
 
 /** fetch() could not reach GAIA at all: its process is gone or not listening. */
 export function isNetworkError(err: unknown): boolean {
@@ -24,9 +33,10 @@ export function requestErrorParam(err: unknown): Param {
         // not reflect that CLI-only instruction back into this surface.
         if (/\blocal only is on\b/i.test(err.detail)) return ref('settings.privacy.localOnlyBlocked');
         if (err.reason === DOCUMENTS_OFF) return ref('docs.offInFeatures');
-        return err.detail || err.message;
+        return diskFullRef(err.detail) ?? (err.detail || err.message);
     }
-    return err instanceof Error ? err.message : String(err);
+    const text = err instanceof Error ? err.message : String(err);
+    return diskFullRef(text) ?? text;
 }
 
 /** The same reason as a line of its own. */

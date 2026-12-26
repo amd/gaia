@@ -33,6 +33,7 @@
 #endif
 
 #include "support/env.h"
+#include "support/file_age.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -451,6 +452,15 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+TEST(WorkspaceTest, ReleasingUnacquiredScratchCannotRemoveAnotherFoldersFiles) {
+    Dirs d;
+    const auto folder = d.work / "gaia-scratch-unheld";
+    fs::create_directory(folder);
+    std::ofstream(folder / "keep.txt") << "keep";
+    EXPECT_FALSE(releaseScratchDir(folder.u8string()));
+    EXPECT_TRUE(fs::exists(folder / "keep.txt"));
+}
+
 TEST(WorkspaceTest, ScratchDirIsDeletedWhenItsLastHolderLetsGo) {
     Dirs d;
     const std::string first = acquireScratchDir(d.work.u8string());
@@ -487,14 +497,117 @@ TEST(WorkspaceTest, ScratchDirDeletedMidChatIsRecreated) {
     EXPECT_FALSE(fs::exists(fs::u8path(dir)));
 }
 
-TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
+// Temp is a folder of the test's own, so nothing in the real one is swept or counted.
+struct ScratchTemp {
     Dirs d;
+    testsupport::EnvGuard temp{"TEMP"}, tmp{"TMP"}, tmpdir{"TMPDIR"};
+    fs::path root = d.work / "temp";
+
+    ScratchTemp() {
+        waitForScratchSweep();  // one an earlier test in this process started
+        fs::create_directories(root);
+        for (const char* name : {"TEMP", "TMP", "TMPDIR"}) testsupport::setEnv(name, root.string());
+    }
+    ~ScratchTemp() { waitForScratchSweep(); }
+
+    fs::path folder(const std::string& name, int hours) const {
+        fs::create_directories(root / name);
+        testsupport::setAge(root / name, hours);
+        return root / name;
+    }
+};
+
+TEST(ScratchSweepTest, FoldersNewerThanADayAreNotOpened) {
+    ScratchTemp t;
+    for (int i = 0; i < 40; ++i) t.folder("gaia-scratch-new" + std::to_string(i), 12);
+    t.folder("gaia-scratch-stale", 48);
+
+    const ScratchSweep sweep = sweepStaleScratchDirs(std::chrono::hours(24));
+    EXPECT_EQ(sweep.opened, 1);
+    EXPECT_EQ(sweep.removed, 1);
+    EXPECT_FALSE(fs::exists(t.root / "gaia-scratch-stale"));
+    EXPECT_TRUE(fs::exists(t.root / "gaia-scratch-new39"));
+}
+
+// The start-up guard: whatever is left over, the thread that goes on to ask the model clears none of it.
+TEST(ScratchSweepTest, TheCallerNeverClearsFoldersItself) {
+    ScratchTemp t;
+    for (int i = 0; i < 40; ++i) t.folder("gaia-scratch-stale" + std::to_string(i), 48);
+    const std::string held = acquireScratchDir(t.d.work.u8string());
+    ASSERT_FALSE(held.empty());
+
+    const ScratchSweep sweep = waitForScratchSweep();
+    EXPECT_NE(sweep.thread, std::thread::id());
+    EXPECT_NE(sweep.thread, std::this_thread::get_id());
+    EXPECT_EQ(sweep.opened, 40);
+    EXPECT_EQ(sweep.removed, 40);
+    EXPECT_TRUE(fs::is_directory(fs::u8path(held)));
+    EXPECT_TRUE(releaseScratchDir(held));
+}
+
+// Changing a file does not change its folder's own time.
+TEST(ScratchSweepTest, AnOldFolderWithAFreshFileStays) {
+    ScratchTemp t;
+    const fs::path busy = t.folder("gaia-scratch-busy", 0);
+    std::ofstream(busy / "result.txt") << "x";
+    testsupport::setAge(busy, 48);
+
+    EXPECT_EQ(sweepStaleScratchDirs(std::chrono::hours(24)).removed, 0);
+    EXPECT_TRUE(fs::exists(busy / "result.txt"));
+}
+
+TEST(ScratchSweepTest, OtherFoldersAndLinksStay) {
+    ScratchTemp t;
+    const fs::path other = t.folder("someone-elses-folder", 48);
+    const fs::path kept = t.d.other / "kept.txt";
+    std::ofstream(kept) << "x";
+    const fs::path stale = t.folder("gaia-scratch-stale", 0);
+    makeFolderLink(t.d.other, t.root / "gaia-scratch-link");
+    makeFolderLink(t.d.other, stale / "inside");
+    // A cutoff in the future: age spares nothing here.
+    const ScratchSweep sweep = sweepStaleScratchDirs(std::chrono::seconds(-60));
+
+    EXPECT_EQ(sweep.removed, 1);
+    EXPECT_FALSE(fs::exists(stale));
+    EXPECT_TRUE(fs::exists(kept)) << "a link inside a stale folder was followed";
+    EXPECT_TRUE(fs::exists(t.root / "gaia-scratch-link" / "kept.txt")) << "a link in temp was swept";
+    EXPECT_TRUE(fs::is_directory(other));
+}
+
+// Another process can't see who holds a folder, only when it last changed.
+TEST(ScratchSweepTest, AHeldFolderIsMarkedInUseForOtherProcesses) {
+    ScratchTemp t;
+    const std::string held = acquireScratchDir(t.d.work.u8string());
+    ASSERT_FALSE(held.empty());
+    testsupport::setAge(fs::u8path(held), 48);
+
+    touchHeldScratchDirs();
+    EXPECT_LT(fs::file_time_type::clock::now() - fs::last_write_time(fs::u8path(held)), std::chrono::hours(1));
+    EXPECT_TRUE(releaseScratchDir(held));
+}
+
+TEST(ScratchSweepTest, EveryHeldFolderGoesBeforeAnAbruptExit) {
+    ScratchTemp t;
+    const std::string a = acquireScratchDir(t.d.work.u8string());
+    const std::string b = acquireScratchDir(t.d.other.u8string());
+    ASSERT_EQ(acquireScratchDir(t.d.other.u8string()), b);
+    std::ofstream(fs::u8path(b) / "saved.txt") << "x";
+
+    releaseAllScratchDirs();
+    EXPECT_FALSE(fs::exists(fs::u8path(a)));
+    EXPECT_FALSE(fs::exists(fs::u8path(b)));
+}
+
+TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
+    ScratchTemp t;
+    Dirs& d = t.d;
     std::mt19937_64 rng(std::random_device{}());
     const fs::path stale = fs::temp_directory_path() / ("gaia-scratch-test" + std::to_string(rng()));
     fs::create_directories(stale);
     std::ofstream(stale / "left-by-a-killed-run.txt") << "x";
     const std::string held = acquireScratchDir(d.work.u8string());
     ASSERT_FALSE(held.empty());
+    waitForScratchSweep();  // only the sweep below may take the stale folder
     struct ScratchCleanup {
         fs::path a, b;
         ~ScratchCleanup() {
@@ -504,14 +617,9 @@ TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
         }
     } cleanup{stale, fs::u8path(held)};
 
-    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
-    std::error_code ec;
-    for (const fs::path& p : {stale / "left-by-a-killed-run.txt", stale, fs::u8path(held)}) {
-        fs::last_write_time(p, old, ec);
-        ASSERT_FALSE(ec) << p.u8string() << ": " << ec.message();
-    }
+    for (const fs::path& p : {stale / "left-by-a-killed-run.txt", stale, fs::u8path(held)}) testsupport::setAge(p, 48);
 
-    EXPECT_GE(sweepStaleScratchDirs(std::chrono::hours(24)), 1);
+    EXPECT_EQ(sweepStaleScratchDirs(std::chrono::hours(24)).removed, 1);
     EXPECT_FALSE(fs::exists(stale));
     EXPECT_TRUE(fs::is_directory(fs::u8path(held)));
     EXPECT_TRUE(releaseScratchDir(held));
@@ -684,6 +792,16 @@ TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
     ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
     EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
     EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+TEST(WorkspaceTest, AnAccentedValueWrittenAgainstItsOptionIsRead) {
+    Dirs d;
+    const std::string work = d.work.u8string();
+    const Workspace ws({work});
+    for (const char* command : {"git commit -m\"\xC3\xA9t\xC3\xA9\"", "grep -n\xC3\xA9 f.txt", "grep -f\xE6\x97\xA5\xE6\x9C\xAC f.txt"}) {
+        EXPECT_TRUE(judgeShellCommand(command, work, {}, &ws).outsideWord.empty()) << command;
+    }
+    EXPECT_FALSE(judgeShellCommand("tee -\xC3\xA9../out/x", work, {}, &ws).outsideWord.empty());
 }
 
 // The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader

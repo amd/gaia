@@ -427,6 +427,9 @@ def _gaiacpp_run(tmp_path, monkeypatch, events, timed_out=False, code=0):
 
 
 def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+    monkeypatch.setenv("GAIA_BASE_URL", "http://127.0.0.1:1111/v1")
+    monkeypatch.setenv("LEMONADE_API_KEY", "server-only")
     run, seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
     assert seen["cmd"][1:3] == ["--stdio", "--full-access"]
     assert seen["cmd"][seen["cmd"].index("--model") + 1] == (
@@ -434,6 +437,9 @@ def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monke
     )
     assert json.loads(seen["stdin"]) == {"gaia_query": "fix it"}
     assert seen["env"]["LEMONADE_BASE_URL"] == "http://127.0.0.1:9/api/v1"
+    assert seen["env"]["GAIA_BASE_URL"] == seen["env"]["LEMONADE_BASE_URL"]
+    assert "GAIA_LEMONADE_EMBEDDED" not in seen["env"]
+    assert "LEMONADE_API_KEY" not in seen["env"]
     assert (run.answer, run.steps, run.tool_calls) == ("Fixed.", 3, 2)
     assert (run.input_tokens, run.cached_tokens, run.output_tokens) == (900, 600, 40)
     assert not run.error
@@ -472,6 +478,20 @@ def test_gaiacpp_is_not_let_out_of_the_working_directory():
     assert _decision(card)["decision"] == "timeout"
 
 
+@pytest.mark.parametrize("action", ["file_write", "write_files"])
+def test_gaiacpp_write_card_that_opens_a_folder_is_not_let_out(action):
+    card = {
+        "type": "needs_confirmation",
+        "action": action,
+        "confirm_id": "c4",
+        "summary": "x.md\n\nThis is outside this chat's folders. Allowing it once "
+        "covers only what is shown here, and reading it back.",
+    }
+    assert _decision(card)["decision"] == "timeout"
+    assert harness.unanswered_approvals([card, _refused("file_write")]) == 0
+    assert _decision({**card, "summary": "x.md"})["decision"] == "allow"
+
+
 @pytest.mark.parametrize("kind", ["final", "error"])
 def test_gaiacpp_input_closes_when_the_turn_ends(kind):
     assert harness.answer_gaiacpp(json.dumps({"type": kind})) is harness.CLOSE_STDIN
@@ -506,12 +526,46 @@ def test_a_gaiacpp_run_with_no_answer_is_an_error_not_an_empty_pass(
     assert "timed out after 60s" in timed.error
 
 
+@pytest.mark.parametrize(
+    "terminal,code,reason",
+    [
+        ({"type": "error", "detail": "connection refused"}, 1, "connection refused"),
+        (
+            {"type": "final", "status": "error", "answer": "failed load"},
+            0,
+            "failed load",
+        ),
+        (
+            {"type": "final", "status": "incomplete", "stop_reason": "step_limit"},
+            0,
+            "step_limit",
+        ),
+        ({"type": "final", "status": "cancelled", "answer": ""}, 0, "cancelled"),
+        ({"type": "final", "status": "success", "answer": "done"}, 1, "exited 1"),
+    ],
+)
+def test_failed_native_turns_cannot_pass_on_partial_work(
+    tmp_path, monkeypatch, terminal, code, reason
+):
+    events = GAIACPP_EVENTS[:3] + [terminal]
+    run, _seen = _gaiacpp_run(tmp_path, monkeypatch, events, code=code)
+    assert run.error_kind == "failed" and reason in run.error
+    assert run.tool_calls == 1
+
+
 def test_a_missing_gaiacpp_binary_says_how_to_get_one(tmp_path, monkeypatch):
+    installed = tmp_path / "installed"
+    installed.touch()
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(installed))
     monkeypatch.setenv(harness.GAIACPP_ENV, str(tmp_path / "nope"))
     with pytest.raises(FileNotFoundError, match="is not a file"):
         harness.gaiacpp_binary()
     monkeypatch.delenv(harness.GAIACPP_ENV)
-    monkeypatch.setattr(harness.shutil, "which", lambda _name: None)
+    monkeypatch.delenv("GAIA_GAIACPP_PATH", raising=False)
+    target = "gaia.daemon.sidecars.fetch.verified_native_flagship"
+    monkeypatch.setattr(target, lambda: tmp_path / "verified")
+    assert harness.gaiacpp_binary() == str(tmp_path / "verified")
+    monkeypatch.setattr(target, lambda: None)
     with pytest.raises(FileNotFoundError, match="GAIA_BENCH_GAIACPP"):
         harness.gaiacpp_binary()
 

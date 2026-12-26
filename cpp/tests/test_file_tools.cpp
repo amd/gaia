@@ -10,15 +10,21 @@
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -65,6 +71,84 @@ protected:
 // ---------------------------------------------------------------------------
 // file_read tests
 // ---------------------------------------------------------------------------
+
+TEST_F(FileToolsTest, FileRead_LogMetadataCountsTheWholeFileAndKeepsTimestampOutOfComponents) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    std::string text;
+    for (int i = 0; i < 1250; ++i) text += "2026-06-02 04:11:32 INFO  api: no ERROR here\r\n";
+    text += "2026-06-02 04:11:33 ERROR queue: timeout\r\n";
+    text += "2026-06-02T04:11:34Z [ERROR] [queue] timeout\n";
+    text += "at worker.py:42\nERROR no label\nWARN api: overload\nERROR mail: failure";
+    const auto file = writeFile("service.LOG", text);
+    const auto result = inspect({{"path", file}, {"metadata", true}});
+    ASSERT_TRUE(result.contains("log_summary")) << result;
+    EXPECT_EQ(result.at("preview_truncated"), true);
+    const auto summary = result.at("log_summary");
+    EXPECT_EQ(summary.at("unparsed_lines"), 1);
+    const auto& levels = summary.at("levels");
+    EXPECT_EQ(levels.at("INFO").at("lines"), 1250);
+    EXPECT_EQ(levels.at("ERROR").at("lines"), 4);
+    EXPECT_EQ(levels.at("ERROR").at("components"), (json{{"queue", 2}, {"mail", 1}}));
+    EXPECT_EQ(levels.at("ERROR").at("unlabeled"), 1);
+    EXPECT_EQ(levels.at("WARN").at("components").at("api"), 1);
+    EXPECT_FALSE(inspect({{"path", file}, {"end_line", 3}}).contains("log_summary"));
+}
+
+TEST_F(FileToolsTest, FileRead_LogMetadataOmitsPartialAndUnboundedComponentCounts) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "WARN task-" + std::to_string(i) + ": slow\n";
+    auto report = inspect({{"path", writeFile("many.log", text)}, {"metadata", true}}).at("log_summary");
+    EXPECT_EQ(report.at("levels").at("WARN").at("lines"), 100);
+    EXPECT_FALSE(report.at("levels").at("WARN").contains("components"));
+    EXPECT_TRUE(report.contains("notice"));
+    const auto huge = writeFile("huge.log", text + std::string(8 * 1024 * 1024, 'a'));
+    const auto result = inspect({{"path", huge}, {"metadata", true}});
+    EXPECT_TRUE(result.contains("notice"));
+    EXPECT_FALSE(result.contains("log_summary"));
+    EXPECT_FALSE(inspect({{"path", writeFile("plain.log", "no ERROR field")}, {"metadata", true}})
+                     .contains("log_summary"));
+}
+
+TEST_F(FileToolsTest, FileRead_MetadataCountsQuotedRecordsAndRespectsAccess) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    const std::string csv = "\"Name, full\",Qty\r\n\"one\r\nline\",3\r\nX,4\r\n";
+    auto path = writeFile("sales.CSV", csv);
+    auto result = inspect({{"path", path}, {"metadata", true}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["mime_type"], "text/csv");
+    EXPECT_EQ(result["size_bytes"], csv.size());
+    EXPECT_TRUE(result["modified_unix"].is_number());
+    EXPECT_EQ(result["lines"], 4);
+    EXPECT_EQ(result["data_rows"], 2);
+    EXPECT_EQ(result["columns"], json::array({"Name, full", "Qty"}));
+    EXPECT_EQ(result["preview"], csv);
+    EXPECT_FALSE(result.contains("content"));
+    EXPECT_TRUE(inspect({{"path", path}, {"metadata", true}, {"start_line", 1}}).contains("error"));
+    EXPECT_TRUE(inspect({{"path", writeFile(".env", "secret")}, {"metadata", true}}).contains("error"));
+    EXPECT_TRUE(inspect({{"path", writeFile("bad.csv", "\"open")}, {"metadata", true}}).contains("table_notice"));
+}
+
+TEST_F(FileToolsTest, FileRead_MetadataBoundsAndBinaryHeaders) {
+    auto inspect = [&](const std::string& path) {
+        return FileIOTools::fileRead().callback({{"path", path}, {"metadata", true}});
+    };
+    auto png = inspect(writeFile("image.bin", std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x20\0\0\0\x10", 24)));
+    EXPECT_EQ(png["width"], 32);
+    EXPECT_EQ(png["height"], 16);
+    EXPECT_EQ(png["mime_type"], "image/png");
+    EXPECT_FALSE(png.contains("preview"));
+    EXPECT_TRUE(inspect(writeFile("bad.jpg", "\xff\xd8\xff\xc0\xff\xff")).contains("image_notice"));
+    auto wide = inspect(writeFile("wide.txt", std::string("\xff\xfeX\0", 4)));
+    EXPECT_EQ(wide["preview"], "X");
+    auto large = writeFile("large.tsv", std::string(8192, 'z'));
+    fs::resize_file(large, 8 * 1024 * 1024 + 1);
+    auto info = inspect(large);
+    EXPECT_TRUE(info.contains("notice"));
+    EXPECT_EQ(info["preview"].get<std::string>().size(), 1024u);
+    EXPECT_FALSE(info.contains("lines"));
+    EXPECT_FALSE(info.contains("data_rows"));
+}
 
 TEST_F(FileToolsTest, FileRead_BasicContent) {
     std::string path = writeFile("hello.txt", "line1\nline2\nline3\n");
@@ -226,12 +310,14 @@ TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     EXPECT_NE(summary.find("Amount by Region: North 4994.50 (85.0%), south 880.00 (15.0%)"), std::string::npos)
         << summary;
     EXPECT_NE(summary.find("Amount by Date: 2026-01 4394.50"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("W-SUN starts Monday, W-MON starts Tuesday"), std::string::npos) << summary;
     EXPECT_NE(summary.find("rows by Rep: Lena 1, Marco 1, Priya 2"), std::string::npos) << summary;
     EXPECT_NE(read.value("note", "").find("summary field"), std::string::npos);
 
     // Semicolons, whole numbers, and a cell that is not a number.
     const std::string ledger = writeFile("ledger.csv", "team;units\nA;3\nB;n/a\nA;4\nB;5\nA;1\n");
     const std::string units = tool.callback({{"path", ledger}}).value("summary", "");
+    EXPECT_EQ(units.find("W-SUN"), std::string::npos);
     EXPECT_NE(units.find("units: total 13 over 4 rows"), std::string::npos) << units;
     EXPECT_NE(units.find("1 cells are not numbers"), std::string::npos) << units;
     EXPECT_NE(units.find("units by team: A 8 (61.5%), B 5 (38.5%)"), std::string::npos) << units;
@@ -273,6 +359,55 @@ TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     // A tidy file gets no such note.
     const std::string tidy = writeFile("tidy.csv", "region,amount\nNorth,1200\nSouth,340\nNorth,2150\n");
     EXPECT_EQ(tool.callback({{"path", tidy}}).value("note", "").find("Before totalling"), std::string::npos);
+}
+
+TEST_F(FileToolsTest, FileRead_ACsvWithOldMacLineEndsHasItsRows) {
+    ToolInfo tool = FileIOTools::fileRead();
+    writeFile("notes.txt", "unrelated\n");
+    const json cr = tool.callback({{"path", writeFile("inventory.csv", "sku,count,bin\rTX-9,412,desk 17C\rTX-10,58,shelf 4B\r")}});
+    EXPECT_EQ(cr.value("note", "").find("no data rows"), std::string::npos) << cr.dump();
+    EXPECT_NE(cr.value("summary", "").find("all 2 data rows"), std::string::npos) << cr.dump();
+
+    const json mixed = tool.callback(
+        {{"path", writeFile("mixed.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r")}});
+    EXPECT_EQ(mixed.value("note", "").find("no data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("summary", "").find("all 3 data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("note", "").find("line 5 repeats the header"), std::string::npos) << mixed.dump();
+
+    // A line end inside a quoted cell stays in that cell, and later rows keep their line numbers.
+    const json quoted = tool.callback({{"path", writeFile("quoted.csv",
+        "sku,count,bin\r\"TX-9\rspare\",412,desk\rTX-10,58,shelf\rsku,count,bin\r")}});
+    EXPECT_NE(quoted.value("summary", "").find("all 2 data rows"), std::string::npos) << quoted.dump();
+    EXPECT_NE(quoted.value("note", "").find("line 5 repeats the header"), std::string::npos) << quoted.dump();
+
+    const json headerOnly = tool.callback({{"path", writeFile("empty_cr.csv", "sku,count,bin\r")}});
+    EXPECT_NE(headerOnly.value("note", "").find("no data rows"), std::string::npos) << headerOnly.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_ALoneCrEndsALine) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string cr = writeFile("old_mac.txt", "alpha\rbeta\rgamma\r");
+    const json whole = tool.callback({{"path", cr}});
+    EXPECT_EQ(whole.value("lines", 0), 3) << whole.dump();
+    EXPECT_EQ(whole.value("content", ""), "alpha\rbeta\rgamma\r") << "a full read keeps the file's bytes";
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 2}}).value("content", ""), "beta");
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "beta\ngamma");
+    EXPECT_EQ(tool.callback({{"path", writeFile("no_end.txt", "alpha\rbeta")}}).value("lines", 0), 2);
+
+    const std::string mixed = writeFile("mixed_ends.txt", "one\r\ntwo\rthree\nfour");
+    EXPECT_EQ(tool.callback({{"path", mixed}}).value("lines", 0), 4);
+    EXPECT_EQ(tool.callback({{"path", mixed}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "two\nthree");
+
+    // The note's line numbers are ones start_line can read back.
+    const std::string table = writeFile("repeat.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r");
+    EXPECT_NE(tool.callback({{"path", table}}).value("note", "").find("line 5 repeats the header"), std::string::npos);
+    EXPECT_EQ(tool.callback({{"path", table}, {"start_line", 5}, {"end_line", 5}}).value("content", ""), "sku,count");
+
+    std::string rows = "sku,count";
+    for (int i = 0; i < 25; ++i) rows += "\rTX-" + std::to_string(i) + "," + std::to_string(i * 3);
+    const json big = tool.callback({{"path", writeFile("big_cr.csv", rows + "\r")}});
+    EXPECT_EQ(big.value("lines", 0), 26) << big.dump();
+    EXPECT_NE(big.value("note", "").find("read the file by its path in a script"), std::string::npos) << big.dump();
 }
 
 TEST_F(FileToolsTest, FileRead_WithLineRange) {
@@ -334,6 +469,36 @@ TEST_F(FileToolsTest, FileRead_EmptyPath) {
 // ---------------------------------------------------------------------------
 // file_write tests
 // ---------------------------------------------------------------------------
+
+TEST_F(FileToolsTest, PythonEditsReportUnboundModulesWithoutRunningTheFile) {
+    const std::string path = (tempDir_ / "settings.py").string();
+    const auto write = FileIOTools::fileWrite().callback;
+    const auto edit = FileIOTools::fileEdit().callback;
+    const auto initial = write({{"path", path}, {"content", "import sys\nvalue = sys.argv[1]\n"}});
+    ASSERT_TRUE(initial.value("success", false));
+    EXPECT_FALSE(initial.contains("check_imports"));
+    const auto changed = edit({{"path", path}, {"old_string", "sys.argv[1]"}, {"new_string", "os.getenv('COLOR')"}});
+    ASSERT_TRUE(changed.value("success", false));
+    EXPECT_EQ(changed.value("check_imports", ""), "os");
+    EXPECT_NE(changed.value("note", "").find("NameError"), std::string::npos);
+    EXPECT_EQ(readFile(path), "import sys\nvalue = os.getenv('COLOR')\n");
+    const auto fixed = edit({{"path", path}, {"old_string", "import sys"}, {"new_string", "import os"}});
+    EXPECT_TRUE(fixed.value("success", false));
+    EXPECT_FALSE(fixed.contains("check_imports"));
+    EXPECT_EQ(write({{"path", path}, {"content", "print(json.dumps({}))"}}).value("check_imports", ""), "json");
+}
+
+TEST_F(FileToolsTest, PythonImportHintSkipsCommentsStringsOtherFilesAndBindings) {
+    const auto write = FileIOTools::fileWrite().callback;
+    const std::string code = "import urllib.request\nimport pathlib as os\n# sys.exit()\n"
+                             "msg = '''use json.dumps()'''\nvalue = os.Path('.')\n"
+                             "def parse(re): return re.match('x')\nprint(ctx.time.now())\n";
+    const auto written = write({{"path", (tempDir_ / "demo.py").string()}, {"content", code}});
+    ASSERT_TRUE(written.value("success", false));
+    EXPECT_FALSE(written.contains("check_imports")) << written.dump();
+    EXPECT_FALSE(write({{"path", (tempDir_ / "notes.md").string()}, {"content", "Try os.name"}})
+                     .contains("check_imports"));
+}
 
 TEST_F(FileToolsTest, FileWrite_BasicWrite) {
     std::string path = (tempDir_ / "output.txt").string();
@@ -621,6 +786,59 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
 #endif
 }
 
+// One answer may cover a folder outside the chat's only where the folder is neither broad nor private.
+TEST_F(FileToolsTest, OnlyANarrowFolderIsOfferedAndRiskyFilesNeverShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    for (const char* name : {"Documents/tabs", "Desktop", "Downloads", ".ssh"}) fs::create_directories(home / name);
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    const auto offered = [](const fs::path& p) { return FileIOTools::offerableFolder(p.string()); };
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / "a.md"), (home / "Documents" / "tabs").generic_u8string() + "/*");
+    for (const char* file : {"a.md", "Documents/a.md", "Desktop/a.md", "Downloads/a.md", ".ssh/config"}) {
+        EXPECT_EQ(offered(home / file), "") << file;
+    }
+    EXPECT_EQ(offered(home.root_path() / "a.md"), "") << "a drive root";
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / ".." / "a.md"), "") << "`..` climbs back to Documents";
+
+    const auto shares = [&](const char* name) {
+        return FileIOTools::sharesCard((home / "Documents" / "tabs" / name).string());
+    };
+    EXPECT_TRUE(shares("a.md"));
+    EXPECT_FALSE(shares(".env"));
+    EXPECT_FALSE(shares("id_rsa"));
+    EXPECT_FALSE(shares(".git/config"));
+#ifdef _WIN32
+    EXPECT_FALSE(shares("setup.exe"));
+#endif
+}
+
+// Chats save in ~/.gaia/documents by default, so its hidden parent must not split every save into its own card.
+TEST_F(FileToolsTest, FilesInGaiasDocumentsFolderShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    const fs::path moved = fs::canonical(tempDir_) / ".moved-gaia";
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        for (const char* name : {"documents/icons", "documents/.git", "chat", "skills"}) fs::create_directories(gaia / name);
+    }
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE"), gaiaHome("GAIA_HOME"), configDir("GAIA_CONFIG_DIR");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    gaiaHome.set(moved.string());
+    configDir.clear();
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        const auto shares = [&](const char* name) { return FileIOTools::sharesCard((gaia / name).string()); };
+        EXPECT_TRUE(shares("documents/a.svg")) << gaia;
+        EXPECT_TRUE(shares("documents/icons/a.svg")) << gaia;
+        EXPECT_EQ(FileIOTools::offerableFolder((gaia / "documents/icons/a.svg").string()),
+                  (gaia / "documents/icons").generic_u8string() + "/*");
+        for (const char* name : {"documents/.env", "documents/.hidden/a.md", "documents/.git/config", "chat/a.md",
+                                 "documents/../config.json", "skills/a.md", "documentsx/a.md"}) {
+            EXPECT_FALSE(shares(name)) << gaia << " " << name;
+        }
+    }
+    EXPECT_FALSE(FileIOTools::sharesCard((home / ".other" / "documents" / "a.md").string()));
+}
+
 // The shell check and the file tools read one PATH: an entry means the same folder to both.
 TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
     const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();
@@ -803,6 +1021,36 @@ TEST_F(FileToolsTest, FileEdit_EmptyOldString) {
 // file_search tests
 // ---------------------------------------------------------------------------
 
+TEST_F(FileToolsTest, FileSearch_RecentSortsBeforeLimitingAndHonorsIgnoreRules) {
+    writeFile(".gitignore", "ignored.txt\n");
+    writeFile("ignored.txt", "ignored");
+    const auto now = fs::file_time_type::clock::now();
+    const std::map<std::string, int> ages = {{"a.txt", 23}, {"b.txt", 1}, {"c.txt", 1}, {"d.txt", 25}, {"future.txt", -1}};
+    for (const auto& [name, hours] : ages) {
+        writeFile(name, "abc");
+        fs::last_write_time(tempDir_ / name, now - std::chrono::hours(hours));
+    }
+    ToolInfo tool = FileIOTools::fileSearch();
+    json args = {{"path", tempDir_.string()}, {"pattern", "*.txt"}, {"recent_days", 1}, {"max_results", 2}};
+    auto result = tool.callback(args);
+    ASSERT_EQ(result["total"], 3) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 2u);
+    const auto& first = result["matches"][0];
+    EXPECT_EQ(fs::u8path(first.at("path").get<std::string>()).filename(), "b.txt");
+    EXPECT_EQ(first["size_bytes"], 3);
+    EXPECT_NEAR(first["age_seconds"].get<double>(), 3600, 5);
+    args["pattern"] = (tempDir_ / "d.txt").string();
+    EXPECT_EQ(tool.callback(args)["total"], 0);
+    args["content_pattern"] = "abc";
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+    args.erase("content_pattern");
+    args["recent_days"] = 0;
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+    args["recent_days"] = 30;
+    args["max_results"] = 201;
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+}
+
 TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     writeFile("alpha.cpp", "int main() {}");
     writeFile("beta.cpp", "void foo() {}");
@@ -816,6 +1064,155 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_EQ(result["total"], 2);
     EXPECT_EQ(result["matches"].size(), 2u);
 }
+
+TEST_F(FileToolsTest, FileSearch_MissNamesOnlyTheFolderSearched) {
+    writeFile("Desktop/invoice-outside.pdf", "outside");
+    writeFile("Documents/other.pdf", "other");
+    const fs::path documents = tempDir_ / "Documents";
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto result = search({{"path", documents.u8string()}, {"pattern", "*invoice*.pdf"}});
+    ASSERT_EQ(result.at("total"), 0) << result;
+    EXPECT_EQ(result.at("searched"), documents.generic_u8string());
+    EXPECT_FALSE(result.contains("incomplete"));
+    EXPECT_EQ(result.dump().find("invoice-outside.pdf"), std::string::npos);
+
+    // A full-path pattern replaces the path argument, even on a miss.
+    const auto other = search({{"path", tempDir_.u8string()}, {"pattern", (documents / "*.csv").u8string()}});
+    EXPECT_EQ(other.at("searched"), documents.generic_u8string());
+    EXPECT_EQ(other.at("total"), 0);
+}
+
+TEST_F(FileToolsTest, FileSearch_AnAllowedTreeVisitsHomeFirstAndOnlyOnce) {
+    const auto system = fs::u8path(writeFile("System/Library/invoice-system.pdf", "system"));
+    const auto user = fs::u8path(writeFile("Users/me/Desktop/invoice-home.pdf", "home"));
+    writeFile("Users/.gitignore", "me/ignored/\n");
+    writeFile("Users/me/ignored/invoice-ignored.pdf", "ignored");
+    testsupport::EnvGuard home("HOME"), profile("USERPROFILE");
+    home.set((tempDir_ / "Users/me").u8string());
+    profile.set((tempDir_ / "Users/me").u8string());
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto result = search({{"path", tempDir_.u8string()}, {"pattern", "*invoice*.pdf"}});
+    ASSERT_EQ(result.at("total"), 2) << result;
+    EXPECT_EQ(result.at("matches").at(0).at("path"), user.generic_u8string());
+    EXPECT_EQ(result.at("matches").at(1).at("path"), system.generic_u8string());
+    EXPECT_EQ(result.at("searched"), tempDir_.generic_u8string());
+
+    const auto relative = search({{"path", tempDir_.u8string()}, {"pattern", "Users/me/Desktop/*.pdf"}});
+    EXPECT_EQ(relative.at("total"), 1) << relative;
+    const auto narrower = search({{"path", (tempDir_ / "System").u8string()}, {"pattern", "*.pdf"}});
+    ASSERT_EQ(narrower.at("total"), 1) << narrower;
+    EXPECT_EQ(narrower.at("matches").at(0).at("path"), system.generic_u8string());
+
+    for (int i = 0; i < 40; ++i) writeFile("System/Library/cache" + std::to_string(i), "x");
+    {
+        int checks = 0;
+        const CommandCancelScope stop([&checks] { return ++checks > 20; });
+        const auto partial = search({{"path", tempDir_.u8string()}, {"pattern", "*invoice*.pdf"}});
+        ASSERT_TRUE(partial.value("incomplete", false)) << partial;
+        ASSERT_FALSE(partial.at("matches").empty()) << partial;
+        EXPECT_EQ(partial.at("matches").at(0).at("path"), user.generic_u8string());
+    }
+
+    writeFile(".gitignore", "Users/\n");
+    const auto excluded = search({{"path", tempDir_.u8string()}, {"pattern", "*invoice*.pdf"}});
+    ASSERT_EQ(excluded.at("total"), 1) << excluded;
+    EXPECT_EQ(excluded.at("ignored_skipped"), 1);
+    EXPECT_EQ(excluded.at("matches").at(0).at("path"), system.generic_u8string());
+}
+
+#ifdef _WIN32
+TEST_F(FileToolsTest, FileSearch_WindowsHomeFirstIgnoresDriveAndFolderCase) {
+    writeFile("SearchRoot/System/invoice-system.pdf", "system");
+    writeFile("SearchRoot/Users/Me/invoice-user.pdf", "home");
+    std::string home = (tempDir_ / "sEaRcHrOoT/uSeRs/mE").generic_u8string();
+    if (home.size() > 1 && home[1] == ':') {
+        const auto drive = static_cast<unsigned char>(home[0]);
+        home[0] = static_cast<char>(std::islower(drive) ? std::toupper(drive) : std::tolower(drive));
+    }
+    testsupport::EnvGuard profile("USERPROFILE");
+    profile.set(home);
+    const auto result = FileIOTools::fileSearch().callback(
+        {{"path", (tempDir_ / "SearchRoot").u8string()}, {"pattern", "*.pdf"}, {"max_results", 1}});
+    ASSERT_EQ(result.at("total"), 2) << result;
+    ASSERT_EQ(result.at("matches").size(), 1u) << result;
+    EXPECT_EQ(fs::u8path(result.at("matches").at(0).at("path").get<std::string>()).filename(), "invoice-user.pdf");
+}
+#endif
+
+TEST_F(FileToolsTest, FileSearch_AFileThatCannotBeOpenedMakesOnlyTheContentSearchPartial) {
+    const auto file = fs::u8path(writeFile("invoice.txt", "payment-42"));
+    writeFile("other.txt", "another");
+#ifdef _WIN32
+    const HANDLE held = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    ASSERT_NE(held, INVALID_HANDLE_VALUE);
+    const bool unreadable = true;
+#else
+    fs::permissions(file, fs::perms::none);
+    const bool unreadable = !std::ifstream(file).is_open();
+#endif
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto byName = search({{"path", tempDir_.u8string()}, {"pattern", "*.txt"}});
+    const auto other = search(
+        {{"path", tempDir_.u8string()}, {"pattern", "other.txt"}, {"content_pattern", "another"}});
+    const auto byContent = search(
+        {{"path", tempDir_.u8string()}, {"pattern", "*.txt"}, {"content_pattern", "payment-42"}});
+#ifdef _WIN32
+    CloseHandle(held);
+#else
+    fs::permissions(file, fs::perms::owner_all);
+#endif
+    EXPECT_EQ(byName.at("total"), 2);
+    EXPECT_FALSE(byName.contains("incomplete"));
+    EXPECT_EQ(other.at("total"), 1);
+    EXPECT_FALSE(other.contains("incomplete"));
+    EXPECT_EQ(byContent.at("total"), unreadable ? 0 : 1) << byContent;
+    EXPECT_EQ(byContent.value("incomplete", false), unreadable) << byContent;
+    EXPECT_EQ(byContent.value("unreadable_files", 0) + byContent.value("metadata_unavailable", 0),
+              unreadable ? 1 : 0) << byContent;
+}
+
+TEST_F(FileToolsTest, FileSearch_StatFailureDuringAContentSearchIsNotAMiss) {
+    const auto file = fs::u8path(writeFile("invoice.txt", "payment-42"));
+    // The walk has listed the entry but has yet to check its type and size.
+    const CommandCancelScope removeDuringWalk([&] {
+        fs::remove(file);
+        return false;
+    });
+    const auto result = FileIOTools::fileSearch().callback(
+        {{"path", tempDir_.u8string()}, {"pattern", "*.txt"}, {"content_pattern", "payment-42"}});
+    EXPECT_EQ(result.at("total"), 0) << result;
+    EXPECT_TRUE(result.value("incomplete", false)) << result;
+    EXPECT_EQ(result.value("metadata_unavailable", 0) + result.value("unreadable_files", 0), 1) << result;
+}
+
+TEST_F(FileToolsTest, FileSearch_UnlistableRootDoesNotReportZeroMatches) {
+    const auto folder = tempDir_ / "Documents";
+    fs::create_directory(folder);
+    const WorkingFolderHandoff handoff([&] { fs::remove(folder); });
+    const auto result = FileIOTools::fileSearch().callback({{"path", folder.u8string()}, {"pattern", "*.pdf"}});
+    EXPECT_FALSE(result.contains("total")) << result;
+    EXPECT_NE(result.value("error", "").find("Cannot list"), std::string::npos) << result;
+}
+
+#ifndef _WIN32
+TEST_F(FileToolsTest, FileSearch_AFolderThatCannotBeListedMakesTheSearchPartial) {
+    writeFile("invoice-visible.pdf", "open");
+    writeFile("private/invoice-private.pdf", "private");
+    const auto restricted = tempDir_ / "private";
+    fs::permissions(restricted, fs::perms::none);
+    std::error_code accessError;
+    // A privileged test process can still list a folder without owner permissions.
+    const fs::directory_iterator probe(restricted, accessError);
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto result = search({{"path", tempDir_.u8string()}, {"pattern", "*.pdf"}});
+    const auto file = search({{"pattern", (restricted / "invoice-private.pdf").u8string()}});
+    fs::permissions(restricted, fs::perms::owner_all);
+    EXPECT_EQ(result.at("total"), accessError ? 1 : 2) << result;
+    EXPECT_EQ(result.value("incomplete", false), bool(accessError)) << result;
+    EXPECT_EQ(result.value("unreadable_folders", 0), accessError ? 1 : 0) << result;
+    EXPECT_EQ(file.contains("error"), bool(accessError)) << file;
+}
+#endif
 
 // The model writes the pattern as the user named the file: a full path, on
 // Windows with backslashes. That names its own search root (#10920).
@@ -831,6 +1228,7 @@ TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
     EXPECT_EQ(result["total"], 1) << result.dump();
     ASSERT_EQ(result["matches"].size(), 1u);
     EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+    EXPECT_EQ(result.at("searched"), generic);
 
 #ifdef _WIN32
     std::string native = (tempDir_ / "notes.txt").string();
@@ -973,6 +1371,7 @@ TEST_F(FileToolsTest, FileSearch_StopsWhenTheTurnIsStopped) {
     CommandCancelScope stop([&checks] { return ++checks > 5; });
     const json result = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
     EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_EQ(result.at("searched"), tempDir_.generic_u8string());
     EXPECT_GT(result.value("total", 0), 0) << "what was found so far is returned";
     EXPECT_LT(result.value("total", 0), 50);
 }
@@ -1012,6 +1411,34 @@ TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
     EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
 }
 
+// A `**` search for text in every file of a large tree, as a model searches a cloned repository,
+// keeps the same time limit as a name search.
+TEST_F(FileToolsTest, FileSearch_AContentSearchOfALargeTreeStopsAtItsTimeLimit) {
+    const std::string body = std::string(9000, 'x') + "\n";
+    std::string lines;
+    for (int i = 0; i < 5000; ++i) lines += "line " + std::to_string(i) + "\n";
+    for (int d = 0; d < 20; ++d) {
+        for (int f = 0; f < 20; ++f) {
+            writeFile("repo/d" + std::to_string(d) + "/f" + std::to_string(f) + ".py", f % 2 ? body : lines);
+        }
+    }
+    const json args = {{"pattern", "**"}, {"path", (tempDir_ / "repo").string()}, {"content_pattern", "def x"}};
+    json cut;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_LT(took, std::chrono::seconds(3)) << "the 200 ms limit held only after every file was read";
+}
+
 TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
     writeFile("proj/src/a.txt", "x\n");
     writeFile("proj/src/deep/b.txt", "x\n");
@@ -1031,6 +1458,7 @@ TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted
     fs::current_path(before);
     EXPECT_EQ(released, 1) << "a search holds the working folder only while it resolves its path";
     ASSERT_EQ(found.value("total", 0), 2) << found.dump();
+    EXPECT_TRUE(fs::equivalent(fs::u8path(found.at("searched").get<std::string>()), tempDir_ / "proj/src"));
     for (const auto& m : found["matches"]) {
         EXPECT_EQ(m["path"].get<std::string>().rfind("src/", 0), 0u) << "shown as the path was written: " << m;
     }
@@ -1127,15 +1555,17 @@ TEST_F(FileToolsTest, ToolInfo_FileReadParams) {
     ToolInfo info = FileIOTools::fileRead();
     EXPECT_EQ(info.name, "file_read");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 3u);
+    ASSERT_EQ(info.parameters.size(), 4u);
     // First param: path (required)
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
-    // Second/third params: optional
+    // Existing line parameters keep their positions.
     EXPECT_EQ(info.parameters[1].name, "start_line");
     EXPECT_FALSE(info.parameters[1].required);
     EXPECT_EQ(info.parameters[2].name, "end_line");
     EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "metadata");
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
@@ -1171,7 +1601,7 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     ToolInfo info = FileIOTools::fileSearch();
     EXPECT_EQ(info.name, "file_search");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 4u);
+    ASSERT_EQ(info.parameters.size(), 5u);
     EXPECT_EQ(info.parameters[0].name, "pattern");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "path");
@@ -1180,6 +1610,8 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     EXPECT_FALSE(info.parameters[2].required);
     EXPECT_EQ(info.parameters[3].name, "max_results");
     EXPECT_FALSE(info.parameters[3].required);
+    EXPECT_EQ(info.parameters[4].name, "recent_days");
+    EXPECT_FALSE(info.parameters[4].required);
 }
 
 // ---------------------------------------------------------------------------
@@ -1380,6 +1812,20 @@ TEST_F(FileToolsHardeningTest, FileEdit_NonMatchingOldStringIsActionable) {
     EXPECT_EQ(readFile(path), before);
 }
 
+TEST_F(FileToolsHardeningTest, FileEdit_DiagnosesDoubleEscapingWithoutChangingTheFile) {
+    const auto path = writeFile("quoted.py", "if ready:\n    print(\"hi\")\n");
+    const auto before = readFile(path);
+    const auto edit = FileIOTools::fileEdit();
+    const auto result = edit.callback({{"path", path},
+                                       {"old_string", R"edited(if ready:\n    print(\"hi\"))edited"},
+                                       {"new_string", "pass"}});
+    EXPECT_NE(result.at("error").get<std::string>().find("double-escaped"), std::string::npos);
+    EXPECT_EQ(result.at("replacements"), 0);
+    EXPECT_EQ(readFile(path), before);
+    const auto missing = edit.callback({{"path", path}, {"old_string", R"(other\nline)"}, {"new_string", "x"}});
+    EXPECT_EQ(missing.at("error").get<std::string>().find("double-escaped"), std::string::npos);
+}
+
 TEST_F(FileToolsHardeningTest, FileEdit_WhitespaceMismatchIsNamed) {
     std::string path = writeFile("indent.py", "def main():\n    return 1\n");
 
@@ -1391,6 +1837,34 @@ TEST_F(FileToolsHardeningTest, FileEdit_WhitespaceMismatchIsNamed) {
     ASSERT_TRUE(result.contains("error"));
     EXPECT_NE(result["error"].get<std::string>().find("whitespace-insensitive"),
               std::string::npos);
+}
+
+TEST_F(FileToolsHardeningTest, FileEdit_IdentifiesWrongBlankLineCountsWithoutFuzzyWriting) {
+    const auto edit = FileIOTools::fileEdit();
+    const std::string before = "start\r\n\r\n\r\nmiddle\r\nend\r\n";
+    const auto path = writeFile("parts.txt", before);
+    const auto attempt = [&](const std::string& old) {
+        return edit.callback({{"path", path}, {"old_string", old}, {"new_string", "updated"}});
+    };
+    const auto missed = attempt("start\n\nmiddle\n\nend");
+    const auto message = missed.at("error").get<std::string>();
+    EXPECT_NE(message.find("line 3 of old_string use 3 consecutive line breaks"), std::string::npos);
+    EXPECT_NE(message.find("line 5 of old_string use 1 line break"), std::string::npos);
+    EXPECT_EQ(missed.at("replacements"), 0);
+    EXPECT_EQ(readFile(path), before);
+    EXPECT_EQ(attempt("start\n    middle\nend").dump().find("blank line counts"), std::string::npos);
+    EXPECT_EQ(attempt("start\n\n\nmiddle\nend").at("replacements"), 1);
+    EXPECT_EQ(readFile(path), "updated\r\n");
+}
+
+TEST_F(FileToolsHardeningTest, FileEdit_DoesNotGuessBlankLinesFromAnAmbiguousAnchor) {
+    const std::string before = "start\n\nend\nstart\n\n\nend\n";
+    const auto path = writeFile("blocks.txt", before);
+    const auto missed = FileIOTools::fileEdit().callback(
+        {{"path", path}, {"old_string", "start\nend"}, {"new_string", "updated"}});
+    EXPECT_TRUE(missed.contains("error"));
+    EXPECT_EQ(missed.dump().find("blank line counts"), std::string::npos);
+    EXPECT_EQ(readFile(path), before);
 }
 
 TEST_F(FileToolsHardeningTest, FileWrite_RecreatesADeletedFile) {
@@ -1829,6 +2303,9 @@ TEST_F(FileToolsTest, FileSearch_DoesNotWalkIntoAFolderLinkOutOrBackIn) {
         ASSERT_FALSE(ec) << ec.message();
 #endif
     }
+    testsupport::EnvGuard home("HOME"), profile("USERPROFILE");
+    home.set((out / "deeper").u8string());
+    profile.set((out / "deeper").u8string());
     for (const json& args : {json{{"pattern", "*.txt"}, {"path", tempDir_.u8string()}},
                              json{{"pattern", "**/*.txt"}, {"path", tempDir_.u8string()}},
                              json{{"pattern", "*"}, {"path", tempDir_.u8string()}, {"content_pattern", "ORCHID"}}}) {

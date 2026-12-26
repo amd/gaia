@@ -304,6 +304,17 @@ def test_a_final_tag_never_files_or_closes(tmp_path):
         assert "lane matrix" not in summary  # a final tag runs no lanes, by design
 
 
+def test_a_crashed_gate_says_the_tag_was_not_evaluated(tmp_path):
+    _, out, body, summary = run(
+        tmp_path,
+        *flagship(),
+        jobs=("gate=failure", "lanes=skipped", "scenarios=skipped"),
+        tier="",
+    )
+    assert out["verdict"] == "no-verdict" and body is None
+    assert "eval gate job ended `failure`" in summary
+
+
 def test_a_baseline_from_another_eval_model_is_not_compared(tmp_path):
     base = tmp_path / "base"
     shutil.copytree(FIX / "baseline_qwen", base)

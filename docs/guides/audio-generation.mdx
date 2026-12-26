@@ -4,9 +4,9 @@ description: "Generate original music and sound effects through Lemonade in GAIA
 ---
 
 GAIA can generate WAV music and sound effects locally using Lemonade Server.
-The flagship agent exposes three tools: `list_audio_generation_models`,
-`generate_music`, and `generate_sound_effect`. They use existing Lemonade
-models; GAIA does not install a second audio runtime.
+The native agent exposes `list_audio_generation_models`, `generate_music` and
+`generate_sound_effect` when the chat model supports the full tool tier and
+media tools are enabled. These tools use the existing Lemonade models.
 
 ## Models and server support
 
@@ -25,12 +25,15 @@ and [model registry](https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/
 
 ## Generate audio
 
-1. Install or download the desired model in Lemonade Server.
-2. Ask the flagship GAIA agent to list the available audio generators.
-3. Ask for instrumental music or a sound effect, specifying the style or sound.
-4. In the Agent UI, the track appears in the chat with a player, its file name
+1. Choose a chat model with the full tool tier. In **Settings → Abilities →
+   Features**, turn on **Pictures and sound**. See [Features](/guides/features)
+   for the available modes. When launching `gaiacpp` directly, omit `--no-media`.
+2. Install or download the desired model in Lemonade Server.
+3. Ask GAIA to list the available audio generators.
+4. Ask for instrumental music or a sound effect, specifying the style or sound.
+5. In the Agent UI, the track appears in the chat with a player, its file name
    and its length. The terminal UI shows the saved path and length instead.
-5. To save into a project, say where: *"save it in C:\Users\me\game\audio"*.
+6. To save into a project, say where: *"save it in C:\Users\me\game\audio"*.
    GAIA passes that folder (or a new `.wav` path) as `save_to` and writes a copy
    there, never replacing a file that already exists. The original stays in
    `~/.gaia/cache/audio/generations/`, where the chat plays it from.

@@ -25,6 +25,7 @@ binary), so the module is loaded by file path, exactly like
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -68,8 +69,8 @@ _spec.loader.exec_module(capability_matrix)
 # 101 with get_thread, list_connected_mailboxes and list_waiting_on_you.
 # 102 with `forget_everything`, 103 once search_tools became a default tool.
 # 105 with analyze_transcript and export_transcript; 106 with dictate_document;
-# 107 with app_help.
-_EXPECTED_TOOLS_TOTAL = 107
+# 107 with app_help; 108 with update_plan, 109 with browser_upload.
+_EXPECTED_TOOLS_TOTAL = 109
 # 11 since #3235 put `load_skill` in the core set: the shortlist prompt tells
 # the model to call it even when the skills bundle was not selected.
 # 16 with `sleep`, which joins the core set rather than a bundle: waiting out a
@@ -82,12 +83,13 @@ _EXPECTED_TOOLS_TOTAL = 107
 # 30 with `app_help`: a question about the app never triggers the jump.
 # 21 once each turn retrieves what it needs instead of jumping: the 19 tools
 # almost every request uses, plus `app_help` and `analyze_data_file`.
-_EXPECTED_CORE_COUNT = 21
+_EXPECTED_CORE_COUNT = 22
+# 22 with `update_plan`, which a long job of any kind opens with.
 # 25: the `cli_setup` bundle, `shell_session` (get_shell_state,
 # reset_shell_session), plus `browser_nav` and `browser_use`.
 # 26 with `audio_generation`; 27 with `email_threads`; 28 with `speech`;
-# 29 with `app_help`.
-_EXPECTED_BUNDLE_COUNT = 29
+# 29 with `app_help`; 30 with `plan`.
+_EXPECTED_BUNDLE_COUNT = 30
 
 _EXPECTED_SKILL_LIBRARY_TOOLS = frozenset(
     {
@@ -324,3 +326,34 @@ def test_a_route_hidden_from_the_schema_is_off_the_contract(tmp_path):
     )
     count, _, ops = capability_matrix._derive_rest(server)
     assert ops == ["memory"] and count == 1
+
+
+def test_native_comparison_separates_names_from_coverage():
+    report = capability_matrix.compare_native_tools(["file_read", "remember"])
+    assert report["same_name"] == ["remember"]
+    assert report["native_only"] == ["file_read"]
+    assert report["enabled_count"] == 2
+    assert "read_file" in report["historical_only"]
+    assert "set_reasoning_effort" not in report["historical_only"]
+    assert report["historical_count"] == len(report["historical_only"]) + 1
+
+
+def test_matrix_distinguishes_native_catalog_from_reference(matrix):
+    doc = capability_matrix.render_markdown(matrix)
+    native, baseline = doc.split("## Historical Python baseline")
+    assert "--compare-native" in native
+    assert "`file_read`" in native.split("### Native catalog only")[1]
+    assert "`read_file`" in native.split("### Python reference only")[1]
+    assert "**tools_count**" in baseline
+
+
+def test_migration_routes_cover_each_retired_name_once():
+    fixture = capability_matrix._REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    catalog = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
+    historical = capability_matrix.compare_native_tools(catalog)["historical_only"]
+    mapped = []
+    for previous, current, note in capability_matrix.MIGRATION_ROUTES:
+        mapped.extend(previous.split())
+        assert current.split() and set(current.split()) <= set(catalog)
+        assert note.strip()
+    assert sorted(mapped) == historical

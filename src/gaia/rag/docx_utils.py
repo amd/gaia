@@ -6,6 +6,8 @@
 import zipfile
 from pathlib import Path
 
+from gaia.rag.docx_math import MATH_TAGS, equation_text
+
 #: Uncompressed size above which a .docx is refused as a likely zip bomb.
 MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 
@@ -25,6 +27,29 @@ _CORRUPT_HINT = (
 )
 
 
+def _read_notes(doc) -> dict:
+    """Map each note reference tag to its label and that kind's notes by id.
+
+    Word stores footnotes and endnotes in parts of their own.
+    """
+    from docx.oxml import parse_xml  # pylint: disable=import-outside-toplevel
+    from docx.oxml.ns import qn  # pylint: disable=import-outside-toplevel
+
+    notes = {}
+    references = [qn("w:footnoteReference"), qn("w:endnoteReference")]
+    for kind in ("footnote", "endnote"):
+        for rel in doc.part.rels.values():
+            if not rel.is_external and rel.reltype.endswith(f"/{kind}s"):
+                root = parse_xml(rel.target_part.blob)
+                # Word has no notes in notes, but a crafted file can have notes
+                # that refer to each other without end.
+                for ref in list(root.iter(*references)):
+                    ref.getparent().remove(ref)
+                by_id = {note.get(qn("w:id")): note for note in root}
+                notes[qn(f"w:{kind}Reference")] = (kind.capitalize(), by_id)
+    return notes
+
+
 def extract_docx_text(docx_path: str) -> str:
     """Extract the text of a Word (.docx) document in reading order.
 
@@ -32,10 +57,13 @@ def extract_docx_text(docx_path: str) -> str:
     interleaved. Paragraph text is collected by walking the inline tree,
     so runs nested in hyperlinks, **content controls** (``w:sdt`` — the
     fields used by form/template documents), and textboxes are captured —
-    not just the direct runs that ``Paragraph.text`` exposes. Tabs and
+    not just the direct runs that ``Paragraph.text`` exposes. Equations are
+    written on one line (``(a+b)/c``, ``x^2``). Tabs and
     line/page breaks become whitespace so adjacent words don't glue
     together, and the ``mc:Fallback`` (VML) twin of a DrawingML textbox is
-    skipped so shape text isn't emitted twice. Table cells (including
+    skipped so shape text isn't emitted twice. So is the old place of text
+    moved with Track Changes (``w:moveFrom``). Footnotes and endnotes follow
+    the paragraph that refers to them. Table cells (including
     tables nested in a cell, and rows/cells wrapped in repeating-section
     content controls) and block-level content controls are recursed into.
 
@@ -91,6 +119,7 @@ def extract_docx_text(docx_path: str) -> str:
         # swallows a lock and reports the file as not a package.
         with open(docx_path, "rb") as stream:
             doc = Document(stream)
+        notes = _read_notes(doc)
     except Exception as e:
         raise WordReadError(
             f"Could not read Word file: {file_name}\nReason: {e}\n{_CORRUPT_HINT}"
@@ -98,38 +127,60 @@ def extract_docx_text(docx_path: str) -> str:
 
     w_p, w_tbl, w_sdt = qn("w:p"), qn("w:tbl"), qn("w:sdt")
     w_sdt_content = qn("w:sdtContent")
-    w_tr, w_tc = qn("w:tr"), qn("w:tc")
+    w_tr, w_tc, w_tr_pr = qn("w:tr"), qn("w:tc"), qn("w:trPr")
     w_t, w_tab = qn("w:t"), qn("w:tab")
+    w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
+    w_del, w_move_from = qn("w:del"), qn("w:moveFrom")
+    w_id = qn("w:id")
     # ``mc`` (markup-compatibility) isn't in python-docx's prefix map,
     # so qn() can't resolve it — use the namespace URI directly.
     mc_fallback = (
         "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
     )
 
-    def _para_runs(elem, out):
+    def _para_runs(elem, out, refs):
         # Walk a paragraph's inline tree in document order, translating
         # leaf elements to text. Descends through runs, hyperlinks,
         # inline content controls (w:sdt), and textbox content so their
         # text is captured — but skips ``mc:Fallback`` (the VML twin of
-        # a DrawingML textbox) so shape text is not emitted twice.
+        # a DrawingML textbox) and ``w:moveFrom`` (where moved text used
+        # to be) so their text is not emitted twice, and ``w:del`` (deleted
+        # text). References to notes are collected in ``refs``.
         for child in elem:
             tag = child.tag
             if tag == w_t:
                 out.append(child.text or "")
-            elif tag == w_tab:
+            elif tag in (w_tab, w_ptab):
                 out.append("\t")
+            elif tag == w_hyphen:
+                out.append("-")
             elif tag in (w_br, w_cr):
                 out.append("\n")
-            elif tag == mc_fallback:
+            elif tag in MATH_TAGS:
+                out.append(equation_text(child))
+            elif tag in notes:
+                refs.append(child)
+            elif tag in (mc_fallback, w_del, w_move_from):
                 continue
             else:
-                _para_runs(child, out)
+                _para_runs(child, out, refs)
 
-    def _paragraph_text(p_elem):
+    def _paragraph_text(p_elem, refs):
         out = []
-        _para_runs(p_elem, out)
+        _para_runs(p_elem, out, refs)
         return "".join(out).strip()
+
+    def _emit_note(ref, parts):
+        label, by_id = notes[ref.tag]
+        note_parts = []
+        # Each note has one reference, so it is read once, whatever the file says.
+        for block in by_id.pop(ref.get(w_id), ()):
+            _emit(block, note_parts)
+        # On one line, so that it stays apart from the text and in its table row.
+        text = " ".join(" ".join(note_parts).split())
+        if text:
+            parts.append(f"{label}: {text}")
 
     def _iter_children(elem, wanted):
         # Yield direct ``wanted`` children, transparently descending
@@ -147,11 +198,16 @@ def extract_docx_text(docx_path: str) -> str:
         # Recursively walk a block element in document order, appending
         # text fragments. Unknown tags (section props, etc.) are skipped.
         if elem.tag == w_p:
-            para_text = _paragraph_text(elem)
+            refs = []
+            para_text = _paragraph_text(elem, refs)
             if para_text:
                 parts.append(para_text)
+            for ref in refs:
+                _emit_note(ref, parts)
         elif elem.tag == w_tbl:
             for row in _iter_children(elem, w_tr):
+                if row.find(f"{w_tr_pr}/{w_del}") is not None:
+                    continue
                 cells = []
                 for cell in _iter_children(row, w_tc):
                     cell_parts = []

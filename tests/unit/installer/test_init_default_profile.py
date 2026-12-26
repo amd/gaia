@@ -31,8 +31,8 @@ import pytest
 from gaia.cli import build_parser
 from gaia.installer.init_command import (
     DEFAULT_INIT_PROFILE,
-    HUB_INSTALL_AGENTS,
     INIT_PROFILES,
+    NATIVE_INSTALL_AGENTS,
     InitCommand,
 )
 
@@ -71,7 +71,7 @@ class TestBareInitTargetsTheFlagship:
         the TUI, which spawns the flagship binary."""
         profile = INIT_PROFILES[FLAGSHIP_AGENT_ID]
         assert profile["agent"] == FLAGSHIP_AGENT_ID
-        assert profile["agent"] in HUB_INSTALL_AGENTS
+        assert profile["agent"] in NATIVE_INSTALL_AGENTS
 
     def test_flagship_profile_carries_the_chat_models_and_ui_extras(self):
         """A flagship session needs the chat LLM, the RAG/memory embedder and
@@ -301,7 +301,7 @@ class TestGoTuiContract:
         with pytest.raises(SystemExit) as exc:
             main()
         assert exc.value.code == 2
-        assert "only apply with --check" in capsys.readouterr().err
+        assert "--load only applies with --check" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "error",
@@ -497,30 +497,15 @@ class TestRuntimeFailureStillInstallsTheFlagship:
 
     @pytest.fixture
     def cold_home(self, tmp_path, monkeypatch):
-        import importlib.util
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
 
         monkeypatch.setenv("GAIA_HOME", str(tmp_path / ".gaia"))
-        real_find_spec = importlib.util.find_spec
-        # The repo's conftest puts hub/agents/gaia/python on sys.path; a user's
-        # machine has no such wheel.
-        monkeypatch.setattr(
-            importlib.util,
-            "find_spec",
-            lambda name, *a, **kw: (
-                None if name == FLAGSHIP_IMPORT_NAME else real_find_spec(name, *a, **kw)
-            ),
-        )
+        monkeypatch.setattr(fetch, "verified_native_flagship", lambda: None)
+        monkeypatch.setattr(gaiacpp_fetch, "asset_name", lambda: "gaiacpp-linux-x64")
         return tmp_path
 
-    def _run(
-        self,
-        failing_step,
-        install_effect=None,
-        index_effect=None,
-        emit=None,
-        source_effect=None,
-    ):
-        from gaia.hub import installer as hub_installer
+    def _run(self, failing_step, install_effect=None, emit=None, installed=None):
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
 
         cmd = InitCommand(profile=FLAGSHIP_AGENT_ID, yes=True, skip_webui_build=True)
         if emit is not None:
@@ -538,24 +523,17 @@ class TestRuntimeFailureStillInstallsTheFlagship:
             patch.object(InitCommand, name, return_value=ok)
             for name, ok in steps.items()
         ]
-        install = patch.object(
-            hub_installer,
-            "install",
-            return_value=SimpleNamespace(path=None),
-            side_effect=install_effect,
-        )
         with (
-            patch(
-                "gaia.hub.prerelease.flagship_source",
-                return_value=None,
-                side_effect=source_effect,
-            ),
+            patch.object(fetch, "verified_native_flagship", return_value=installed),
+            patch.object(gaiacpp_fetch, "installed_version", return_value="0.28.2"),
+            patch.object(gaiacpp_fetch, "update_available", return_value=False),
+            patch.object(
+                gaiacpp_fetch, "download", side_effect=install_effect
+            ) as install_mock,
             patch(
                 "gaia.hub.catalog.load_index",
-                return_value=SimpleNamespace(agents=[{"id": FLAGSHIP_AGENT_ID}]),
-                side_effect=index_effect,
+                side_effect=AssertionError("asked Hub for launcher"),
             ),
-            install as install_mock,
         ):
             for p in patches:
                 p.start()
@@ -579,33 +557,32 @@ class TestRuntimeFailureStillInstallsTheFlagship:
         code, install_mock = self._run(failing_step)
 
         assert code == 1, "a failed runtime step must still fail init"
-        install_mock.assert_called_once_with(FLAGSHIP_AGENT_ID, trusted=True)
+        install_mock.assert_called_once()
 
     def test_an_installed_flagship_is_not_downloaded_again(self, cold_home):
-        from gaia.hub import installer as hub_installer
-
-        with patch.object(hub_installer, "read_sentinel", return_value=object()):
-            code, install_mock = self._run("_ensure_lemonade_ready")
-
+        code, install_mock = self._run(
+            "_ensure_lemonade_ready", installed=cold_home / "gaiacpp"
+        )
         assert code == 1
         install_mock.assert_not_called()
 
     def test_no_build_for_this_machine_does_not_claim_setup_finished(
         self, cold_home, capsys
     ):
-        from gaia.hub.installer import UnsupportedPlatformError
+        from gaia.daemon.sidecars.errors import PlatformError
 
-        code, _ = self._run(
-            "_ensure_lemonade_ready",
-            install_effect=UnsupportedPlatformError("no artifact for win-arm64"),
-        )
-
+        with patch(
+            "gaia.daemon.sidecars.gaiacpp_fetch.asset_name",
+            side_effect=PlatformError("no native build"),
+        ):
+            code, install = self._run("_ensure_lemonade_ready")
         assert code == 1
+        install.assert_not_called()
         out = capsys.readouterr().out
-        assert "has no build for this machine" in out
+        assert "no native build" in out
         assert "Everything else is set up" not in out
 
-    def test_an_unreachable_hub_marks_the_agent_row_failed(self, cold_home):
+    def test_an_unreachable_release_marks_the_agent_row_failed(self, cold_home):
         seen = []
 
         def emit(event, **fields):
@@ -613,11 +590,11 @@ class TestRuntimeFailureStillInstallsTheFlagship:
                 seen.append(fields["state"])
 
         code, install_mock = self._run(
-            None, index_effect=OSError("hub is down"), emit=emit
+            None, install_effect=RuntimeError("release is down"), emit=emit
         )
 
         assert code == 1
-        install_mock.assert_not_called()
+        install_mock.assert_called_once()
         assert seen == ["active", "failed"]
 
     @staticmethod
@@ -628,28 +605,23 @@ class TestRuntimeFailureStillInstallsTheFlagship:
 
         return emit
 
-    def test_a_dropped_hub_connection_says_a_retry_may_help(self, cold_home):
+    def test_a_dropped_release_connection_says_a_retry_may_help(self, cold_home):
         import requests
 
         seen = []
         code, _ = self._run(
             None,
-            index_effect=requests.ConnectionError("reset"),
+            install_effect=self._release_failure(requests.ConnectionError("reset")),
             emit=self._agent_rows(seen),
         )
 
         assert code == 1
         assert seen == [("active", None), ("failed", "transient")]
 
-    def _rc_failure(self, cause):
-        from gaia.hub import prerelease
-
-        try:
-            raise prerelease.PrereleaseFlagshipError(
-                "Could not read gaia-agent-release.json. Check your network; ..."
-            ) from cause
-        except prerelease.PrereleaseFlagshipError as exc:
-            return exc
+    def _release_failure(self, cause):
+        error = RuntimeError("Could not download gaiacpp")
+        error.__cause__ = cause
+        return error
 
     def test_a_missing_release_file_says_a_retry_will_not_help(self, cold_home):
         import requests
@@ -659,14 +631,14 @@ class TestRuntimeFailureStillInstallsTheFlagship:
         seen = []
         code, install_mock = self._run(
             None,
-            source_effect=self._rc_failure(
+            install_effect=self._release_failure(
                 requests.HTTPError("404 Not Found", response=resp)
             ),
             emit=self._agent_rows(seen),
         )
 
         assert code == 1
-        install_mock.assert_not_called()
+        install_mock.assert_called_once()
         assert seen == [("active", None), ("failed", "other")]
 
     def test_a_timed_out_release_file_says_a_retry_may_help(self, cold_home):
@@ -675,7 +647,9 @@ class TestRuntimeFailureStillInstallsTheFlagship:
         seen = []
         code, _ = self._run(
             None,
-            source_effect=self._rc_failure(requests.ReadTimeout("Read timed out.")),
+            install_effect=self._release_failure(
+                requests.ReadTimeout("Read timed out.")
+            ),
             emit=self._agent_rows(seen),
         )
 
@@ -683,14 +657,16 @@ class TestRuntimeFailureStillInstallsTheFlagship:
         assert seen == [("active", None), ("failed", "transient")]
 
     def test_a_failed_agent_install_still_fails_init(self, cold_home, capsys):
-        from gaia.hub.installer import InstallError
 
         code, install_mock = self._run(
-            "_download_models", install_effect=InstallError("network died")
+            "_download_models", install_effect=RuntimeError("network died")
         )
 
         assert code == 1
         install_mock.assert_called_once()
         out = capsys.readouterr().out
-        assert "did not install either: network died" in out
+        assert (
+            "did not install either: gaiacpp could not be downloaded: network died"
+            in " ".join(out.split())
+        )
         assert "Unexpected error" not in out

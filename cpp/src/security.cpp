@@ -19,10 +19,12 @@
 #include <vector>
 
 #include "gaia/clean_console.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "long_option.h"
 #include "text_util.h"
 #include "path_utils.h"
+#include "shell_words.h"
 
 #ifdef _WIN32
 #   include <windows.h>
@@ -345,6 +347,30 @@ bool AllowedToolsStore::isAlwaysAllowed(const std::string& toolName) const {
     return allowed_.count(toolName) > 0;
 }
 
+bool AllowedToolsStore::covers(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (allowed_.count(key)) return true;
+    // Every program a shell key names, "bash_execute:mkdir"; none for any other key.
+    const auto programs = [](const std::string& of) {
+        std::set<std::string> out;
+        const size_t kind = of.find(':');
+        if (kind == std::string::npos || !isShellTool(of.substr(0, kind))) return out;
+        for (const char* named : {":cmd:", ":chat:"}) {
+            if (of.compare(kind, std::strlen(named), named) != 0) continue;
+            for (size_t at = kind + std::strlen(named); at < of.size();) {
+                const size_t end = (std::min)(of.find(", ", at), of.size());
+                out.insert(of.substr(0, kind + 1) + of.substr(at, end - at));
+                at = end + 2;
+            }
+        }
+        return out;
+    };
+    std::set<std::string> granted;
+    for (const auto& grant : allowed_) granted.merge(programs(grant));
+    const std::set<std::string> asked = programs(key);
+    return !asked.empty() && std::includes(granted.begin(), granted.end(), asked.begin(), asked.end());
+}
+
 void AllowedToolsStore::addAlwaysAllowed(const std::string& toolName) {
     std::lock_guard<std::mutex> lock(mu_);
     allowed_.insert(toolName);
@@ -396,6 +422,7 @@ void AllowedToolsStore::save() const {
     j["version"] = 1;
     j["allowed_tools"] = json::array();
     for (const auto& name : allowed_) {
+        if (name.find(":chat:") != std::string::npos) continue;  // ends with the chat
         j["allowed_tools"].push_back(name);
     }
     // Write beside the file and rename, so a crash never leaves half a list.
@@ -501,9 +528,14 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
 }
 
 // Throwing away output or merging stderr writes nothing. Each shell has its
-// own null device; the other shell's name would be a real file.
+// own null device; the other shell's name would be a real file, except that a
+// ShellSession sends nul to /dev/null before Git Bash runs the command.
 std::string dropQuietRedirects(const std::string& command, bool posixShell) {
+#ifdef _WIN32
+    std::string cmd = " " + (posixShell ? rewriteCmdNullRedirects(command) : command) + " ";
+#else
     std::string cmd = " " + command + " ";
+#endif
     if (!posixShell) {
         for (const char* q : {" 2>nul ", " >nul ", " 2>&1 "}) {
             for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
@@ -531,6 +563,35 @@ std::string dropQuietRedirects(const std::string& command, bool posixShell) {
             quote = c;
         }
         out += c;
+    }
+    return out;
+}
+
+std::string echoedExitStatusAsNumber(const std::string& command) {
+    std::string out, program;
+    char quote = 0;
+    bool inProgram = true;  // still reading the first word of this command
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char c = command[i];
+        if (c == '$' && quote != '\'' && !inProgram && program == "echo" && i + 1 < command.size() &&
+            command[i + 1] == '?' && command[i - 1] != '\\' && command[i - 1] != '$') {
+            out += '0';
+            ++i;
+            continue;
+        }
+        out += c;
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (c == ';' || c == '|' || c == '&') {
+            program.clear();
+            inProgram = true;
+            continue;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        }
+        if (!inProgram) continue;
+        if (!quote && (c == ' ' || c == '\t')) inProgram = program.empty();
+        else program += c;
     }
     return out;
 }
@@ -589,11 +650,60 @@ bool cannotWrite(const std::vector<std::string>& argv) {
         return w[value] == 't' || (w[value] == 'k' && onlyFrom(w, value + 1, "0123456789.,bdfghiMnRrV"));
     });
 }
+
+// True when a folder or file name in `word` starts with a dot, `.` itself aside. A name after a
+// backslash counts where the program takes a backslash as a folder break (`backslashBreaks`),
+// and on Windows, where an escaped dot in a pattern (grep "v1\.2") looks the same, once the
+// folder or file it names exists under `cwd`, as written or with ~ expanded.
+bool namesDotPath(const std::string& word, bool backslashBreaks, const std::filesystem::path& cwd) {
+    namespace fs = std::filesystem;
+    bool afterBackslash = false;
+    for (size_t from = 0; from < word.size();) {
+        const size_t stop = (std::min)(word.find_first_of("/\\", from), word.size());
+        if (word[from] == '.' && stop - from > 1) {
+            if (!afterBackslash) return true;
+#ifdef _WIN32
+            if (backslashBreaks) return true;
+            const std::string prefix = paths::fromShellPath(word.substr(0, stop));
+            for (const std::string& spelled : {prefix, paths::expandUser(prefix)}) {
+                std::error_code ec;
+                fs::path named = fs::u8path(spelled);
+                if (named.is_relative()) named = cwd / named;
+                if (fs::exists(named, ec)) return true;
+            }
+#else
+            (void)cwd;
+            if (backslashBreaks) return true;
+#endif
+        }
+        afterBackslash = stop < word.size() && word[stop] == '\\';
+        from = stop + 1;
+    }
+    return false;
+}
+
+// The file an option word names inside itself (`--file=X`, grep's `-fX` or `-ifX`), or "".
+std::string attachedFile(const std::string& program, const std::string& word) {
+    if (word.rfind("--file=", 0) == 0) return word.substr(7);
+    if (program != "grep" || word.size() < 3 || word[0] != '-' || word[1] == '-') return "";
+    for (size_t i = 1; i + 1 < word.size(); ++i) {
+        if (word[i] == 'f') return word.substr(i + 1);
+        // The rest of the word is this option's value, not more flags.
+        if (std::string("eABCmdD").find(word[i]) != std::string::npos) return "";
+    }
+    return "";
+}
 }  // namespace
 
-bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
+bool isReadOnlyShellCommand(const std::string& command, bool posixShell, const std::string& cwd) {
     if (command.find_first_not_of(" \t") == std::string::npos) return false;
-    const std::string cmd = dropQuietRedirects(command, posixShell);
+    // An empty base leaves a relative name to the process's own folder.
+    const std::filesystem::path base =
+        cwd.empty() ? std::filesystem::path() : std::filesystem::u8path(paths::fromShellPath(cwd));
+    // After a cd the shell no longer stands in `base`, so what a backslash name reaches is unknown.
+    bool moved = false;
+    std::string cmd = dropQuietRedirects(command, posixShell);
+    if (posixShell) cmd = echoedExitStatusAsNumber(cmd);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
     // bash expands an unquoted * ? or [ into folder entries, so a file named
@@ -626,6 +736,12 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
         const std::string program = posixShell ? argv[0] : lowerAscii(argv[0]);
         if (!readers.count(program)) return false;
         if ((program == "sort" || program == "uniq" || program == "sed") && !cannotWrite(argv)) return false;
+#ifdef _WIN32
+        const bool backslashBreaks = !posixShell || moved;
+#else
+        const bool backslashBreaks = !posixShell;
+#endif
+        if (program == "cd" || program == "chdir" || program == "pushd") moved = true;
         for (size_t i = 1; i < argv.size(); ++i) {
             const std::string& a = argv[i];
             if (a.empty()) continue;
@@ -656,6 +772,10 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             }
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
+            // No list keeps up with dot-files (.env.staging, .git-credentials), so naming one asks.
+            if (a[0] != '-' && namesDotPath(a, backslashBreaks, base)) return false;
+            const std::string attached = attachedFile(program, a);
+            if (!attached.empty() && namesDotPath(attached, backslashBreaks, base)) return false;
             // hostname with a name sets it.
             if (program == "hostname" && a[0] != '-') return false;
             if (program != "find") continue;
@@ -668,20 +788,14 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     return true;
 }
 
-namespace {
-struct CredentialWords {
-    std::vector<std::vector<std::string>> segments{{}};
-    std::vector<std::string> inputs;  // words after `<`
-};
-
-// Words by segment, tolerant where isReadOnlyShellCommand is strict: any shell's operators end a
-// command, `$(` and backquotes open one, and a redirection's target is set aside.
-CredentialWords credentialWords(const std::string& command) {
-    CredentialWords out;
+namespace detail {
+ShellWords shellWords(const std::string& command) {
+    ShellWords out;
     std::string word;
     bool inWord = false;
     enum class Next { Word, Input, Output, HereDoc } next = Next::Word;
     char quote = 0;
+    bool inBackquote = false;
     const auto endWord = [&] {
         if (inWord) {
             if (next == Next::Input) out.inputs.push_back(word);
@@ -708,12 +822,27 @@ CredentialWords credentialWords(const std::string& command) {
             inWord = true;
         } else if (c == ' ' || c == '\t') {
             endWord();
+        } else if (c == '$' && i + 1 < command.size() && command[i + 1] == '{' &&
+                   command.find('}', i + 2) != std::string::npos &&
+                   command.find_first_of("$`(){};|&<>'\" \t\r\n", i + 2) >= command.find('}', i + 2)) {
+            // ${NAME} stays in its word, so a check of the word sees the expansion.
+            const size_t close = command.find('}', i + 2);
+            word += command.substr(i, close - i + 1);
+            inWord = true;
+            i = close;
+        } else if ((c == '$' && i + 1 < command.size() && command[i + 1] == '(') || (c == '`' && !inBackquote)) {
+            // A substitution standing as a word leaves a mark there; what it runs is a segment of its own.
+            if (!inWord) {
+                word = c == '`' ? "`" : "$(";
+                inWord = true;
+            }
+            newSegment();
+            if (c == '`') inBackquote = true;
+            else ++i;
         } else if (c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`' || c == '\n' ||
                    c == '\r' || c == '{' || c == '}') {
+            if (c == '`') inBackquote = false;
             newSegment();
-        } else if (c == '$' && i + 1 < command.size() && command[i + 1] == '(') {
-            newSegment();
-            ++i;
         } else if (c == '<' || c == '>') {
             // `2>`: the digit is the stream, not a word.
             if (c == '>' && inWord && word.find_first_not_of("0123456789") == std::string::npos) {
@@ -736,6 +865,31 @@ CredentialWords credentialWords(const std::string& command) {
     endWord();
     return out;
 }
+
+size_t programIndex(const std::vector<std::string>& seg) {
+    static const std::set<std::string> wrappers = {"sudo", "env", "command", "nohup", "time", "nice", "exec",
+                                                   "builtin", "xargs", "busybox", "doas"};
+    size_t at = 0;
+    bool afterWrapper = false;
+    while (at < seg.size()) {
+        const std::string& w = seg[at];
+        const size_t eq = w.find('=');
+        const bool assignment = eq != std::string::npos && eq > 0 && w.find_first_of("/\\") > eq &&
+                                (std::isalpha(static_cast<unsigned char>(w[0])) || w[0] == '_');
+        if (assignment || wrappers.count(programName(w))) {
+            afterWrapper = afterWrapper || !assignment;
+            ++at;
+        } else if (afterWrapper && !w.empty() && w[0] == '-') {
+            ++at;
+        } else {
+            break;
+        }
+    }
+    return at;
+}
+}  // namespace detail
+
+namespace {
 
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.
 std::string credentialWord(const std::string& word, const std::filesystem::path& cwd) {
@@ -762,37 +916,20 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
         "cp", "copy", "xcopy", "robocopy", "scp", "rsync", "copy-item", "cpi", "certutil", "openssl", "source", "."};
     static const std::set<std::string> copiers = {"cp", "copy", "xcopy", "robocopy", "scp", "rsync", "copy-item", "cpi"};
     static const std::set<std::string> uploaders = {"curl", "wget", "http", "https", "xh", "httpie"};
-    static const std::set<std::string> wrappers = {"sudo", "env", "command", "nohup", "time", "nice", "exec",
-                                                   "builtin", "xargs", "busybox", "doas"};
     std::error_code ec;
     const fs::path base = cwd.empty() ? fs::current_path(ec) : fs::u8path(cwd);
     const auto refusal = [](const std::string& what, const std::string& word, const std::string& why) {
         return "Not run: " + what + " '" + word + "' would put a credential file in the output. " + why +
                " Shell commands may not read it, even after approval.";
     };
-    const CredentialWords parsed = credentialWords(command);
+    const detail::ShellWords parsed = detail::shellWords(command);
     for (const auto& word : parsed.inputs) {
         const std::string why = credentialWord(word, base);
         if (!why.empty()) return refusal("reading", word, why);
     }
     for (const auto& seg : parsed.segments) {
-        size_t at = 0;
         // Variable settings, wrappers and their options run nothing of their own.
-        bool afterWrapper = false;
-        while (at < seg.size()) {
-            const std::string& w = seg[at];
-            const size_t eq = w.find('=');
-            const bool assignment = eq != std::string::npos && eq > 0 && w.find_first_of("/\\") > eq &&
-                                    (std::isalpha(static_cast<unsigned char>(w[0])) || w[0] == '_');
-            if (assignment || wrappers.count(programName(w))) {
-                afterWrapper = afterWrapper || !assignment;
-                ++at;
-            } else if (afterWrapper && w[0] == '-') {
-                ++at;
-            } else {
-                break;
-            }
-        }
+        const size_t at = detail::programIndex(seg);
         if (at >= seg.size()) continue;
         const std::string program = programName(seg[at]);
         const bool reads = readers.count(program) != 0;
@@ -832,153 +969,105 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
     return "";
 }
 
+namespace {
+// A word without escapes, edge punctuation, folder or launcher suffix, as gaiapy's _bare_word reads it.
+std::string bareWord(const std::string& token) {
+    std::string word;
+    for (const char c : token) {
+        if (c != '^' && c != '`') word += c;
+    }
+    static const std::string edges = " \t\r\n\"'$(){}[]&;|,";
+    const size_t first = word.find_first_not_of(edges);
+    if (first == std::string::npos) return "";
+    word = lowerAscii(word.substr(first, word.find_last_not_of(edges) - first + 1));
+    const size_t slash = word.find_last_of("/\\");
+    if (slash != std::string::npos) word = word.substr(slash + 1);
+    static const std::set<std::string> gaiaPrograms = {"gaia", "gaia-cli", "gaia.cli"};
+    if (word.rfind("-m", 0) == 0 && gaiaPrograms.count(word.substr(2))) return word.substr(2);
+    for (const char* suffix : {".exe", ".cmd", ".bat", ".ps1"}) {
+        const size_t n = std::strlen(suffix);
+        if (word.size() >= n && word.compare(word.size() - n, n, suffix) == 0) return word.substr(0, word.size() - n);
+    }
+    return word;
+}
+
+// The `gaia <subcommand>` among `words` that only the user may run, or "".
+std::string humanOnlyGaiaCall(const std::vector<std::string>& words) {
+    static const std::set<std::string> gaiaPrograms = {"gaia", "gaia-cli", "gaia.cli"};
+    static const std::set<std::string> humanOnly = {"skill", "trust", "project"};
+    for (size_t i = 0; i < words.size(); ++i) {
+        if (!gaiaPrograms.count(bareWord(words[i]))) continue;
+        bool takesValue = false;
+        for (size_t k = i + 1; k < words.size(); ++k) {
+            const std::string& word = words[k];
+            const std::string first = bareWord(word.substr(0, word.find_first_of(" \t\r\n")));
+            if (humanOnly.count(first)) return "gaia " + first;
+            if (!word.empty() && word[0] == '-') {
+                takesValue = word.find('=') == std::string::npos;
+                continue;
+            }
+            if (!takesValue) break;
+            takesValue = false;
+        }
+    }
+    return "";
+}
+
+// True for a Python module that changes skill or folder trust, or installs agent code, when run.
+bool isTrustModule(const std::string& bare) {
+    static const std::vector<std::string> modules = {
+        "gaia.cli",           "gaia.__main__",        "gaia.project_trust",  "gaia.project_trust_cli",
+        "gaia.skills.cli",    "gaia.skills.capture",  "gaia.skills.install", "gaia.skills.signing",
+        "gaia.skills.drift",  "gaia.skills.publish",  "gaia.skills.link",    "gaia.skills.migrate",
+        "gaia.skills.human_only", "gaia.hub.installer", "gaia.installer.export_import"};
+    for (const std::string& module : modules) {
+        if (bare.rfind(module, 0) != 0) continue;
+        if (bare.size() == module.size()) return true;
+        const unsigned char next = static_cast<unsigned char>(bare[module.size()]);
+        if (!std::isalnum(next) && next != '_') return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::string humanOnlyShellCommand(const std::string& command) {
+    // Clearing the marker is the one way past the commands' own refusal.
+    if (lowerAscii(command).find(lowerAscii(kAgentChildEnvVar)) != std::string::npos) return kAgentChildEnvVar;
+    // Programs that run a string they are given as a script.
+    static const std::set<std::string> interpreters = {
+        "sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh", "python", "python3", "py",
+        "node", "perl", "ruby", "php", "eval", "ssh", "wsl", "su", "watch", "timeout", "xargs", "env", "sudo"};
+    for (const auto& seg : detail::shellWords(command).segments) {
+        std::vector<std::string> words = seg;
+        const bool runsScript = std::any_of(seg.begin(), seg.end(), [&](const std::string& word) {
+            return interpreters.count(detail::programName(word)) != 0;
+        });
+        if (runsScript) {
+            // A script's strings are read too: one of them may be what it runs.
+            for (const std::string& word : seg) {
+                for (size_t from = 0; from < word.size();) {
+                    const size_t stop = (std::min)(word.find_first_of(" \t\r\n'\",;()[]{}", from), word.size());
+                    if (stop > from) {
+                        const std::string piece = word.substr(from, stop - from);
+                        if (isTrustModule(bareWord(piece))) return "gaia skill";
+                        words.push_back(piece);
+                    }
+                    from = stop + 1;
+                }
+            }
+        }
+        const std::string call = humanOnlyGaiaCall(words);
+        if (!call.empty()) return call;
+    }
+    return "";
+}
+
+std::string humanOnlyRefusal(const std::string& command, const std::string& spelled) {
+    return "Not offered: `" + command + "` \xE2\x80\x94 '" + spelled +
+           "' is not permitted for GAIA: promoting, installing or trusting a skill, and trusting a folder's "
+           "guidance, is the user's decision, made from their own terminal, and no approval lets the agent run it.";
+}
+
 // internetRefusal and webFetchRefusal are in internet_refusal.cpp.
-
-namespace {
-std::string oneCommandScope(const std::string& cmd);
-
-}  // namespace
-
-std::string shellCommandScope(const std::string& command, bool posixShell) {
-    const std::string cmd = detail::trim(command);
-    if (cmd.empty()) return "exact:";
-    // A second line is a second command; checked before the words below are rejoined with spaces.
-    if (cmd.find_first_of("\r\n") != std::string::npos) return "exact:" + cmd;
-    // `2>&1` as a word of its own only joins the two outputs; it writes nothing.
-    std::string plain;
-    {
-        std::istringstream words(cmd);
-        bool merged = false;
-        for (std::string w; words >> w;) {
-            if (w == "2>&1") merged = true;
-            else plain += (plain.empty() ? "" : " ") + w;
-        }
-        if (!merged) plain = cmd;  // spacing as written
-    }
-    // Approved only as written: as the user saw it, `2>&1` and all.
-    const std::string exact = "exact:" + cmd;
-    // Split at && || ; |. A quote, & or anything else oneCommandScope refuses leaves a part it rejects.
-    std::vector<std::string> parts(1);
-    for (size_t i = 0; i < plain.size(); ++i) {
-        const char c = plain[i];
-        const bool dbl = i + 1 < plain.size() && plain[i + 1] == c;
-        if (c == ';' || c == '|' || (c == '&' && dbl)) {
-            parts.emplace_back();
-            if (dbl && c != ';') ++i;
-        } else {
-            parts.back() += c;
-        }
-    }
-    // A line grants every program in it, like Full-featured, and a delete in a line is never granted.
-    // cd and a read filter (| head) are left out only where that part would run without asking on its own.
-    static const std::set<std::string> filters = {"cd", "head", "tail", "grep", "wc", "cat", "echo"};
-    static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
-                                                  "git reset",   "git restore",   "git push",  "git branch",
-                                                  "git stash",   "git checkout"};
-    std::vector<std::string> families, readers;
-    for (const std::string& part : parts) {
-        const std::string scope = oneCommandScope(detail::trim(part));
-        if (scope.rfind("cmd:", 0) != 0) return exact;
-        const std::string family = scope.substr(4);
-        if (parts.size() > 1 && deletes.count(family)) return exact;
-        const bool quiet = filters.count(family) && isReadOnlyShellCommand(part, posixShell);
-        if (quiet && family == "cd") continue;
-        auto& list = quiet ? readers : families;
-        if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
-    }
-    // A line that only reads (`cat a | head`) is granted as its first program.
-    if (families.empty()) families.push_back(readers.empty() ? "cd" : readers.front());
-    std::string joined;
-    for (const auto& family : families) joined += (joined.empty() ? "" : ", ") + family;
-    return "cmd:" + joined;
-}
-
-namespace {
-// The grant one command with no `cd` before it falls under.
-std::string oneCommandScope(const std::string& cmd) {
-    if (cmd.empty()) return "exact:";
-    // Anything that runs a second thing or hides a word is approved only as written.
-    // cmd.exe expands %VAR% and !VAR! and drops ^ before the program sees its words.
-    for (const char* op : {";", "&", "|", "`", "$", ">", "<", "\n", "(", "\\", "\"", "'", "%", "^", "!"}) {
-        if (cmd.find(op) != std::string::npos) return "exact:" + cmd;
-    }
-    std::istringstream words(cmd);
-    std::string program, sub;
-    words >> program;
-#ifdef _WIN32
-    program = lowerAscii(program);
-    if (program.size() > 4 && program.compare(program.size() - 4, 4, ".exe") == 0) program.resize(program.size() - 4);
-#endif
-    // Tools whose subcommands differ in risk: the grant covers one subcommand.
-    static const std::set<std::string> withSubcommand = {
-        "git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "cargo", "go", "docker",
-        "kubectl", "gh", "make", "dotnet", "brew", "apt", "apt-get", "winget"};
-    // Programs that do one thing, whatever their arguments.
-    static const std::set<std::string> plain = {
-        "ls", "dir", "cat", "type", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "cd", "which",
-        "stat", "du", "df", "tree", "diff", "sort", "uniq", "mkdir", "md", "touch", "cp", "copy",
-        "mv", "move", "ren", "rm", "del", "rmdir", "chmod", "pytest", "ctest", "cmake", "ninja", "tsc",
-        "gcc", "g++", "cc", "c++", "clang", "clang++"};
-    // They build what they are given; these flags make them run or load something else.
-    static const std::set<std::string> compilers = {"gcc", "g++", "cc", "c++", "clang", "clang++"};
-    static const std::vector<std::string> compilerRuns = {
-        "-wrapper", "-fplugin", "-specs", "--specs", "-B", "-Wl,", "-Wa,", "-Wp,", "-Xlinker", "-Xclang",
-        "-Xassembler", "-Xpreprocessor", "-fuse-ld", "--config", "-load", "-fpass-plugin", "--ld-path"};
-    if (withSubcommand.count(program)) {
-        // A flag before the subcommand (git -C elsewhere ...) changes what runs.
-        if (!(words >> sub) || sub[0] == '-') return "exact:" + cmd;
-        // gh's verbs differ in risk too: "always" for `gh issue comment` is not one for `gh issue close`.
-        if (program == "gh") {
-            std::string action;
-            if (!(words >> action) || action[0] == '-') return "exact:" + cmd;
-            return "cmd:gh " + sub + " " + action;
-        }
-        return "cmd:" + program + " " + sub;
-    }
-    if (plain.count(program)) {
-        // A flag that runs another program or writes a file is approved only as written.
-        for (std::string w; words >> w;) {
-            // A grant for a program covers work in the folder, not a path that climbs out of it or names home.
-            if (w[0] == '~') return "exact:" + cmd;
-            // A wildcard in an absolute path (/*, /h*/me) can match any folder on the machine.
-            const bool absolute = w[0] == '/' || (w.size() > 1 && w[1] == ':');
-            if (absolute && w.find_first_of("*?[{") != std::string::npos) return "exact:" + cmd;
-            for (size_t dots = w.find(".."); dots != std::string::npos; dots = w.find("..", dots + 1)) {
-                // C:..\x climbs from the drive's current folder.
-                const bool starts = dots == 0 || w[dots - 1] == '/' || w[dots - 1] == '\\' || w[dots - 1] == '=' ||
-                                    w[dots - 1] == ':';
-                const size_t next = dots + 2;
-                if (starts && (next == w.size() || w[next] == '/' || w[next] == '\\')) return "exact:" + cmd;
-            }
-            // A response file holds more flags; -o../x climbs without a path of its own.
-            if (compilers.count(program) && (w[0] == '@' || w.find("..") != std::string::npos)) return "exact:" + cmd;
-            if (w.size() < 2) continue;
-#ifdef _WIN32
-            if (program == "sort" && w[0] == '/' && (w[1] == 'o' || w[1] == 'O')) return "exact:" + cmd;
-#endif
-            if (w[0] != '-') continue;
-            const bool longOpt = w[1] == '-';
-            bool risky = false;
-            if (program == "rg") {
-                risky = w.rfind("--pre", 0) == 0 || w.rfind("--hostname-bin", 0) == 0;
-            } else if (program == "sort") {
-                risky = (!longOpt && w.find('o') != std::string::npos) || detail::mayBeLongOption(w, "--output") ||
-                        detail::mayBeLongOption(w, "--compress-program");
-            } else if (program == "tree") {
-                risky = (!longOpt && w.find('o') != std::string::npos) || detail::mayBeLongOption(w, "--output");
-            } else if (program == "cmake") {
-                risky = !longOpt && (w[1] == 'P' || w[1] == 'E' || w[1] == 'C');
-            } else if (compilers.count(program)) {
-                risky = std::any_of(compilerRuns.begin(), compilerRuns.end(),
-                                    [&](const std::string& flag) { return w.rfind(flag, 0) == 0; });
-            }
-            if (risky) return "exact:" + cmd;
-        }
-        return "cmd:" + program;
-    }
-    // Interpreters, wrappers (env, xargs, sudo), a path to a program, VAR=x cmd.
-    return "exact:" + cmd;
-}
-}  // namespace
 
 } // namespace gaia

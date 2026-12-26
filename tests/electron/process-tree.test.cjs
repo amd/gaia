@@ -393,6 +393,25 @@ describe("listProcesses on a loaded PC", () => {
     expect(listTimeoutMs("win32")).toBeGreaterThanOrEqual(15000);
     expect(seen.timeout).toBe(listTimeoutMs("win32"));
   });
+
+  test("a restart can wait longer for the table than a quit", async () => {
+    const { child } = await startTree([], 1);
+    const seen = [];
+    const listProcesses = async (opts) => {
+      seen.push(opts.tableTimeoutMs);
+      return [{ pid: child.pid, ppid: process.pid, command: "root", started: null }];
+    };
+    await killProcessTree(child, { ...quiet, listProcesses, tableTimeoutMs: 60000 });
+    expect(seen[0]).toBe(60000);
+
+    let timeout;
+    const execFile = (_cmd, _args, options, cb) => {
+      timeout = options.timeout;
+      cb(null, "");
+    };
+    await require("../../src/gaia/apps/webui/services/process-tree.cjs").listProcesses({ platform: "win32", execFile, tableTimeoutMs: 60000 });
+    expect(timeout).toBe(60000);
+  });
 });
 
 describe("pidAlive", () => {

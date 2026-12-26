@@ -21,10 +21,14 @@ Read the result in this order.
    escalating, many hosts at once), exact `first` / `last` / `peak_at` with
    `file` and `line`, `hosts` and `host_sample`.
 4. **`bursts`** - windows where errors and anomaly lines rose far above their
-   median: exact `start` / `end`, `lines`, `hosts`, `first_line`, the
+   median, worst first (any FATAL burst outranks a bigger flood of ERROR
+   noise; then excess lines, then hosts hit): exact `start` / `end`, `severity`, `lines`, `hosts`, `first_line`, the
    templates found `only_here`, and `vs_quiet_window`: the same-length quiet
    stretch just before, with what `rose` and what `fell_silent` (a heartbeat
    or a host's routine traffic stopping is often the clearest clue).
+   Within a burst, templates of the same severity that rose together are
+   grouped by whether they occur mainly here. Each group puts the templates
+   that hit more hosts in a single time bucket first.
 5. **`baseline`** - templates steady across the range. Report them once as
    background; never add them to an anomaly or alert total.
 6. **`persistent_errors`** - baseline templates at ERROR or FATAL, listed when

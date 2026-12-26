@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/egress.h"
+#include "browser_batch.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -593,6 +594,7 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
         {"web_fetch", {FETCH, {"url"}}},
         {"download_file", {FETCH, {"url"}}},
         {"open_url", {FETCH, {"url"}}},
+        {"browser_login", {FETCH, {"url"}}},
         {"browser_open", {FETCH, {"url"}}},
         {"browser_type", {FORM, {"text"}}},
     };
@@ -613,9 +615,37 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
     return out;
 }
 
+std::vector<Outbound> outbounds(const std::string& toolName, const json& args) {
+    std::vector<Outbound> out;
+    if (toolName != "browser_batch") {
+        if (auto sent = outbound(toolName, args)) out.push_back(std::move(*sent));
+        return out;
+    }
+    if (!args.is_object() || !args.contains("steps") || !args["steps"].is_array()) return out;
+    const json& steps = args["steps"];
+    for (size_t i = 0; i < steps.size() && i < browser_batch::kMaxSteps; ++i) {
+        const auto step = browser_batch::parseStep(steps[i]);
+        if (!step) break;  // the batch stops there too
+        if (auto sent = outbound("browser_" + step->tool, step->args)) out.push_back(std::move(*sent));
+    }
+    return out;
+}
+
 std::string privateSource(const std::string& toolName) {
     static const std::map<std::string, std::string> sources = {
+        {"analyze_data_file", "your spreadsheet"},
+        {"run_skill_tool", "a skill tool"},
+        {"browser_sessions", "your saved sign-in sites"},
+        {"bookmark", "your file bookmarks"},
+        {"query_data", "your tables"},
+        {"list_tables", "your table schemas"},
+        {"load_skill", "your skill instructions"},
+        {"list_files", "your file names"},
+        {"get_generation_history", "your generated images"},
         {"list_inbox", "your mail"},
+        {"list_connected_mailboxes", "your mail accounts"},
+        {"check_mailbox_access", "your mail accounts"},
+        {"list_mail_folders", "your mail folders"},
         {"read_email", "your mail"},
         {"search_email", "your mail"},
         {"get_thread", "your mail"},
@@ -626,10 +656,17 @@ std::string privateSource(const std::string& toolName) {
         {"read_clipboard", "your clipboard"},
         {"list_windows", "your open windows"},
         {"take_screenshot", "your screen"},
+        {"transcribe_audio", "your recording"},
+        {"transcribe_media", "your recording"},
+        {"analyze_transcript", "your transcript"},
+        {"refine_transcript", "your transcript"},
         {"query_documents", "your documents"},
+        {"summarize_document", "your documents"},
+        {"dictate_document", "your documents"},
         {"query_specific_file", "your documents"},
         {"search_indexed_chunks", "your documents"},
         {"dump_document", "your documents"},
+        {"search_documentation", "a connected service"},
         {"read_mcp_resource", "a connected service"},
         {"get_mcp_prompt", "a connected service"},
     };

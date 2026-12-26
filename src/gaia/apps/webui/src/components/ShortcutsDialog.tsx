@@ -16,7 +16,8 @@ export interface ShortcutEntry {
     label: MessageKey;
     keys: string;
     desktopKeys?: string;
-    desktopOnly?: boolean;
+    /** Listed only where it works: in the desktop app, or where there is a browser pane. */
+    needs?: 'desktop' | 'browserPane';
 }
 
 const NEW_CHAT_WEB_KEYS = 'Mod+Shift+O';
@@ -30,7 +31,11 @@ export const SHORTCUTS: ReadonlyArray<ShortcutEntry> = [
     { label: 'shortcuts.sidebar', keys: 'Mod+B' },
     { label: 'shortcuts.settings', keys: 'Mod+,' },
     { label: 'shortcuts.sheet', keys: 'Mod+/' },
-    { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', desktopOnly: true },
+    { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', needs: 'browserPane' },
+    { label: 'shortcuts.zoomIn', keys: 'Mod++', needs: 'desktop' },
+    { label: 'shortcuts.zoomOut', keys: 'Mod+-', needs: 'desktop' },
+    { label: 'shortcuts.zoomReset', keys: 'Mod+0', needs: 'desktop' },
+    { label: 'shortcuts.quit', keys: 'Mod+Q', needs: 'desktop' },
     { label: 'shortcuts.send', keys: 'Enter' },
     { label: 'shortcuts.newLine', keys: 'Shift+Enter' },
     { label: 'shortcuts.editLast', keys: '↑' },
@@ -43,9 +48,9 @@ export function newChatShortcut(desktop: boolean = isDesktopApp()): string {
 
 export function visibleShortcuts() {
     const desktop = isDesktopApp();
-    const hasPane = !!browserPaneApi();
+    const has = { desktop, browserPane: !!browserPaneApi() };
     return SHORTCUTS
-        .filter((s) => hasPane || !s.desktopOnly)
+        .filter((s) => !s.needs || has[s.needs])
         .map((s) => ({ label: s.label, keys: desktop && s.desktopKeys ? s.desktopKeys : s.keys }));
 }
 

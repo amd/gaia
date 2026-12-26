@@ -25,11 +25,13 @@ The pack lives in the hub's skills lane,
 [`hub/skills/`](https://github.com/amd/gaia/tree/main/hub/skills) — one directory
 per skill, alongside `hub/agents/` and `hub/components/`.
 
-**GAIA already includes them.** The `gaia` agent ships with all of these skills
-built in, plus `document-extract`, `gaia-voice` and `gaia-harness-engineering`,
-so there is nothing to install to use them. The built-in copy wins over one in
-`~/.gaia/skills/`. The rest of this page is for reading them, forking them, and
-installing skills the hub offers that GAIA does not ship.
+**GAIA already includes the starter pack.** The built-in copy of each skill
+takes precedence over one in `~/.gaia/skills/`. The native engine (`gaiacpp`)
+also uses the `gaia-voice` instructions.
+
+Only the standalone Python agent (`gaiapy`) bundles `gaia-harness-engineering`
+and `document-extract`. For a [document inventory](/guides/document-extraction)
+on `gaiacpp`, ask for every item directly.
 
 ## Find and install skills from the hub
 
@@ -131,16 +133,16 @@ In chat, ask the agent to use a skill by name. From code, load it with
 ```python
 from gaiapy import GaiaAgent, GaiaAgentConfig
 
-agent = GaiaAgent(GaiaAgentConfig())
-agent.load_skill("research-report")     # body joins the prompt
-
-print(agent.process_query("What's the current state of NPU support in llama.cpp?"))
+with GaiaAgent(GaiaAgentConfig()) as agent:
+    agent.load_skill("research-report")
+    result = agent.process_query("What's the current state of NPU support in llama.cpp?")
+    print(result["result"])
+    agent.unload_skill("research-report")
 ```
 
-`load_skill` resolves the name across the discovery roots, validates the
-manifest, registers any tools the skill provides under `<skill-name>/<tool>`,
-bridges its permissions to connector requirements, and injects the procedure
-into the session context at the start of the first user message. `unload_skill(name)` reverses all of it.
+The native agent looks up an installed skill and updates the session prompt.
+A disabled or unknown skill raises an error. Unloading a skill removes it from
+the prompt. Skills required by the current role stay loaded.
 
 On most agents a loaded body then renders in the prompt on every turn. The
 flagship `gaia` agent is the exception: it selects per turn which loaded
@@ -292,7 +294,7 @@ slide it replaced and replaces a cover with a content slide only with
 
 Finds the incident in a log rather than the noise. Its `triage_logs` tool
 (registered as `log-triage/triage_logs`) streams every file over its full time
-range, detects the format (JSON lines, syslog, Apache/Nginx, glog, `key=value`,
+range, detects the format (JSON lines, syslog, Apache/Nginx, glog, BlueGene/L RAS, `key=value`,
 CSV exports, timestamp-led lines with stack traces), groups messages into
 templates, keeps steady baseline templates apart from anomalies, reports errors
 that last the whole log as persistent, finds bursts with exact first and last
@@ -416,14 +418,17 @@ duplicates, ranks by severity × reach, and posts the reply once you approve it.
   Reads run without a per-call approval prompt — loading the skill is the consent.
   The useful writes (`gh issue create|comment|edit`, `gh pr comment`,
   `gh label create|edit`) show you the exact command and wait for a yes, a no, or
-  an "always" scoped to that one command class for the session. Commands the
-  grant doesn't cover — `gh auth token` prints a credential, `gh alias`/`gh
-  extension` run arbitrary code, `gh api -X POST` is an unbounded write — are
-  never pre-approved: each shows its exact text and a risk line and runs only
-  on a one-time yes, with no "always". Anything that ends or deletes someone
-  else's work (`gh issue close`, `gh pr close`, `gh pr merge`, `gh repo delete`,
-  `gh api -X DELETE`) is refused outright, with no prompt. GAIA tells you so
-  and gives you the command to run yourself.
+  an "always" scoped to that one command class for the session. Commands that
+  print a credential (`gh auth token`) or run arbitrary code (`gh alias`,
+  `gh extension`) are never pre-approved: each shows its exact text and runs only
+  on a one-time yes, with no "always". The skill blocks unbounded writes such
+  as `gh api -X POST`. For routine commands outside the skill's grants, such as
+  `gh pr checkout`, you can approve once or choose "always" for the session.
+  Anything that ends or deletes
+  someone else's work (`gh issue close`, `gh pr close`, `gh pr merge`,
+  `gh repo delete`, `gh api -X DELETE`) is refused outright while this skill is
+  loaded, with no prompt. GAIA tells you so and gives you the command to run
+  yourself.
 
 ### rss-digest
 

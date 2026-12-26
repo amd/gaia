@@ -2,38 +2,22 @@
 # SPDX-License-Identifier: MIT
 """Transport-agnostic half of a messaging bridge to the flagship agent.
 
-A messaging adapter (Slack today, Signal next) needs the same five things, none
-of which are platform-specific: a long-lived ``gaia-agent`` child, one turn at a
-time through it, an approval that can be answered *while* a turn is running, a
-throttle so streamed tokens do not exceed a platform's edit rate, and a terminal
-event for every turn even when the child dies. They live here so a second
-adapter is a renderer and a socket, not a second bridge.
-
-The wire is ``gaiapy.stdio``'s: newline-delimited JSON, one query per stdin
-line, canonical ``status`` / ``tool_call`` / ``tool_result`` /
-``needs_confirmation`` / ``token`` / ``final`` / ``error`` events back, and a
-``gaia_control`` line carrying an approval decision. The constants below are a
-cross-process contract with that module, kept as literals rather than imported
-because core must not depend on a hub wheel; ``tests/unit/messaging/
-test_bridge_contract.py`` pins them against the real definitions.
-
-Security posture: this module exposes no way to turn permission bypass on.
-``gaiapy.stdio`` accepts a ``bypass`` control verb, and a remote surface must
-never be able to send it — an allowlisted user is trusted to ask for a tool, not
-to silently disarm the gate for every later one. Bypass stays a local decision,
-and ``tests/unit/messaging/test_bridge.py`` pins its absence.
+Slack and Discord drive a verified gaiacpp child over JSON lines. The
+bridge serializes turns, routes approvals, and recovers from a dead child.
+Explicit custom commands must speak the same wire. Remote users cannot
+enable permission bypass through this bridge.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import queue
 import subprocess
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Set
 
 from gaia.logger import get_logger
@@ -50,6 +34,9 @@ WRITE_TOOLS = frozenset(
         "write_markdown_file",
         "write_python_file",
         "edit_python_file",
+        # gaiacpp's names for them.
+        "file_write",
+        "file_edit",
     }
 )
 
@@ -58,8 +45,109 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     """The path a file-writing tool call names ("" when it names none); None for any other call."""
     if tool not in WRITE_TOOLS or not isinstance(args, dict):
         return None
-    raw = args.get("file_path") or args.get("path")
+    # Approval to export an entire indexed document is for a local copy.
+    if tool == "file_write" and "from_document" in args:
+        return ""
+    # Prefer the field the invoked tool uses if the call contains both spellings.
+    raw = (
+        args.get("path")
+        if tool in ("file_write", "file_edit")
+        else args.get("file_path") or args.get("path")
+    )
     return raw if isinstance(raw, str) else ""
+
+
+def attachment_path(
+    tool: str, pending: str, event: Dict[str, Any], *, legacy_discord: bool = False
+) -> str:
+    """Pair a result with its call. Never take a document or script path as generated audio."""
+    data = event.get("data")
+    if not tool or event.get("tool", tool) != tool or tool_failed(data, tool):
+        return ""
+    if not isinstance(data, dict) or data.get("truncated") or data.get("error"):
+        return ""
+    if tool in WRITE_TOOLS:
+        return "" if data.get("local_only") else pending
+    if data.get("status") != "success" or data.get("copy_not_saved"):
+        return ""
+    if event.get("chat_attachment") is True and event.get("tool") == tool:
+        if tool == "take_screenshot":
+            raw = data.get("path")
+        elif tool == "generate_image":
+            raw = data.get("image_path")
+        elif tool in (
+            "generate_music",
+            "generate_sound_effect",
+            "text_to_speech",
+            "dictate_document",
+        ):
+            raw = data.get("saved_to") or data.get("audio_path")
+        else:
+            return ""
+    elif legacy_discord and "tool" not in event:
+        # Older Discord events omitted the tool name on results.
+        key = {
+            "take_screenshot": "file_path",
+            "generate_image": "image_path",
+            "generate_music": "audio_path",
+            "generate_sound_effect": "audio_path",
+        }.get(tool)
+        raw = data.get(key) if key else None
+    else:
+        return ""
+    return raw if isinstance(raw, str) else ""
+
+
+def tool_failed(data: Any, tool: str = "") -> bool:
+    """Whether a tool result reports a failure, in either agent's shape.
+
+    gaiacpp's file tools report one as ``{"error": ...}`` alone; read as a
+    success, a refused edit would send the untouched file to the chat.
+    """
+    if tool in ("file_write", "file_edit"):
+        # Only upload on an explicit success. A truncated result may hide a refusal.
+        return (
+            not isinstance(data, dict)
+            or data.get("success") is not True
+            or bool(data.get("error"))
+        )
+    if not isinstance(data, dict):
+        return False
+    if data.get("success") is False or data.get("status") in (
+        "error",
+        "denied",
+        "failed",
+    ):
+        return True
+    return bool(data.get("error")) and data.get("success") is not True
+
+
+#: The agent's stage list: 2 to 5 stages it ticks off as it works. A progress
+#: line shows the stage being worked on, never the tool. Contract with
+#: ``gaia.agents.tools.plan_tools.PLAN_TOOL``.
+PLAN_TOOL = "update_plan"
+
+
+def stage_line(args: Any) -> Optional[str]:
+    """The line for an ``update_plan`` call: ``Stage 2 of 3: Compare the sources``.
+
+    None when the list can't be read (the agent refuses it and the model sends
+    it again) or every stage is done, so the line already shown stays.
+    """
+    items = args.get("items") if isinstance(args, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    stages = []
+    for item in items:
+        content = item.get("content") if isinstance(item, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            return None
+        stages.append((" ".join(content.split()), item.get("status")))
+    for wanted in ("in_progress", "pending"):
+        for i, (content, status) in enumerate(stages, 1):
+            if status == wanted:
+                return f"Stage {i} of {len(stages)}: {content}"
+    return None
 
 
 #: Tells the agent which front-end it serves; without it the agent answers as
@@ -102,10 +190,6 @@ TERMINAL_EVENTS = frozenset({"final", "error"})
 #: The event that pauses a turn until a decision arrives.
 NEEDS_CONFIRMATION = "needs_confirmation"
 
-#: Console script installed by the ``gaia-agent-gaia`` wheel
-#: (``[project.scripts] gaia-agent = "gaiapy.entry:main"``).
-DEFAULT_AGENT_BINARY = "gaia-agent"
-
 #: How many times one channel restarts a wedged agent within
 #: ``RESTART_WINDOW_SECONDS`` before it gives up.
 MAX_AGENT_RESTARTS = 3
@@ -120,6 +204,9 @@ RESTART_NOTICE = (
 #: Said when a channel has given up on its agent; adapters pass their own.
 DEFAULT_RESTART_HINT = "Restart the messaging bridge to serve messages again."
 
+#: Said about a message that arrives while the bridge is closing.
+SHUTTING_DOWN = "GAIA is shutting down here and cannot take new messages."
+
 #: How long a stopped turn's child gets to acknowledge the stop before it is
 #: treated as wedged and shut down.
 DEFAULT_CANCEL_GRACE_SECONDS = 30.0
@@ -129,26 +216,68 @@ _IDLE_POLL_SECONDS = 0.5
 
 
 def resolve_agent_argv() -> List[str]:
-    """The flagship agent to drive: the Hub-installed binary, else PATH.
-
-    An app install puts the agent under ``~/.gaia/agents/gaia/`` and never on
-    PATH, so PATH alone would leave every app user with a bridge that cannot
-    answer. A tampered install raises rather than falling through to PATH.
-    """
-    import shutil
-
-    from gaia.daemon.sidecars.errors import PlatformError
-    from gaia.daemon.sidecars.fetch import hub_installed_binary
+    """Verify the native engine on every launch, including after a restart."""
+    from gaia.config import GaiaConfigError
+    from gaia.daemon.sidecars import fetch, native_launch
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.harnesses import HarnessUnavailableError
 
     try:
-        installed = hub_installed_binary("gaia")
-    except PlatformError as e:
-        log.info("No Hub agent binary for this platform (%s); using PATH", e)
-        installed = None
-    if installed is not None:
-        return [str(installed)]
-    found = shutil.which(DEFAULT_AGENT_BINARY)
-    return [found] if found else [DEFAULT_AGENT_BINARY]
+        program = fetch.pinned_flagship() or fetch.chosen_flagship()
+        if program != fetch.NATIVE_FLAGSHIP:
+            raise AgentChannelError(f"Messaging requires gaiacpp, not {program}.")
+        binary = fetch.verified_native_flagship()
+        if binary is None:
+            looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
+            raise AgentChannelError(
+                f"gaiacpp is missing (looked in: {looked}). Download it in "
+                "Settings or point GAIA_GAIACPP_PATH at your build."
+            )
+        flags, left_on = native_launch.settings_flags(binary)
+    except (SidecarError, HarnessUnavailableError, GaiaConfigError, ValueError) as e:
+        raise AgentChannelError(f"The GAIA agent could not be started: {e}") from e
+    if left_on:
+        raise AgentChannelError(
+            f"Update gaiacpp before starting messaging. This version cannot "
+            f"turn off {', '.join(left_on)}."
+        )
+    return [str(binary), "--stdio", *flags]
+
+
+def _gaiacpp_env() -> Dict[str, str]:
+    """Use the same external model server credentials as the daemon."""
+    from gaia.daemon.sidecars import native_launch
+    from gaia.llm.lemonade_choice import LemonadeChoiceError
+
+    try:
+        # Messaging has no desktop approvals. Only pass the workspace data,
+        # local decoder and workspace isolation helpers to this surface.
+        helpers = native_launch.helper_env()
+        return {
+            **{
+                k: helpers[k]
+                for k in (
+                    "GAIA_DATA_PYTHON",
+                    "GAIA_MEDIA_PYTHON",
+                    "GAIA_WORKSPACE_PYTHON",
+                )
+                if k in helpers
+            },
+            **native_launch.external_key_env(),
+        }
+    except LemonadeChoiceError as e:
+        raise AgentChannelError(f"The GAIA agent could not be started: {e}") from e
+
+
+def _start_model_server() -> None:
+    """Start GAIA's model server: gaiacpp connects to it but, unlike the Python agent, never starts it."""
+    from gaia.print_mode import PrintModeError, _start_server
+
+    try:
+        _start_server(None, None, preload=False)
+    except PrintModeError as e:
+        # The server may come up later; until then gaiacpp answers each message with why.
+        log.error("The model server is not ready for the messaging agent: %s", e)
 
 
 def _format_duration(seconds: float) -> str:
@@ -166,6 +295,63 @@ def turn_idle_message(seconds: float) -> str:
         f"This turn ran for {_format_duration(seconds)} without progress, so "
         "GAIA stopped it."
     )
+
+
+def _fitting_prefix(text: str, room: int, length: Callable[[str], int]) -> int:
+    """How many characters of *text* fit in *room*, as *length* measures them."""
+    used = 0
+    for i, char in enumerate(text):
+        used += length(char)
+        if used > room:
+            return i
+    return len(text)
+
+
+def split_reply(text: str, limit: int, length: Callable[[str], int] = len) -> List[str]:
+    """Split *text* at line boundaries into messages of at most *limit*.
+
+    A message that ends inside a code fence closes it, and the next reopens it,
+    so the second half of a code block does not render as prose. *length* is how
+    the platform counts a message.
+    """
+    if length(text) <= limit:
+        return [text]
+    # Reserve space for the opener, newline and closing line. Tiny custom
+    # limits use plain chunks so there is always room to make progress.
+    reserve = min(40, limit // 2) if limit >= 16 else 0
+    room = limit - reserve
+    pieces: List[str] = []
+    for line in text.splitlines(keepends=True):
+        while length(line) > room:
+            # Cut at a space when there is one, so a link is not split in two.
+            fits = _fitting_prefix(line, room, length)
+            if not fits:
+                raise ValueError("Message limit cannot fit a single character")
+            cut = line.rfind(" ", fits // 2, fits) + 1 or fits
+            pieces.append(line[:cut])
+            line = line[cut:]
+        pieces.append(line)
+    chunks: List[str] = []
+    current = ""
+    fence: Optional[str] = None
+    for piece in pieces:
+        if current and length(current) + length(piece) > room:
+            if fence is not None:
+                current += "```" if current.endswith("\n") else "\n```"
+            if current.strip():
+                chunks.append(current)
+            current = f"{fence}\n" if fence is not None else ""
+        current += piece
+        stripped = piece.strip()
+        if reserve and stripped.startswith("```"):
+            if fence is not None:
+                fence = None
+            else:
+                opener = stripped[:20]
+                fence = opener if length(opener + "\n\n```") <= reserve else "```"
+    if current.strip():
+        chunks.append(current)
+    return chunks or [""]
 
 
 class AgentChannelError(RuntimeError):
@@ -281,16 +467,16 @@ def _prune_old_transcripts() -> None:
     from gaia.config import GaiaConfigError
 
     try:
-        chat_retention.prune_transcripts(chat_retention.retention_days())
+        chat_retention.prune_history(chat_retention.retention_days())
     except (chat_retention.RetentionError, GaiaConfigError, OSError) as e:
         # Old transcripts staying a little longer must not stop the chat.
         log.error("Chat retention: %s", e)
 
 
 class AgentChannel:
-    """One long-lived ``gaia-agent`` child, driven one turn at a time.
+    """One long-lived agent child, driven one turn at a time.
 
-    The child is a single ``GaiaAgent`` that processes one query at a time, so
+    The child is a single agent that processes one query at a time, so
     turns are serialized here rather than raced: a message that arrives mid-turn
     is queued, and the adapter is told so it can say as much.
 
@@ -307,9 +493,9 @@ class AgentChannel:
     If it ends the turn within ``cancel_grace`` seconds, the user is told to
     send "continue". If not, the child is replaced and the user is told the
     conversation was reset; so is everyone else who had talked to it, on their
-    next answer. After ``max_restarts`` replacements within
-    ``restart_window`` seconds the channel stops answering, and every message
-    says how to restart it.
+    next answer. A child that exits is replaced when the next message arrives.
+    After ``max_restarts`` replacements within ``restart_window`` seconds the
+    channel stops answering, and every message says how to restart it.
     """
 
     def __init__(
@@ -327,6 +513,8 @@ class AgentChannel:
         max_restarts: int = MAX_AGENT_RESTARTS,
         restart_window: float = RESTART_WINDOW_SECONDS,
         restart_hint: str = DEFAULT_RESTART_HINT,
+        model: Optional[str] = None,
+        inbox: Optional[Path] = None,
     ) -> None:
         if idle_limit is None:
             idle_limit = float(stream_timeout_from_env())
@@ -346,7 +534,15 @@ class AgentChannel:
         self._cancel_grace = cancel_grace
         self._clock = clock
         self._poll_seconds = poll_seconds
-        self._argv = list(argv) if argv else [DEFAULT_AGENT_BINARY]
+        # A bare launcher alias must never send us to an unverified PATH copy.
+        self._argv = list(argv) if argv else None
+        if self._argv and self._argv[0] in ("gaia-agent", "gaiapy", "gaiacpp"):
+            self._native_args = self._argv[1:]
+            self._argv = None
+        else:
+            self._native_args = []
+        self._model = model
+        self._inbox = inbox
         self._env = env
         self._on_event = on_event
         self._on_busy = on_busy
@@ -356,6 +552,8 @@ class AgentChannel:
         self._proc: Any = None
         #: A child being shut down for a restart; its reader must not end the turn.
         self._retiring: Any = None
+        #: The child that exited on its own; the next turn replaces it.
+        self._exited: Any = None
         self._queue: "queue.Queue[Optional[Turn]]" = queue.Queue()
         self._active: Optional[_TurnState] = None
         # Guards _active and _proc together, so an event is always matched to
@@ -379,32 +577,62 @@ class AgentChannel:
     # ------------------------------------------------------------------
 
     def _default_spawn(self) -> Any:
-        if self._argv == [DEFAULT_AGENT_BINARY]:
-            self._argv = resolve_agent_argv()
+        from gaia.env import child_env
+
+        env = child_env() if self._env is None else dict(self._env)
+        for key in (
+            "GAIA_SLACK_BOT_TOKEN",
+            "GAIA_SLACK_APP_TOKEN",
+            "GAIA_DISCORD_BOT_TOKEN",
+        ):
+            env.pop(key, None)
+        if self._argv is not None:
+            argv = list(self._argv)
+        else:
+            argv = resolve_agent_argv() + self._native_args
+            if self._inbox is not None:
+                try:
+                    self._inbox.mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    raise AgentChannelError(
+                        f"Cannot open the messaging inbox: {e}"
+                    ) from e
+                argv += ["--allow-dir", str(self._inbox)]
+            for key in (
+                "GAIA_AUTO_APPROVE_TOOLS",
+                "GAIA_HISTORY_FILE",
+                "GAIA_SESSION_KIND",
+                "GAIA_BROWSER_PYTHON",
+                "GAIA_SKILL_PYTHON",
+                "GAIA_MAIL_PYTHON",
+                "GAIA_ENGINEERING_PYTHON",
+            ):
+                env.pop(key, None)
+            env.update(_gaiacpp_env())
+            _start_model_server()
+        if self._model:
+            argv += ["--model", self._model]
         try:
             return subprocess.Popen(  # noqa: S603 - argv is ours, never user text
-                self._argv,
+                argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env={
-                    **(os.environ if self._env is None else self._env),
-                    SURFACE_ENV: MESSAGING_SURFACE,
-                },
+                env={**env, SURFACE_ENV: MESSAGING_SURFACE},
                 text=True,
                 bufsize=1,
                 encoding="utf-8",
             )
         except FileNotFoundError as e:
             raise AgentChannelError(
-                f"The agent binary '{self._argv[0]}' is not on PATH, so no "
+                f"The agent binary '{argv[0]}' is not on PATH, so no "
                 f"message can be answered. Open the GAIA app and let setup "
                 f"finish; it installs the agent. "
                 f"Docs: https://amd-gaia.ai/docs/guides/install"
             ) from e
         except OSError as e:
             raise AgentChannelError(
-                f"Could not start the agent binary '{self._argv[0]}': {e}. "
+                f"Could not start the agent binary '{argv[0]}': {e}. "
                 f"Check that it is executable, then retry."
             ) from e
 
@@ -422,7 +650,7 @@ class AgentChannel:
             target=self._write_loop, name="gaia-bridge-writer", daemon=True
         )
         self._writer.start()
-        log.info("Agent channel started: %s", " ".join(self._argv))
+        log.info("Agent channel started")
 
     def close(self) -> None:
         """Stop serving turns and terminate the child."""
@@ -458,10 +686,7 @@ class AgentChannel:
         broken bot.
         """
         if self._closing.is_set():
-            raise AgentChannelError(
-                "The agent channel is shutting down and cannot take new "
-                "messages. Restart the adapter to serve again."
-            )
+            raise AgentChannelError(SHUTTING_DOWN)
         if self._proc is None:
             raise AgentChannelError(
                 "The agent channel was never started — call start() before "
@@ -538,16 +763,17 @@ class AgentChannel:
             proc = self._proc
             if proc is None or proc.stdin is None:
                 raise AgentChannelError(
-                    "The agent child has no input stream — it was never "
-                    "started, or it has already exited. Restart the adapter."
+                    "The agent is not running right now. Send a message and "
+                    "GAIA starts it again."
                 )
             try:
                 proc.stdin.write(line + "\n")
                 proc.stdin.flush()
             except (OSError, ValueError) as e:
+                log.warning("Could not write to the agent child: %s", e)
                 raise AgentChannelError(
-                    f"Could not reach the agent child: {e}. It has most likely "
-                    f"exited; restart the adapter and resend the message."
+                    "The agent has stopped, so this did not reach it. Send your "
+                    "message again and GAIA starts it again."
                 ) from e
 
     def _write_loop(self) -> None:
@@ -561,9 +787,15 @@ class AgentChannel:
             if skip:
                 self._finish_turn()
                 continue
+            problem = self._dead or self._replace_exited_child()
+            if self._closing.is_set():
+                self._finish_turn()
+                return
             if turn.control:
                 # The agent answers a control with nothing, so the turn ends here.
                 try:
+                    if problem is not None:
+                        raise AgentChannelError(problem)
                     self._write_line(json.dumps({CONTROL_KEY: turn.control}))
                     event: Dict[str, Any] = {"type": "final", "answer": ""}
                 except AgentChannelError as e:
@@ -573,27 +805,56 @@ class AgentChannel:
                 continue
             self._turn_done.clear()
             state = _TurnState(turn=turn, last_progress=self._clock())
-            if self._dead is not None:
+            if problem is not None:
                 # Never made active, so nothing the killed child flushed late
                 # can land in this turn's reply.
-                self._render_terminal_error(state, self._dead)
+                self._render_terminal_error(state, problem)
                 self._finish_turn()
                 continue
-            with self._active_lock:
-                self._active = state
-                self._senders.add(turn.sender)
-            try:
-                # Always wrapped: a bare line carrying a newline would be read as
-                # several unrelated questions, and the agent would answer only
-                # the first while insisting it had seen everything.
-                self._write_line(json.dumps({QUERY_KEY: turn.text}))
-            except AgentChannelError as e:
-                self._dispatch_terminal_error(str(e))
+            error = self._send_query(state)
+            if error is not None:
+                self._render_terminal_error(state, error)
                 self._finish_turn()
                 continue
             # The reader sets this on the turn's one terminal event.
             self._await_turn(state)
             self._finish_turn()
+
+    def _send_query(self, state: _TurnState) -> Optional[str]:
+        """Make ``state`` the running turn and write its question.
+
+        A child found dead before it read the question is replaced and asked
+        once more. Returns why nothing was sent, or None.
+        """
+        turn = state.turn
+        # Always wrapped: a bare line carrying a newline would be read as
+        # several unrelated questions, and the agent would answer only
+        # the first while insisting it had seen everything.
+        line = json.dumps({QUERY_KEY: turn.text})
+        resent = False
+        while True:
+            with self._active_lock:
+                self._active = state
+                new_sender = turn.sender not in self._senders
+                self._senders.add(turn.sender)
+            try:
+                self._write_line(line)
+                return None
+            except AgentChannelError as e:
+                error = str(e)
+            with self._active_lock:
+                if state.saw_terminal:
+                    return None  # the reader saw the exit first and said so
+                self._active = None
+                self._exited = self._proc
+                if new_sender:
+                    self._senders.discard(turn.sender)
+            if resent or self._closing.is_set():
+                return error
+            problem = self._replace_exited_child()
+            if problem is not None:
+                return problem
+            resent = True
 
     def _await_turn(self, state: _TurnState) -> None:
         """Wait for ``state``'s terminal event, stopping it if it goes idle."""
@@ -616,6 +877,7 @@ class AgentChannel:
                     wedged = now - state.stopped_at >= self._cancel_grace
                     if not wedged:
                         continue
+                    self._retiring = self._proc
             if wedged:
                 self._replace_wedged_child(state)
                 return
@@ -668,11 +930,34 @@ class AgentChannel:
             "Agent child did not end a stopped turn within %.0fs; shutting it down",
             self._cancel_grace,
         )
-        with self._active_lock:
-            self._retiring = self._proc
-        self._stop_child(self._retiring)
+        problem = self._replace_child(told=state.turn.sender)
         if self._closing.is_set():
             return
+        self._render_terminal_error(
+            state,
+            problem
+            or f"{turn_idle_message(self._idle_limit)} The agent did not respond to "
+            "the stop, so it was restarted and no longer remembers this "
+            "conversation. Send your message again.",
+        )
+
+    def _replace_exited_child(self) -> Optional[str]:
+        """Replace the child if it exited on its own. Returns why it could not."""
+        with self._active_lock:
+            if self._exited is None or self._exited is not self._proc:
+                return None
+            self._retiring = self._proc
+        return self._replace_child()
+
+    def _replace_child(self, told: Optional[str] = None) -> Optional[str]:
+        """Shut down ``_retiring`` and start another, within the restart budget.
+
+        Everyone it had talked to except ``told`` hears of the restart on their
+        next answer. Returns why no new child is running, or None.
+        """
+        self._stop_child(self._retiring)
+        if self._closing.is_set():
+            return SHUTTING_DOWN
         if not self._restart_budget_left():
             self._dead = (
                 f"The agent stopped responding {len(self._restart_times) + 1} "
@@ -685,27 +970,25 @@ class AgentChannel:
                 len(self._restart_times),
                 self._restart_window,
             )
-            self._render_terminal_error(state, self._dead)
-            return
+            return self._dead
         try:
             fresh = self._spawn()
         except AgentChannelError as e:
-            self._dead = f"The agent could not be restarted: {e}"
             log.error("Could not restart the agent child: %s", e)
-            self._render_terminal_error(state, self._dead)
-            return
+            with self._active_lock:
+                self._exited = self._proc  # the next message tries again
+            return f"The agent could not be restarted: {e}"
         with self._active_lock, self._write_lock:
             if self._closing.is_set():
                 orphan, fresh = fresh, None  # closed while it started
             else:
                 self._proc = fresh
                 self._restart_times.append(self._clock())
-                lost = self._senders - {state.turn.sender}
-                self._reset_unannounced |= lost
+                self._reset_unannounced |= self._senders - {told}
                 self._senders = set()
         if fresh is None:
             self._stop_child(orphan)
-            return
+            return SHUTTING_DOWN
         self._start_reader(fresh)
         log.error(
             "Restarted the agent child (%d in the last %.0fs); its conversation "
@@ -713,12 +996,7 @@ class AgentChannel:
             len(self._restart_times),
             self._restart_window,
         )
-        self._render_terminal_error(
-            state,
-            f"{turn_idle_message(self._idle_limit)} The agent did not respond to "
-            "the stop, so it was restarted and no longer remembers this "
-            "conversation. Send your message again.",
-        )
+        return None
 
     def _finish_turn(self) -> None:
         with self._active_lock:
@@ -751,16 +1029,24 @@ class AgentChannel:
         with self._active_lock:
             if proc is not self._proc or proc is self._retiring:
                 return  # replaced; the restart path ends the turn
-        # The stream ended. If a turn was still running, it will never get its
-        # terminal event from the child, so synthesize one — a turn that just
-        # goes quiet is the failure mode the daemon relay exists to prevent.
-        if not self._closing.is_set():
-            self._dispatch_terminal_error(
-                self._dead
-                or "The agent stopped responding mid-answer and the reply is "
-                "incomplete. It most likely crashed — check "
-                "~/.gaia/logs, then resend the message."
-            )
+            self._exited = proc
+            state = self._active
+            if state is None or self._closing.is_set():
+                return
+            # Claimed here, so the writer cannot resend a turn that is ending.
+            if not self._claim_terminal(state):
+                return
+            self._senders.discard(state.turn.sender)
+        # The child will never send this turn its terminal event, so synthesize
+        # one — a turn that just goes quiet is the failure mode the daemon relay
+        # exists to prevent.
+        log.error("The agent child exited in the middle of a turn")
+        self._show_error(
+            state,
+            "The agent stopped responding mid-answer, so the reply is incomplete "
+            "and it no longer remembers this conversation. Send your message "
+            "again. If it keeps happening, check ~/.gaia/logs on the PC.",
+        )
         self._turn_done.set()
 
     def _handle_line(self, line: str, state: Optional[_TurnState]) -> None:
@@ -841,22 +1127,21 @@ class AgentChannel:
         if etype in TERMINAL_EVENTS:
             self._turn_done.set()
 
-    def _dispatch_terminal_error(self, detail: str) -> None:
-        with self._active_lock:
-            state = self._active
-        if state is None:
-            return
-        if self._render_terminal_error(state, detail):
-            self._turn_done.set()
-
-    def _render_terminal_error(self, state: _TurnState, detail: str) -> bool:
-        """End ``state`` for the user with ``detail``. False if already ended."""
+    def _claim_terminal(self, state: _TurnState) -> bool:
+        """Take the right to end ``state`` for the user. False if already ended."""
         with self._active_lock:
             if state.saw_terminal:
                 return False
             state.saw_terminal = True
+            return True
+
+    def _render_terminal_error(self, state: _TurnState, detail: str) -> None:
+        """End ``state`` for the user with ``detail``, unless it already ended."""
+        if self._claim_terminal(state):
+            self._show_error(state, detail)
+
+    def _show_error(self, state: _TurnState, detail: str) -> None:
         try:
             self._on_event({"type": "error", "detail": detail}, state.turn)
         except Exception:
             log.exception("Messaging adapter raised while rendering a crash")
-        return True

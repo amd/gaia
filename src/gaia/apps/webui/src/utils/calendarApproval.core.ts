@@ -275,9 +275,6 @@ function bareDate(value: string): Date | null {
     return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
 }
 
-/** The value as shown (`text`), for callers that render one field themselves. */
-export const calendarText = text;
-
 export interface CalendarWhen {
     /** The range in the UI's language; empty when `raw` is all there is. */
     text: string;

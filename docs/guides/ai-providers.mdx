@@ -25,7 +25,7 @@ loads when you pick it or send your first message. The Agent UI can also
    benchmark appear first, ranked and labelled with why, whenever your account
    exposes them:
    - `fireworks.hy4-flash` — best quality, cheapest
-   - `fireworks.deepseek-v4p1-flash` — fastest
+   - `fireworks.deepseek-v4p1-flash-1214` — fastest
    - `fireworks.glm-5p3-flash` — fast and low-cost
 
    The ranking is a snapshot (December 2026) and is refreshed as models change.
@@ -100,7 +100,7 @@ so setup never picks it, and if chat stops you switch back to Qwen4 35B A3B. Qwe
 llama.cpp loads it. It must also fit the memory free when setup
 runs (about 41 GB at its smallest window): on a 64 GB Mac with other apps holding
 memory, setup picks Gemma and says how much Qwen4 needs and how much is free.
-GAIA keeps that pick; to use Qwen4 later, close those apps and choose it in **Settings → Model provider**. GAIA runs Qwen4 with thinking on, so each step
+GAIA keeps that pick; to use Qwen4 later, close those apps and choose it in **Settings → Models → Model provider**. GAIA runs Qwen4 with thinking on, so each step
 reasons before it answers or calls a tool. Qwen4 replaced Qwen3.6 35B A3B: a PC that
 setup put on Qwen3.6 moves to Qwen4 on its next `gaia init` where Qwen4 fits, and keeps
 Qwen3.6 where it does not. It records the pick as `default_model` in `~/.gaia/config.json`,
@@ -190,9 +190,11 @@ model list. Paste its link and GAIA checks it before saving anything:
 - **GGUF weights** and a **chat model** — the repo needs GGUF files and a chat
   template; a base model without one can't hold a conversation.
 - **Supported architecture** — the model's architecture must be in the llama.cpp
-  release your Lemonade runs. GAIA reads that release's own architecture table, so
+  release your Lemonade runs. GAIA checks that release's own architecture table, so
   a model that needs a newer llama.cpp is refused with the release it was checked
-  against. Update Lemonade, then add it again.
+  against. Update Lemonade, then add it again. The table for the Lemonade that
+  `gaia init` installs comes with GAIA; for any other version GAIA reads it from
+  GitHub once.
 - **Fits this PC** — the download plus working room must fit this PC's memory
   and free disk. GAIA picks a quantization that fits: a 4-bit one such as Q4_K_M
   first, else the largest that fits. Choose another from the list if you prefer.
@@ -215,7 +217,7 @@ its own, if smaller): GAIA doesn't know its memory use per token, so it doesn't
 grow the window the way it does for its own models. Removing it deletes its download too, and
 if it was your saved model the next launch uses the default.
 
-- **Agent UI:** Settings › Model provider › Local, open **Add a model from Hugging Face**.
+- **Agent UI:** Settings › Models › Model provider › Local, open **Add a model from Hugging Face**.
   Added models have a **Remove** button.
 - **TUI:** in `/provider` › Local, press **Ctrl+A**, paste the link, and press
   **Enter** to check it, **Tab** for another quantization, **Enter** again to add.
@@ -253,7 +255,7 @@ model sends its full size again.
 Every other chat model grows the same way, up to its own native window: Gemma 4
 E4B to 131,072 tokens, and Qwen3.5 4B and 2B to 262,144. A PC that can't hold
 the full window gets the largest one that fits, never below the model's smallest.
-To use less memory, set a **Context cap** in Settings › Model provider, or run
+To use less memory, set a **Context cap** in Settings › Models › Model provider, or run
 `gaia config set max_context_tokens <tokens>`; it lowers the window GAIA picks
 for every model, and `0` removes it.
 
@@ -300,13 +302,12 @@ focused.
 | Model | Lemonade id | 14 coding tasks |
 |---|---|---|
 | GLM-5.3 Flash | `fireworks.glm-5p3-flash` | 14/14 solved, quality 4.89/5, $0.09 per run, 7:04 |
-| DeepSeek V4.1 Flash | `fireworks.deepseek-v4p1-flash` | 14/14 solved, quality 4.92/5, $0.10 per run, 5:39 |
 
 Cost is the Fireworks charge for one pass of the suite; time is wall clock for
 that pass. Every figure is the GAIA-harness row of the harness × model table in
 [amd/gaia#4335](https://github.com/amd/gaia/pull/4335); reproduce it with
 `gaia eval tasks run --suite everyday --model <id> --repeats 3`. HY4 Flash
-carries no measured line yet, and no pick shows a TheRock figure: those runs exist but have not been
+and DeepSeek V4.1 Flash 1214 carry no measured line yet, and no pick shows a TheRock figure: those runs exist but have not been
 published, and an unpublished number is not a citable measurement. Fireworks chat
 still sends conversation history to Fireworks and incurs usage charges — see
 [`/cost`](/guides/tui#what-a-session-costs) for what a session has spent.
@@ -314,7 +315,7 @@ still sends conversation history to Fireworks and incurs usage charges — see
 ## Add another provider
 
 The Agent UI can add any cloud service with an OpenAI-compatible API, such as
-Venice, OpenRouter or Together AI. Open **Settings → Model provider**, choose
+Venice, OpenRouter or Together AI. Open **Settings → Models → Model provider**, choose
 **Add provider**, and enter. Setup's cloud card can add one too: choose **Venice**
 or **Another OpenAI-compatible API** in its list.
 
@@ -346,7 +347,7 @@ Providers you add are saved in `~/.gaia/config.json` under `cloud_providers`
 ## Keep every AI request off the cloud
 
 To guarantee that no AI request reaches a cloud model, turn on **Local only**. In the Agent UI,
-use **Settings → Privacy → Local only**. From the terminal:
+use **Settings → Safety and privacy → Privacy → Local only**. From the terminal:
 
 ```bash
 gaia config set network_policy local_ai_only
@@ -434,6 +435,10 @@ agent only) to select an already-discovered model. Successful switches preserve 
 and loaded skills. A failed switch keeps the previous model. If the agent restarts
 mid-session, the TUI reports any reversion to its launch model.
 
+If an online provider still lists a model but reports it missing during a
+reply, `/model` and `/provider` mark it **Unavailable** for this chat. You
+can still pick it. The warning clears when the model answers again.
+
 ### Your model is remembered
 
 The model you last switched to — from `/provider`, `/model`, or the provider
@@ -452,10 +457,17 @@ model is no longer listed, or you stop the restore — GAIA says so in one line 
 opens the provider picker. It never quietly runs a different model in its place:
 
 ```
-Couldn't restore your last model, Fireworks AI · deepseek-v4p1-flash: Fireworks AI
+Couldn't restore your last model, Fireworks AI · deepseek-v4p1-flash-1214: Fireworks AI
 does not list it — the key may be missing or the provider is not connected. Pick a
 model to continue, now or later with /provider.
 ```
+
+When a provider retires a model, GAIA moves a saved choice to the replacement the
+provider names and tells you once, in the terminal and the desktop app. Fireworks
+removes `deepseek-v4p1-flash` on January 19, 2027, so a chat model, run mode,
+Hybrid model or context size saved for it now uses `deepseek-v4p1-flash-1214`,
+which costs half as much. Older chats keep their recorded cost. Pick another model
+any time with `/model`, or in **Settings → Models**.
 
 A remembered cloud model is what GAIA starts on, so the startup check skips
 loading a local chat model. A remembered local or Claude model is switched to as

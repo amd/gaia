@@ -1402,7 +1402,7 @@ func TestAValidationErrorNeverPutsRawJSONOnTheScreen(t *testing.T) {
 // cuts through one and renders mojibake that no trimming repairs.
 func TestTruncationNeverSplitsAMultibyteCharacter(t *testing.T) {
 	// A message whose only content is multibyte, longer than either cap.
-	long := strings.Repeat("Settings → Connections — reconnect. ", 40)
+	long := strings.Repeat("Settings → Connectors — reconnect. ", 40)
 	for name, got := range map[string]string{
 		"firstSentence": firstSentence(strings.ReplaceAll(long, ". ", " ")),
 		"detailSuffix":  detailSuffix(strings.ReplaceAll(long, ". ", " ")),
@@ -1808,10 +1808,10 @@ func TestCheckDevRequestAttachesToRunningGaiacpp(t *testing.T) {
 	}
 }
 
-func TestCheckDevRequestStillConflictsForThePythonAgent(t *testing.T) {
+func TestCheckDevRequestStillConflictsForCustomAgents(t *testing.T) {
 	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
 	prev := daemon.SavedFlagshipHarness
-	daemon.SavedFlagshipHarness = func() (string, error) { return "gaiapy", nil }
+	daemon.SavedFlagshipHarness = func() (string, error) { return "custom", nil }
 	t.Cleanup(func() { daemon.SavedFlagshipHarness = prev })
 	f := newFake().with("GET /daemon/v1/agents", 200, agentsRunning)
 
@@ -1819,7 +1819,7 @@ func TestCheckDevRequestStillConflictsForThePythonAgent(t *testing.T) {
 
 	row, _ := rep.Find(KeySidecar)
 	if row.State != StateFailed || row.Line != "running in user mode, dev requested" {
-		t.Fatalf("the Python agent in user mode must still halt a dev launch, "+
+		t.Fatalf("a custom agent in user mode must still halt a dev launch, "+
 			"got %s (%s)\n%s", row.State.Word(), row.Line, rep)
 	}
 	if blocker, has := rep.Blocker(); !has || blocker.Key != KeySidecar {

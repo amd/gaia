@@ -29,8 +29,21 @@ export const VISION_NONE = 'none';
 export const catalogOf = (plan: SetupPlan | null): SetupCatalogEntry[] => plan?.catalog ?? [];
 
 export const isVision = (e: SetupCatalogEntry) => e.roles.includes('vision');
+/** A model the user can pick to read images: GAIA's vision models, a downloaded model
+ *  that reads images, or, only with experimental backends on, one Lemonade labels vision
+ *  or a model that is experimental or on an untested backend. */
+export const isVisionChoice = (e: SetupCatalogEntry, experimental = false) =>
+    (experimental || (!e.experimental && !e.backend_untested))
+    && (isVision(e) || (!!e.downloaded && (e.reads_images || (experimental && !!e.vision_label))));
 export const isEmbedding = (e: SetupCatalogEntry) => e.roles.includes('embedding');
 export const isNpu = (e: SetupCatalogEntry) => e.recipe === 'flm';
+/** The NPU has its own pool. For other devices, reserve room for the user's apps. */
+export const modelBudget = (e: SetupCatalogEntry, plan: SetupPlan) =>
+    isNpu(e) || e.capacity_gb == null || plan.capacity_gb == null ? e.capacity_gb : Math.min(plan.capacity_gb, e.capacity_gb);
+
+export const withModelBudget = (e: SetupCatalogEntry, plan: SetupPlan): SetupCatalogEntry =>
+    ({ ...e, capacity_gb: modelBudget(e, plan) });
+
 /** No second model loads beside an NPU chat model, so it reads images itself or none do. */
 export const visionOffOnNpu = (chat: SetupCatalogEntry | undefined) => !!chat && isNpu(chat) && !chat.reads_images;
 /** Nothing on this PC can run it, whatever its size: not a choice to confirm. */
@@ -164,6 +177,28 @@ export function initialSelection(plan: SetupPlan): Selection {
     );
 }
 
+/** A new plan's selection (*fresh*), keeping what the person changed in *sel* from the
+ *  plan's selection they started from (*base*): their ticks, unticks and model picks.
+ *  The chat model is the new plan's unless they chose it. */
+export function reseedSelection(sel: Selection, base: Selection, fresh: Selection, catalog: SetupCatalogEntry[]): Selection {
+    if (sel.chatChosen) return sel;
+    const ticked = new Set(fresh.ticked);
+    const unticked = new Set(fresh.unticked);
+    for (const id of sel.ticked) {
+        if (base.ticked.has(id)) continue;
+        ticked.add(id);
+        unticked.delete(id);
+    }
+    for (const id of base.ticked) {
+        if (sel.ticked.has(id) || id === fresh.defaultChat) continue;
+        ticked.delete(id);
+        unticked.add(id);
+    }
+    const vision = sel.vision !== base.vision ? sel.vision : fresh.vision;
+    const image = sel.image !== base.image ? sel.image : fresh.image;
+    return applyVision({ ...fresh, ticked, unticked, vision, image }, catalog);
+}
+
 /** The chat models the user can make the default: ticked, or already on this PC. */
 export function chatCandidates(catalog: SetupCatalogEntry[], ticked: ReadonlySet<string>): SetupCatalogEntry[] {
     return catalog.filter((e) => e.chat_choice && (ticked.has(e.id) || e.downloaded));
@@ -264,6 +299,13 @@ export function tooBig(catalog: SetupCatalogEntry[], sel: Selection): SetupCatal
         || (e.fits === true && !!e.tight && e.id === sel.defaultChat));
 }
 
+/** An installed model only needs confirmation when it will be the chat default. */
+export function fitWarnings(plan: SetupPlan, sel: Selection): SetupCatalogEntry[] {
+    return tooBig(catalogOf(plan), sel)
+        .filter((e) => !e.downloaded || e.id === sel.defaultChat)
+        .map((e) => withModelBudget(e, plan));
+}
+
 /** Every model in *asks* fits, so the question is about room for other apps. */
 export function onlyTight(asks: SetupCatalogEntry[]): boolean {
     return asks.length > 0 && asks.every((e) => e.fits === true && !!e.tight);
@@ -296,6 +338,12 @@ export function skipChanges(plan: SetupPlan, sel: Selection): Array<{ id: string
         if (want && e.skipped) changes.push({ id: e.id, skipped: false });
     }
     return changes;
+}
+
+/** Search can share memory with chat. Preview its proposed download before saving either choice. */
+export function searchChange(plan: SetupPlan, sel: Selection) {
+    const catalog = catalogOf(plan);
+    return skipChanges(plan, sel).find((c) => catalog.some((e) => e.id === c.id && isEmbedding(e)));
 }
 
 /** Ticked models setup doesn't plan and that aren't on disk: pulled beside the plan's. */

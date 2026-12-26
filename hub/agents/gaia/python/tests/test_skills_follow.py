@@ -23,7 +23,7 @@ from tests.fixtures.fake_lemonade import FakeLemonade
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
     """An open flagship chat, and ``add(name)`` / ``remove(name)`` for user skills."""
-    from gaiapy.session_registry import build_session_agent, close_agent
+    from gaia_reference.session_registry import build_session_agent, close_agent
 
     gaia_dir = tmp_path / "home"
     gaia_dir.mkdir()
@@ -68,7 +68,7 @@ def test_a_skill_added_since_the_chat_opened_is_listed(chat):
     assert "weekly-digest" in agent.system_prompt
     assert agent.follow_installed_skills() is False
 
-    add("expense-report")  # Settings › Skills › Add
+    add("expense-report")  # Settings › Abilities › Skills › Add
     assert agent.follow_installed_skills() is True
     assert "expense-report" in agent.system_prompt
 

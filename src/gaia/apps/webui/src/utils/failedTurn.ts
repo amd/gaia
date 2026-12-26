@@ -4,9 +4,35 @@
 import type { MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
+import type { Message } from '../types';
+import { cloudProviderName } from './contextPanel.core';
+import { diskFullRef, localizeDiskFull } from './diskFull.core';
+import { failureRecordId } from './streamErrors.core';
+
+/** The relay names only refusals Lemonade reports inside a hosted model's stream. */
+export const PROVIDER_FAILURES: readonly string[] = ['provider_model_missing', 'provider_refused', 'provider_rate_limited'];
+
+/** Keep any work already done and the local report after the provider's explanation. */
+export function providerFailureText(t: Translate, message: Message): string | null {
+    const { failure, content, stats } = message;
+    if (!message.failed || !failure || !PROVIDER_FAILURES.includes(failure) || !stats?.model) return null;
+    const id = stats.model;
+    const dot = id.indexOf('.');
+    const provider = dot > 0 ? cloudProviderName(id.slice(0, dot)) : t.bare('server.cut.cloudName');
+    const key = failure === 'provider_model_missing' ? 'failedTurn.providerMissing'
+        : failure === 'provider_refused' ? 'failedTurn.providerRefused' : 'failedTurn.providerRate';
+    const text = t(key, { provider, model: id.slice(dot + 1) });
+    const tail = content.split('\n\n').slice(1);
+    const last = tail[tail.length - 1];
+    const record = last && failureRecordId(last);
+    if (record && last === `A problem report for this was saved on this PC as ${record}; nothing was sent anywhere.`) {
+        tail[tail.length - 1] = t('chatError.savedReport', { id: record });
+    }
+    return [text, ...tail].join('\n\n');
+}
 
 /** What a failed turn's card is headed with. */
-export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'unknown';
+export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'memoryDamaged' | 'unknown';
 
 export interface FailedTurn {
     kind: FailedTurnKind;
@@ -29,22 +55,29 @@ const RAW_MAX_CHARS = 1500;
 // A remedy written for a terminal never reads as the answer in the app.
 const COMMAND_RE = /\brun:\s|re-run your|`gaia [a-z]/i;
 
-const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b/i;
+const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b|doesn't offer [^\n]{0,80} any more/i;
 // Anchored on the model: "GAIA's assistant failed to load" is a setup fault, not a model one.
 const MODEL_LOAD_RE = /\bmodel\b[^\n]{0,40}\b(?:couldn't|didn't|failed to) (?:pre)?load|failed to (?:pre)?load (?:lemonade )?model/i;
 const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available context|maximum context|too many tokens/i;
 
-// Every tab by the English label it shows; Voice is shown as "Read aloud".
+// Every page by the English label it shows, with a group standing for the section it opens on.
 const SECTION_LABELS: Record<string, SettingsSection> = {
-    general: 'general', setup: 'setup', agent: 'agent', 'model provider': 'model', permissions: 'permissions', skills: 'skills',
-    // Replies saved before Agent and Model provider replaced these tabs.
-    'agent & model': 'model', 'run mode': 'model', model: 'model',
-    connectors: 'connectors', messaging: 'messaging', automations: 'automations', memory: 'memory',
-    privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', developer: 'developer', about: 'about',
+    general: 'general', models: 'agent', abilities: 'features', connectors: 'connectors', memory: 'memory',
+    notifications: 'notifications', 'safety and privacy': 'permissions', advanced: 'advanced',
+    'model provider': 'model', 'image creation': 'images', 'read aloud': 'voice', setup: 'setup',
+    skills: 'skills', automations: 'automations', browser: 'browser', messaging: 'messaging', 'phones and tablets': 'devices',
+    // Replies saved before these became parts of a page, or were renamed.
+    agent: 'agent', 'agent & model': 'model', 'run mode': 'model', model: 'model', features: 'features',
+    permissions: 'permissions', privacy: 'privacy', developer: 'developer', about: 'about',
 };
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Agent|Model provider|Run mode|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+// The menu's group may stand before the page, as in "Settings › Models › Model provider".
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(?:(?:General|Models|Abilities|Connectors|Safety and privacy|Advanced)\s*(?:>|›|→)\s*)?(General|Models|Abilities|Safety and privacy|Setup|Agent & model|Agent|Model provider|Run mode|Model(?! server)|Image creation|Features|Permissions|Skills|Browser|Connectors|Messaging|Phones and tablets|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+
+/** Both agents open with this (`DamagedMemoryError`, `gaia_agent.cpp`). */
+const MEMORY_DAMAGED_RE = /GAIA's memory file is damaged: /;
 
 function kindOf(text: string): FailedTurnKind {
+    if (MEMORY_DAMAGED_RE.test(text)) return 'memoryDamaged';
     if (MODEL_UNAVAILABLE_RE.test(text)) return 'modelUnavailable';
     if (MODEL_LOAD_RE.test(text)) return 'modelLoad';
     if (CONTEXT_RE.test(text)) return 'context';
@@ -52,14 +85,19 @@ function kindOf(text: string): FailedTurnKind {
 }
 
 /** How a failed turn's saved text is shown: its heading, whether it is raw, and where its fix is. */
-export function describeFailedTurn(content: string): FailedTurn {
+export function describeFailedTurn(content: string, failure?: string): FailedTurn {
     const text = failedTurnDetails(content);
-    const kind = kindOf(text);
+    // The provider knows which request failed, even if the saved work quotes an unrelated error.
+    const kind = failure === 'provider_model_missing' ? 'modelUnavailable'
+        : failure && PROVIDER_FAILURES.includes(failure) ? 'unknown' : kindOf(text);
     // Length-capped: a long answer that only mentions a command is not an error dump.
-    const raw = RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
+    const raw = kind === 'memoryDamaged' || RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
     const sections: SettingsSection[] = kind === 'modelUnavailable' || kind === 'modelLoad' ? ['model'] : [];
     for (const match of text.matchAll(SECTION_RE)) {
-        const section = SECTION_LABELS[match[1].toLowerCase()];
+        const named = SECTION_LABELS[match[1].toLowerCase()];
+        // Both settings are in their page's second half.
+        const section = named === 'permissions' && /\bLocal only\b/.test(text) ? 'privacy'
+            : named === 'advanced' && /\bDynamic tools\b/.test(text) ? 'developer' : named;
         if (!sections.includes(section)) sections.push(section);
     }
     const targets: FailedTurn['targets'] = {};
@@ -71,14 +109,15 @@ export function describeFailedTurn(content: string): FailedTurn {
 
 /** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
 export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
-    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'],
+    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.", 'server.engineStartFailed'],
     ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
     ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
 ];
 
-/** *text* in the app's language when it is only the backend's outage sentences, else as written. */
+/** *text* in the app's language when it is only the backend's outage sentences or names a full disk, else as written. */
 export function serverMessageText(t: Translate, text: string): string {
+    if (diskFullRef(text)) return localizeDiskFull(t, text);
     const said: string[] = [];
     let rest = text.trim();
     while (rest) {

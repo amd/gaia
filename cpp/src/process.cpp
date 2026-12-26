@@ -4,6 +4,7 @@
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -75,11 +76,33 @@ thread_local const std::function<bool()>* t_cancelled = nullptr;
 
 bool cancelRequestedHere() { return t_cancelled && *t_cancelled && (*t_cancelled)(); }
 
+using OutputObserver = std::function<void(const std::string&)>;
+
+// The output observer of the CommandOutputScope alive on this thread, if any.
+thread_local const OutputObserver* t_output = nullptr;
+
+constexpr auto kOutputTick = std::chrono::milliseconds(100);
+
+void observe(const OutputObserver* observer, const char* data, size_t size) {
+    if (observer && *observer) (*observer)(std::string(data, size));
+}
+
 #ifdef _WIN32
 // Commands, folders and file names are UTF-8 strings; Windows takes them wide.
 using detail::narrow;
 using detail::widen;
 #endif
+
+/// Up to `size` bytes from `stream`; 0 at its end or on a failed or cancelled read.
+size_t readSome(FILE* stream, char* data, size_t size) {
+#ifdef _WIN32
+    // Whatever the pipe holds now, where fread would wait for all `size` bytes.
+    const int got = _read(_fileno(stream), data, static_cast<unsigned>(size));
+    return got > 0 ? static_cast<size_t>(got) : 0;
+#else
+    return std::fread(data, 1, size, stream);
+#endif
+}
 
 /// One stream as it is captured: its first `headCap` bytes, the last `tailCap` of the rest, and how many came
 /// after the head. Memory stays under headCap + 2 * tailCap however much the command writes.
@@ -118,15 +141,16 @@ struct Capture {
     std::uint64_t dropped = 0;
 };
 
-/// Read a FILE* to its end into `capture`.
-void readStream(FILE* stream, Capture& capture) {
+/// Read a FILE* to its end into `capture`. Each piece read, kept or not, goes to `observer` as it arrives.
+void readStream(FILE* stream, Capture& capture, const OutputObserver* observer = nullptr) {
     if (!stream) return;
     std::array<char, 4096> buffer;
     // Read to the end even past the caps, or the process would block on a full pipe. Never again
     // after a read returned nothing: one more could wait for good on a pipe a background process holds.
     for (;;) {
-        const size_t bytesRead = std::fread(buffer.data(), 1, buffer.size(), stream);
+        const size_t bytesRead = readSome(stream, buffer.data(), buffer.size());
         if (bytesRead == 0) break;
+        observe(observer, buffer.data(), bytesRead);
         capture.add(buffer.data(), bytesRead);
     }
 }
@@ -522,23 +546,30 @@ ProcessResult runWithTimeout(const std::string& command,
     // open; waiting before reading loses output if pipe buffer fills.
     Capture capturedStdout(maxOutputBytes, maxTailBytes), capturedStderr(maxOutputBytes, maxTailBytes);
     std::atomic<int> readersDone{0};
+    // The readers are other threads, so they are handed this thread's observer.
+    const OutputObserver* observer = t_output;
 
     std::thread convergentStdout([&]() {
-        readStream(stdoutFile, capturedStdout);
+        readStream(stdoutFile, capturedStdout, observer);
         ++readersDone;
     });
     std::thread convergentStderr([&]() {
-        readStream(stderrFile, capturedStderr);
+        readStream(stderrFile, capturedStderr, observer);
         ++readersDone;
     });
 
     // Wait for the process in short slices, so a cancel is seen while it runs.
     const bool limited = timeoutMs >= 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(limited ? timeoutMs : 0);
+    auto lastTick = std::chrono::steady_clock::now();
     DWORD waitResult = WAIT_TIMEOUT;
     for (;;) {
         waitResult = WaitForSingleObject(pi.hProcess, 25);
         if (waitResult != WAIT_TIMEOUT) break;
+        if (std::chrono::steady_clock::now() - lastTick >= kOutputTick) {
+            lastTick = std::chrono::steady_clock::now();
+            observe(observer, "", 0);
+        }
         if (cancelRequestedHere()) {
             result.cancelled = true;
             break;
@@ -729,6 +760,8 @@ ProcessResult runWithTimeout(const std::string& command,
     Capture stdoutBuf(maxOutputBytes, maxTailBytes);
     Capture stderrBuf(maxOutputBytes, maxTailBytes);
     std::array<char, 4096> readBuf;
+    const OutputObserver* observer = t_output;
+    auto lastTick = startTime;
 
     while (!processFinished) {
         // Check timeout
@@ -752,6 +785,7 @@ ProcessResult runWithTimeout(const std::string& command,
             ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
+                observe(observer, readBuf.data(), static_cast<size_t>(n));
                 stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
             }
         }
@@ -759,6 +793,7 @@ ProcessResult runWithTimeout(const std::string& command,
             ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
+                observe(observer, readBuf.data(), static_cast<size_t>(n));
                 stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
             }
         }
@@ -777,17 +812,25 @@ ProcessResult runWithTimeout(const std::string& command,
             // Brief sleep to avoid busy-waiting
             usleep(1000);  // 1ms
         }
+        if (!processFinished && std::chrono::steady_clock::now() - lastTick >= kOutputTick) {
+            lastTick = std::chrono::steady_clock::now();
+            observe(observer, "", 0);
+        }
     }
 
-    // Final reads to drain any remaining data
+    // The child may exit between the nonblocking reads and waitpid.
+    // Observers (including the GitHub device-code prompt) need the last
+    // bytes of both pipes just as much as the captured result does.
     while (true) {
         ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
+        observe(observer, readBuf.data(), static_cast<size_t>(n));
         stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
     while (true) {
         ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
+        observe(observer, readBuf.data(), static_cast<size_t>(n));
         stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
 
@@ -811,6 +854,51 @@ CommandCancelScope::CommandCancelScope(std::function<bool()> cancelled)
 
 CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
 
+CommandOutputScope::CommandOutputScope(std::function<void(const std::string&)> onOutput)
+    : onOutput_(std::move(onOutput)), previous_(t_output) {
+    t_output = &onOutput_;
+}
+
+CommandOutputScope::~CommandOutputScope() { t_output = previous_; }
+
+std::vector<std::string> lastOutputLines(const std::string& text, size_t maxLines) {
+    std::vector<std::string> lines;
+    if (maxLines == 0) return lines;
+    std::string line;
+    const auto endLine = [&] {
+        if (line.find_first_not_of(" \t") != std::string::npos) lines.push_back(line);
+        line.clear();
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '\n') {
+            endLine();
+        } else if (c == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n') continue;
+            line.clear();  // a progress bar redrawing its line
+        } else if (c == 0x1b) {
+            // CSI (ESC [ ... final byte) or OSC (ESC ] ... BEL or ESC \); else ESC and one byte.
+            if (i + 1 < text.size() && text[i + 1] == '[') {
+                i += 2;
+                while (i < text.size() && !(text[i] >= 0x40 && text[i] <= 0x7e)) ++i;
+            } else if (i + 1 < text.size() && text[i + 1] == ']') {
+                i += 2;
+                while (i < text.size() && text[i] != '\a' && !(text[i] == 0x1b && i + 1 < text.size() && text[i + 1] == '\\')) ++i;
+                if (i < text.size() && text[i] == 0x1b) ++i;
+            } else {
+                ++i;
+            }
+        } else if (c == '\t') {
+            line += "    ";
+        } else if (c >= 0x20 && c != 0x7f) {
+            line += static_cast<char>(c);
+        }
+    }
+    endLine();
+    if (lines.size() > maxLines) lines.erase(lines.begin(), lines.end() - static_cast<std::ptrdiff_t>(maxLines));
+    return lines;
+}
+
 bool CommandCancelScope::requested() { return cancelRequestedHere(); }
 
 std::string ProcessResult::stdoutText() const { return joinCapture(stdout_output, stdoutTail, stdoutDropped); }
@@ -825,9 +913,13 @@ ProcessResult ProcessRunner::run(
         const std::string& command,
         int timeoutMs,
         const std::string& cwd,
-        const std::map<std::string, std::string>& env,
+        const std::map<std::string, std::string>& callEnv,
         size_t maxOutputBytes,
         size_t maxTailBytes) {
+
+    // A ChildEnvScope's variables win: the call's own can't clear one.
+    std::map<std::string, std::string> env = ChildEnvScope::current();
+    env.insert(callEnv.begin(), callEnv.end());
 
     // A name holding '=' or a NUL anywhere would set some other variable in the child.
     for (const auto& kv : env) {
@@ -1153,6 +1245,38 @@ std::string genericPath(const std::string& path) {
 
 const char* kEnvMarker = "---GAIA-ENV---";
 
+#ifdef _WIN32
+/// The Windows form of a session folder, or "" for a Git Bash path with none (/tmp, /home).
+std::wstring nativeSessionDir(const std::string& cwd) {
+    std::string native = cwd;
+    if (!native.empty() && native[0] == '/') {
+        if (native.size() < 3 || !std::isalpha(static_cast<unsigned char>(native[1])) || native[2] != '/') return L"";
+        native = std::string(1, native[1]) + ":" + native.substr(2);
+    }
+    std::error_code ec;
+    const sfs::path abs = sfs::absolute(sfs::u8path(native), ec);
+    if (ec || abs.empty()) return L"";
+    std::wstring dir = abs.lexically_normal().wstring();
+    for (wchar_t& ch : dir) {
+        if (ch == L'/') ch = L'\\';
+    }
+    if (dir.rfind(L"\\\\?\\", 0) == 0) dir = dir.substr(4);
+    if (dir.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + dir.substr(2);
+    return L"\\\\?\\" + dir;
+}
+
+/// A real file named `nul` in `dir`, which only the \\?\ path form can see or remove.
+std::wstring reservedNulFile(const std::wstring& dir) {
+    if (dir.empty()) return L"";
+    std::wstring file = dir;
+    if (file.back() != L'\\') file += L'\\';
+    file += L"nul";
+    const DWORD attrs = GetFileAttributesW(file.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return L"";
+    return file;
+}
+#endif
+
 } // namespace
 
 struct ShellSession::Impl {
@@ -1166,12 +1290,6 @@ struct ShellSession::Impl {
     std::map<std::string, std::string> baselineEnv;
     std::map<std::string, std::string> overrides;   ///< set or changed by the session
     std::set<std::string> unset;                    ///< removed by the session
-    /// True once baselineEnv is the environment the shell itself starts with.
-    /// A shell rewrites what it inherits (Git Bash turns PATH into /c/... form),
-    /// and measured against the process's own environment every command would
-    /// seem to have changed those variables.
-    bool baselineFromShell = false;
-
     /// Generate the per-command script that restores state, invokes the
     /// command file, and reports the resulting cwd + environment to
     /// `stateFile`.
@@ -1186,6 +1304,8 @@ struct ShellSession::Impl {
     /// editor, `sudo`, `npm login`) would otherwise sit until the timeout.
     std::string buildScript(const std::string& commandFile, const std::string& stateFile,
                             const std::string& baselineFile) const {
+        // What a ChildEnvScope gives the shell is the scope's to set, not the session's.
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
         std::ostringstream s;
         if (posixScript) {
             // bash lists its own exported variables; another sh needs awk, whose ENVIRON gives
@@ -1208,11 +1328,11 @@ struct ShellSession::Impl {
                 s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
             }
             for (const auto& name : unset) {
-                if (!isValidEnvName(name)) continue;
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
                 s << "unset " << name << "\n";
             }
             for (const auto& kv : overrides) {
-                if (!isValidEnvName(kv.first)) continue;
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
                 s << kv.first << "=" << posixQuote(kv.second) << "; export "
                   << kv.first << "\n";
             }
@@ -1236,11 +1356,11 @@ struct ShellSession::Impl {
             s << "if errorlevel 1 exit /b 127\r\n";
             if (!baselineFile.empty()) s << "> \"" << batchQuote(baselineFile) << "\" set\r\n";
             for (const auto& name : unset) {
-                if (!isValidEnvName(name)) continue;
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
                 s << "set \"" << name << "=\"\r\n";
             }
             for (const auto& kv : overrides) {
-                if (!isValidEnvName(kv.first)) continue;
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
                 s << "set \"" << kv.first << "=" << batchQuote(kv.second)
                   << "\"\r\n";
             }
@@ -1304,17 +1424,18 @@ struct ShellSession::Impl {
                                           : parseEnvLines(envText);
         if (captured.empty()) return;
 
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
         overrides.clear();
         unset.clear();
         for (const auto& kv : captured) {
-            if (volatileEnvNames().count(kv.first)) continue;
+            if (volatileEnvNames().count(kv.first) || scoped.count(kv.first)) continue;
             auto base = baselineEnv.find(kv.first);
             if (base == baselineEnv.end() || base->second != kv.second) {
                 overrides[kv.first] = kv.second;
             }
         }
         for (const auto& kv : baselineEnv) {
-            if (volatileEnvNames().count(kv.first)) continue;
+            if (volatileEnvNames().count(kv.first) || scoped.count(kv.first)) continue;
             if (captured.find(kv.first) == captured.end()) {
                 unset.insert(kv.first);
             }
@@ -1475,16 +1596,41 @@ ProcessResult ShellSession::run(const std::string& command,
     // The first command also reports the shell's own environment, read before the session's changes go on.
     std::string state;
     std::string baseline;
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
-                              maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
-    if (!impl_->baselineFromShell) {
-        const auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
+    std::string script = command;
+#ifdef _WIN32
+    // To bash `2>nul` names a file, and Windows won't let anyone delete one called nul.
+    const std::wstring dirBefore = impl_->posixScript ? nativeSessionDir(impl_->cwd) : std::wstring();
+    const bool nulBefore = !reservedNulFile(dirBefore).empty();
+    if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
+#endif
+    result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
+                              maxTailBytes, state, &baseline);
+    // Each command starts a new shell. Compare its final environment with its
+    // own startup values, including Git Bash's rewrites of PATH and TMPDIR.
+    if (!baseline.empty()) {
+        auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
+        for (const auto& kv : ChildEnvScope::current()) own.erase(kv.first);
         if (!own.empty()) {
-            impl_->baselineEnv = own;
-            impl_->baselineFromShell = true;
+            impl_->baselineEnv = std::move(own);
         }
     }
     impl_->absorbState(state);
+
+#ifdef _WIN32
+    if (impl_->posixScript) {
+        const std::wstring dirAfter = nativeSessionDir(impl_->cwd);
+        for (const std::wstring& dir : {dirBefore, dirAfter}) {
+            if (dir == dirBefore && nulBefore) continue;
+            const std::wstring stray = reservedNulFile(dir);
+            if (stray.empty() || DeleteFileW(stray.c_str())) continue;
+            const DWORD err = GetLastError();
+            result.stderr_output += std::string(result.stderr_output.empty() ? "" : "\n") +
+                                    "ShellSession: the command left a file named nul that could not be removed "
+                                    "(error " + std::to_string(err) + "). Delete it with: del \"" +
+                                    sfs::path(stray).u8string() + "\"";
+        }
+    }
+#endif
 
     if (!movedNote.empty()) {
         result.stderr_output += std::string(result.stderr_output.empty() ? "" : "\n") + movedNote;
@@ -1660,6 +1806,32 @@ std::string findProgramOnPath(const std::string&) { return ""; }
 std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }
 #endif
+
+bool isAppleToolStub(const std::string& path, bool developerToolsPresent) {
+    static const std::set<std::string> stubs = {"git",   "python3", "pip3", "make",    "cc",    "c++",    "gcc",
+                                                "g++",   "clang",   "clang++", "swift", "swiftc", "lldb"};
+    const std::string prefix = "/usr/bin/";
+    return !developerToolsPresent && path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0 &&
+           stubs.count(path.substr(prefix.size())) > 0;
+}
+
+bool appleToolStub(const std::string& path) {
+#ifdef __APPLE__
+    // Only a yes is kept, so tools installed while GAIA runs are seen.
+    static std::atomic<bool> present{false};
+    if (isAppleToolStub(path, false) && !present) {
+        try {
+            // xcode-select -p only prints the tools' folder; it never opens the dialog.
+            present = ProcessRunner::run("/usr/bin/xcode-select -p", 10000).exitCode == 0;
+        } catch (const std::exception&) {
+        }
+    }
+    return isAppleToolStub(path, present);
+#else
+    (void)path;
+    return false;
+#endif
+}
 
 } // namespace gaia
 

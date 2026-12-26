@@ -1404,10 +1404,11 @@ TEST(ApiServerTest, TurnsWhoseClientsLeaveFreeTheServerEveryTime) {
             ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= i + 1; },
                                                "turn " + std::to_string(i) + " to reach the model"));
         }
-        ASSERT_TRUE(testsupport::waitUntil([&] { return h.agent->isCancelled(); },
-                                           "turn " + std::to_string(i) + " to see its client leave"));
+        // The model is still held, so only the stop the client's leaving asks for can end the turn.
+        ASSERT_TRUE(testsupport::waitUntil([&] { return !serverBusy(h); },
+                                           "turn " + std::to_string(i) + " to end while the model was still held"));
+        EXPECT_FALSE(h.agent->isCancelled()) << "turn " << i << "'s stop outlived it";
         release.set_value();
-        ASSERT_TRUE(testsupport::waitUntil([&] { return !serverBusy(h); }, "turn " + std::to_string(i) + " to end"));
     }
     EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
 

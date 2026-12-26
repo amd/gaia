@@ -68,6 +68,33 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 
 }  // namespace
 
+TEST(SleepToolTest, RejectsOutOfRangeDelaysAndMissingStopChannel) {
+    const auto timer = sleepTool([] { return false; });
+    EXPECT_EQ(timer.policy, ToolPolicy::ALLOW);
+    for (double seconds : {-1.0, 0.0, 300.001}) {
+        EXPECT_EQ(timer.callback({{"seconds", seconds}}).at("executed"), false);
+    }
+    EXPECT_EQ(sleepTool({}).callback({{"seconds", 1}}).at("status"), "error");
+}
+
+TEST(SleepToolTest, WaitsForFractionalSecondsAndReportsTheReason) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = sleepTool([] { return false; }).callback({{"seconds", 0.02}, {"reason", "retry"}});
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
+    EXPECT_EQ(result.at("status"), "success");
+    EXPECT_EQ(result.at("reason"), "retry");
+    EXPECT_FALSE(result.at("finished_at").get<std::string>().empty());
+}
+
+TEST(SleepToolTest, StopInterruptsTheLongestDelayWithoutShellAccess) {
+    int polls = 0;
+    const auto timer = sleepTool([&] { return ++polls >= 2; });
+    const auto result = timer.callback({{"seconds", 300}});
+    EXPECT_EQ(result.at("status"), "cancelled");
+    EXPECT_EQ(result.at("requested_seconds"), 300);
+    EXPECT_EQ(polls, 2);
+}
+
 TEST(WaitForConditionTest, ReturnsAtOnceWhenTheConditionAlreadyHolds) {
     int calls = 0;
     ToolInfo wait = waitForConditionTool(fakeShell({exited(0)}, &calls), [] { return false; });
@@ -174,6 +201,41 @@ TEST(WaitForConditionTest, TheGaiaAgentWaitsForARealCommandAfterApproval) {
     EXPECT_EQ(r.value("condition_met", false), true);
     EXPECT_EQ(asked, 1);
     EXPECT_NE(r.value("stdout", "").find("ready"), std::string::npos);
+}
+
+TEST(WaitForConditionTest, ACommandApprovedOneRunAtATimeIsNotPolled) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    for (const char* command : {"git push origin main", "gh auth token", "cd . && git -c a.b=c status"}) {
+        const json r = agent.toolRegistry().executeTool("wait_for_condition", json{{"command", command}});
+        const std::string error = r.value("error", "");
+        EXPECT_NE(error.find("approval each time"), std::string::npos) << r.dump();
+        EXPECT_NE(error.find("Run it once with bash_execute"), std::string::npos) << r.dump();
+        EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    }
+    EXPECT_EQ(asked, 0);
+}
+
+TEST(WaitForConditionTest, WithFullAccessAnyCommandIsPolled) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "the command needs a POSIX shell";
+    for (const bool atLaunch : {true, false}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.fullAccess = atLaunch;
+        GaiaAgent agent(cfgFor(mock), o);
+        if (!atLaunch) agent.setFullAccessCheck([] { return true; });
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const json r = agent.toolRegistry().executeTool("wait_for_condition", json{{"command", "echo $(echo ready)"}});
+        EXPECT_EQ(r.value("condition_met", false), true) << r.dump();
+    }
 }
 
 TEST(WaitForConditionTest, ADeclinedWaitDoesNotRun) {

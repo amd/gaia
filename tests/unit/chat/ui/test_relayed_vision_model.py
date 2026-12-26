@@ -161,7 +161,7 @@ def test_with_no_reader_downloaded_gaiacpp_is_told_why_and_what_to_download(
     assert "vision_model" not in body, "the picture must not go to the chat model"
     why = body["vision_unavailable"]
     assert f"reads images with {DEFAULT_MODEL_NAME}, which isn't downloaded" in why
-    assert "Settings > Model provider > Manage downloads" in why
+    assert "Settings > Models > Model provider > Manage downloads" in why
     assert "`gaia " not in why, "a desktop user can't run a gaia command"
     assert not [e for e in events if e["type"] == "agent_error"]
 
@@ -181,14 +181,12 @@ def test_a_gaiacpp_that_does_not_list_it_is_sent_no_reading_model(monkeypatch, s
     assert proxy.asked == 1
 
 
-def test_the_python_agent_is_never_sent_one(monkeypatch, saved):
-    saved(flagship_agent="gaiapy")
+def test_saved_python_alias_uses_the_native_vision_reader(monkeypatch, saved):
+    saved(flagship_agent="gaiapy", vision_model="Qwen3-VL-4B-Instruct-GGUF")
     proxy = _Proxy({"vision_model": True})
     [body], _ = _turn(monkeypatch, proxy)
-    assert "vision_model" not in body
-    assert (
-        proxy.asked == 0
-    ), "the Python agent picks its own and refuses fields it lacks"
+    assert body["vision_model"] == "Qwen3-VL-4B-Instruct-GGUF"
+    assert proxy.asked == 1
 
 
 def test_a_gaiacpp_that_cannot_say_stops_the_turn_with_a_reason(monkeypatch, saved):

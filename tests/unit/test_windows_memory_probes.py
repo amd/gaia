@@ -166,6 +166,15 @@ class TestGpuMemoryInUse:
         assert windows_gpu.gpu_memory_in_use() == (("AMD Radeon RX 9070", 4.0),)
         assert pdh.closed == 1
 
+    def test_shared_memory_is_read_from_its_own_counter(self, windows):
+        pdh = FakePdh([("luid_0x00000000_0x000000A0_phys_0", 5.0 * GB, 0)])
+        paths = []
+        pdh.PdhAddEnglishCounterW = lambda _q, path, _u, _c: paths.append(path) or 0
+        windows(gdi32=FakeGdi(self.GPU), pdh=pdh)
+        assert windows_gpu.gpu_shared_memory_in_use() == (("AMD Radeon RX 9070", 5.0),)
+        assert paths == [r"\GPU Adapter Memory(*)\Shared Usage"]
+        assert pdh.closed == 1
+
     @pytest.mark.parametrize("status", [NO_INSTANCE, NO_DATA])
     def test_nothing_running_is_no_reading_not_an_error(self, windows, status):
         windows(gdi32=FakeGdi(self.GPU), pdh=FakePdh(array=status))
