@@ -50,7 +50,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config`, `--learning` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -113,10 +113,11 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Tools you name are offered to the model directly, even ones it otherwise looks up with `search_tools`. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |
 | `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
+| `--learning` | Daemon only | When the chat is idle, suggests [skill corrections](/cpp/gaia-agent#learning-off-by-default) for your review. Off by default. Env `GAIA_LEARNING=1` |
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
-| `--image-model ID` | All | Adds `generate_image` with this model, such as `SDXL-Turbo` |
+| `--image-model ID` | All | Configures `generate_image` with this model, such as `SDXL-Turbo` |
 | `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it) |
 
 ### Folders and approvals
@@ -365,9 +366,9 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 11, and `--bare` leaves out 17. MCP servers add their own.
+The tools a model can use depend on its tier, the session, flags, installed skills and connected MCP servers. Some tools are available through `search_tools` and `call_tool` without appearing in the initial prompt. In `gaiacpp serve`, the `tools` field of `GET /health` counts all registered tools, including those disabled on the compact tier.
 
-**Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `--mcp` without `--dangerously-skip-permissions`, and in `-p` started with `--accept-edits`; a plain `-p` run approves them); **Free** tools just run.
+**Policy** describes the tool's own approval check. **Ask** tools request approval. A plain `-p` run approves them, while `-p --accept-edits` approves only qualifying file edits and `--mcp` denies them without `--dangerously-skip-permissions`. **Free** tools run without this check. A separate check can ask before a web or MCP call sends private information.
 
 | Group | Tool | Policy | When it's there |
 |---|---|---|---|
@@ -376,8 +377,15 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check that names no dot-file | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
-| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
-| Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
+| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Ask if the repository's settings name a program to run or can't be read | Not on the compact tier |
+| Web | `web_search` | Free | Not with `--no-web`, `--bare` |
+| Web | `web_fetch` | Ask when the link sends another site's address to a third party | Not with `--no-web`, `--bare` |
+| Web | `open_url` (opens a public link in the default browser) | Ask unless you typed the link this turn | Not with `--no-web`, `--bare` |
+| Browser pane | `browser_back`, `browser_find`, `browser_scroll`, `browser_tabs`, `browser_batch` | Free. A batch stops before an unapproved site or a destructive action | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_open`, `browser_wait_for_login` | Ask when given a URL | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_snapshot` | Ask for a site you haven't allowed | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_browse`, `browser_click`, `browser_type` | Ask unless a site approval covers the action | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_upload` | Ask each time | Saved Agent UI chats with a browser pane |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
@@ -385,11 +393,14 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Memory | `update_memory` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier (`forget` then `remember` replaces a fact there) |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
+| Learning | `list_skill_suggestions` | Free | With `--learning` or `GAIA_LEARNING=1` on the full tier, with skills, learned corrections and non-private memory enabled |
+| Learning | `review_skill_suggestion`, `dismiss_skill_suggestion`, `undo_skill_changes` | Ask each time | Same as `list_skill_suggestions` |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
-| Images | `generate_image` | Ask | Only with `--image-model` |
-| Audio | `transcribe_audio` | Free | Only with `--transcribe-model` |
+| Images | `generate_image` (uses [GAIA's saved `image_model`](/cpp/gaia-agent#audio-and-image-generation) or `SDXL-Turbo` unless overridden) | Ask only when `output_path` is set | Full tier by default. On compact models, use `--image-model` or set `imageModel` in the settings file |
+| Images | `list_sd_models` | Free | Same as `generate_image` |
+| Audio | `transcribe_audio` | Free | With `--transcribe-model` or `transcribeModel` in the settings file |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
@@ -404,4 +415,4 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 
-The tool names and which ones ask are pinned by `tests/fixtures/gaiacpp_tools.json`.
+The apps use `tests/fixtures/gaiacpp_tools.json` to check their labels for tools and approval prompts.
