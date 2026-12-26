@@ -1,0 +1,149 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// The real gaiacpp (GAIACPP) working in the real browser pane, with a model
+// that calls the tools the test asks for. Driven by
+// tests/electron/pane-agent-electron.test.mjs.
+
+const { randomUUID } = require("crypto");
+const fs = require("fs");
+const http = require("http");
+const path = require("path");
+const { spawn } = require("child_process");
+const { app, BrowserWindow, ipcMain, session, shell } = require("electron");
+
+const PANE = path.join(__dirname, "..", "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
+const { createBrowserPaneService, PANE_PARTITION } = require(path.join(PANE, "ipc.cjs"));
+const { createHandlers, startBridge } = require(path.join(PANE, "bridge-server.cjs"));
+
+const HOME = process.env.HOME;
+const TOKEN = "pane-agent-test";
+const SESSION = "chat-pane-agent";
+
+app.setPath("userData", process.env.USER_DATA);
+
+const listen = async (handler) => {
+  const server = http.createServer(handler);
+  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+  return server.address().port;
+};
+
+/** One model turn after another: each queued tool call, then an answer. */
+const calls = [];
+function model(req, res) {
+  let body = "";
+  req.on("data", (chunk) => (body += chunk));
+  req.on("end", () => {
+    const json = (value) => res.setHeader("Content-Type", "application/json").end(JSON.stringify(value));
+    if (req.url.endsWith("/health")) {
+      const loaded = { model_name: "test", type: "llm", recipe: "llamacpp", recipe_options: { ctx_size: 65536 } };
+      return json({ status: "ok", model_loaded: "test", all_models_loaded: [loaded] });
+    }
+    if (req.url.includes("/models")) return json({ data: [{ id: "test", labels: ["chat", "tool-calling"] }] });
+    if (!req.url.endsWith("/chat/completions")) return json({ status: "ok" });
+    const next = calls.shift();
+    const message = { role: "assistant", content: next ? null : "Done." };
+    if (next) {
+      const fn = { name: next[0], arguments: JSON.stringify(next[1]) };
+      message.tool_calls = [{ index: 0, id: `c${calls.length}`, type: "function", function: fn }];
+    }
+    if (!JSON.parse(body).stream) return json({ choices: [{ index: 0, message, finish_reason: "stop" }] });
+    const chunk = { object: "chat.completion.chunk", choices: [{ index: 0, delta: message, finish_reason: "stop" }] };
+    res.setHeader("Content-Type", "text/event-stream").end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+  });
+}
+
+app.whenReady().then(async () => {
+  const gaiaPort = await listen((_req, res) => res.end("GAIA's own service"));
+  const sitePort = await listen((_req, res) =>
+    res.setHeader("Content-Type", "text/html").end(
+      `<title>Site</title><p>hello</p><a href="http://127.0.0.1:${gaiaPort}/">Admin</a>`
+    )
+  );
+  const modelPort = await listen(model);
+
+  // Drawn, so pages behave as they do in the app, but never on the user's screen and never focused.
+  const win = new BrowserWindow({
+    show: false, x: -32000, y: -32000, width: 900, height: 700, focusable: false, skipTaskbar: true,
+  });
+  const devServers = { list: () => [] };
+  const pane = createBrowserPaneService({
+    ipcMain, session: session.fromPartition(PANE_PARTITION), shell, userDataDir: app.getPath("userData"),
+    savePathFor: (name) => path.join(HOME, name), blockedPorts: () => [gaiaPort], devServers,
+  });
+  pane.attach(win);
+  win.showInactive();
+  pane.getHost().setBounds({ x: 0, y: 0, width: 900, height: 700 });
+  pane.getHost().setView(SESSION, true);
+  const discoveryFile = path.join(HOME, "pane.json");
+  await startBridge({
+    discoveryFile,
+    handlers: createHandlers({ getHost: () => pane.getHost(), devServers, appVersion: "0.0.0" }),
+  });
+
+  const port = await new Promise((free) => {
+    const probe = http.createServer().listen(0, "127.0.0.1", () => {
+      const { port: found } = probe.address();
+      probe.close(() => free(found));
+    });
+  });
+  const args = ["--host", "127.0.0.1", "--port", String(port), "--base-url", `http://127.0.0.1:${modelPort}/api/v1`, "-m", "test"];
+  const log = fs.openSync(path.join(HOME, "gaiacpp.log"), "w");
+  const agent = spawn(process.env.GAIACPP, args, {
+    env: { ...process.env, GAIA_GAIA_SIDECAR_TOKEN: TOKEN, GAIA_BROWSER_PANE_DISCOVERY: discoveryFile },
+    stdio: ["ignore", log, log], windowsHide: true,
+  });
+  process.on("exit", () => agent.kill());
+  const sidecar = `http://127.0.0.1:${port}`;
+  const post = (route, body) =>
+    fetch(sidecar + route, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+    });
+  for (let i = 0; !(await fetch(`${sidecar}/health`).then((r) => r.ok, () => false)); i += 1) {
+    if (i > 150) throw new Error("gaiacpp did not start");
+    await new Promise((done) => setTimeout(done, 200));
+  }
+
+  /** Run `queued` in one turn, allowing each approval. Returns what was asked and what the tools said. */
+  async function turn(...queued) {
+    calls.push(...queued);
+    const res = await post("/v1/gaia/query", {
+      run_id: randomUUID(), query: "Go on.", context: [], session_id: SESSION, working_directory: process.env.FOLDER,
+      allowed_paths: [process.env.FOLDER], model: "test",
+    });
+    if (!res.ok) throw new Error(`gaiacpp answered ${res.status}: ${await res.text()}`);
+    const asked = [];
+    const said = [];
+    let rest = "";
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: {")) continue;
+        const event = JSON.parse(line.slice(6));
+        if (event.type === "tool_result") said.push(JSON.stringify(event.data));
+        if (event.type !== "needs_confirmation") continue;
+        asked.push(event.summary);
+        await post(`/v1/gaia/query/${event.run_id}/tool_decision`, { decision: "allow", confirm_id: event.confirm_id });
+      }
+    }
+    return { asked, said };
+  }
+  const own = `http://127.0.0.1:${gaiaPort}/`;
+  const refused = {};
+  refused.open = await turn(["browser_open", { url: own }]);
+  refused.browse = await turn(["browser_browse", { goal: "read it", start_url: own }]);
+  refused.login = await turn(["browser_wait_for_login", { reason: "sign in", url: own }]);
+  refused.batch = await turn(["browser_batch", { steps: [{ tool: "open", args: { url: own } }] }]);
+  const opened = await turn(["browser_open", { url: `http://127.0.0.1:${sitePort}/` }]);
+  const ref = (opened.said.join().match(/g\d+e\d+/) || [])[0];
+  refused.click = await turn(["browser_click", { ref }]);
+  const [x, y] = win.getPosition();
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened, at: [x, y], focused: win.isFocused() })}`);
+  app.quit();
+}).catch((err) => {
+  console.error(err);
+  try { console.error(fs.readFileSync(path.join(HOME, "gaiacpp.log"), "utf8").slice(-3000)); } catch { /* not started */ }
+  app.exit(1);
+});

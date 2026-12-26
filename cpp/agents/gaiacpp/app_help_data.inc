@@ -3337,21 +3337,23 @@ constexpr SectionEntry kSections[] = {
          "  windows while GAIA works. If it is minimized or in the tray, a page may not\n"
          "  get GAIA's clicks or typing; GAIA then stops after the first one and asks you\n"
          "  to open the window.\n"
+         "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
+         "  one of GAIA's own services uses. It is told why and what to use instead.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
          "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
          "  programs on this PC listen on `localhost` too, so a local page is not\n"
          "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
-         "  page moves to another site while GAIA is reading it,\n"
-         "  the move is stopped, and if it moves on its own later, you still see it but\n"
-         "  GAIA is told only where it went.\n"
-         "- **Frames from another site ask for that site.** GAIA can read, click and",
+         "  page moves to another site while GAIA is reading it,",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  type inside frames, including ones from another site, but a frame doesn't\n"
+     "  the move is stopped, and if it moves on its own later, you still see it but\n"
+         "  GAIA is told only where it went.\n"
+         "- **Frames from another site ask for that site.** GAIA can read, click and\n"
+         "  type inside frames, including ones from another site, but a frame doesn't\n"
          "  inherit the page's approval: before reading or acting in a frame from a\n"
          "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
          "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
