@@ -1622,6 +1622,7 @@ def test_search_refuses_changes_without_a_validator(name, tmp_path):
         result = _TOOL_REGISTRY[name]["function"](file_path=str(target), **args)
         assert result["status"] == "error"
         assert "self.path_validator" in result["error"]
+        assert "FileSearchToolsMixin" in result["error"]
         assert not check_was_executed(result)
         if name == "edit_file":
             assert target.read_text() == "hello"

@@ -16,7 +16,9 @@ _PRIORITY = {"read_file": (_IO, _SEARCH, _FS), "browse_directory": (_SEARCH, _FS
 def current_owner(host: Any, name: str) -> Optional[str]:
     """Check this registration phase first, then this agent's earlier snapshot."""
     build = tools._BUILD_NAMES.get()
-    if build is not None and name in build:
+    # A cached agent refreshes outside a build and takes a fresh snapshot
+    # from the registry. Its old snapshot cannot supply a missing entry.
+    if build is None or name in build:
         entry = tools._TOOL_REGISTRY.get(name)
     else:
         # A subclass can register another mixin after super().__init__().

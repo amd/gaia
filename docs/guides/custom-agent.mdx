@@ -295,10 +295,10 @@ Bundles are validated on import. The receiving end enforces conservative limits 
   <Accordion title="Research Agent — RAG + file search">
     `RAGToolsMixin` and `FileSearchToolsMixin` read state off the host agent —
     `self.rag`, `self.indexed_files`, `self.max_chunks`, `self.current_session`,
-    `self.session_manager` — that nothing sets by default, so the agent must wire
-    it up itself (see [the RAG tools mixin contract](/spec/rag-tools-mixin)
-    for what each attribute is for). Pass `documents` pointing at wherever your
-    documents actually live; the example never widens access beyond that.
+    `self.session_manager` and `self.path_validator`. Set these before registering
+    tools. Pass `documents` as a list of folders the agent may use. An empty list
+    grants no folders. See [RAG tools](/spec/rag-tools-mixin) and
+    [File Search](/spec/file-search-mixin) for the host requirements.
 
     ```python
     from typing import List, Optional
@@ -309,6 +309,7 @@ Bundles are validated on import. The receiving end enforces conservative limits 
     from gaia.agents.tools.rag_tools import RAGToolsMixin
     from gaia.agents.tools.file_tools import FileSearchToolsMixin
     from gaia.rag.sdk import RAGConfig, RAGSDK
+    from gaia.security import PathValidator
 
 
     class ResearchAgent(Agent, RAGToolsMixin, FileSearchToolsMixin):
@@ -325,7 +326,8 @@ Bundles are validated on import. The receiving end enforces conservative limits 
             # RAGToolsMixin reads this state off the host agent; set it here,
             # before super().__init__() runs _register_tools(). **kwargs
             # forwards everything else Agent.__init__ accepts (model_id, etc).
-            self.rag = RAGSDK(RAGConfig(allowed_paths=documents))
+            self.path_validator = PathValidator(allowed_paths=documents or [])
+            self.rag = RAGSDK(RAGConfig(allowed_paths=documents or []))
             self.indexed_files = set()
             self.max_chunks = 5
             self.current_session = None

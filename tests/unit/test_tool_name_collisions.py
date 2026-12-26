@@ -301,6 +301,28 @@ def test_registration_after_super_keeps_this_agents_file_tools(
     )
 
 
+@pytest.mark.parametrize("groups", [("file_search",), ("file_io", "file_search")])
+def test_refresh_rebinds_file_tools_after_another_agent(split_agent, tmp_path, groups):
+    first = split_agent(tmp_path / "first", groups, ())
+    second = split_agent(tmp_path / "second", ("file_search",), ())
+
+    # A cached chat re-registers outside the constructor before its new snapshot.
+    first._register_tools()
+    first._snapshot_tools()
+    for agent, name in ((first, "first"), (second, "second")):
+        registry = agent._tools_registry
+        assert (
+            registry["write_file"]["function"]("note.txt", "start")["status"]
+            == "success"
+        )
+        assert (
+            registry["edit_file"]["function"]("note.txt", "start", name)["status"]
+            == "success"
+        )
+        assert (tmp_path / name / "note.txt").read_text() == name
+        assert registry["read_file"]["function"]("note.txt")["content"] == name
+
+
 def test_late_search_replaces_another_agents_snapshotted_closures(
     split_agent, tmp_path
 ):

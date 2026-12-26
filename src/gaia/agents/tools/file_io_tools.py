@@ -407,7 +407,9 @@ def _require_path_validator(host: Any) -> Any:
     )
 
 
-def _missing_path_validator_write_error(host: Any) -> Dict[str, Any]:
+def _missing_path_validator_write_error(
+    host: Any, *, search_only: bool = False
+) -> Dict[str, Any]:
     """Structured error for a write tool whose host never bound path_validator.
 
     Write tools report this instead of raising so a caller mid-loop gets a
@@ -419,7 +421,7 @@ def _missing_path_validator_write_error(host: Any) -> Dict[str, Any]:
         "error": missing_host_attr_message(
             host,
             "path_validator",
-            "FileIOToolsMixin",
+            "FileSearchToolsMixin" if search_only else "FileIOToolsMixin",
             _PATH_VALIDATOR_HINT,
             _PATH_VALIDATOR_DOC_ANCHOR,
         ),
@@ -1299,7 +1301,7 @@ class FileIOToolsMixin:
                 return {"status": "error", "error": str(e)}
 
         FileIOToolsMixin.register_file_changes(self, search_only=False)
-        self._register_source_updates(target_of)
+        FileIOToolsMixin._register_source_updates(self, target_of)
 
     @staticmethod
     def register_file_changes(host: Any, *, search_only: bool) -> None:
@@ -1308,6 +1310,7 @@ class FileIOToolsMixin:
         # when File Search joins the same agent later.
         if (
             search_only
+            and current_owner(host, "read_file") == __name__
             and current_owner(host, "write_file")
             == current_owner(host, "edit_file")
             == __name__
@@ -1361,7 +1364,9 @@ class FileIOToolsMixin:
                     return {
                         **write_error,
                         **NOT_EXECUTED,
-                        **_missing_path_validator_write_error(host),
+                        **_missing_path_validator_write_error(
+                            host, search_only=search_only
+                        ),
                     }
 
                 is_allowed, reason = path_validator.validate_write(
@@ -1502,7 +1507,9 @@ class FileIOToolsMixin:
                     return {
                         **edit_fields,
                         **NOT_EXECUTED,
-                        **_missing_path_validator_write_error(host),
+                        **_missing_path_validator_write_error(
+                            host, search_only=search_only
+                        ),
                     }
 
                 # Check blocklist (no overwrite prompt needed for edit)
