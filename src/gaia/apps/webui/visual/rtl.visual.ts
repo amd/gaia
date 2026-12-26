@@ -12930,7 +12930,15 @@ for (const buttons of [5, 8]) {
             expect(await editor.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(120);
             await shot(page, `windows-chat-rename-${buttons}-${width}`);
         }
-        await editor.fill('Q3 planning and follow-up');
+        await page.setViewportSize({ width: 533, height: 520 });
+        await expect(editor).toBeFocused();
+        await expectWindowsHeader(page);
+        expect(await editor.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(120);
+        await page.setViewportSize({ width: 820, height: 640 });
+        await editor.fill('Q3 planning and follow-up notes for next year and the next fiscal quarter');
+        await page.setViewportSize({ width: 1440, height: 800 });
+        await expect(page.locator('.task-header-right button:visible')).toHaveCount(buttons);
+        await expectWindowsHeader(page);
         await expect(editor).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(page.locator('.task-title')).toContainText('Q3');

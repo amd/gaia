@@ -12,8 +12,9 @@ const NEXT: Record<HeaderFit, HeaderFit | null> = { full: 'icons', icons: 'menu'
 function titleNeedsRoom(title: Element | null): boolean {
     if (!title) return false;
     const width = title.clientWidth;
-    // Typing a longer name doesn't resize the input, so leave space from the first keystroke.
-    return title.scrollWidth > width + 1 || (title instanceof HTMLInputElement && width > 0 && width < 120);
+    // A fixed-width editor scrolls long names even in a wide window.
+    if (title instanceof HTMLInputElement) return width > 0 && width < 120;
+    return title.scrollWidth > width + 1;
 }
 
 function spills(row: Element | null, box: Element, style: CSSStyleDeclaration): boolean {

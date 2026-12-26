@@ -48,19 +48,20 @@ afterEach(() => { needs = {}; });
 
 describe('the chat header and its title', () => {
     it.each([
-        [58, 'nowrap', 'menu'],
-        [120, 'nowrap', 'full'],
-        [0, 'nowrap', 'full'],
-        [58, 'wrap', 'full'],
-    ] as const)('reserves typing space for a short title (%ipx, %s)', (width, flexWrap, expected) => {
+        [58, 58, 'nowrap', 'menu'],
+        [120, 120, 'nowrap', 'full'],
+        [0, 0, 'nowrap', 'full'],
+        [58, 58, 'wrap', 'full'],
+        [280, 520, 'nowrap', 'full'],
+    ] as const)('uses the rename box width, even for a long name (%ipx box, %ipx text, %s)', (width, textWidth, flexWrap, expected) => {
         function RenameHeader() {
             const { header, fit } = useHeaderFit('Chat');
             return (
                 <header ref={header} data-testid="header" data-fit={fit} style={{ flexWrap }}>
-                    <input className="title-edit" defaultValue="Chat" ref={(input) => {
+                    <input className="title-edit" defaultValue={textWidth > width ? 'Quarterly planning and follow-up notes for next year' : 'Chat'} ref={(input) => {
                         if (!input) return;
                         Object.defineProperty(input, 'clientWidth', { configurable: true, value: width });
-                        Object.defineProperty(input, 'scrollWidth', { configurable: true, value: width });
+                        Object.defineProperty(input, 'scrollWidth', { configurable: true, value: textWidth });
                     }} />
                 </header>
             );
