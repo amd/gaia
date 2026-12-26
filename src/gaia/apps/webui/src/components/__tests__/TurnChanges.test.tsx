@@ -111,7 +111,7 @@ describe('TurnChanges', () => {
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
         const full = "GAIA also ran 1 command. Undo only restores files GAIA edited itself, so anything it changed or installed stays.";
-        const chip = await screen.findByRole('button', { name: '1 command outside Undo' });
+        const chip = await screen.findByRole('button', { name: "Undo doesn't cover 1 command" });
         // Collapsed by default: the sentence is on hover, not printed under every turn.
         expect(chip).toHaveAttribute('aria-expanded', 'false');
         expect(chip).toHaveAttribute('title', full);
@@ -130,7 +130,7 @@ describe('TurnChanges', () => {
             turns: [turn({ incomplete: true, untracked: Array(107).fill({ kind: 'shell', detail: 'ls', paths: [] }) })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        const chip = await screen.findByRole('button', { name: '107 commands outside Undo' });
+        const chip = await screen.findByRole('button', { name: "Undo doesn't cover 107 commands" });
         expect(chip.closest('.turn-changes-row')).toBe(screen.getByRole('button', { name: /Undo this turn/ }).closest('.turn-changes-row'));
     });
 
@@ -140,7 +140,7 @@ describe('TurnChanges', () => {
             turns: [turn({ files: [], incomplete: true, untracked: Array(7).fill(snippet) })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        const chip = await screen.findByRole('button', { name: '7 Python snippets outside Undo' });
+        const chip = await screen.findByRole('button', { name: "Undo doesn't cover 7 Python snippets" });
         fireEvent.click(chip);
         expect(screen.getByRole('note')).toHaveTextContent(
             "GAIA ran 7 Python snippets. Undo only restores files GAIA edited itself, so anything they changed or installed stays.",
@@ -163,7 +163,7 @@ describe('TurnChanges', () => {
             })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: '3 Python snippets outside Undo' }));
+        fireEvent.click(await screen.findByRole('button', { name: "Undo doesn't cover 3 Python snippets" }));
         const summary = screen.getByText('Python snippets ×3');
         expect(summary.tagName).toBe('SUMMARY');
         expect(screen.getByText('save totals to totals.csv')).toBeInTheDocument();
