@@ -11390,9 +11390,17 @@ TEST(GaiaAgentTest, AnImageReplyThatTimesOutCountsAndTwoTurnTheToolOff) {
     httplib::Server slow;
     std::atomic<int> asked{0};
     slow.Post("/api/v1/chat/completions", [&asked](const httplib::Request&, httplib::Response& res) {
-        ++asked;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
-        res.set_content(answer("Too late."), "application/json");
+        // The first reply never starts. The next sends one byte, then stalls past the same limit.
+        if (++asked == 1) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            res.set_content(answer("Too late."), "application/json");
+            return;
+        }
+        res.set_chunked_content_provider("application/json", [](size_t offset, httplib::DataSink& sink) {
+            if (offset == 0) return sink.write("{", 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            return false;
+        });
     });
     const int port = slow.bind_to_any_port("127.0.0.1");
     std::thread serving([&slow] { slow.listen_after_bind(); });
@@ -11409,13 +11417,51 @@ TEST(GaiaAgentTest, AnImageReplyThatTimesOutCountsAndTwoTurnTheToolOff) {
     EXPECT_EQ(first.find("may be busy"), std::string::npos) << "a timeout is not the server's state: " << first;
     EXPECT_EQ(first.find(".."), std::string::npos) << first;
     const std::string second = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(second.find("had started but was not finished"), std::string::npos) << second;
+    EXPECT_EQ(second.find("may be busy"), std::string::npos) << second;
     EXPECT_NE(second.find("off for the rest"), std::string::npos) << second;
     const int sent = asked.load();
+    EXPECT_EQ(sent, 2);
     const std::string third = lookAt(agent, w.path / "dot.png")["error"];
     EXPECT_EQ(asked.load(), sent) << "answered at once, no request";
     EXPECT_NE(third.find("don't call it again"), std::string::npos) << third;
     slow.stop();
     serving.join();
+}
+
+TEST(GaiaAgentTest, DroppedImageRepliesDoNotCountAgainstTheModel) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    httplib::Server server;
+    std::atomic<int> asked{0};
+    server.Post("/api/v1/chat/completions", [&asked](const httplib::Request&, httplib::Response& res) {
+        if (++asked > 2) {
+            res.set_content(answer("A pixel."), "application/json");
+            return;
+        }
+        // Drop the connection well before the deadline, after a byte of the reply.
+        res.set_chunked_content_provider("application/json", [](size_t offset, httplib::DataSink& sink) {
+            return offset == 0 && sink.write("{", 1);
+        });
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serving([&server] { server.listen_after_bind(); });
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    GaiaAgent agent(cfg, optionsFor(w));
+    for (int i = 0; i < 2; ++i) {
+        const json result = lookAt(agent, w.path / "dot.png");
+        EXPECT_EQ(result["status"], "error") << result.dump();
+        EXPECT_EQ(result.dump().find("off for the rest"), std::string::npos) << result.dump();
+    }
+    const json result = lookAt(agent, w.path / "dot.png");
+    server.stop();
+    serving.join();
+    EXPECT_EQ(result["answer"], "A pixel.") << result.dump();
+    EXPECT_EQ(asked.load(), 3);
 }
 
 TEST(GaiaAgentTest, AServerThatIsDownOrBusyNeverTurnsAnalyzeImageOff) {
