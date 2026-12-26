@@ -11,21 +11,30 @@ from types import SimpleNamespace
 from gaia.cli import handle_config_command
 
 
-def _run(key, value):
+def _run(key, value, config_file):
     handle_config_command(
-        SimpleNamespace(config=None, config_action="set", key=key, value=value)
+        SimpleNamespace(
+            config=str(config_file),
+            config_action="set",
+            key=key,
+            value=value,
+        )
     )
 
 
-def test_harness_mode_set_prints_restart_notice(capsys):
-    _run("harness_mode", "light")
+def test_harness_mode_set_prints_restart_notice(tmp_path, capsys):
+    config_file = tmp_path / "config.json"
+    _run("harness_mode", "light", config_file)
     out = capsys.readouterr().out
     assert "✅ Set harness_mode = light" in out
+    assert f"   Saved to {config_file}" in out
     assert "Restart GAIA for this change to take effect." in out
 
 
-def test_harness_parts_set_prints_restart_notice(capsys):
-    _run("harness_parts", '{"memory": true}')
+def test_harness_parts_set_prints_restart_notice(tmp_path, capsys):
+    config_file = tmp_path / "config.json"
+    _run("harness_parts", '{"memory": true}', config_file)
     out = capsys.readouterr().out
     assert "✅ Set harness_parts = {'memory': True}" in out
+    assert f"   Saved to {config_file}" in out
     assert "Restart GAIA for this change to take effect." in out
