@@ -4096,17 +4096,17 @@ class AgentEvalRunner:
                 "(Settings > Advanced) to score the shipped behaviour."
             )
 
+        checkout_error = eval_checkout_error()
+        if checkout_error:
+            print(f"[ERROR] {checkout_error}", file=sys.stderr)
+            sys.exit(1)
+
         if audit_only:
             from gaia.eval.audit import run_audit
 
             result = run_audit()
             print(json.dumps(result, indent=2))
             return result
-
-        checkout_error = eval_checkout_error()
-        if checkout_error:
-            print(f"[ERROR] {checkout_error}", file=sys.stderr)
-            sys.exit(1)
 
         if fix_mode and resume_dir is None:
             require_clean_tree_for_fix()
@@ -4825,9 +4825,14 @@ def generate_corpus():
 
     The corpus is committed ground truth — the manifest's facts were written
     from these exact files — so nothing here rewrites it. Lists the documents,
-    then raises ``RuntimeError`` when the manifest is absent, names a file
-    that is not on disk, or a corpus file on disk is missing from it.
+    then raises ``RuntimeError`` when there is no source checkout, the manifest
+    is absent or names a file that is not on disk, or a corpus file on disk is
+    missing from it.
     """
+    checkout_error = eval_checkout_error()
+    if checkout_error:
+        raise RuntimeError(checkout_error)
+
     print("[CORPUS] Validating corpus against manifest.json...")
 
     docs_dir = CORPUS_DIR / "documents"
