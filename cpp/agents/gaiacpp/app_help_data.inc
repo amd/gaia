@@ -1720,9 +1720,9 @@ constexpr SectionEntry kSections[] = {
          "| Section | What it shows |\n"
          "|---|---|\n"
          "| **Environment** | Where the chat runs and what it may touch: folders, permissions, internet, phone access |\n"
-         "| **This answer** | Sources, files and data destinations of the latest turn |\n"
-         "| **Outputs** | Everything the chat produced |\n"
-         "| **Changes** | Files the chat changed, with review, undo and commit |\n"
+         "| **This answer** | Sources and data destinations of the latest turn |\n"
+         "| **Outputs** | Files and other things the chat produced, with actions for each file |\n"
+         "| **Changes** | Totals for the whole chat, with review, undo and commit |\n"
          "| **Skills** | Skills the chat used |\n"
          "| **Details** | **Context & performance**, **Agent info** and **Session** |\n"
          "\n"
@@ -1739,13 +1739,14 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Until you have closed it yourself, the panel opens on its own when an answer\n"
          "in the chat you are looking at creates or changes the chat's first file, so you\n"
-         "can see it under **Outputs** and **Changes**. Opening a chat that already made\n"
+         "can see it under **Outputs**. Opening a chat that already made\n"
          "files leaves it closed, a narrow window never gets it on top of the chat, and\n"
          "the cursor stays in the message box. Once you close it, it stays closed until\n"
          "you open it again.\n"
          "\n"
          "The panel reads when it opens, when you expand a section, and when an answer\n"
-         "finishes. It never checks on a timer, and a closed panel reads nothing.",
+         "finishes. With **Outputs** expanded, GAIA also checks the latest answer's\n"
+         "files for edits and deletions every few seconds. A closed panel reads nothing.",
      "",
      ""},
     {"agent_ui",
@@ -1789,15 +1790,11 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 This answer",
      "**This answer** shows what the latest turn used and where its data went. A\n"
-         "turn answered on this PC that read no sources, wrote no files and contacted\n"
-         "no website has nothing to report, so the section is absent:\n"
+         "turn answered on this PC that read no sources and contacted no website\n"
+         "usually has nothing to report here. Find any files it wrote under **Outputs**.\n"
          "\n"
          "- **Sources:** the web pages it read and the document passages it drew on,\n"
          "  named by file and page.\n"
-         "- **Files:** what it created or changed, with **Open** and **Show in\n"
-         "  folder**. Scripts, programs and web pages offer only Show in folder,\n"
-         "  because opening them would run code. A file deleted since the turn shows\n"
-         "  as no longer on disk, and one changed since then says so.\n"
          "- **This turn:** only what happened gets a line: the cloud provider that\n"
          "  answered (such as Fireworks AI or the AMD LLM Gateway), whether your\n"
          "  documents stayed here, which websites GAIA's web tools contacted, and the\n"
@@ -1867,21 +1864,26 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Outputs",
-     "**Outputs** appears once the chat has produced something. It lists\n"
-         "everything, newest first: files created\n"
-         "or changed, exports (PDF, Word, Excel, CSV and similar), images, generated\n"
-         "music and sound effects, documents indexed, scheduled tasks and memories\n"
-         "saved. Each shows when it was made and\n"
-         "**Go to turn** scrolls to the answer that made it. Files have **Open** and\n"
-         "**Show in folder**, with the same rule as above for scripts and web pages.\n"
-         "Items an undo removed show as **Undone**.",
+     "**Outputs** lists what the chat made, newest first. Each file has one row.\n"
+         "**Go to turn** takes you to the last change still in effect. Undo the latest\n"
+         "edit and the row returns to the earlier version. The line counts cover the\n"
+         "whole chat, so a file GAIA created and then edited still says **Created**\n"
+         "beside the counts. The row also shows whether the file changed outside GAIA.\n"
+         "\n"
+         "Use **Open** or **Show in folder**. Scripts, programs and web pages offer\n"
+         "only **Show in folder** because opening them could run code. A missing file\n"
+         "says **No longer on disk**. Items an undo removed show as **Undone**.\n"
+         "\n"
+         "Exports, images, generated audio, scheduled tasks and saved memories also\n"
+         "appear here. A document GAIA newly indexed can appear here. A file you\n"
+         "attached stays under **Documents** when GAIA indexes it again.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Changes: review, undo all, commit and create PR",
-     "**Changes** appears once the chat has changed files. It totals them, such as\n"
-         "\"4 files changed, +120 \342\210\2228\", and lists each file with the turns that touched\n"
-         "it.\n"
+     "**Changes** totals the edits across the chat, such as \"4 files changed,\n"
+         "+120 \342\210\2228\". Its actions apply to the whole chat. The actions under an answer\n"
+         "apply only to that turn.\n"
          "\n"
          "- **Review changes** shows each file as one diff, from before the chat's\n"
          "  first turn to after its last. For a file that also changed while GAIA was\n"

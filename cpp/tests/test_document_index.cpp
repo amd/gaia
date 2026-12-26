@@ -25,9 +25,9 @@ namespace {
 
 struct TempDir {
     fs::path path;
-    TempDir() {
+    explicit TempDir(const fs::path& base = fs::temp_directory_path()) {
         std::mt19937_64 rng(std::random_device{}());
-        path = fs::temp_directory_path() / ("gaia-docidx-" + std::to_string(rng()));
+        path = base / ("gaia-docidx-" + std::to_string(rng()));
         fs::create_directories(path);
     }
     ~TempDir() {
@@ -480,6 +480,18 @@ TEST(DocumentIndexTest, ExactFileCanRankBelowGlobalVectorCutoff) {
     const auto hits = idx.query("aa", 1, selected, true);
     ASSERT_EQ(hits.size(), 1u);
     EXPECT_EQ(hits.front().chunk.file, selected);
+}
+
+TEST(DocumentIndexTest, ARelativeIndexReportsTheAbsoluteFileItRead) {
+    TempDir d(fs::current_path());
+    d.write("manual.txt", "The filter needs replacing in September.");
+    const auto relative = d.path.filename() / "manual.txt";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto result = reg.executeTool("index_document", {{"path", relative.u8string()}});
+    ASSERT_EQ(result["indexed"].size(), 1u) << result;
+    EXPECT_EQ(result["indexed"][0]["file"], (d.path / "manual.txt").u8string());
 }
 
 TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
