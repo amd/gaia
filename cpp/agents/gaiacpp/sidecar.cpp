@@ -3209,12 +3209,15 @@ private:
                     err = plainIndexFailure(name, d, err);
                 }
             }
-            // A restored chat may contain only file_read results and no previous index.
-            if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
-            s.indexed.erase(d);
-            s.readAt[d] = FileStamp{};
-            lost.insert(file);
-            add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
+            // A read stopped by the user says nothing about the file; the next turn reads it again.
+            if (!now[d].exists || !CommandCancelScope::requested()) {
+                // A restored chat may contain only file_read results and no previous index.
+                if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
+                s.indexed.erase(d);
+                s.readAt[d] = FileStamp{};
+                lost.insert(file);
+                add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
+            }
             failed.push_back({{"document", name}, {"file", d}, {"error", err}});
         }
         if (indexed.empty() && failed.empty()) return "";
