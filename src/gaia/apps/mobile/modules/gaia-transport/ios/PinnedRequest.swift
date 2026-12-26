@@ -1,46 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import CryptoKit
-#if SWIFT_PACKAGE
-import ExpoModulesCoreTestSupport
-#else
 import ExpoModulesCore
-#endif
 import Foundation
 
-/// The pin as 32 bytes; nil unless it is 64 hex characters.
-func pinBytes(_ hex: String) -> Data? {
-  let chars = Array(hex.lowercased().utf8)
-  guard chars.count == 64 else { return nil }
-  var bytes = Data(capacity: 32)
-  var index = 0
-  while index < chars.count {
-    guard let high = hexValue(chars[index]), let low = hexValue(chars[index + 1]) else { return nil }
-    bytes.append(high << 4 | low)
-    index += 2
-  }
-  return bytes
-}
-
-private func hexValue(_ char: UInt8) -> UInt8? {
-  switch char {
-  case 48...57: return char - 48
-  case 97...102: return char - 87
-  default: return nil
-  }
-}
-
-private func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
-  guard a.count == b.count else { return false }
-  var diff: UInt8 = 0
-  for (x, y) in zip(a, b) { diff |= x ^ y }
-  return diff == 0
-}
-
-func leafCertificateMatchesPin(_ certificateDER: Data, pin: Data) -> Bool {
-  constantTimeEqual(Data(SHA256.hash(data: certificateDER)), pin)
-}
+private let progressSeconds: TimeInterval = 0.1
 
 /// How long a request may take to reach a pinned TLS session; the PC's listener allows a handshake 10 s too.
 let setupSecondsLimit: TimeInterval = 10
@@ -63,17 +27,21 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
   private var failure: Exception?
   private var waiting: Read?
   private var temporary: URL?
+  private var onProgress: ((Int64, Int64) -> Void)?
+  private var lastProgressAt: TimeInterval = 0
 
   init(pin: Data) {
     self.pin = pin
   }
 
   /// With `upload`, the body is sent from its file, and a temporary one is deleted when the request ends.
+  /// `onProgress` hears the bytes sent of the body's total, at most every `progressSeconds`, and once at the end.
   /// A request that reaches no pinned TLS session within `setupSeconds` is stopped as a network failure.
   func start(
     _ request: URLRequest,
     idleSeconds: TimeInterval,
     upload: UploadBody? = nil,
+    onProgress: ((Int64, Int64) -> Void)? = nil,
     setupSeconds: TimeInterval = setupSecondsLimit,
     onResponse: @escaping (Result<HTTPURLResponse, Exception>) -> Void
   ) {
@@ -100,6 +68,7 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
       self.onResponse = onResponse
       self.task = task
       self.temporary = upload?.temporary
+      self.onProgress = onProgress
       return cancelled
     }
     task.resume()
@@ -174,17 +143,10 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
     didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
-    guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
-      completionHandler(.performDefaultHandling, nil)
-      return
+    answerByPin(challenge, pin: pin, onMismatch: { lock.withLock { pinMismatch = true } }) { disposition, credential in
+      if disposition == .useCredential { lock.withLock { connected = true } }
+      completionHandler(disposition, credential)
     }
-    guard let trust = challenge.protectionSpace.serverTrust, matchesPin(trust) else {
-      lock.withLock { pinMismatch = true }
-      completionHandler(.cancelAuthenticationChallenge, nil)
-      return
-    }
-    lock.withLock { connected = true }
-    completionHandler(.useCredential, URLCredential(trust: trust))
   }
 
   func urlSession(
@@ -228,10 +190,31 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
     lock.unlock()
   }
 
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didSendBodyData bytesSent: Int64,
+    totalBytesSent: Int64,
+    totalBytesExpectedToSend: Int64
+  ) {
+    guard totalBytesExpectedToSend > 0 else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    let report = lock.withLock { () -> ((Int64, Int64) -> Void)? in
+      guard let onProgress else { return nil }
+      let finished = totalBytesSent >= totalBytesExpectedToSend
+      guard finished || now - lastProgressAt >= progressSeconds else { return nil }
+      lastProgressAt = now
+      if finished { self.onProgress = nil }
+      return onProgress
+    }
+    report?(totalBytesSent, totalBytesExpectedToSend)
+  }
+
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     lock.lock()
     let failure = error.map { describe($0) }
     ended = true
+    onProgress = nil
     self.failure = failure
     let callback = onResponse
     onResponse = nil
@@ -246,13 +229,6 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
   }
 
   // MARK: - Private
-
-  func matchesPin(_ trust: SecTrust) -> Bool {
-    guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first else {
-      return false
-    }
-    return leafCertificateMatchesPin(SecCertificateCopyData(leaf) as Data, pin: pin)
-  }
 
   /// Called with the lock held.
   private func describe(_ error: Error) -> Exception {

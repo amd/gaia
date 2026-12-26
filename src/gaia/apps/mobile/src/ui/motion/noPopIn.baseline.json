@@ -1,0 +1,15 @@
+{
+    "total": 22,
+    "files": {
+        "features/chat/TurnTail.tsx": 1,
+        "features/chat/activity/ToolStepRow.tsx": 1,
+        "features/chat/permission/PermissionPrompt.tsx": 2,
+        "features/composer/Composer.tsx": 1,
+        "features/new-chat/NewChatScreen.tsx": 3,
+        "features/notifications/NotificationCenterScreen.tsx": 1,
+        "features/pairing/PairingFlow.tsx": 9,
+        "features/pairing/PinMismatchScreen.tsx": 2,
+        "features/questions/QuestionCard.tsx": 1,
+        "features/schedules/ScheduleCard.tsx": 1
+    }
+}

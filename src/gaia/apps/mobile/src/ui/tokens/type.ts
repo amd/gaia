@@ -16,3 +16,6 @@ export const typeScale = {
 } as const;
 
 export type TypeRole = keyof typeof typeScale;
+
+/** The web's `--read-leading`: the line height of answers and your messages (the generator skips `--read-*`; a test pins this copy to index.css). */
+export const readLeading = 1.65;

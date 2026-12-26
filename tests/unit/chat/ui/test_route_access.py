@@ -8,11 +8,18 @@ fails for a route nobody has decided about:
 
 * ``pc``: the PC running GAIA only (``require_local_pc``).
 * ``not_on_listener``: stays on the PC; never a paired device
-  (``refuse_on_device_listener``, or not listed in ``DEVICE_ROUTES``).
-* ``remote``: the PC and allowed devices; only what ``DEVICE_ROUTES`` lists.
+  (``refuse_on_device_listener``, or nothing opens it to devices).
+* ``remote``: the PC and allowed devices (``open_to_devices``).
 * ``web``: the web UI and the API docs, which the device listener never serves.
 * ``pair``: the pairing redemption, only on the device listener, with no token.
 * ``device_self``: a paired device unpairing itself, pending or allowed.
+* ``pc_or_device``: the PC or an allowed device, never the tunnel
+  (``require_pc_or_allowed_device``).
+* ``device``: an allowed device acting on itself (``require_allowed_device``).
+
+A route is closed to devices until its own dependencies open it, so a route
+added without deciding stays on the PC; ``test_a_new_route_stays_on_the_pc``
+proves that default.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from fastapi import Depends
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
@@ -30,13 +38,14 @@ from gaia.config import GaiaConfig
 from gaia.ui import security
 from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.listener import DeviceGate
-from gaia.ui.devices.routes import DEVICE_ROUTES
+from gaia.ui.devices.routes import DeviceRouteTable
 from gaia.ui.security import (
     DEVICE_SCOPE_KEY,
     LAN_LISTENER,
     LISTENER_SCOPE_KEY,
     DevicePrincipal,
     ListenerScopeMiddleware,
+    open_to_devices,
 )
 from gaia.ui.server import create_app
 
@@ -48,13 +57,10 @@ PC_ONLY = {
     "DELETE /api/agents/{agent_id}",
     "DELETE /api/automations/{ref}",
     "DELETE /api/devices/listener",
-    "DELETE /api/devices/pairing",
-    "DELETE /api/devices/{device_id}",
+    "DELETE /api/devices/routes/{kind}",
     "DELETE /api/skills/{name}",
     "GET /api/automations",
     "GET /api/automations/deliveries",
-    "GET /api/devices",
-    "GET /api/devices/status",
     "GET /api/messaging/discord",
     "PATCH /api/schedules/{name:path}",
     "POST /api/agent-programs/{program_id}/download",
@@ -65,6 +71,7 @@ PC_ONLY = {
     "POST /api/devices/listener",
     "POST /api/devices/pairing",
     "POST /api/devices/pairing/reset",
+    "POST /api/devices/routes/{kind}",
     "POST /api/devices/{device_id}/allow",
     "POST /api/gpu-memory/apply",
     "POST /api/gpu-memory/revert",
@@ -133,6 +140,18 @@ PAIR = {"POST /api/devices/pair"}
 
 DEVICE_SELF = {"DELETE /api/devices/me"}
 
+#: Managing paired devices from an allowed device: never opening pairing or
+#: allowing one, which stay at the PC.
+PC_OR_DEVICE = {
+    "DELETE /api/devices/pairing",
+    "DELETE /api/devices/{device_id}",
+    "GET /api/devices",
+    "GET /api/devices/status",
+    "GET /api/devices/{device_id}/changes",
+}
+
+DEVICE_OWN = {"GET /api/devices/me/routes"}
+
 WEB = {
     "GET /docs",
     "GET /docs/oauth2-redirect",
@@ -145,8 +164,7 @@ WEB = {
     "HEAD /redoc",
 }
 
-#: What an allowed device may call: ``DEVICE_ROUTES`` in
-#: ``gaia.ui.devices.routes``, less its own unpairing (``DEVICE_SELF``).
+#: Routes opened to allowed devices with ``open_to_devices``.
 REMOTE = {
     "GET /api/sessions/events",
     "GET /api/chat/active",
@@ -169,7 +187,7 @@ REMOTE = {
 }
 
 #: Routes with no guard of their own that the device listener still refuses,
-#: because ``DEVICE_ROUTES`` doesn't list them. The PC keeps every one.
+#: because nothing opens them to devices. The PC keeps every one.
 UNLISTED = {
     "DELETE /api/chat/permissions/saved",
     "DELETE /api/chat/permissions/{session_id}/grants",
@@ -386,6 +404,8 @@ EXPECTED = {
     **{r: "not_on_listener" for r in NOT_ON_LISTENER},
     **{r: "pair" for r in PAIR},
     **{r: "device_self" for r in DEVICE_SELF},
+    **{r: "pc_or_device" for r in PC_OR_DEVICE},
+    **{r: "device" for r in DEVICE_OWN},
     **{r: "web" for r in WEB},
     **{r: "remote" for r in REMOTE},
     **{r: "not_on_listener" for r in UNLISTED},
@@ -400,11 +420,15 @@ LETS_IN = {
     "web": {"pc"},
     "pair": {"device", "pending", "no_token"},
     "device_self": {"device", "pending"},
+    "pc_or_device": {"pc", "device"},
+    "device": {"device"},
 }
 GUARDS = (
     security.require_local_pc,
+    security.require_pc_or_allowed_device,
     security.refuse_on_device_listener,
     security.require_device_listener,
+    security.require_allowed_device,
     security.require_device,
 )
 
@@ -441,10 +465,14 @@ def _routes(app):
     return found
 
 
-def _guards(route):
+def _calls(route):
     original = getattr(route, "original_route", route)
     dependant = getattr(original, "dependant", None)
-    calls = {d.call for d in dependant.dependencies} if dependant else set()
+    return {d.call for d in dependant.dependencies} if dependant else set()
+
+
+def _guards(route):
+    calls = _calls(route)
     return [guard for guard in GUARDS if guard in calls]
 
 
@@ -458,11 +486,17 @@ def _access_class(key, route):
         return "pc"
     if security.refuse_on_device_listener in guards:
         return "not_on_listener"
+    if security.require_pc_or_allowed_device in guards:
+        return "pc_or_device"
     if security.require_device_listener in guards:
         return "pair"
+    if security.require_allowed_device in guards:
+        return "device"
     if security.require_device in guards:
         return "device_self"
-    return "remote" if key in DEVICE_ROUTES else "not_on_listener"
+    if security.open_to_devices in _calls(route):
+        return "remote"
+    return "not_on_listener"
 
 
 def _request_for(caller, device):
@@ -563,12 +597,114 @@ def test_every_route_is_classified(setup):
     assert sent > 400 and guarded > 40, (sent, guarded)
 
 
-def test_device_routes_name_real_routes(setup):
-    """A listed route that doesn't exist would open nothing and hide a typo."""
+#: What an allowed device reaches through the listener.
+OPENED = REMOTE | DEVICE_SELF | PC_OR_DEVICE | DEVICE_OWN
+
+
+def test_the_listener_opens_exactly_the_routes_classed_for_devices(setup):
+    """The gate's own table agrees with each route's class.
+
+    A closed route the table lets through shares a path with an opened one and
+    refuses devices with its own guard, as ``DELETE /api/devices/listener``
+    does beside ``DELETE /api/devices/{device_id}``.
+    """
     app, _, _ = setup
-    routes = _routes(app)
-    assert DEVICE_ROUTES <= set(routes), sorted(DEVICE_ROUTES - set(routes))
-    assert DEVICE_ROUTES == REMOTE | DEVICE_SELF
+    table = DeviceRouteTable(app)
+    wrong = []
+    for key, route in _routes(app).items():
+        if key.startswith("MOUNT ") or key in PAIR:
+            continue
+        if not key.split(" ", 1)[1].startswith(("/api/", "/v1/")):
+            continue
+        allowed = table.allows(*_request_path(key))
+        if key in OPENED and not allowed:
+            wrong.append(f"{key}: opened, but the gate refuses it")
+        elif key not in OPENED and allowed and not _guards(route):
+            wrong.append(f"{key}: closed, but the gate lets a device reach it")
+    assert not wrong, "\n".join(wrong)
+
+
+def _probe_gate(app, access):
+    """The device gate over *app*'s routes, serving a probe instead of the app."""
+    reached = []
+
+    async def probe(scope, receive, send):
+        reached.append((scope["method"], scope["path"]))
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    gate = DeviceGate(app, access, allow_loopback=True)
+    gate.app = probe
+    return ListenerScopeMiddleware(gate), reached
+
+
+@pytest.fixture(scope="module")
+def probe(setup):
+    app, clients, _ = setup
+    gate, reached = _probe_gate(app, app.state.devices)
+    token = clients["device"].headers["Authorization"]
+    client = TestClient(gate, client=PC, headers={"Authorization": token})
+    return client, reached
+
+
+#: Every API route but the pairing redemption; ``test_every_route_is_classified``
+#: keeps ``EXPECTED`` equal to the app's routes.
+_API_ROUTES = sorted(
+    key
+    for key in EXPECTED
+    if not key.startswith("MOUNT ")
+    and key.split(" ", 1)[1].startswith(("/api/", "/v1/"))
+    and key not in PAIR
+)
+
+
+@pytest.mark.parametrize("key", [k for k in _API_ROUTES if k not in OPENED])
+def test_a_paired_device_is_refused_every_route_not_opened_to_it(setup, key):
+    """A 403 from the gate, or from the route's own guard before it runs."""
+    app, clients, _ = setup
+    method, path = _request_path(key)
+    response = clients["device"].request(method, path, json={})
+    assert response.status_code == 403, (key, response.text)
+    if not _guards(_routes(app)[key]):
+        assert response.json()["code"] == "pc_only", key
+
+
+@pytest.mark.parametrize("key", sorted(OPENED))
+def test_a_paired_device_reaches_every_route_opened_to_it(probe, key):
+    client, reached = probe
+    reached.clear()
+    method, path = _request_path(key)
+    response = client.request(method, path, json={})
+    assert response.status_code == 204, (key, response.text)
+    assert reached == [(method, path)]
+
+
+def test_a_new_route_stays_on_the_pc(tmp_path):
+    """A route added without deciding who may call it is closed to devices."""
+    app = create_app(db_path=":memory:")
+
+    @app.get("/api/added-later")
+    def added_later():
+        return {"ok": True}
+
+    @app.get("/api/added-later/opened", dependencies=[Depends(open_to_devices)])
+    def opened():
+        return {"ok": True}
+
+    access = DeviceAccess(app, folder=tmp_path / "devices")
+    app.state.devices = access
+    invite, _ = access.pairing.open()
+    allowed = access.redeem(invite, "Phone", "ios", "192.168.1.20")
+    access.allow(allowed["device_id"])
+    listener = ListenerScopeMiddleware(DeviceGate(app, access, allow_loopback=True))
+    device = TestClient(
+        listener, client=PC, headers={"Authorization": f"Bearer {allowed['token']}"}
+    )
+
+    refused = device.get("/api/added-later")
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "pc_only"
+    assert device.get("/api/added-later/opened").status_code == 200
 
 
 @pytest.mark.parametrize(

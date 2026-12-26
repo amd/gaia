@@ -6,6 +6,8 @@ import { create } from 'zustand';
 
 import type { CustomColors } from '@webui/utils/palette.core';
 
+import { saveSetting } from '@/state/saveFailed';
+
 import { DEFAULT_APPEARANCE, parseStored, type AppearancePaletteId, type AppearanceState, type SchemePreference } from './appearance';
 
 const KEY = 'gaia.appearance';
@@ -15,7 +17,8 @@ interface AppearanceActions {
     setPalette(palette: AppearancePaletteId): void;
     /** Like the web, picking custom colors also selects the Custom palette. */
     setCustom(custom: CustomColors): void;
-    /** Back to system, the default palette and the default custom pair. */
+    setShowAnswerStats(show: boolean): void;
+    /** Back to system, the default palette, the default custom pair. */
     reset(): void;
 }
 
@@ -24,18 +27,19 @@ export const useAppearance = create<AppearanceState & AppearanceActions>((set) =
     setScheme: (scheme) => set({ scheme }),
     setPalette: (palette) => set({ palette }),
     setCustom: (custom) => set({ custom, palette: 'custom' }),
+    setShowAnswerStats: (showAnswerStats) => set({ showAnswerStats }),
     reset: () => set({ ...DEFAULT_APPEARANCE }),
 }));
 
-function persist(state: AppearanceState): void {
-    const { scheme, palette, custom } = state;
-    AsyncStorage.setItem(KEY, JSON.stringify({ scheme, palette, custom })).catch((err: unknown) => {
-        console.error(`Could not save the appearance settings: ${err instanceof Error ? err.message : String(err)}`);
+function persist(): void {
+    saveSetting('appearance settings', () => {
+        const { scheme, palette, custom, showAnswerStats } = useAppearance.getState();
+        return AsyncStorage.setItem(KEY, JSON.stringify({ scheme, palette, custom, showAnswerStats }));
     });
 }
 
 useAppearance.subscribe((state, prev) => {
-    if (state.scheme !== prev.scheme || state.palette !== prev.palette || state.custom !== prev.custom) persist(state);
+    if (state.scheme !== prev.scheme || state.palette !== prev.palette || state.custom !== prev.custom || state.showAnswerStats !== prev.showAnswerStats) persist();
 });
 
 AsyncStorage.getItem(KEY)

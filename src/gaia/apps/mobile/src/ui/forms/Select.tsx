@@ -9,6 +9,7 @@ import { ChoiceList, type ChoiceOption } from '../feedback/ChoiceList';
 import { ChevronDown } from '../icons';
 import { Row } from '../layout/layout';
 import { Sheet } from '../overlays/Sheet';
+import { FirstLine } from '../text/FirstLine';
 import { useTheme } from '../theme/ThemeProvider';
 import { Text } from '../text/Text';
 
@@ -40,7 +41,8 @@ export function Select({ label, hideLabel, value, options, onChange, placeholder
                 onPress={() => setOpen(true)}
                 disabled={disabled}
                 accessibilityLabel={`${label}: ${shown}`}
-                accessibilityState={{ expanded: open }}
+                aria-expanded={open}
+                aria-haspopup="listbox"
                 testID={testID}
             >
                 <View
@@ -55,18 +57,21 @@ export function Select({ label, hideLabel, value, options, onChange, placeholder
                         justifyContent: 'center',
                     }}
                 >
-                    <Row gap="sm">
+                    <Row gap="sm" align="start">
                         <View style={{ flex: 1, minWidth: 0 }}>
                             <Text role="body" tone={current ? 'primary' : 'muted'} numberOfLines={2}>
                                 {shown}
                             </Text>
                         </View>
-                        <Icon icon={ChevronDown} size="sm" tone="muted" />
+                        <FirstLine role="body">
+                            <Icon icon={ChevronDown} size="sm" tone="muted" />
+                        </FirstLine>
                     </Row>
                 </View>
             </Pressable>
             <Sheet open={open} onClose={() => setOpen(false)} title={label}>
                 <ChoiceList
+                    testID={testID}
                     options={options}
                     value={value}
                     onChange={(v) => {

@@ -3,8 +3,10 @@
 
 export * from './activeRuns';
 export * from './chatStream';
+export * from './context';
 export * from './GaiaClientProvider';
 export * from './goals';
+export * from './loadGate';
 export * from './mutations';
 export * from './queries';
 export * from './schedules';

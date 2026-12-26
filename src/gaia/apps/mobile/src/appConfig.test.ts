@@ -1,9 +1,13 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { existsSync, readFileSync } from 'fs';
+import { resolve } from 'path';
+
 import type { ExpoConfig } from 'expo/config';
 
 import { LOCALES } from '@webui/i18n/registry';
+import { colors } from '@/ui/tokens/generated';
 
 import appConfig, { readIosBundleId, readAppEnv, type AppEnv } from '../app.config';
 
@@ -60,18 +64,14 @@ describe('app config', () => {
         expect(pluginOptions(dev, './plugins/withCleartextHosts').hosts).toEqual(['10.0.2.2', '127.0.0.1', 'localhost']);
         expect(dev.plugins).toContain('expo-dev-client');
 
-        // Production reaches the PC through the pinned native transport; arbitrary loads
-        // stay off and the local-networking exception and dev client are gone.
-        expect(prod.ios?.infoPlist?.NSAppTransportSecurity).toEqual({
-            NSAllowsArbitraryLoads: false,
-            NSAllowsLocalNetworking: false,
-        });
+        // Left out, not false: with false a production build can't reach the paired PC. toStrictEqual also refuses an undefined key.
+        expect(prod.ios?.infoPlist?.NSAppTransportSecurity).toStrictEqual({ NSAllowsArbitraryLoads: false });
         expect(pluginOptions(prod, './plugins/withCleartextHosts').hosts).toEqual([]);
         expect(prod.plugins).not.toContain('expo-dev-client');
     });
 
     it('trusts only system CAs on Android and turns off cloud backup', () => {
-        const { securityConfig } = require('../plugins/withCleartextHosts') as { securityConfig: (hosts: string[]) => string };
+        const { securityConfig } = jest.requireActual('../plugins/withCleartextHosts') as { securityConfig: (hosts: string[]) => string };
         const release = securityConfig([]);
         expect(release).toContain('<base-config cleartextTrafficPermitted="false">');
         expect(release).toContain('<certificates src="system" />');
@@ -82,7 +82,7 @@ describe('app config', () => {
     });
 
     it('keeps every storage domain out of cloud backup and device-to-device transfer', () => {
-        const { extractionRules } = require('../plugins/withBackupExclusions') as { extractionRules: () => string };
+        const { extractionRules } = jest.requireActual('../plugins/withBackupExclusions') as { extractionRules: () => string };
         const rules = extractionRules();
         expect(rules).not.toContain('<include');
         for (const section of ['cloud-backup', 'device-transfer']) {
@@ -99,5 +99,67 @@ describe('app config', () => {
         expect(pluginOptions(configFor('development'), 'expo-localization').supportedLocales).toEqual(
             LOCALES.map((locale) => locale.meta.code),
         );
+    });
+
+    it('uses existing icon files, an opaque iOS icon, and the theme backgrounds', () => {
+        const config = configFor('production');
+        const file = (path: string | undefined): string => {
+            const full = resolve(__dirname, '..', path ?? '');
+            expect(existsSync(full)).toBe(true);
+            return full;
+        };
+        // IHDR colour type, byte 25: 2 is RGB with no alpha, 6 is RGBA.
+        const colorType = (full: string): number => readFileSync(full)[25];
+
+        expect(config.icon).toBe(config.ios?.icon);
+        expect(colorType(file(config.icon))).toBe(2);
+        const adaptive = config.android?.adaptiveIcon;
+        expect(colorType(file(adaptive?.foregroundImage))).toBe(6);
+        expect(adaptive?.backgroundColor).toBe(colors.dark.bgPrimary);
+
+        const splash = pluginOptions(config, 'expo-splash-screen') as {
+            image: string;
+            backgroundColor: string;
+            dark: { backgroundColor: string };
+        };
+        expect(colorType(file(splash.image))).toBe(6);
+        expect(splash.backgroundColor).toBe(colors.light.bgPrimary);
+        expect(splash.dark.backgroundColor).toBe(colors.dark.bgPrimary);
+    });
+
+    it('localizes every iOS permission prompt and the app name in Arabic', () => {
+        const config = configFor('development');
+        const file = (config.locales as Record<string, string> | undefined)?.ar;
+        expect(file).toBeDefined();
+        const path = resolve(__dirname, '..', file as string);
+        expect(existsSync(path)).toBe(true);
+        const locale = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+        // Under `ios` only: Expo writes top-level keys to Android strings too, where they break release lint.
+        expect(Object.keys(locale)).toEqual(['ios']);
+        const arabic = locale.ios as Record<string, string>;
+
+        const keys = new Set<string>(['CFBundleDisplayName']);
+        for (const key of Object.keys(config.ios?.infoPlist ?? {})) {
+            if (/^NS\w+UsageDescription$/.test(key)) keys.add(key);
+        }
+        const pluginKeys: Record<string, string> = {
+            cameraPermission: 'NSCameraUsageDescription',
+            microphonePermission: 'NSMicrophoneUsageDescription',
+            photosPermission: 'NSPhotoLibraryUsageDescription',
+        };
+        for (const plugin of ['expo-camera', 'expo-audio']) {
+            for (const [option, value] of Object.entries(pluginOptions(config, plugin))) {
+                // A permission set to false writes no prompt.
+                if (pluginKeys[option] && value !== false) keys.add(pluginKeys[option]);
+            }
+        }
+        expect(Object.keys(arabic).sort()).toEqual([...keys].sort());
+        for (const [key, value] of Object.entries(arabic)) {
+            expect({ key, ok: value.trim() !== '' }).toEqual({ key, ok: true });
+            // GAIA and Wi-Fi (plain or with the non-breaking hyphen U+2011) are names, kept in Latin as the in-app Arabic catalog keeps them.
+            expect({ key, latin: value.replace(/GAIA|Wi[-\u2011]Fi/g, '').match(/[A-Za-z]/g) }).toEqual({ key, latin: null });
+        }
+        expect(arabic.NSLocalNetworkUsageDescription).toContain('Wi\u2011Fi');
+        expect(arabic.NSLocalNetworkUsageDescription).not.toContain('Wi-Fi');
     });
 });

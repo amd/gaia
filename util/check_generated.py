@@ -167,6 +167,13 @@ GENERATORS: List[Generator] = [
         cwd=MOBILE,
     ),
     Generator(
+        "phone-notices",
+        "src/gaia/apps/mobile/scripts/notices.mjs",
+        "cd src/gaia/apps/mobile && npm run notices",
+        ["node", "scripts/notices.mjs", "--check"],
+        cwd=MOBILE,
+    ),
+    Generator(
         "harness-catalog",
         "src/gaia/harnesses.py",
         "copy the rows of gaia.harnesses into tui/internal/catalog/harnesses.json",
