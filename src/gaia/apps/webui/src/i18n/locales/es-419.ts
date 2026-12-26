@@ -2187,6 +2187,8 @@ const messages: Messages = {
     'prompt.always.command': 'ejecutar {command}',
     'prompt.always.exactCommand': 'ejecutar exactamente este comando',
     'prompt.always.commands': 'ejecutar comandos {command}',
+    'prompt.always.code': 'ejecutar código {language}',
+    'prompt.always.codeReach': 'Esto permite que GAIA lea y cambie cualquier archivo al que tengas acceso, inicie otros programas y use internet.',
     'prompt.files.title.one': '¿Guardar {n} archivo nuevo?',
     'prompt.files.title.other': '¿Guardar {n} archivos nuevos?',
     'prompt.files.titleOne': '¿Guardar {name}?',

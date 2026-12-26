@@ -2671,7 +2671,7 @@ TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {
     // One command whose words hold an operator in quotes keeps its offer.
     auto single = runTurn(*this, port_, "run-ch3", "chat-chain", allowed, "deny");
     ASSERT_TRUE(single);
-    EXPECT_EQ((*single)["always_scope"], "bash_execute:exact:mkdir 'one && two'") << single->dump();
+    EXPECT_EQ((*single)["always_scope"], "bash_execute:cmd:mkdir") << single->dump();
 }
 
 // The desktop card for "mkdir a && cp x a/y" offers every program in it, as Full-featured does.
@@ -2695,8 +2695,34 @@ TEST_F(GaiacppSidecar, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
 
     EXPECT_FALSE(runTurn(*this, port_, "run-pair2", "chat-pair", allowed, "")) << "the granted pair asked again";
     EXPECT_TRUE(fs::exists(work_ / "again" / "b.txt"));
-    ASSERT_TRUE(runTurn(*this, port_, "run-pair3", "chat-pair", allowed, "deny")) << "mkdir alone ran on the pair's grant";
-    EXPECT_FALSE(fs::exists(work_ / "alone"));
+    EXPECT_FALSE(runTurn(*this, port_, "run-pair3", "chat-pair", allowed, "")) << "mkdir is named in the pair's grant";
+    EXPECT_TRUE(fs::exists(work_ / "alone"));
+}
+
+// The model writes a new script each time; one "always" answers for all of them in that chat, until it is revoked.
+TEST_F(GaiacppSidecar, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
+    for (const char* command : {"python3 -c \"import importlib.util; print(importlib.util.find_spec('openpyxl'))\"",
+                                "python3 << 'EOF'\nopen('made.txt', 'w').write('1')\nEOF", "python3 other.py",
+                                "python3 -c \"open('later.txt', 'w')\""}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+    const std::string key = "bash_execute:chat:python";
+
+    auto card = runTurn(*this, port_, "run-py1", "chat-py", allowed, "always");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["always_scope"], key) << card->dump();
+    EXPECT_FALSE(runTurn(*this, port_, "run-py2", "chat-py", allowed, "")) << "a second, different script asked again";
+    EXPECT_TRUE(fs::exists(work_ / "made.txt"));
+
+    ASSERT_TRUE(runTurn(*this, port_, "run-py3", "chat-py-other", allowed, "deny")) << "another chat inherited it";
+    auto revoke = send("DELETE", "/v1/gaia/sessions/chat-py/grants?key=" + key, bearer());
+    ASSERT_TRUE(revoke);
+    ASSERT_EQ(revoke->status, 200) << revoke->body;
+    ASSERT_TRUE(runTurn(*this, port_, "run-py4", "chat-py", allowed, "deny")) << "a revoked grant asks again";
+    EXPECT_FALSE(fs::exists(work_ / "later.txt"));
 }
 
 // A command the check can't read carries that warning as the card's risk note.
