@@ -241,6 +241,17 @@ def test_both_mac_architectures_are_built_verified_and_exercised_before_packagin
     _loud(job, job["steps"][verify])
 
 
+def test_the_intel_mac_build_is_tested_with_an_intel_python():
+    job = _job("build_agents.yml", "build")
+    index = _running(job, "import PIL._imaging")
+    step = job["steps"][index]
+    assert index < _running(job, CONTRACT_SUITE)
+    assert step["if"] == "${{ !inputs.version && matrix.platform == 'darwin-x64' }}"
+    assert 'm == "x86_64"' in step["run"]
+    assert '>> "$GITHUB_PATH"' in step["run"]
+    _loud(job, step)
+
+
 def test_the_unit_and_chaos_tests_cover_every_desktop_os():
     job = _job("build_cpp.yml", "build-and-test")
     assert {
