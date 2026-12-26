@@ -53,3 +53,5 @@ tests/fixtures/gaia/email/*.mbox -text
 hub/skills/** text eol=lf
 # The eval's fixture hub copies of those skills are compared byte for byte.
 tests/fixtures/gaia/fixture_hub/sources/** text eol=lf
+# The fine-tune scripts run under bash, here and on a Linux pod; CRLF breaks them.
+util/finetune/**/*.sh text eol=lf
