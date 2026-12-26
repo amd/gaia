@@ -2,35 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The documents an answer wrote, as cards under it. A card opens its document
- * in the pane beside the chat; while GAIA is still writing one, its card says so.
+ * The documents an answer wrote, as small pages under it. A page opens its
+ * document in the pane beside the chat; while GAIA is still writing one, its
+ * card says so. Three or more fold into one group.
  */
 
-import { useMemo } from 'react';
-import { FileText } from 'lucide-react';
-import { documentName, isDocumentPath, samePath, useArtifactStore, useChatDocuments, type TurnDocument } from '../../stores/artifactStore';
+import { useMemo, useRef } from 'react';
+import { isDocumentPath, useArtifactStore, useChatDocuments, type TurnDocument } from '../../stores/artifactStore';
 import { useChatStore } from '../../stores/chatStore';
-import { visibleName } from '../CalendarApproval';
-import { useT } from '../../i18n/useT';
+import { DocumentCard, useShownDocuments } from './DocumentCard';
+import { DocumentGroup, GROUP_FROM } from './DocumentGroup';
 import './ArtifactPane.css';
 
 const NONE: readonly TurnDocument[] = [];
-
-const META = {
-    writing: 'docPane.card.writing',
-    ready: 'docPane.card.ready',
-    stopped: 'docPane.card.stopped',
-} as const;
 
 interface DocumentCardsProps {
     /** Files a finished answer wrote; the ones the pane can show become cards. */
     files?: readonly string[];
     /** The answer is still being written: its cards come from the turn's events. */
     live?: boolean;
+    /** The answer's message id. */
+    message?: number;
+    /** It is the chat's last answer. */
+    latest?: boolean;
 }
 
-export function DocumentCards({ files, live = false }: DocumentCardsProps) {
-    const t = useT();
+export function DocumentCards({ files, live = false, message, latest = false }: DocumentCardsProps) {
     const chat = useChatStore((s) => s.currentSessionId);
     const turn = useArtifactStore((s) => (live && chat ? s.turn[chat] : undefined) ?? NONE);
     const docs = useChatDocuments(chat);
@@ -41,31 +38,18 @@ export function DocumentCards({ files, live = false }: DocumentCardsProps) {
     );
     if (!chat || cards.length === 0) return null;
     const shown = docs.open || overlayOpen ? docs.active : null;
+    if (cards.length >= GROUP_FROM) {
+        return <DocumentGroup chat={chat} cards={cards} shown={shown} message={live ? null : message ?? null} latest={latest} />;
+    }
+    return <FewDocuments chat={chat} cards={cards} shown={shown} />;
+}
+
+function FewDocuments({ chat, cards, shown }: { chat: string; cards: readonly TurnDocument[]; shown: string | null }) {
+    const root = useRef<HTMLDivElement>(null);
+    const docs = useShownDocuments(chat, cards, shown, root);
     return (
-        <div className="doc-cards">
-            {cards.map(({ path, status }) => {
-                const name = visibleName(documentName(path));
-                const current = shown !== null && samePath(shown, path);
-                return (
-                    <button
-                        key={path}
-                        type="button"
-                        className={`doc-card is-${status}`}
-                        // A draft that never reached the disk has nothing to open.
-                        disabled={status === 'stopped'}
-                        aria-current={current ? 'true' : undefined}
-                        aria-label={t('docPane.card.open', { name })}
-                        title={visibleName(path)}
-                        onClick={() => useArtifactStore.getState().show(chat, path)}
-                    >
-                        <span className="doc-card-icon" aria-hidden="true"><FileText size={16} /></span>
-                        <span className="doc-card-text">
-                            <span className="doc-card-name" dir="ltr">{name}</span>
-                            <span className="doc-card-meta">{t(current && status === 'ready' ? 'docPane.card.shown' : META[status])}</span>
-                        </span>
-                    </button>
-                );
-            })}
+        <div ref={root} className="doc-cards">
+            <div className="doc-group-grid">{docs.map((d) => <DocumentCard key={d.path} chat={chat} doc={d} />)}</div>
         </div>
     );
 }

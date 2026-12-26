@@ -30,10 +30,10 @@ import sys
 import pytest
 
 from gaia.connectors.activations import (
-    ACTIVATIONS_FILE,
     FLAGSHIP_AGENT_ID,
     SCHEMA_VERSION,
     activate_agent,
+    activations_path,
     deactivate_agent,
     effective_activations,
     is_agent_active,
@@ -72,9 +72,26 @@ class TestPathAndMode:
         path = _activations_path(fake_home)
         assert os.stat(path.parent).st_mode & 0o777 == 0o700
 
-    def test_activations_file_constant_matches_path_shape(self, fake_home):
-        assert "connectors" in str(ACTIVATIONS_FILE)
-        assert str(ACTIVATIONS_FILE).endswith("activations.json")
+    def test_gaia_home_holds_the_ledger_and_real_home_is_untouched(
+        self, fake_home, tmp_path, monkeypatch
+    ):
+        gaia_home = tmp_path / "eval-home"
+        monkeypatch.setenv("GAIA_HOME", str(gaia_home))
+        activate_agent("github", "builtin:chat")
+        ledger = gaia_home / "connectors" / "activations.json"
+        assert activations_path() == ledger
+        assert json.loads(ledger.read_text(encoding="utf-8"))["activations"] == {
+            "github": {"builtin:chat": True}
+        }
+        assert is_agent_active("github", "builtin:chat") is True
+        assert not _activations_path(fake_home).exists()
+
+    def test_without_gaia_home_the_ledger_stays_under_home(
+        self, fake_home, monkeypatch
+    ):
+        monkeypatch.delenv("GAIA_HOME", raising=False)
+        monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+        assert activations_path() == _activations_path(fake_home)
 
 
 class TestRoundTrip:

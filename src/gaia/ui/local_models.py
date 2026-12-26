@@ -31,7 +31,7 @@ LOADED, DOWNLOADED, NOT_DOWNLOADED = "loaded", "downloaded", "not_downloaded"
 
 
 def friendly_name(model_id: str) -> str:
-    """ "Qwen3.6 35B A3B" for ``Qwen3.6-35B-A3B-GGUF``; MODELS' name when it has one."""
+    """ "Qwen4 35B A3B" for ``Qwen4-35B-A3B-GGUF``; MODELS' name when it has one."""
     from gaia.llm.lemonade_client import find_model_requirement
 
     req = find_model_requirement(model_id)
@@ -104,6 +104,7 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
         kv_cache_gb,
         npu_capacity,
         required_memory_gb,
+        runtime_extra_gb,
     )
 
     if capacity is None or size_gb is None:
@@ -115,6 +116,7 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
             return "runs on a Ryzen AI NPU, and Lemonade reports none on this PC"
     req = find_model_requirement(model["id"])
     kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
+    kv += runtime_extra_gb(model.get("recipe"), size_gb)
     # A downloaded model's disk is already spent.
     cap = replace(capacity, disk_free_gb=None) if model.get("downloaded") else capacity
     verdict = check_fit(size_gb, cap, kv)
@@ -137,7 +139,12 @@ def _tight(model: Dict[str, Any], size_gb: Optional[float], capacity) -> bool:
         find_model_requirement,
         runs_on_npu,
     )
-    from gaia.llm.model_fit import kv_cache_gb, required_memory_gb, with_app_headroom
+    from gaia.llm.model_fit import (
+        kv_cache_gb,
+        required_memory_gb,
+        runtime_extra_gb,
+        with_app_headroom,
+    )
 
     if capacity is None or size_gb is None:
         return False
@@ -147,6 +154,7 @@ def _tight(model: Dict[str, Any], size_gb: Optional[float], capacity) -> bool:
         return False
     req = find_model_requirement(model["id"])
     kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
+    kv += runtime_extra_gb(model.get("recipe"), size_gb)
     return required_memory_gb(size_gb, kv) > with_app_headroom(capacity).memory_gb
 
 

@@ -136,14 +136,14 @@ describe('AgentInfoSection', () => {
         }
     });
 
-    it('marks gaiacpp as Beta when it is the agent running this chat', async () => {
+    it('names gaiacpp, with no Beta label, when it is the agent running this chat', async () => {
         mocked.getCapabilities.mockResolvedValue({ session_id: SID, agent_type: 'gaia', tools: TOOLS, program: 'gaiacpp' });
         expand();
         render(<AgentInfoSection sessionId={SID} busy={false} />);
 
         const line = await screen.findByText(/Runs on/);
-        expect(line).toHaveTextContent('Runs on Fast and light (gaiacpp) Beta');
-        expect(within(line).getByText('Beta')).toHaveClass('setup-choice-tag');
+        expect(line).toHaveTextContent(/^Runs on Fast and light \(gaiacpp\)$/);
+        expect(screen.queryByText('Beta')).not.toBeInTheDocument();
     });
 
     it('names the Full-featured agent too, without a Beta label', async () => {

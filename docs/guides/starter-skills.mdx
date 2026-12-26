@@ -292,7 +292,7 @@ slide it replaced and replaces a cover with a content slide only with
 
 Finds the incident in a log rather than the noise. Its `triage_logs` tool
 (registered as `log-triage/triage_logs`) streams every file over its full time
-range, detects the format (JSON lines, syslog, Apache/Nginx, glog, `key=value`,
+range, detects the format (JSON lines, syslog, Apache/Nginx, glog, BlueGene/L RAS, `key=value`,
 CSV exports, timestamp-led lines with stack traces), groups messages into
 templates, keeps steady baseline templates apart from anomalies, reports errors
 that last the whole log as persistent, finds bursts with exact first and last
@@ -349,7 +349,8 @@ refused never replaces the report.
 
 `source-watch` specialized to products: extract the current price, compare to
 the lowest ever recorded in memory, alert only on a new low. "Watch this at
-$949" saves the user's own number as the baseline and confirms, with no fetch.
+$949" saves the user's own number as the baseline, then fetches the page and
+reports today's price against it, without saving the fetched price.
 A check fetches the page, reports against that baseline first, and only then
 stores the price — only if it is a new low, or if no price is recorded yet, so
 a first check with no history still builds a baseline. A memory save that
@@ -415,14 +416,18 @@ duplicates, ranks by severity × reach, and posts the reply once you approve it.
   Reads run without a per-call approval prompt — loading the skill is the consent.
   The useful writes (`gh issue create|comment|edit`, `gh pr comment`,
   `gh label create|edit`) show you the exact command and wait for a yes, a no, or
-  an "always" scoped to that one command class for the session. Commands the
-  grant doesn't cover — `gh auth token` prints a credential, `gh alias`/`gh
-  extension` run arbitrary code, `gh api -X POST` is an unbounded write — are
-  never pre-approved: each shows its exact text and a risk line and runs only
-  on a one-time yes, with no "always". Anything that ends or deletes someone
-  else's work (`gh issue close`, `gh pr close`, `gh pr merge`, `gh repo delete`,
-  `gh api -X DELETE`) is refused outright, with no prompt. GAIA tells you so
-  and gives you the command to run yourself.
+  an "always" scoped to that one command class for the session. Commands that
+  print a credential (`gh auth token`) or run arbitrary code (`gh alias`,
+  `gh extension`) are never pre-approved: each shows its exact text and runs only
+  on a one-time yes, with no "always". `gh api -X POST` is an unbounded write:
+  Full-featured (`gaiapy`) asks for the same one-time yes, and Fast and light
+  (`gaiacpp`) refuses it while this skill is loaded. Routine calls the skill
+  doesn't grant, such as `gh pr checkout`, ask too: once each time on
+  Full-featured, with an "always" on Fast and light. Anything that ends or deletes
+  someone else's work (`gh issue close`, `gh pr close`, `gh pr merge`,
+  `gh repo delete`, `gh api -X DELETE`) is refused outright while this skill is
+  loaded, with no prompt. GAIA tells you so and gives you the command to run
+  yourself.
 
 ### rss-digest
 
@@ -545,7 +550,9 @@ and prove the change works before reporting it.
 - **Consumes** — `read_file`, `edit_file`, `search_file_content`,
   `search_code_index`, `run_python`, `run_shell_command`.
 - **Configure** — nothing. It declares `shell:execute:pytest`, `python`,
-  `python3` and `git`.
+  `python3` and `git`. When the agent loads it, the chat names those programs.
+  While it is loaded, Accept edits still asks before writing a `.py` file or a
+  pytest config file, because the grant would then run it.
 
 ### file-ops
 

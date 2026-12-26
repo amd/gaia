@@ -60,13 +60,12 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
@@ -88,7 +87,7 @@ jobs:
   deploy:
     name: Deploy Agent Hub Worker
     needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.deploy }}
     runs-on: ubuntu-latest
     environment: worker-deploy
     defaults:
@@ -99,16 +98,16 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
-      # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
       - run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
+          # --ignore-scripts: wrangler deploys without them, and the next step holds the deploy token.
           for attempt in 1 2 3; do
-            npx -y npm@11 ci && break
+            npx -y npm@11.21.3 ci --ignore-scripts && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))

@@ -34,9 +34,8 @@ func TestNoSourceStillSpeaksHub(t *testing.T) {
 	// daemon, the wrong transport for --use-claude. Scoping the first version
 	// of this to internal/ui is exactly why three of them survived review.
 	//
-	// `gaia hub install` is deliberately NOT here: that is the Python CLI, it
-	// still works, and it installs a non-flagship sidecar agent by id. Where it
-	// may appear is pinned by TestNoStringSendsUsersToTheAgentHub.
+	// `gaia hub` is checked in string literals by
+	// TestNoStringSendsUsersToTheAgentHub.
 	deadCommands := []string{"gaia tui list", "gaia tui install", "gaia tui uninstall"}
 
 	// Banned in the SCREENS only: the browser's own vocabulary. "Agent Hub" is
@@ -124,11 +123,8 @@ func TestNoDocTellsYouToBuildTheBinaryAsGaia(t *testing.T) {
 // sent to (#5172). Only string literals are checked — comments may still name
 // the download service the installer talks to.
 //
-// The flagship installs with `gaia init`, so `gaia hub install` may only be
-// spelled inside catalog.InstallCommand, which maps every other agent id to it,
-// and catalog.UpdateCommand, since `gaia init` never upgrades an installed agent.
-// A literal elsewhere is how a remedy ends up telling a user to run
-// `gaia hub install gaia`.
+// The agent installs and updates with `gaia init` (catalog.InstallCommand), so
+// no string names the hidden `gaia hub` command.
 func TestNoStringSendsUsersToTheAgentHub(t *testing.T) {
 	root := filepath.Join(repoTUIDir(t), "internal")
 	fset := token.NewFileSet()
@@ -148,9 +144,6 @@ func TestNoStringSendsUsersToTheAgentHub(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 
 		for _, decl := range file.Decls {
-			fn, isFunc := decl.(*ast.FuncDecl)
-			inInstallCommand := isFunc && fn.Recv == nil && rel == "catalog/catalog.go" &&
-				(fn.Name.Name == "InstallCommand" || fn.Name.Name == "UpdateCommand")
 			ast.Inspect(decl, func(n ast.Node) bool {
 				lit, ok := n.(*ast.BasicLit)
 				if !ok || lit.Kind != token.STRING {
@@ -164,9 +157,8 @@ func TestNoStringSendsUsersToTheAgentHub(t *testing.T) {
 				if strings.Contains(text, "Agent Hub") {
 					t.Errorf("internal/%s:%d tells the user about the Agent Hub: %q", rel, line, text)
 				}
-				if strings.Contains(text, "gaia hub install") && !inInstallCommand {
-					t.Errorf("internal/%s:%d spells `gaia hub install` itself; use "+
-						"catalog.InstallCommand (or UpdateCommand) so the flagship gets `gaia init`: %q",
+				if strings.Contains(text, "gaia hub") {
+					t.Errorf("internal/%s:%d names `gaia hub`; use catalog.InstallCommand: %q",
 						rel, line, text)
 				}
 				return true

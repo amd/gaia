@@ -153,9 +153,89 @@ def test_a_valid_id_erases_it(store):
 
     assert result["status"] == "removed"
     assert result["knowledge_id"] == shellfish
-    assert "erased" not in result
+    assert result["erased"] == SHELLFISH
+    assert "sensitive" not in result
     assert store.get_item(shellfish) is None
     assert store.get_item(partners) is not None
+
+
+@pytest.mark.parametrize("by_words", [False, True])
+def test_a_private_memory_is_erased_without_its_text(store, by_words):
+    host = _Host(store)
+    shellfish = host.save(SHELLFISH)
+    store.update(shellfish, sensitive=True)
+
+    with _tools(host) as tools:
+        result = tools["forget"](
+            knowledge_id="allergic to shellfish" if by_words else shellfish
+        )
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert "shellfish" not in repr(result)
+    assert store.get_item(shellfish) is None
+
+
+def _private_copy(store, host):
+    """An unmarked fact and a private copy of it, which forget erases together."""
+    plain = host.save("User sees a therapist every Tuesday")
+    copy = host.save("placeholder fact about gardening tools")
+    store._conn.execute(
+        "UPDATE knowledge SET content = ?, sensitive = 1 WHERE id = ?",
+        ("User sees a therapist on Tuesdays", copy),
+    )
+    store._conn.commit()
+    return plain, "sees a therapist every Tuesday", "therapist"
+
+
+def _private_older_version(store, host):
+    """An unmarked fact whose older version, erased with it, is private."""
+    old = host.save("User takes sertraline 50mg")
+    store.update(old, sensitive=True)
+    new = host.save("User takes sertraline 100mg")
+    store.update(old, superseded_by=new)
+    return new, "takes sertraline", "sertraline"
+
+
+@pytest.mark.parametrize("by_words", [False, True])
+@pytest.mark.parametrize("make", [_private_copy, _private_older_version])
+def test_an_unmarked_memory_erased_with_a_private_one_hides_its_text(
+    store, make, by_words
+):
+    host = _Host(store)
+    kid, words, secret_word = make(store, host)
+
+    with _tools(host) as tools:
+        result = tools["forget"](knowledge_id=words if by_words else kid)
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert secret_word not in repr(result)
+    assert store.get_item(kid) is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Wifi password is correct-horse-battery-staple",
+        "My OpenAI key is sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+    ],
+)
+def test_a_credential_like_memory_is_erased_like_a_private_one(store, content):
+    # Rows from before the save gate refused credentials.
+    kid = store.store(category="fact", content=content, context="global")
+    host = _Host(store)
+
+    with _tools(host) as tools:
+        result = tools["forget"](knowledge_id=kid)
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert "redacted" not in repr(result)
+    assert content.split()[-1] not in repr(result)
 
 
 def test_a_description_matching_nothing_erases_nothing(store):

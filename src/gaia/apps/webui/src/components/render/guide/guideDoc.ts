@@ -37,33 +37,28 @@ export interface GuideFeatures {
     startLabel: MessageKey | null;
     /** Steps are days on a timeline, each titled by its "Day N" lead. */
     timeline: boolean;
-    /** Shown once, under the first card with hidden controls, until dismissed. */
-    tip: MessageKey | null;
 }
 
 export const GUIDE_FEATURES: Readonly<Record<GuideType, GuideFeatures>> = {
     recipe: {
         itemsLabel: 'cards.ingredients', stepsLabel: 'cards.stepsHeading', scaling: true, units: true,
         timers: true, checkItems: false, startLabel: 'cards.startCooking', timeline: false,
-        tip: 'cards.tip.recipe',
     },
     workout: {
         itemsLabel: 'cards.equipment', stepsLabel: 'cards.exercises', scaling: false, units: false,
         timers: true, checkItems: true, startLabel: 'cards.startWorkout', timeline: false,
-        tip: 'cards.tip.workout',
     },
     howto: {
         itemsLabel: 'cards.materials', stepsLabel: 'cards.stepsHeading', scaling: false, units: true,
         timers: true, checkItems: true, startLabel: 'cards.start', timeline: false,
-        tip: 'cards.tip.howto',
     },
     checklist: {
         itemsLabel: 'cards.items', stepsLabel: null, scaling: false, units: false,
-        timers: false, checkItems: true, startLabel: null, timeline: false, tip: null,
+        timers: false, checkItems: true, startLabel: null, timeline: false,
     },
     itinerary: {
         itemsLabel: 'cards.packing', stepsLabel: 'cards.daysHeading', scaling: false, units: false,
-        timers: false, checkItems: true, startLabel: null, timeline: true, tip: null,
+        timers: false, checkItems: true, startLabel: null, timeline: true,
     },
 };
 

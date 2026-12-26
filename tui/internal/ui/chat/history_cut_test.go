@@ -2,6 +2,8 @@ package chat
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,6 +58,29 @@ func TestCanonicalWarningStaysInChatAfterProgress(t *testing.T) {
 	})
 	m.updateViewport()
 	if view := ansi.Strip(m.viewport.View()); !strings.Contains(view, "was not restored") {
+		t.Errorf("warning not kept in chat:\n%s", view)
+	}
+}
+
+// gaiacpp's keyed warning, exactly as its own test pins what it sends.
+func TestAKeyedWarningStaysInChatAfterProgress(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "tests", "fixtures", "stdio", "gaia_stdio_wire.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Samples map[string]json.RawMessage `json:"samples"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := newTestModel(t)
+	m.streaming = true
+	m = feed(t, m, event.ParseCanonicalEvent(wire.Samples["keyed_warning"]), event.CanonicalStatusEvent{
+		Type: "status", Message: "Reading your request",
+	})
+	m.updateViewport()
+	if view := ansi.Strip(m.viewport.View()); !strings.Contains(view, "could not start") {
 		t.Errorf("warning not kept in chat:\n%s", view)
 	}
 }

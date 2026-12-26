@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, Download, Loader2 } from 'lucide-react';
+import { Bot, ChevronDown, Download, Loader2 } from 'lucide-react';
 import { BusyChatLinks } from '../BusyChatLinks';
 import { RadioGroup } from '../RadioGroup';
 import { useT } from '../../i18n/useT';
@@ -19,17 +19,15 @@ interface Option {
     id: FlagshipAgent;
     label: MessageKey;
     more: MessageKey;
-    tag: MessageKey;
 }
 
 const OPTIONS: Option[] = [
-    { id: 'gaiapy', label: 'setup.agent.gaiapy', more: 'setup.agent.gaiapyMore', tag: 'setup.offer.recommended' },
-    { id: 'gaiacpp', label: 'setup.agent.gaiacpp', more: 'setup.agent.gaiacppMore', tag: 'setup.agent.beta' },
+    { id: 'gaiacpp', label: 'setup.agent.gaiacpp', more: 'setup.agent.gaiacppMore' },
+    { id: 'gaiapy', label: 'setup.agent.gaiapy', more: 'setup.agent.gaiapyMore' },
 ];
 
 /** What changes for the user on gaiacpp, each checked against the sidecar (docs/cpp/gaia-agent.mdx). */
 const DIFFERENCES: MessageKey[] = [
-    'setup.agent.diff.undo',
     'setup.agent.diff.search',
     'setup.agent.diff.media',
     'setup.agent.diff.context',
@@ -38,6 +36,7 @@ const DIFFERENCES: MessageKey[] = [
 /** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */
 export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageKey> = {
     no_release: 'setup.agent.why.noRelease',
+    custom_build: 'setup.agent.why.customBuild',
     unreachable: 'setup.agent.why.unreachable',
     unverifiable: 'setup.agent.why.unverifiable',
 };
@@ -45,6 +44,7 @@ export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageK
 const SAVE_ERRORS: Record<string, MessageKey> = {
     agent_switch_chat_busy: 'setup.agent.error.chatBusy',
     agent_switch_setup_busy: 'setup.agent.error.setupBusy',
+    agent_switch_terminal_busy: 'setup.agent.error.terminalBusy',
     gaiacpp_not_installed: 'setup.agent.error.notInstalled',
 };
 
@@ -94,6 +94,8 @@ export interface AgentPick {
     download: boolean;
     /** The agent saved now (possibly one this version can't run), which setup carries on with if the pick can't be had. */
     current: string;
+    /** The pick's size, for setup's download total; null when it couldn't be read. */
+    sizeBytes?: number | null;
 }
 
 interface Props {
@@ -130,8 +132,9 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
         setListing((l) => (l ? { ...l, current: id } : l));
         try {
             const updated = await api.updateSettings({ flagship_agent: id });
+            // The switch stopped the running agent; the next message starts the saved one.
             useActiveAgentStore.getState().setCurrent(updated.flagship_agent);
-            if (mounted.current) setListing((l) => (l ? { ...l, current: updated.flagship_agent } : l));
+            if (mounted.current) setListing((l) => (l ? { ...l, current: updated.flagship_agent, running: null } : l));
         } catch (err) {
             if (!mounted.current) return;
             setSaveError(saveErrorParam(err));
@@ -145,8 +148,8 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
         }
     }, []);
 
-    const currentRef = useRef<string>('gaiapy');
-    currentRef.current = listing?.current ?? 'gaiapy';
+    const currentRef = useRef<string>('gaiacpp');
+    currentRef.current = listing?.current ?? 'gaiacpp';
     // Switch only after a first download the user started here with Download; an update, or one followed in, never switches.
     const switchAfter = useRef(false);
     const { job, start, follow, interrupted } = useAgentDownload((startedHere) => {
@@ -182,20 +185,24 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     const outdated = (p: AgentProgram | undefined) => !!p && p.id === 'gaiacpp' && p.installed && p.update_available === true && p.can_download;
     const downloading = job?.state === 'downloading';
     const selected = pending ?? listing?.current;
+    // A terminal session can start the other program than the one saved here.
+    const otherRuns = !!listing?.running && listing.running !== listing.current;
 
     const choose = (id: FlagshipAgent) => {
         const p = program(id);
         if (!listing || !p || disabled || off(p)) return;
         // Setup saves nothing here: Continue gets the agent and saves it before setup's own test runs.
         if (!inSettings) {
-            onPending?.(id === listing.current ? null : { id, download: !installed(p), current: listing.current });
+            onPending?.(id === listing.current ? null : { id, download: !installed(p), current: listing.current, sizeBytes: p.size_bytes });
             return;
         }
         if (saving || downloading || needsDownload(p)) return;
-        if (id !== listing.current) void save(id, listing.current);
+        if (id !== listing.current || otherRuns) void save(id, listing.current);
     };
 
     const cpp = program('gaiacpp');
+    // The default where this release has no gaiacpp to offer is gaiapy, so that is the one recommended.
+    const recommended: FlagshipAgent = off(cpp) ? 'gaiapy' : 'gaiacpp';
     const oldNote = !outdated(cpp) ? null
         : cpp?.version && cpp.release_version ? t('setup.agent.outdated', { name: 'gaiacpp', found: cpp.version, expected: cpp.release_version })
             : t('setup.agent.outdatedNoVersion', { name: 'gaiacpp' });
@@ -208,6 +215,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     return (
         <section className={`agent-choice${inSettings ? ' settings-card' : ''}`} aria-labelledby={titleId} aria-busy={saving || downloading || (!listing && !loadError)}>
             <h3 className={`agent-choice-title ${inSettings ? 'settings-label' : 'mc-job-title'}`} id={titleId} tabIndex={headingId ? -1 : undefined}>
+                {!inSettings && <Bot size={18} className="duo" data-hue="moss" aria-hidden="true" />}
                 {t('setup.agent.title')}
                 {saving && <Loader2 size={13} className="spin" aria-hidden="true" />}
             </h3>
@@ -238,8 +246,9 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                         <bdi dir="ltr" className="agent-choice-name">{o.id}</bdi>
                                         {p?.size_bytes != null && <bdi dir="ltr" className="agent-choice-size">{formatBytes(p.size_bytes)}</bdi>}
                                     </span>
-                                    <span className="setup-choice-tag">{t(o.tag)}</span>
+                                    {o.id === recommended && <span className="setup-choice-tag">{t('setup.offer.recommended')}</span>}
                                     {unavailable && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.notInstalled')}</span>}
+                                    {p?.from_checkout && <span className="setup-choice-tag agent-choice-off is-quiet">{t('setup.agent.fromCheckout')}</span>}
                                     {old && !updateShown && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.outOfDate')}</span>}
                                     {p && !installed(p) && !unavailable && !inSettings && (
                                         <span className="setup-choice-tag agent-choice-off is-quiet">{t('settings.model.notDownloaded')}</span>
@@ -297,6 +306,11 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                             );
                         })}
                     </RadioGroup>
+                    {inSettings && otherRuns && !saving && (
+                        <p className="agent-choice-why" role="status">
+                            {t('settings.agent.runningOther', { running: listing.running ?? '', current: listing.current })}
+                        </p>
+                    )}
                     {job && (job.state === 'downloading' || job.state === 'failed') && (
                         <AgentDownloadRow
                             job={job}

@@ -5,6 +5,8 @@
 
 import type { GaiaBrowserPaneAPI } from '../../services/browser-pane/contract';
 
+import type { AutomationDelivery } from '../services/automationsApi';
+
 // ── Notification Types ───────────────────────────────────────────────────
 
 export type NotificationType =
@@ -13,7 +15,8 @@ export type NotificationType =
   | 'security_alert'
   | 'status_change'
   | 'info'
-  | 'error';
+  | 'error'
+  | 'automation';
 export type NotificationPriority = 'low' | 'medium' | 'high' | 'critical';
 
 export interface GaiaNotification {
@@ -38,6 +41,8 @@ export interface GaiaNotification {
   alwaysScope?: string;
   /** `alwaysScope` in plain words, e.g. "editing notes.txt". */
   alwaysLabel?: string;
+  /** The wider "changes to files in <folder>" the same card also offers. */
+  changesScope?: string;
   /** The tool in plain words, e.g. "writing file". */
   toolLabel?: string;
   /** What the call does (read / write / execute / destructive), from the backend's call_risk. */
@@ -46,12 +51,24 @@ export interface GaiaNotification {
   summary?: string;
   /** A path-access prompt backing the call just allowed, so it reads as a follow-up. */
   pathFollowUp?: boolean;
+  /** A re-run of a call the user declined: what the card says, in place of its usual question. */
+  rerunQuestion?: string;
+  /** Why Auto mode asked about this call instead of running it. */
+  autoReason?: string;
+  /** Which kind of reason, so a fixed one is shown in the user's language. */
+  autoReasonCode?: string;
+  /** For a check that couldn't run, what went wrong. */
+  autoReasonDetail?: string;
   /** For policy_alert type. */
   decision?: string;
   reason?: string;
   ruleIds?: string[];
   policyVersion?: string;
   receiptId?: string;
+  /** For automation type: the delivery it shows. */
+  automation?: AutomationDelivery;
+  /** For a device pairing notice: the paired device the Review and Deny actions act on. */
+  deviceId?: string;
   actions?: string[];
   timeoutSeconds?: number;
   /** When the prompt times out, in ms since the epoch. */
@@ -101,6 +118,8 @@ export interface TrayActivity {
   running: TrayChatRef[];
   needsYou: Array<TrayChatRef & { reason: 'approval' | 'answer' }>;
   recent: TrayChatRef[];
+  /** The window shows setup: chats and Settings can't open until it's done. */
+  setupRunning: boolean;
 }
 
 /** A tray menu action for the window to carry out. */
@@ -122,7 +141,27 @@ export interface BackendLifecycle {
   nextAttemptAt: number | null;
   lastExit: { code: number | null; signal: string | null } | null;
   lastError: string | null;
+  /** The damaged file keeping GAIA from starting; a retry can't help, a repair can. */
+  damagedFile?: DamagedFile | null;
   apiBase: string | null;
+}
+
+/** services/damaged-file.cjs: a damaged file in the GAIA home. */
+export interface DamagedFile {
+  kind: 'chats' | 'settings';
+  path: string;
+  /** The parser's own words, in English. */
+  reason: string;
+}
+
+/** What setting a damaged file aside did. */
+export interface DamagedFileRepair {
+  kind: DamagedFile['kind'];
+  /** Where the damaged file is now; null when it was not damaged after all. */
+  keptAt: string | null;
+  /** How many chats and messages came back. */
+  chats: number;
+  messages: number;
 }
 
 /** The part of window.gaiaAPI (preload.cjs) the UI calls. Present only in Electron. */
@@ -132,8 +171,8 @@ export interface GaiaElectronAPI {
     onPermissionRequest: (cb: (data: GaiaNotification) => void) => () => void;
     respondPermission: (id: string, action: 'allow' | 'deny', remember: boolean) => Promise<void>;
     onNotification: (cb: (data: GaiaNotification) => void) => () => void;
-    /** OS banner for a chat event; resolves false when the OS has no notifications. */
-    show: (payload: { title: string; body: string; sessionId: string }) => Promise<boolean>;
+    /** OS banner; a click opens its chat, or the notifications without one. Resolves false when the OS has no notifications. */
+    show: (payload: { title: string; body: string; sessionId?: string }) => Promise<boolean>;
     /** Flash the taskbar button until the window is focused. */
     flash: () => Promise<boolean>;
     /** Chats needing the user, shown on the tray / dock badge. */
@@ -151,6 +190,8 @@ export interface GaiaElectronAPI {
     getState: () => Promise<BackendLifecycle>;
     /** Restart GAIA: start the backend now, with a fresh restart budget. */
     restart: () => Promise<BackendLifecycle>;
+    /** Set the damaged file aside, recovering the chats it still holds. */
+    repairDamaged: () => Promise<DamagedFileRepair>;
     /** Returns an unsubscribe function. */
     onState: (cb: (state: BackendLifecycle) => void) => () => void;
   };
@@ -186,6 +227,8 @@ export interface EngineInstallError {
   previousVersion?: string | null;
   /** After a 'locked' failure on Windows: the programs holding GAIA's files, or null when unknown. */
   lockedBy?: EngineLockHolder[] | null;
+  /** The damaged settings file that stopped the agent update. */
+  damagedFile?: DamagedFile | null;
 }
 
 /** services/lock-holders.cjs summarizeHolders(): one program holding GAIA's files open. */

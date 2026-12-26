@@ -271,44 +271,37 @@ def test_the_clients_lock_lease_and_probe_waits_land_on_the_open_call(
     monkeypatch.setattr(
         client,
         "_ensure_model_loaded_locked",
-        lambda model, force=False: time.sleep(0.05),
+        lambda model, force=False, **_: time.sleep(0.05),
     )
     model = "perf-trace-wiring-model"
 
-    class _ContendedRLock:
-        """An RLock that tells the holder when another request reaches it."""
+    class _ContendedGate(lemonade_client._ModelRequestGate):
+        """The model's gate, telling the holder when another request reaches it."""
 
         def __init__(self):
-            self._lock = threading.RLock()
+            super().__init__()
             self.contended = threading.Event()
 
-        def acquire(self, blocking=True, timeout=-1):
-            acquired = self._lock.acquire(blocking, timeout)
+        def acquire(self, blocking=True, timeout=-1, **kwargs):
+            acquired = super().acquire(blocking, timeout, **kwargs)
             if not acquired:
                 self.contended.set()
             return acquired
 
-        def release(self):
-            self._lock.release()
-
-        def __enter__(self):
-            self.acquire()
-            return self
-
-        def __exit__(self, *_):
-            self.release()
-
-    lock = _ContendedRLock()
+    lock = _ContendedGate()
     monkeypatch.setattr(lemonade_client, "_local_request_lock", lambda _: lock)
     held = threading.Event()
 
     def other_request():
-        with lock:
+        assert lock.acquire()
+        try:
             held.set()
             lock.contended.wait(30)
             # This delay begins only after the measured request has reached the
             # lock, so it proves a real wait without relying on timer ordering.
             time.sleep(0.05)
+        finally:
+            lock.release()
 
     holder = threading.Thread(target=other_request)
     holder.start()

@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar
 
 from gaia.logger import get_logger
+from gaia.utils.file_lock import (
+    READ_RENAME_SECONDS,
+    read_bytes_retrying,
+    replace_retrying,
+)
 
 log = get_logger(__name__)
 
@@ -46,7 +51,7 @@ def write_json(path: Path, data: Dict[str, Any]) -> None:
             # Without it a crash can keep the rename but not the bytes: a file of zeros.
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -58,7 +63,7 @@ def read_json(path: Path, remedy: str) -> Optional[Dict[str, Any]]:
     *remedy* finishes the error message: what the user does to recover.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_bytes_retrying(path, wait=READ_RENAME_SECONDS).decode("utf-8")
     except FileNotFoundError:
         return None
     except OSError as e:

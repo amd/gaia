@@ -15,11 +15,12 @@
 import * as api from './api';
 import type { StreamEvent } from '../types';
 import { wakeActiveRunsPoll } from './activeRuns';
-import { isStarting } from './statusPoll';
+import { mayBeStarting, type StatusOutcome } from './statusPoll';
 import { useChatStore } from '../stores/chatStore';
 import * as messageQueue from '../utils/messageQueue';
 import { describeStreamError, isStreamInterrupted } from '../utils/streamErrors';
 import { log } from '../utils/logger';
+import { isNetworkError } from '../utils/requestErrors';
 
 /** How long a queued message waits after finding its chat busy before it is sent again. */
 export const QUEUE_BUSY_WAIT_MS = 3_000;
@@ -52,6 +53,21 @@ export function idleByPoll(sessionId: string): boolean {
         && s.activeRunsAt >= (lastActivity.get(sessionId) ?? 0)
         && !s.runningSessionIds.includes(sessionId)
         && !s.queuedSessionIds.includes(sessionId);
+}
+
+/** Up, and done starting: a queued message sent now has something to answer it. */
+export function backendReady(s: Pick<ReturnType<typeof useChatStore.getState>, 'backendConnected' | 'awaitingStatus' | 'systemStatus'>): boolean {
+    return s.backendConnected && !mayBeStarting(s);
+}
+
+/** Applies a status check's outcome so that no state along the way lets a held message go early. */
+export function applyStatusOutcome(outcome: StatusOutcome, apply: (outcome: StatusOutcome) => void): void {
+    // An answer with no status says nothing of startup: hold before `apply` marks the backend up.
+    if ((outcome.kind === 'slow' || outcome.kind === 'error') && useChatStore.getState().systemStatus === null) {
+        useChatStore.setState({ awaitingStatus: true });
+    }
+    apply(outcome);
+    if (outcome.kind === 'ok' || outcome.kind === 'unreachable') useChatStore.setState({ awaitingStatus: false });
 }
 
 /** An open view takes over sending this chat's queue until the returned release is called. */
@@ -147,6 +163,31 @@ export async function dispatchNext(sessionId: string, send: QueuedSend, canSend:
         const next = messageQueue.nextToSend(store().messageQueues[sessionId] ?? []);
         // Stop can arrive while the follow-up outcome request is in flight.
         if (!next || store().queuesReturningToDraft.includes(sessionId) || !canSend()) return;
+        if (next.restored) {
+            let sent: boolean;
+            try {
+                sent = messageQueue.alreadySent(next, (await api.getMessages(sessionId)).messages);
+            } catch (err) {
+                if (httpStatus(err) === 404) {
+                    dropGone(sessionId);
+                } else if (isNetworkError(err)) {
+                    hold(sessionId);
+                } else {
+                    log.chat.error(`Could not check whether chat ${sessionId} already has its queued message`, err);
+                    store().updateQueue(sessionId, (q) => q.map((m) => (m.id === next.id && m.state === 'queued'
+                        ? { ...m, state: 'failed', error: errorText(err) } : m)));
+                }
+                return;
+            }
+            if (sent) {
+                log.chat.info(`Chat ${sessionId} already has its queued message; not sending it again`);
+                store().updateQueue(sessionId, (q) => messageQueue.remove(q, next.id));
+                return;
+            }
+            // Edited, removed or stopped while the server answered.
+            const still = messageQueue.nextToSend(store().messageQueues[sessionId] ?? []);
+            if (still?.id !== next.id || store().queuesReturningToDraft.includes(sessionId) || !canSend()) return;
+        }
         store().updateQueue(sessionId, (q) => messageQueue.promote(q, next.id, 'queued', 'starting'));
         let result: SendOutcome;
         try {
@@ -201,6 +242,7 @@ export const sendInBackground: QueuedSend = (sessionId, text) => new Promise((re
     };
     const accepted = () => settle({ kind: 'accepted' });
     log.chat.info(`Sending queued message for chat ${sessionId} in the background`);
+    useChatStore.getState().setTurnStart(sessionId, Date.now());
     controller = api.sendMessageStream(sessionId, text, {
         onChunk: accepted,
         onAgentEvent: (event) => { if (fromServer(event)) accepted(); },
@@ -219,19 +261,23 @@ export const sendInBackground: QueuedSend = (sessionId, text) => new Promise((re
 export function startQueueDispatcher(send: QueuedSend = sendInBackground): () => void {
     const run = () => {
         const s = useChatStore.getState();
-        if (isStarting(s.systemStatus)) return;
+        if (!backendReady(s)) return;
         for (const sessionId of Object.keys(s.messageQueues)) {
             if (views.has(sessionId) || !idleByPoll(sessionId)) continue;
             void dispatchNext(sessionId, send, () => !views.has(sessionId));
         }
     };
     const unsubscribe = useChatStore.subscribe((s, prev) => {
+        // The idle poll can be seconds away; a message held for startup shouldn't wait for it.
+        if (backendReady(s) && !backendReady(prev) && Object.keys(s.messageQueues).length > 0) wakeActiveRunsPoll();
         if (
             s.messageQueues !== prev.messageQueues
             || s.queueHolds !== prev.queueHolds
             || s.activeRunsAt !== prev.activeRunsAt
             || s.runningSessionIds !== prev.runningSessionIds
             || s.systemStatus !== prev.systemStatus
+            || s.backendConnected !== prev.backendConnected
+            || s.awaitingStatus !== prev.awaitingStatus
         ) {
             run();
         }

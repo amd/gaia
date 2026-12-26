@@ -78,8 +78,10 @@ the cycle.
 ### Publish guarantees
 
 - **Per-publisher auth.** Bearer token resolved against the `PUBLISH_TOKENS`
-  secret. Unknown/missing token → `401`. Missing secret → `500` (fails loudly;
-  it never falls back to allow-all).
+  secret's own keys only, so a token named like a built-in property
+  (`constructor`) is unknown. Unknown/missing token → `401`. Missing secret →
+  `500` (fails loudly; it never falls back to allow-all). `POST /reindex`
+  compares its token in constant time.
 - **Publisher scope.** A token may only publish under the `author` values it is
   granted (`"*"` grants any). Once an agent id exists, only a publish whose
   `author` matches the recorded owner can add versions — you cannot hijack
@@ -126,6 +128,20 @@ the cycle.
   `SKILL.md` and audit report that vouch for it, so any second
   `POST /publish/skill` to an existing version is rejected with
   `409 version_exists`, whatever its filename.
+- **One skill publish per version at a time.** A skill version's files sit at
+  fixed keys, so `POST /publish/skill` holds a lease (`locks/skills/<name>/<version>`,
+  created with an `onlyIf` precondition) while it writes, and each file write is
+  conditional on the object it saw. A second publish of the same version gets
+  `409 publish_in_progress` before it writes anything; a lease older than five
+  minutes belongs to a publish that died and is taken over. A publish that
+  stalled past its lease gets `409 concurrent_publish_conflict` and is not
+  recorded, so the catalog's hash always matches the stored files.
+- **Downloads can't render as pages.** The response type comes from the file
+  extension, never from the `Content-Type` the publisher sent: `.json`, `.md`,
+  and `.yaml` are served inline as JSON, markdown, and YAML; everything else is
+  `application/octet-stream` with `Content-Disposition: attachment`. Every
+  response carries `X-Content-Type-Options: nosniff`, and objects add a
+  sandboxing `Content-Security-Policy`.
 - **Server-side SHA-256.** The checksum is computed by the Worker from the bytes
   it received — never trusted from the request. It is also handed to R2's `put`
   integrity check.
@@ -176,6 +192,8 @@ skills/<name>/<version>/SKILL.md                # exact SKILL.md uploaded for th
 skills/<name>/<version>/CHANGELOG.md            # CHANGELOG markdown for this version (if published)
 skills/<name>/<version>/audit.json              # security-audit report (#2468) (if supplied)
 skills/<name>/<version>/<filename>              # the skill bundle artifact
+
+locks/skills/<name>/<version>                   # publish lease, present only while a publish runs (never served)
 ```
 
 An artifact shares its version directory with that version's docs, so the

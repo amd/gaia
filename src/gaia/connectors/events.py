@@ -3,7 +3,7 @@
 """
 Event-emitter Protocol for ``gaia.connectors``.
 
-The router (``src/gaia/ui/routers/connections.py``) implements this protocol
+The router (``src/gaia/ui/routers/connectors.py``) implements this protocol
 with a per-subscriber bounded ``asyncio.Queue`` and registers itself via
 ``set_emitter`` at app startup. Other callers (CLI / SDK) leave the emitter
 unset; the no-op default emits to logging only.
@@ -14,9 +14,11 @@ duck-typed throughout. The router does not need to inherit anything.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from typing import Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,8 @@ def emit_change(event_type: str, payload: dict) -> None:
     ProactorEventLoop teardown churn (#1579).
     Failures are logged, never silently swallowed.
     """
+    import asyncio
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:

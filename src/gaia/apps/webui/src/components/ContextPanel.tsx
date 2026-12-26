@@ -6,68 +6,34 @@ import { X } from 'lucide-react';
 import * as api from '../services/api';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { cloudProviderName } from '../stores/modelStore';
 import { contextReason, type ContextUnavailable } from '../utils/contextReason';
+import { localizeSpeedReason } from '../utils/liveStatus';
 import { log } from '../utils/logger';
 import type { ChatPerformance, ContextUsage, TurnPerformance } from '../types';
 import { ref } from '../i18n/registry';
-import { tEn, useT, type Translate } from '../i18n/useT';
+import { useT, type Translate } from '../i18n/useT';
 import { formatWindow } from './modelMeta';
+import { exact, hitRate, latestTurn, MIN_TOKENS_TO_RATE, pct, pctLabel, placement, secondsShort, tokensShort } from '../utils/contextPanel.core';
 import './ContextPanel.css';
-
-const exact = (n: number) => n.toLocaleString('en-US');
 
 /** "1.2K", with the exact count on hover; a *window* reads as Settings lists it ("64K"). */
 function Tokens({ n, window = false }: { n: number | null | undefined; window?: boolean }) {
     const t = useT();
     if (n == null) return <span className="cp-unknown">{t('ctx.unknown')}</span>;
-    const short = window
-        ? formatWindow(n)
-        : n < 1000
-            ? String(n)
-            : n < 1_000_000
-                ? `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`
-                : `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-    return <span title={t('ctx.tokens', { n: exact(n) })} dir="ltr">{short}</span>;
+    return <span title={t('ctx.tokens', { n: exact(n) })} dir="ltr">{window ? formatWindow(n) : tokensShort(n)}</span>;
 }
 
 /** "1.2 s", with milliseconds on hover. */
 function Seconds({ s }: { s: number | null | undefined }) {
     const t = useT();
     if (s == null) return <span className="cp-unknown">{t('ctx.unknown')}</span>;
-    const short = s < 0.1 ? (s === 0 ? '0 s' : '<0.1 s') : s < 10 ? `${s.toFixed(1)} s` : `${Math.round(s)} s`;
-    return <span title={`${(s * 1000).toFixed(0)} ms`} dir="ltr">{short}</span>;
+    return <span title={`${(s * 1000).toFixed(0)} ms`} dir="ltr">{secondsShort(s)}</span>;
 }
 
 function Rate({ r }: { r: number | null | undefined }) {
     const t = useT();
     if (r == null) return <span className="cp-unknown">{t('ctx.unknown')}</span>;
     return <span title={t('ctx.rateTitle', { n: r })}>{t('ctx.rate', { n: Math.round(r).toLocaleString('en-US') })}</span>;
-}
-
-const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
-/** A share that rounds to nothing but isn't nothing reads "<1", never "0". */
-const pctLabel = (part: number, whole: number) => {
-    const p = pct(part, whole);
-    return p === 0 && part > 0 ? '<1' : String(p);
-};
-/** Rounded down, so 99.7% reuse never reads as "100%". */
-const hitRate = (cached: number | null, total: number | null) =>
-    total && cached != null ? Math.floor((cached / total) * 100) : null;
-
-/** Below this, time to first token is mostly fixed cost, not reading speed. */
-const MIN_TOKENS_TO_RATE = 256;
-
-function placement(now: ChatPerformance['now'], t: Translate = tEn): string {
-    if (now.provider === 'unknown') return t('ctx.unknown');
-    if (now.provider === 'cloud') return t('ctx.cloud');
-    if (now.provider !== 'local') return t('ctx.cloudVia', { provider: cloudProviderName(now.provider) });
-    if (!now.device) return now.loaded === false ? t('ctx.notLoadedNow') : t('ctx.unknown');
-    const device = now.device.toUpperCase();
-    const backend = now.backend === 'npu' ? 'FLM' : now.backend;
-    return backend && backend !== now.device
-        ? `${device} · ${backend.charAt(0).toUpperCase()}${backend.slice(1)}`
-        : device;
 }
 
 function Row({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
@@ -153,7 +119,7 @@ function TurnStats({ turn }: { turn: TurnPerformance }) {
                             {t('ctx.onlyNew', { n: turn.tokens_new })}
                         </span>
                         : turn.prefill_tokens_per_second == null
-                            ? <Unknown why={why.prefill_tokens_per_second} />
+                            ? <Unknown why={localizeSpeedReason(t, why.prefill_tokens_per_second)} />
                             : <>
                                 <Rate r={turn.prefill_tokens_per_second} />
                                 {turn.prefill_source === 'client' && (
@@ -163,7 +129,7 @@ function TurnStats({ turn }: { turn: TurnPerformance }) {
                 </Row>
                 <Row label={t('ctx.writing')} hint={sourceHint(turn.generation_source, t) ?? t('ctx.writingHint')}>
                     {turn.generation_tokens_per_second == null
-                        ? <Unknown why={why.generation_tokens_per_second} />
+                        ? <Unknown why={localizeSpeedReason(t, why.generation_tokens_per_second)} />
                         : <Rate r={turn.generation_tokens_per_second} />}
                 </Row>
                 <Row label={t('ctx.tokensInOut')} hint={why.tokens}>
@@ -187,7 +153,7 @@ function TurnStats({ turn }: { turn: TurnPerformance }) {
                         </span>
                     )}
                 </Row>
-                <Row label={t('rail.cost')}><Cost cost={turn.cost} /></Row>
+                <Row label={t(turn.cost.kind === 'local' ? 'ctx.where' : 'rail.cost')}><Cost cost={turn.cost} /></Row>
             </dl>
         </>
     );
@@ -208,8 +174,18 @@ function Cost({ cost }: { cost: TurnPerformance['cost'] }) {
     return <span className="cp-unknown">{t('ctx.unknown')}</span>;
 }
 
-function ChatTotals({ totals }: { totals: ChatPerformance['totals'] }) {
+const isLocal = (x: TurnPerformance): boolean => x.cost.kind === 'local';
+
+/** Whether the chat ran on this PC, so it has no amount of money to show; a failed turn with no reply costs nothing. */
+function allLocal({ turns, totals }: ChatPerformance): boolean {
+    return totals.usd === 0 && totals.unpriced_turns === 0
+        && turns.some(isLocal) && turns.every((x) => isLocal(x) || x.cost.kind === 'no_reply');
+}
+
+function ChatTotals({ perf }: { perf: ChatPerformance }) {
     const t = useT();
+    const { totals } = perf;
+    const local = allLocal(perf);
     const hit = hitRate(totals.tokens_cached, totals.tokens_in);
     const unknown = <span className="cp-unknown">{t('ctx.unknown')}</span>;
     return (
@@ -224,12 +200,14 @@ function ChatTotals({ totals }: { totals: ChatPerformance['totals'] }) {
             </Row>
             <Row label={t('ctx.toolCalls')}>{totals.tool_calls ?? unknown}</Row>
             <Row label={t('ctx.loads')}>{totals.loads === 0 ? t('ctx.none') : <>{totals.loads} · <Seconds s={totals.load_seconds} /></>}</Row>
-            <Row label={t('rail.cost')}>
-                {totals.usd == null
+            <Row label={t(local ? 'ctx.where' : 'rail.cost')}>
+                {local
+                    ? t('ctx.costLocal')
+                    : totals.usd == null
                     ? unknown
                     : totals.unpriced_turns > 0
                     ? <span title={t('ctx.unpricedTitle', { n: totals.unpriced_turns })}>{t('ctx.unpriced', { usd: totals.usd.toFixed(2), n: totals.unpriced_turns })}</span>
-                    : totals.usd === 0 ? '$0' : t('ctx.about', { usd: totals.usd.toFixed(2) })}
+                    : totals.usd === 0 ? t('ctx.costZero') : t('ctx.about', { usd: totals.usd.toFixed(2) })}
             </Row>
         </dl>
     );
@@ -275,10 +253,12 @@ interface ContextDetailsProps {
     busy: boolean;
     /** The measured usage, so the meter shows the same total as the details. */
     onUsage?: (usage: ContextUsage) => void;
+    /** The latest report the running turn streamed, after each model call. */
+    live?: ContextUsage | null;
 }
 
 /** What fills the context window and where each turn's time went. Fetches only while shown. */
-export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps) {
+export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetailsProps) {
     const t = useT();
     const [usage, setUsage] = useState<ContextUsage | null>(null);
     const [unavailable, setUnavailable] = useState<ContextUnavailable | null>(null);
@@ -306,7 +286,7 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                     onUsageRef.current?.(ctx);
                 } else {
                     setUsage(null);
-                    setUnavailable({ reason: ctx.reason, code: ctx.reason_code });
+                    setUnavailable({ reason: ctx.reason, code: ctx.reason_code, detail: ctx.reason_detail });
                 }
                 setUsageError(null);
             })
@@ -323,6 +303,13 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
 
     // On open, and once each reply ends; never on a timer.
     useEffect(() => load(), [load]);
+    // In between, each report the turn streams: a long turn's growth shows as it
+    // happens. Its rows replace the fetched ones; the rest of the panel stays.
+    useEffect(() => {
+        if (!live?.categories) return;
+        setUsage((shown) => (shown ? { ...shown, ...live } : live));
+        setUnavailable(null);
+    }, [live]);
     const wasBusy = useRef(busy);
     useEffect(() => {
         const ended = wasBusy.current && !busy;
@@ -330,9 +317,8 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
         return ended ? load() : undefined;
     }, [busy, load]);
 
-    const last = perf?.turns[perf.turns.length - 1] ?? null;
     // A newer answer with no record (e.g. a kept "Retry with") makes the last turn unknown.
-    const latest = last && last.message_id === perf?.latest_message_id ? last : null;
+    const latest = perf ? latestTurn(perf) : null;
     const free = usage ? Math.max(0, usage.window - usage.used) : 0;
 
     return (
@@ -352,7 +338,7 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                                     {' '}· {t.bare('ctx.gaiaUses')} <Tokens n={usage.window} window /> {t.bare('ctx.ofModel')} <Tokens n={usage.model_window} window />
                                 </span>
                             )}
-                            {usage.tokenizer && !usage.tokenizer.exact && (
+                            {usage.tokenizer && !usage.tokenizer.exact && !usage.measured && (
                                 <span className="cp-chip" title={usage.tokenizer.reason}>{t('ctx.approx')}</span>
                             )}
                         </p>
@@ -378,10 +364,15 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                             </div>
                         </dl>
                         <p className="cp-note">
-                            {usage.tokenizer?.exact
+                            {usage.measured
+                                ? t(usage.measured.source === 'provider' ? 'ctx.measuredProvider' : 'ctx.measured', {
+                                    prompt: exact(usage.measured.prompt_tokens),
+                                    written: exact(usage.measured.completion_tokens),
+                                })
+                                : usage.tokenizer?.exact
                                 ? t('ctx.exactTokenizer', { model: usage.tokenizer.model })
                                 : t('ctx.estimated', { reason: usage.tokenizer?.reason ?? ref('ctx.sharedTokenizer') })}
-                            {latest?.last_prompt_tokens != null && (
+                            {latest?.last_prompt_tokens != null && !usage.measured && (
                                 <>{' '}{t('ctx.lastRequest', { n: exact(latest.last_prompt_tokens) })}</>
                             )}
                         </p>
@@ -439,7 +430,7 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                             ? t('ctx.afterNext')
                             : <>{t.bare('ctx.latestAnswer')} <span className="cp-unknown">{t('ctx.unknown')}</span>. {t.bare('ctx.notMeasured')}</>}
                     </p>)}
-                {perf && scope === 'chat' && <ChatTotals totals={perf.totals} />}
+                {perf && scope === 'chat' && <ChatTotals perf={perf} />}
             </section>
         </>
     );
@@ -452,10 +443,12 @@ interface ContextPanelProps {
     onClose: () => void;
     /** The measured usage, so the meter shows the same total as the panel. */
     onUsage?: (usage: ContextUsage) => void;
+    /** The latest report the running turn streamed. */
+    live?: ContextUsage | null;
 }
 
 /** The context details as a sheet of their own, for hosts without the session panel. */
-export function ContextPanel({ sessionId, busy, onClose, onUsage }: ContextPanelProps) {
+export function ContextPanel({ sessionId, busy, onClose, onUsage, live }: ContextPanelProps) {
     const t = useT();
     const closeRef = useRef<HTMLButtonElement>(null);
     const onCloseRef = useRef(onClose);
@@ -487,7 +480,7 @@ export function ContextPanel({ sessionId, busy, onClose, onUsage }: ContextPanel
                     </button>
                 </header>
                 <div className="cp-body">
-                    <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
+                    <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} live={live} />
                 </div>
             </aside>
         </div>

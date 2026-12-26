@@ -65,9 +65,40 @@ if (
     )
 
 # pylint: disable=wrong-import-position
-from gaia.agents.base import Agent, MCPAgent, tool  # noqa: F401, E402
-from gaia.database import DatabaseAgent, DatabaseMixin  # noqa: F401, E402
-from gaia.utils import FileChangeHandler, FileWatcher, FileWatcherMixin  # noqa: F401
+from gaia.env import report_guard_weakening_switches  # noqa: E402
+
+report_guard_weakening_switches()
+
+if _typing.TYPE_CHECKING:
+    from gaia.agents.base import Agent, MCPAgent, tool  # noqa: F401
+    from gaia.database import DatabaseAgent, DatabaseMixin  # noqa: F401
+    from gaia.utils import (  # noqa: F401
+        FileChangeHandler,
+        FileWatcher,
+        FileWatcherMixin,
+    )
+
+# Loaded on first use, so a process that only needs one subpackage (the daemon)
+# doesn't carry the agent framework.
+_LAZY = {
+    "Agent": "gaia.agents.base",
+    "MCPAgent": "gaia.agents.base",
+    "tool": "gaia.agents.base",
+    "DatabaseAgent": "gaia.database",
+    "DatabaseMixin": "gaia.database",
+    "FileChangeHandler": "gaia.utils",
+    "FileWatcher": "gaia.utils",
+    "FileWatcherMixin": "gaia.utils",
+}
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        import importlib  # pylint: disable=import-outside-toplevel
+
+        return getattr(importlib.import_module(_LAZY[name]), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "Agent",

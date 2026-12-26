@@ -33,15 +33,6 @@ from gaia.tool_cancellation import ToolCancelled, raise_if_cancelled
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
-    """Save/restore the global tool registry around each test."""
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.fixture(autouse=True)
 def _clear_timeout_env(monkeypatch):
     """Default to an unset GAIA_AGENT_TOOL_TIMEOUT for deterministic tests."""
     monkeypatch.delenv("GAIA_AGENT_TOOL_TIMEOUT", raising=False)

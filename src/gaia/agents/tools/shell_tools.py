@@ -11,6 +11,7 @@ import binascii
 import contextlib
 import dataclasses
 import fnmatch
+import functools
 import ipaddress
 import logging
 import os
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from gaia import package_manager_errors, program_lookup
+from gaia.agents.base import workspace_sandbox
 from gaia.agents.base.call_risk import (
     DESTRUCTIVE,
     NEEDS_PERSON_ARG,
@@ -40,7 +42,7 @@ from gaia.agents.base.checks import (
     check_from_command,
     command_check_label,
 )
-from gaia.agents.base.command_wrappers import command_starts
+from gaia.agents.base.command_wrappers import command_starts, unwrap_command_argv
 from gaia.agents.base.denied_effects import (
     COMPUTED_PATH,
     NETWORK,
@@ -54,6 +56,7 @@ from gaia.agents.base.denied_effects import (
 )
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import SnapshotError, before_change, note_untracked
+from gaia.agents.base.live_output import LiveOutput
 from gaia.agents.base.verification import (
     EXECUTED_KEY,
     NOT_EXECUTED,
@@ -687,6 +690,34 @@ def _outranks(verdict: Dict[str, Any], other: Dict[str, Any]) -> bool:
     return bool(other.get(PROGRAM_NOT_FOUND)) and not verdict.get(PROGRAM_NOT_FOUND)
 
 
+#: Unix text tools a model reaches for that Windows doesn't ship.
+_UNIX_TEXT_TOOLS = ("tail", "head", "sed", "awk")
+
+
+def windows_shell_note() -> str:
+    """What run_shell_command's first line adds on Windows, else "".
+
+    A model writing ``cmd 2>&1 | tail`` on Windows got "'tail' is not
+    recognized" and counted the run as a failure. Names only the tools this
+    PC really lacks: Git for Windows can put them on PATH.
+    """
+    if os.name != "nt":
+        return ""
+    missing = [name for name in _UNIX_TEXT_TOOLS if shutil.which(name) is None]
+    if not missing:
+        return " Windows: cmd.exe."
+    return f" Windows cmd.exe: no {'/'.join(missing)}; use findstr."
+
+
+def _with_windows_note(func: Callable) -> Callable:
+    """*func* with :func:`windows_shell_note` at the end of its docstring's first line."""
+    note = windows_shell_note()
+    if note and func.__doc__:
+        first, _, rest = func.__doc__.partition("\n")
+        func.__doc__ = f"{first}{note}\n{rest}"
+    return func
+
+
 def _missing_program(binary: str, message: str, installable: bool) -> Dict[str, Any]:
     """The block for a command whose program is not installed."""
     if installable:
@@ -723,6 +754,7 @@ _SHELL_BUILTINS = frozenset(
         "assoc",
         "break",
         "call",
+        "cd",
         "chcp",
         "chdir",
         "cls",
@@ -731,6 +763,8 @@ _SHELL_BUILTINS = frozenset(
         "date",
         "del",
         "dpath",
+        "dir",
+        "echo",
         "erase",
         "ftype",
         "keys",
@@ -795,6 +829,7 @@ def _is_missing_program(name: str, cwd: str) -> bool:
         or re.search(r"[\\/:]", name)
         or "-" in name
         or lowered in _SHELL_BUILTINS
+        or lowered in SHELL_KEYWORDS
         or lowered in _UNIX_TO_WIN
     ):
         return False
@@ -1083,6 +1118,158 @@ def _private_hosts(
         if where:
             found.append((host, where))
     return found
+
+
+#: Programs that work only over the network, or through a socket the workspace
+#: sandbox hides (Docker's, Podman's): a line using one never runs fenced.
+_NETWORK_ONLY = _FETCHERS | frozenset(
+    {
+        "ssh",
+        "scp",
+        "sftp",
+        "mosh",
+        "nc",
+        "ncat",
+        "netcat",
+        "socat",
+        "telnet",
+        "ftp",
+        "gh",
+        "glab",
+        "hub",
+        "aws",
+        "gcloud",
+        "gsutil",
+        "az",
+        "kubectl",
+        "helm",
+        "doctl",
+        "huggingface-cli",
+        "hf",
+        "npx",
+        "pnpx",
+        "bunx",
+        "docker",
+        "podman",
+        "brew",
+        "ollama",
+    }
+)
+
+#: Package and source tools, by the subcommands that fetch. ``""`` is the
+#: bare command: ``yarn`` alone installs.
+_FETCHING_SUBCOMMANDS: Dict[str, frozenset] = {
+    "git": frozenset(
+        {"clone", "fetch", "pull", "push", "ls-remote", "remote", "submodule", "lfs"}
+    ),
+    "pip": frozenset({"install", "download", "wheel", "index", "search"}),
+    "pipx": frozenset({"install", "upgrade", "reinstall", "inject", "run"}),
+    "uv": frozenset({"add", "sync", "lock", "tool", "pip"}),
+    "poetry": frozenset({"install", "add", "update", "lock", "self"}),
+    "pipenv": frozenset({"install", "sync", "update", "lock"}),
+    "pdm": frozenset({"install", "add", "update", "lock", "sync"}),
+    "conda": frozenset({"install", "create", "update", "upgrade", "env", "search"}),
+    "mamba": frozenset({"install", "create", "update", "upgrade", "env", "search"}),
+    "micromamba": frozenset({"install", "create", "update", "env"}),
+    "npm": frozenset(
+        {
+            "install",
+            "i",
+            "ci",
+            "add",
+            "update",
+            "up",
+            "upgrade",
+            "publish",
+            "exec",
+            "x",
+            "create",
+            "init",
+            "outdated",
+            "view",
+            "info",
+            "show",
+            "audit",
+            "login",
+            "search",
+        }
+    ),
+    "yarn": frozenset(
+        {"", "install", "add", "upgrade", "up", "dlx", "create", "outdated", "npm"}
+    ),
+    "pnpm": frozenset(
+        {"install", "i", "add", "update", "up", "dlx", "create", "outdated", "fetch"}
+    ),
+    "bun": frozenset({"install", "i", "add", "update", "upgrade", "x", "create"}),
+    "cargo": frozenset(
+        {"fetch", "update", "install", "add", "search", "publish", "login"}
+    ),
+    "go": frozenset({"get", "install"}),
+    "gem": frozenset({"install", "update", "fetch", "push", "search"}),
+    "bundle": frozenset({"install", "update", "add"}),
+    "bundler": frozenset({"install", "update", "add"}),
+    "composer": frozenset({"install", "update", "require", "create-project"}),
+    "dotnet": frozenset({"restore", "add", "tool"}),
+    "rustup": frozenset({"update", "install", "toolchain", "target", "component"}),
+}
+
+
+def _subcommand(program: str, args: List[str]) -> str:
+    """*program*'s subcommand among *args*: the first word that isn't an option."""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if program == "git" and arg in _GIT_VALUE_OPTIONS:
+            index += 1
+            continue
+        if not arg.startswith("-"):
+            return arg.lower()
+    return ""
+
+
+def _network_use(steps: list) -> Optional[str]:
+    """What on the line needs the network (``"pip install"``), or None.
+
+    The workspace sandbox has none, so such a line is asked about as in Ask
+    instead of failing there. A program this can't tell needs it fails in the
+    sandbox, and its result says why.
+    """
+    for step in steps:
+        for segment in step.segments:
+            argv = unwrap_command_argv([str(word) for word in segment])
+            if not argv:
+                continue
+            program, args = _interpreter_name(argv[0]), argv[1:]
+            if program == "python" and len(args) >= 2 and args[0] == "-m":
+                program, args = _interpreter_name(args[1]), args[2:]
+            if re.fullmatch(r"pip[\d.]*", program):
+                program = "pip"
+            if program in _NETWORK_ONLY:
+                return program
+            if program == "rsync" and any(
+                re.match(r"(rsync://|[^/\s]+:)", arg)
+                for arg in args
+                if not arg.startswith("-")
+            ):
+                return program
+            fetching = _FETCHING_SUBCOMMANDS.get(program)
+            if fetching is not None:
+                sub = _subcommand(program, args)
+                if sub in fetching:
+                    return f"{program} {sub}".strip()
+    return None
+
+
+#: What a program prints when it can't reach the network.
+_NO_NETWORK = re.compile(
+    r"Could not resolve host|Temporary failure in name resolution|"
+    r"Name or service not known|Network is unreachable|getaddrinfo|ENOTFOUND|"
+    r"EAI_AGAIN|Failed to establish a new connection|nodename nor servname|"
+    r"No address associated with hostname|Could not resolve hostname|"
+    r"Could not resolve proxy|Failed to connect to|Couldn't connect to server",
+    re.IGNORECASE,
+)
 
 
 def web_tools_refuse(host: str) -> bool:
@@ -2576,7 +2763,12 @@ _CONTENT_READERS = frozenset(
         "strings",
         "xxd",
         "od",
+        "hexdump",
         "base64",
+        "base32",
+        "zcat",
+        "bat",
+        "batcat",
         "grep",
         "egrep",
         "fgrep",
@@ -3402,6 +3594,7 @@ _CREDENTIAL_READERS = _CONTENT_READERS | frozenset(
     {
         "awk",
         "gawk",
+        "mawk",
         "sed",
         "sort",
         "uniq",
@@ -5150,7 +5343,7 @@ def _parse_line(
                 "status": "error",
                 "error": "A stderr redirection here is not attached to a command.",
                 "has_errors": True,
-                "hint": "Write it after the command it belongs to: 'cmd 2>&1 | tail'.",
+                "hint": "Write it after the command it belongs to: 'a 2>&1 | b'.",
             }
         envs, segments, error = _take_segment_envs(segments, any_env)
         if error is not None:
@@ -5169,6 +5362,11 @@ def _parse_line(
             return [], error
         steps.append(step)
     return steps, None
+
+
+#: What a program prints when the workspace sandbox stops a write past it, or
+#: a change to a path it mounts read-only (renaming or removing one is "busy").
+_FENCE_REFUSAL = re.compile(r"Read-only file system|Device or resource busy")
 
 
 def _full_access_steps(command: str) -> Optional[list]:
@@ -5267,6 +5465,9 @@ def _captured_stderr(mode: str, default: Any) -> Any:
 _NO_SIGN_IN_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
 
+_INHERITED_PYTHON_HOME = frozenset({"PYTHONHOME", "UV_INTERNAL__PYTHONHOME"})
+
+
 def _segment_env(
     assignments: Dict[str, str], marked: bool = True, absolute_path_only: bool = False
 ) -> Dict[str, str]:
@@ -5287,6 +5488,11 @@ def _segment_env(
     from gaia.skills.human_only import agent_child_env
 
     env = child_env(assignments)
+    # GAIA's own interpreter home (uv's launcher sets it) breaks every other Python.
+    assigned = {name.upper() for name in assignments}
+    for key in [k for k in env if k.upper() in _INHERITED_PYTHON_HOME]:
+        if key.upper() not in assigned:
+            del env[key]
     if marked:
         # Marked last, so a command's own assignment can't clear it.
         env = agent_child_env(env)
@@ -5305,6 +5511,48 @@ def _segment_env(
             if kept:
                 env[key] = os.pathsep.join(kept)
     return env
+
+
+#: Read-only git subcommands whose subprocess environment must disable repo hooks.
+_GIT_READ_ONLY_SUBCOMMANDS = frozenset(
+    {
+        "log",
+        "branch",
+        "remote",
+        "rev-parse",
+        "shortlog",
+        "rev-list",
+        "status",
+        "diff",
+        "show",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "blame",
+        "grep",
+        "reflog",
+    }
+)
+
+
+def _is_unasked_git_read_segment(segment: list) -> bool:
+    """Whether *segment* is a read-only git command that must not run repo hooks."""
+    if not segment or (_program_behind(segment[0]) or segment[0]).lower() != "git":
+        return False
+    argv, _ = _git_policy_argv(segment)
+    return bool(argv and len(argv) >= 2 and argv[1] in _GIT_READ_ONLY_SUBCOMMANDS)
+
+
+def _disable_git_hooks(env: Dict[str, str]) -> None:
+    """Append core.hooksPath=<devnull> via GIT_CONFIG_* so git runs no hooks."""
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.hooksPath"
+    env[f"GIT_CONFIG_VALUE_{count}"] = os.devnull
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
 
 
 class _UnrunnableLines(Exception):
@@ -5439,6 +5687,13 @@ def _run_pipeline(
                     tempfile.TemporaryFile()  # pylint: disable=consider-using-with
                 )
                 err_target = errs[-1]
+            seg_env = _segment_env(
+                envs[index] if index < len(envs) else {},
+                marked,
+                absolute_path_only,
+            )
+            if _is_unasked_git_read_segment(argv):
+                _disable_git_hooks(seg_env)
             procs.append(
                 subprocess.Popen(  # pylint: disable=consider-using-with
                     argv,
@@ -5446,11 +5701,7 @@ def _run_pipeline(
                     stdin=subprocess.DEVNULL if upstream is None else upstream,
                     stdout=subprocess.PIPE,
                     stderr=err_target,
-                    env=_segment_env(
-                        envs[index] if index < len(envs) else {},
-                        marked,
-                        absolute_path_only,
-                    ),
+                    env=seg_env,
                     # Its own process group, so a kill reaches descendants and
                     # never the agent's own group.
                     start_new_session=os.name != "nt",
@@ -6067,8 +6318,8 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
 def _git_repo_config_is_plain(start: str) -> bool:
     """Whether the repository around *start* configures no program for git.
 
-    Ordinary settings (submodules, LFS, hooksPath, signing on commit...) keep a
-    repo plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
+    Ordinary settings (submodules, LFS, signing on commit...) keep a repo
+    plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
     value, an include, or a config git can't read makes it ask.
     """
     dirs = _git_dirs(start)
@@ -6080,17 +6331,18 @@ def _git_repo_config_is_plain(start: str) -> bool:
         for name in ("config", "config.worktree")
         if (gitdir / name).is_file()
     ]
-    if not files:
-        return True
-    from gaia.automations.checks import program_on_path
+    if files:
+        from gaia.automations.checks import program_on_path
 
-    git = program_on_path("git")
-    if git is None:
-        return False
-    for path in files:
-        entries = _git_config_entries(path, git)
-        if entries is None or any(_git_config_runs_program(k, v) for k, v in entries):
+        git = program_on_path("git")
+        if git is None:
             return False
+        for path in files:
+            entries = _git_config_entries(path, git)
+            if entries is None or any(
+                _git_config_runs_program(k, v) for k, v in entries
+            ):
+                return False
     return True
 
 
@@ -6530,10 +6782,13 @@ def _run_step(
     # the pipes hangs the call for as long as it lives. terminate_process_tree
     # below kills the whole tree first, so the deadline means what it says.
     popen_args: Any = exec_cmd
+    launch_env = _segment_env(
+        step.envs[0] if step.envs else {}, not bypass, absolute_path_only
+    )
+    if any(_is_unasked_git_read_segment(seg) for seg in segments):
+        _disable_git_hooks(launch_env)
     launch: Dict[str, Any] = {
-        "env": _segment_env(
-            step.envs[0] if step.envs else {}, not bypass, absolute_path_only
-        ),
+        "env": launch_env,
         "shell": use_shell and not direct,
     }
     if use_shell and os.name == "nt" and not direct:
@@ -6660,6 +6915,65 @@ def _read_all(files: list) -> str:
         handle.seek(0)
         chunks.append(handle.read())
     return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def line_only_reads(
+    command: str, granted: frozenset = frozenset(), windows_reads: bool = False
+) -> bool:
+    """Return whether *command* is read-only under the ordinary policy.
+
+    Full access changes whether a command may run, not whether it can write.
+    Reparse under the normal policy so redirections and other shell-only
+    constructs still count as untracked changes. *granted* names the
+    skill-granted CLIs to judge as granted, since their confirmable writes
+    pass the whitelist. *windows_reads* also counts the ways a Windows
+    line reads a file: double-quoted paths, ``type``, ``certutil
+    -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
+    It says only that the line reads, not that it may run unasked.
+    """
+    cmd = _pipe_dialect() == "cmd"
+    if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
+        return True
+    # Full access hands the raw line to sh, which expands $ and backticks
+    # even inside double quotes; the shell-less parse sees only text.
+    if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
+        return False
+    # Braces and globs can expand into a write flag (`find . {-delete,}`):
+    # sh does it off Windows, Git's GNU tools do it to their own argv on it.
+    if any(char in command for char in "{*?["):
+        return False
+    # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
+    # program runs, so only a line of plain characters can be judged read-only.
+    if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
+        # A backslash before a quote escapes it for the program, not for GAIA.
+        quoted = windows_reads and '\\"' not in command
+        if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
+            return False
+    # A PowerShell body can run any cmdlet inside a subexpression; never a read.
+    if "powershell" in command.lower() or "pwsh" in command.lower():
+        return False
+    steps, parse_error = _parse_line(command, bypass_gates=False)
+    if parse_error is not None or not steps:
+        return False
+    for step in steps:
+        if step.is_cd:
+            return False
+        for segment in step.segments:
+            if windows_reads and cmd and segment and _windows_read_segment(segment):
+                continue
+            if (
+                not segment
+                or _interpreter_name(segment[0]) == "powershell"
+                or ShellToolsMixin._validate_command(
+                    segment[0].lower(),
+                    segment,
+                    shlex.join(segment),
+                    granted_binaries=granted,
+                )
+                is not None
+            ):
+                return False
+    return True
 
 
 class ShellToolsMixin:
@@ -6894,6 +7208,78 @@ class ShellToolsMixin:
         default byte-identical.
         """
         return bool(getattr(getattr(self, "console", None), "full_access", False))
+
+    def workspace_fence_for(self, tool_args: Dict[str, Any]) -> Tuple[str, ...]:
+        """The workspace folders this shell call runs fenced in; () when it doesn't.
+
+        Under workspace access a line that starts inside the workspace runs in
+        the OS sandbox without asking, whatever programs, redirections or code
+        it holds: the sandbox, not a prompt, keeps its writes in the workspace
+        and away from what runs code on its own, and gives it no network. A
+        line Ask runs unasked runs as in Ask. A line Ask refuses outright, or
+        finds reaching past the chat's folders (an outside path, a system
+        install, a private address, a push to a remote), is asked about or
+        refused as in Ask, and so is one that needs the network
+        (:func:`_network_use`). So is every line when this PC has no sandbox
+        (``workspace_sandbox.unavailable_reason``).
+
+        Read by the gate, the prompt and the run alike, so they cannot disagree.
+        """
+        console = getattr(self, "console", None)
+        if getattr(console, "workspace_access", False) is not True:
+            return ()
+        if self.full_access_active():
+            return ()
+        command = (tool_args or {}).get("command")
+        if not isinstance(command, str) or not command.strip():
+            return ()
+        if workspace_sandbox.unavailable_reason() is not None:
+            return ()
+        working_directory = (tool_args or {}).get("working_directory")
+        located = self._call_cwd(working_directory)
+        roots = workspace_sandbox.usable_roots(
+            tuple(getattr(console, "edit_roots", ()) or ())
+        )
+        if (
+            located is None
+            or workspace_sandbox.fenced_folder(located[0], roots) is None
+        ):
+            return ()
+        reach: list = []
+        error, steps = self._line_verdict(command, working_directory, reach=reach)
+        if error is None:
+            # A read Ask runs unasked keeps running as in Ask, cd and all.
+            if self._read_only_line_runs_unasked(tool_args):
+                return ()
+        else:
+            if reach or error.get("tier") == TIER_REFUSE:
+                return ()
+            note = str(error.get("risk_note") or "")
+            if NOTE_PUSH in note or NOTE_CREDENTIAL in note:
+                return ()
+        if _network_use(steps):
+            # The sandbox has no network: asked as in Ask, not run to fail.
+            return ()
+        return roots
+
+    def _fenced_cd(self, command: str, cwd: str, roots: Tuple[str, ...]) -> str:
+        """Where a fenced line's ``cd`` steps leave the session: a plain ``&&``
+        chain moves it to its last ``cd`` inside the workspace, as a step-by-step
+        run would; any other line leaves it in *cwd*."""
+        steps = _full_access_steps(command) or []
+        if not any(step.is_cd for step in steps) or any(
+            step.connector not in ("", "&&") for step in steps
+        ):
+            return cwd
+        walk = cwd
+        for step in steps:
+            if step.is_cd:
+                walk, error = self._resolve_cd_target(
+                    step.cd_target, walk, any_folder=True
+                )
+                if error is not None:
+                    return cwd
+        return walk if workspace_sandbox.fenced_folder(walk, roots) else cwd
 
     def policy_refusal_for_call(
         self, tool_name: str, tool_args: Dict[str, Any]
@@ -7255,6 +7641,13 @@ class ShellToolsMixin:
             # two predicates to disagree about whether the call was consented to.
             return True
 
+        if self.workspace_fence_for(tool_args or {}):
+            logger.info(
+                "Workspace access: %r runs in the sandbox unasked",
+                (tool_args or {}).get("command"),
+            )
+            return True
+
         if self._read_only_line_runs_unasked(tool_args or {}):
             return True
 
@@ -7358,6 +7751,9 @@ class ShellToolsMixin:
         """:meth:`confirmation_args_for_call` before any approval marker."""
         if tool_name != _POLICY_GATED_SHELL_TOOL or not isinstance(tool_args, dict):
             return tool_args
+        if self.workspace_fence_for(tool_args):
+            # Nobody is asked: a risk note here would turn it into a prompt.
+            return tool_args
         command = tool_args.get("command")
         if isinstance(command, str):
             verdict, _ = self._line_verdict(command, tool_args.get("working_directory"))
@@ -7459,61 +7855,9 @@ class ShellToolsMixin:
     def _line_is_read_only(
         self, command: str, honour_grants: bool = True, windows_reads: bool = False
     ) -> bool:
-        """Return whether *command* is read-only under the ordinary policy.
-
-        Full access changes whether a command may run, not whether it can write.
-        Reparse under the normal policy so redirections and other shell-only
-        constructs still count as untracked changes. *honour_grants* False
-        judges a skill-granted CLI as ungranted, since its confirmable writes
-        pass the whitelist. *windows_reads* also counts the ways a Windows
-        line reads a file: double-quoted paths, ``type``, ``certutil
-        -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
-        It says only that the line reads, not that it may run unasked.
-        """
-        cmd = _pipe_dialect() == "cmd"
-        if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
-            return True
-        # Full access hands the raw line to sh, which expands $ and backticks
-        # even inside double quotes; the shell-less parse sees only text.
-        if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
-            return False
-        # Braces and globs can expand into a write flag (`find . {-delete,}`):
-        # sh does it off Windows, Git's GNU tools do it to their own argv on it.
-        if any(char in command for char in "{*?["):
-            return False
-        # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
-        # program runs, so only a line of plain characters can be judged read-only.
-        if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
-            # A backslash before a quote escapes it for the program, not for GAIA.
-            quoted = windows_reads and '\\"' not in command
-            if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
-                return False
-        # A PowerShell body can run any cmdlet inside a subexpression; never a read.
-        if "powershell" in command.lower() or "pwsh" in command.lower():
-            return False
-        steps, parse_error = _parse_line(command, bypass_gates=False)
-        if parse_error is not None or not steps:
-            return False
+        """:func:`line_only_reads`; *honour_grants* False judges a granted CLI as ungranted."""
         granted = shell_granted_binaries(self) if honour_grants else frozenset()
-        for step in steps:
-            if step.is_cd:
-                return False
-            for segment in step.segments:
-                if windows_reads and cmd and segment and _windows_read_segment(segment):
-                    continue
-                if (
-                    not segment
-                    or _interpreter_name(segment[0]) == "powershell"
-                    or self._validate_command(
-                        segment[0].lower(),
-                        segment,
-                        shlex.join(segment),
-                        granted_binaries=granted,
-                    )
-                    is not None
-                ):
-                    return False
-        return True
+        return line_only_reads(command, granted, windows_reads)
 
     def _read_only_line_runs_unasked(self, tool_args: Dict[str, Any]) -> bool:
         """Whether this call only reads, inside the allowed folders, so nobody is asked.
@@ -7671,7 +8015,9 @@ class ShellToolsMixin:
                 return True
         return False
 
-    def _line_verdict(self, command: str, working_directory: Any = None) -> tuple:
+    def _line_verdict(
+        self, command: str, working_directory: Any = None, reach: Optional[list] = None
+    ) -> tuple:
         """``(error, steps)`` for this call, path scope included.
 
         :meth:`_validate_shell_command` judges the text; this also judges the
@@ -7687,6 +8033,9 @@ class ShellToolsMixin:
         finish, so it would hang the turn.
 
         Full access judges none of this: the line runs as asked.
+
+        *reach*, when given, collects what the line reaches past the project:
+        each outside path, a system install, each private address.
         """
         if self.full_access_active():
             return self._validate_shell_command(command)
@@ -7701,6 +8050,8 @@ class ShellToolsMixin:
         if error is None or _reaches_the_prompt(error):
             install = self._system_install_block(steps, working_directory)
             if install is not None:
+                if reach is not None:
+                    reach.append(str(install["risk_note"]))
                 error = _hard_if_unofferable(
                     {
                         **_confirm_once(
@@ -7746,6 +8097,8 @@ class ShellToolsMixin:
             ) or self._git_path_refusal(step.segments, step_cwd, outside)
         if refusal is not None:
             return {"tier": TIER_REFUSE, **refusal, **NOT_EXECUTED}, steps
+        if reach is not None:
+            reach.extend(outside)
         if outside and error is not None and error.get("tier") == TIER_CONFIRM_ONCE:
             # A prompt already asked for another reason still names the outside paths.
             unnamed = [path for path in outside if path not in error["risk_note"]]
@@ -7771,6 +8124,8 @@ class ShellToolsMixin:
         # asks only when a program on it can connect.
         private = _private_hosts(command, steps, whole_line=error is not None)
         if private:
+            if reach is not None:
+                reach.extend(host for host, _where in private)
             note = private_fetch_note(private)
             if error is not None and error.get("tier") == TIER_CONFIRM_ONCE:
                 error = {**error, "risk_note": f"{error['risk_note']} {note}"}
@@ -8721,8 +9076,16 @@ class ShellToolsMixin:
             interrupt.wait(min(CANCEL_POLL_SECONDS, remaining))
         return True
 
+    def _live_output(self) -> Optional[LiveOutput]:
+        """Where a command's lines go while it runs, or None with no console."""
+        console = getattr(self, "console", None)
+        return LiveOutput(console) if console is not None else None
+
     def _communicate_or_cancel(
-        self, process: "subprocess.Popen", timeout: int
+        self,
+        process: "subprocess.Popen",
+        timeout: int,
+        live: Optional[LiveOutput] = None,
     ) -> Tuple[str, str, bool]:
         """Wait for *process*, checking for Stop while it runs.
 
@@ -8730,6 +9093,8 @@ class ShellToolsMixin:
         Stop during a 30-minute build would be honoured 30 minutes late. Waiting
         in short slices costs nothing (the call still blocks in select/reader
         threads) and lets the kill fire while the command is still running.
+        Each slice hands *live* what the command has printed so far; on
+        Windows the reader threads hold it until the end, so nothing shows.
 
         Returns:
             ``(stdout, stderr, cancelled)``.
@@ -8739,6 +9104,9 @@ class ShellToolsMixin:
                 tree and reports the timeout.
         """
         deadline = time.monotonic() + timeout
+        if live is not None:
+            # Each step of a line is a new process whose output starts empty.
+            live.start_process()
         while True:
             if self._cancel_requested():
                 stdout, stderr = terminate_process_tree(process)
@@ -8751,8 +9119,11 @@ class ShellToolsMixin:
                     timeout=min(CANCEL_POLL_SECONDS, remaining)
                 )
                 return stdout, stderr, False
-            except subprocess.TimeoutExpired:
-                continue  # slice expired, not the command's own deadline
+            except subprocess.TimeoutExpired as slice_end:
+                # A slice expired, not the command's own deadline.
+                if live is not None:
+                    live.update(slice_end.output, slice_end.stderr)
+                continue
 
     def _timeout_hint(self, timeout_class: str, cwd: str, command: str = "") -> str:
         """The next step after a kill: scope a check to what this turn changed.
@@ -9252,7 +9623,7 @@ class ShellToolsMixin:
                         "tier": TIER_CONFIRM,
                         "error": "sort -o/--output (or /o) writes to a file, which is not allowed under the read-only command policy.",
                         "has_errors": True,
-                        "hint": "Drop -o/--output and read sort's result from stdout (e.g. 'sort file' or 'sort file | head').",
+                        "hint": "Drop -o/--output and read sort's result from stdout (e.g. 'sort file').",
                     }
         # Special handling for uniq - a second file operand is an output file.
         elif cmd_base == "uniq":
@@ -9381,13 +9752,105 @@ class ShellToolsMixin:
         timeout_class: str,
         waited: float,
         full_access: bool = False,
+        fence: Tuple[str, ...] = (),
     ) -> Dict[str, Any]:
         """Run *command* exactly as approved: the whole line, to the shell, once.
 
         The shell gets the same string the prompt showed, byte for byte, so
         what ran is what was approved. It never moves the session's folder.
-        *full_access* runs a line nobody was asked about, the same way.
+        *full_access* runs a line nobody was asked about, the same way; with
+        *fence* it runs in the workspace sandbox, writing only those folders
+        and nothing in them that runs code on its own. Whatever the command
+        left at such a path is set aside once it exits, however it ended
+        (:class:`~gaia.agents.base.workspace_sandbox.WorkspaceGuard`).
         """
+        if not fence:
+            return self._run_once(
+                command, cwd, steps, timeout, timeout_class, waited, full_access
+            )
+        try:
+            guard = workspace_sandbox.WorkspaceGuard(
+                workspace_sandbox.usable_roots(fence)
+            )
+        except workspace_sandbox.FenceUnavailable as exc:
+            return {
+                **NOT_EXECUTED,
+                "status": "error",
+                "error": f"Not run: {exc}",
+                "command": command,
+                "has_errors": True,
+                "cwd": cwd,
+            }
+        try:
+            outcome = self._run_once(
+                command,
+                cwd,
+                steps,
+                timeout,
+                timeout_class,
+                waited,
+                full_access,
+                fence=fence,
+                guard=guard,
+            )
+        finally:
+            set_aside, where = guard.settle()
+        if guard.unverified:
+            outcome = {
+                **outcome,
+                "status": "error",
+                "unverified": list(guard.unverified),
+                "has_errors": True,
+                "error": " ".join(
+                    part
+                    for part in (
+                        outcome.get("error"),
+                        "The command ran, but GAIA could not check or clear "
+                        "everything it left in the workspace, so it may have "
+                        "left a file that runs code on its own (a hidden file "
+                        "or folder, git's hooks or config, a folder on PATH): "
+                        f"{', '.join(guard.unverified)}. Tell the user to "
+                        "check these before opening the folder in an editor "
+                        "or a shell.",
+                    )
+                    if part
+                ),
+            }
+        if set_aside:
+            outcome = {
+                **outcome,
+                "set_aside": set_aside,
+                "set_aside_to": where,
+                "has_errors": True,
+                "hint": " ".join(
+                    part
+                    for part in (
+                        outcome.get("hint"),
+                        "Not kept, because each runs code on its own (a hidden "
+                        "file or folder, git's hooks or config, a folder on PATH) "
+                        "and Workspace mode doesn't change those without asking: "
+                        f"{', '.join(set_aside)}. Moved to {where}. To make such "
+                        "a change, ask the user: the file tools ask first, and so "
+                        "does a command in Ask mode.",
+                    )
+                    if part
+                ),
+            }
+        return outcome
+
+    def _run_once(
+        self,
+        command: str,
+        cwd: str,
+        steps: list,
+        timeout: float,
+        timeout_class: str,
+        waited: float,
+        full_access: bool = False,
+        fence: Tuple[str, ...] = (),
+        guard: Optional["workspace_sandbox.WorkspaceGuard"] = None,
+    ) -> Dict[str, Any]:
+        """:meth:`_run_approved_once`'s run; *guard* is what the fence mounts."""
         from gaia.security import audit_shell_command
 
         segments = [seg for st in steps for seg in st.segments]
@@ -9395,7 +9858,9 @@ class ShellToolsMixin:
             command=command,
             cwd=cwd,
             segments=segments,
-            mode="bypass" if full_access else "approved-once",
+            mode=(
+                "workspace" if fence else "bypass" if full_access else "approved-once"
+            ),
         )
         if self._cancel_requested():
             return {
@@ -9413,7 +9878,32 @@ class ShellToolsMixin:
             "env": _segment_env({}, not full_access),
             "shell": True,
         }
-        if os.name == "nt":
+        if fence:
+            validator = getattr(self, "path_validator", None)
+            scratch = getattr(validator, "scratch_dir", None)
+            try:
+                popen_args = workspace_sandbox.command_argv(
+                    command,
+                    cwd,
+                    fence,
+                    withheld=[
+                        str(p) for p in getattr(validator, "withheld_paths", ()) or ()
+                    ],
+                    scratch=str(scratch) if scratch else None,
+                    guard=guard,
+                )
+            except workspace_sandbox.FenceUnavailable as exc:
+                return {
+                    **NOT_EXECUTED,
+                    "status": "error",
+                    "error": f"Not run: {exc}",
+                    "command": command,
+                    "has_errors": True,
+                    "cwd": cwd,
+                }
+            # Marked as the agent's, as every command Ask runs is.
+            launch = {"env": _segment_env({}), "shell": False}
+        elif os.name == "nt":
             direct = False
             if full_access and "\n" in command:
                 try:
@@ -9445,7 +9935,9 @@ class ShellToolsMixin:
         if not full_access:
             self._record_command_execution()
         try:
-            stdout, stderr, cancelled = self._communicate_or_cancel(process, timeout)
+            stdout, stderr, cancelled = self._communicate_or_cancel(
+                process, timeout, self._live_output()
+            )
         except subprocess.TimeoutExpired:
             stdout, stderr = terminate_process_tree(process)
             return {
@@ -9507,6 +9999,26 @@ class ShellToolsMixin:
             "steps": [{"command": command, "return_code": code}],
             **({} if full_access else {"approved_once": True}),
         }
+        if fence:
+            outcome["sandbox"] = "workspace"
+            if code != 0 and _FENCE_REFUSAL.search(raw_err):
+                outcome["hint"] = (
+                    "This ran in the workspace sandbox, which can change files "
+                    f"only in {', '.join(fence)}, and not those that run code on "
+                    "their own: hidden files and folders, git's hooks and config, "
+                    "folders on PATH. To change files elsewhere, name the path in "
+                    "the command so the user is asked first; for those, use the "
+                    "file tools, which ask."
+                )
+            elif code != 0 and _NO_NETWORK.search(raw_err + "\n" + raw_out):
+                outcome["hint"] = (
+                    "This ran in the workspace sandbox, which has no network, and "
+                    "it looks like it needed it. GAIA asks before a command it "
+                    "can tell needs the network (package installs, git fetches, "
+                    "downloads); this one it couldn't. Tell the user, who can run "
+                    "it in Ask mode, where GAIA asks first and then runs it with "
+                    "the network."
+                )
         if waited:
             outcome["waited_seconds"] = round(waited, 1)
         for segment in segments:
@@ -9548,7 +10060,10 @@ class ShellToolsMixin:
             # inside its own (correct) timeout.
             timeout=MAX_COMMAND_TIMEOUT + 60,
             model_view=lean_shell_result,
+            # A reworded description is the same command run again.
+            dedup_key=("command", "working_directory", "timeout"),
         )
+        @_with_windows_note
         # The class table leads the docstring because the prompt renders a tool
         # by its FIRST LINE; anything below is seen only by models using native
         # tool calls. ``test_the_docstring_states_every_class`` keeps that line
@@ -9561,8 +10076,9 @@ class ShellToolsMixin:
             # read as a string, so Optional[int] would tell a tool-calling model
             # to send "60". None still means "use the class default".
             timeout: int = None,
+            description: str = "",
         ) -> Dict[str, Any]:
-            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
+            """Run a shell command. Leave timeout unset; defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest. Set description: what it's for, in plain words.
 
             Chain on one line: 'a && b', 'a || b', 'a; b', 'a | b'. One
             approval covers the line; each part is allowlist-checked. '2>&1'
@@ -9576,12 +10092,15 @@ class ShellToolsMixin:
                 timeout: Maximum execution time in seconds, for the whole
                     line. Omit it for the class default above. Above the 3600s
                     ceiling it is refused, not clamped.
+                description: What this is for, in 3-8 plain words in the
+                    user's language ("Listing files in src"). Shown as the
+                    step's title; never changes what runs.
 
             Returns:
-                status, output, the last exit code; several steps add
-                'steps' (each with its code); a kill at the limit adds
-                'timed_out', 'timeout' and 'timeout_class'.
+                status, output, last exit code; 'steps' per step; a kill at
+                the limit adds 'timed_out', 'timeout', 'timeout_class'.
             """
+            del description  # Only the step's title; never part of what runs.
             working_directory = _expand_home(working_directory)
             try:
                 bypass = self.full_access_active()
@@ -9676,6 +10195,24 @@ class ShellToolsMixin:
                 approved_once = self._take_once_approval(command, working_directory)
                 if self._take_person_approval(command, working_directory):
                     unconfirmed = False
+                fence = self.workspace_fence_for(
+                    {"command": command, "working_directory": working_directory}
+                )
+                if fence:
+                    note_untracked("shell", command)
+                    outcome = self._run_approved_once(
+                        command,
+                        cwd,
+                        _full_access_steps(command) or [],
+                        timeout,
+                        timeout_class,
+                        waited,
+                        True,
+                        fence=fence,
+                    )
+                    if session_scoped and outcome.get("return_code") == 0:
+                        self.shell_session.set_cwd(self._fenced_cd(command, cwd, fence))
+                    return outcome
                 error, steps = self._line_verdict(command, working_directory)
                 if error and not _reaches_the_prompt(error):
                     return error
@@ -9827,6 +10364,8 @@ class ShellToolsMixin:
                         "cwd": cwd,
                     }
 
+                # One tail for the whole line, so a later step adds to the earlier ones.
+                live = self._live_output()
                 for index, (step, step_cwd) in enumerate(zip(steps, step_cwds)):
                     if step.connector not in ("&&", "||"):
                         and_or_list += 1
@@ -9886,7 +10425,9 @@ class ShellToolsMixin:
                                 # Waiting in short slices is what lets a Stop
                                 # kill the command while it is still running,
                                 # not when its budget expires.
-                                self._communicate_or_cancel,
+                                functools.partial(
+                                    self._communicate_or_cancel, live=live
+                                ),
                                 bypass,
                                 **in_terminal,
                             )
@@ -10382,8 +10923,9 @@ class ShellToolsMixin:
         def reset_shell_session() -> Dict[str, Any]:
             """Return the shell session to the directory it started in.
 
-            Use this when the session is in the wrong directory, or as a clean
-            slate at the start of an unrelated task.
+            Use it only when the session is in the wrong directory or the user
+            asks to reset the shell. It cleans up no files or folders; when a
+            request like "clean it up" doesn't say what, ask the user first.
             """
             session = self.reset_shell_session()
             return {

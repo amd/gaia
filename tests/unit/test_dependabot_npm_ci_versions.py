@@ -1,12 +1,10 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Dependabot's npm 11 lockfiles must install in Node 22 CI.
+"""Dependabot's npm 11 lockfiles install with explicit npm 11 commands in CI.
 
-The standalone npm Dependabot entry covers eight directories. Their PR CI jobs
-pin Node 22, whose bundled npm is 10, and used to run bare `npm ci`. npm 10
-rejects lockfiles npm 11 writes for optional peers, so a grouped bump could not
-pass without a hand-regenerated lockfile. These jobs keep Node 22 and install
-with the npm version Dependabot uses.
+These CI jobs run Node >=26.15.1 <27 and install Dependabot's npm 11
+lockfiles with explicit `npx -y npm@11` commands (exact version and
+`--ignore-scripts` on credentialed jobs).
 """
 
 from __future__ import annotations
@@ -24,6 +22,9 @@ RELEASE_GATED_NPM = (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NPM_CI = re.compile(r"(?:^|\s)(?:npx\s+-y\s+)?npm(?:@[^\s]+)?\s+ci(?:\s|$)")
+# Jobs that hold deploy or publish credentials pin npm's exact version and skip
+# install scripts; every other job takes the newest npm 11.
+NPM_11_CI = re.compile(r"npx -y npm@11(?:\.\d+\.\d+ ci --ignore-scripts| ci)")
 
 # workflow, job, existing npm cache path (None where the job has no cache)
 CASES = [
@@ -116,7 +117,7 @@ def test_install_uses_the_dependabot_npm_version(
 ):
     job = workflows[workflow_path]["jobs"][job_name]
     setup = _setup_node(job)
-    assert setup["with"]["node-version"] == "22"
+    assert setup["with"]["node-version"] == ">=26.15.1 <27"
 
     if cache_path is None:
         assert "cache" not in setup["with"]
@@ -127,4 +128,4 @@ def test_install_uses_the_dependabot_npm_version(
 
     installs = [lines for step in job["steps"] if (lines := _npm_ci_lines(step))]
     assert installs
-    assert all(line == "npx -y npm@11 ci" for lines in installs for line in lines)
+    assert all(NPM_11_CI.fullmatch(line) for lines in installs for line in lines)

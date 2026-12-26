@@ -27,14 +27,6 @@ CALL_DEADLINE_S = 5.0
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.fixture(autouse=True)
 def _short_budget(monkeypatch):
     monkeypatch.setattr(rag_tools, "INDEX_FOREGROUND_BUDGET_S", 0.2, raising=False)
 

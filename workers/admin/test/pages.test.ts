@@ -41,13 +41,12 @@ describe("feedback page escaping", () => {
     expect(esc('"><script>')).toBe("&quot;&gt;&lt;script&gt;");
   });
 
-  it("never puts a sender's text, email or ID into the page without esc()", () => {
-    for (const field of ["message", "email", "feedback_id", "note", "issue_url", "model", "harness", "surface", "locale", "app_version", "transcript", "logs", "system", "updated_by"]) {
+  it("never puts a sender's text or email into the page without esc()", () => {
+    for (const field of ["message", "email", "note", "issue_url", "model", "harness", "surface", "app_version", "transcript", "logs", "system", "updated_by"]) {
       expect(script, `r.${field} concatenated raw`).not.toMatch(new RegExp(`'\\+r\\.${field}\\b`));
     }
-    expect(script).not.toMatch(/'\+P\.sender\b/);
-    expect(script).toContain("esc(r.feedback_id)");
-    expect(script).toContain("esc(P.sender)");
+    // An address may legally hold ? and &, which would add a bcc or a body to the reply.
+    expect(script).toContain("mailto:'+encodeURIComponent(r.email)+'");
     expect(script).toContain("'+esc(r.message)+'");
   });
 });

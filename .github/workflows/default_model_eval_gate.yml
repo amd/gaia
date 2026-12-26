@@ -1,0 +1,52 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# A PR that changes GAIA's default or recommended local models fails here until
+# eval_flagship.yml has measured the new model on the Strix Halo pool
+# (util/check_default_model_eval.py). Unit tests prove a model is registered;
+# only the eval shows how it behaves as the agent every new user gets.
+#
+# The check reads the default-model surface from the files, so an unrelated
+# edit to lemonade_client.py passes. After the eval finishes, re-run this job.
+
+name: Default Model Eval Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - '.github/workflows/default_model_eval_gate.yml'
+      - 'util/check_default_model_eval.py'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'tui/internal/lemonade/recommended_models.json'
+      - 'eval/ci_tiers.json'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  gate:
+    name: Default model measured by a flagship eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the default-model surface and its eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python util/check_default_model_eval.py --repo "$REPO" --pr "$PR" --base "$BASE" --head "$HEAD"

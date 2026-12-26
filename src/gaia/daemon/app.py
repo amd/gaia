@@ -341,6 +341,8 @@ def create_app(
         from gaia.daemon.sidecars.routes import build_agents_router
 
         app.include_router(build_agents_router(token, registry))
+        # A switch must see a terminal's answer that is streaming through the relay.
+        registry.relayed_turns = relay_turns.count_for
         # Data plane (#2150): ANY /v1/<agent>/* relays to the agent's sidecar
         # behind the SAME client-token guard as the control plane above.
         app.include_router(build_relay_router(token, registry, relay_turns))

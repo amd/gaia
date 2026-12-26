@@ -212,6 +212,8 @@ type agentsBody struct {
 		PID          *int    `json:"pid"`
 		AgentVersion *string `json:"agent_version"`
 		APIVersion   *string `json:"api_version"`
+		// Program is the GAIA agent's program (gaiapy or gaiacpp); nil from a daemon that predates it.
+		Program *string `json:"program"`
 	} `json:"agents"`
 }
 
@@ -261,6 +263,26 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 				conflict.Raw = row.Raw
 				return conflict.commit(rep)
 			}
+			other := otherProgram(cfg, a.Program)
+			if other != "" {
+				// This session talks to the Python agent: put the GAIA agent back on it.
+				if err := t.EnsureAgent(ctx, cfg.AgentID); err != nil {
+					var busy *daemon.ProgramBusyError
+					if errors.As(err, &busy) {
+						// Never cut off another window's answer: this session does not switch.
+						row.State, row.Line, row.Detail = StateFailed, other+" is answering in another window", busy.Detail
+						row.Remedy = Remedy{Action: "Press r once that answer finishes, or switch agents from that window."}
+						row.Raw = err.Error()
+						row.Disposition = status.DispositionHalt
+						return row.commit(rep)
+					}
+					d := l.Error("restart the "+cfg.AgentName+" agent on "+daemon.PythonProgram, err)
+					row.State, row.Line, row.Detail, row.Remedy, row.Raw =
+						StateFailed, "running "+other+", could not switch", d.Cause, d.AsRemedy(), err.Error()
+					row.Disposition = status.DispositionHalt
+					return row.commit(rep)
+				}
+			}
 			live := probeSidecarAnswers(ctx, t, cfg)
 			row.Raw = strings.TrimSpace(row.Raw + "\n\n" + live.trace)
 			if !live.answered {
@@ -275,6 +297,9 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 			}
 			row.State = StateOK
 			row.Line = describeSidecar(a.AgentVersion, a.PID)
+			if other != "" {
+				row.Line = "restarted on " + daemon.PythonProgram + " (was " + other + ")"
+			}
 			return row.commit(rep)
 		}
 		row.State = StateFailed
@@ -297,6 +322,15 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 	row.Detail = fmt.Sprintf("The background service has no agent registered as %q.", cfg.AgentID)
 	row.Remedy = unregisteredAgentRemedy(cfg.AgentID)
 	return row.commit(rep)
+}
+
+// otherProgram is the program the flagship runs when it is not the Python
+// agent this session talks to through the daemon, else "".
+func otherProgram(cfg Config, running *string) string {
+	if cfg.AgentID != "gaia" || running == nil || *running == "" || *running == daemon.PythonProgram {
+		return ""
+	}
+	return *running
 }
 
 // modeConflictRow answers the question the launch is about to ask the daemon:
@@ -732,10 +766,10 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// loads, so ask whether the cloud model can answer. A cloud default_model
 	// arrives as the sidecar's model, not cfg.Model.
 	chat := cfg.Model
-	if chat == "" && gaiaLemonade.IsCloudID(body.Model.ID) {
+	if chat == "" && isCloudChatID(body.Model.ID) {
 		chat = body.Model.ID
 	}
-	if gaiaLemonade.IsCloudID(chat) {
+	if isCloudChatID(chat) {
 		row, listed := checkCloudModel(ctx, chat, model)
 		if listed {
 			row.State = StateOK
@@ -748,7 +782,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// A cloud default_model arrives as the sidecar's model; a launch on a picked
 	// local model never uses it, so check the picked one instead. No window check:
 	// the sidecar's ctx describes the default, not the pick.
-	if cfg.Model != "" && gaiaLemonade.IsCloudID(body.Model.ID) {
+	if cfg.Model != "" && isCloudChatID(body.Model.ID) {
 		row := checkLocalModelDownloaded(ctx, body.Lemonade.BaseURL, cfg.Model, model)
 		setRow(rep, row)
 		return row.State, false
@@ -980,7 +1014,7 @@ func firstSentence(s string) string {
 }
 
 // clip truncates to at most limit RUNES. Byte-slicing splits the multibyte
-// characters these messages are full of — `Settings → Connections`, em dashes —
+// characters these messages are full of — `Settings → Connectors`, em dashes —
 // into mojibake that no amount of trimming repairs.
 func clip(s string, limit int) string {
 	r := []rune(s)

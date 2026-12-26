@@ -9,7 +9,7 @@ and tool output all mask, so a shape added here is masked everywhere.
 import functools
 import os
 import re
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 REDACTED = "[redacted]"
 
@@ -44,14 +44,71 @@ _USERINFO = re.compile(URL_USERINFO)
 
 
 def redact_credentials(text: str) -> str:
-    """*text* with URL userinfo, secret query values and known tokens masked."""
+    """*text* with URL userinfo, secret query values, known tokens and private keys masked."""
     if not text:
         return text
     text = _USERINFO.sub(REDACTED, text)
     text = _URL_SECRET_QUERY.sub(lambda m: m.group(1) + REDACTED, text)
     for pattern in _TOKENS:
         text = pattern.sub(REDACTED, text)
-    return text
+    return mask_private_keys(text)
+
+
+#: What replaces a PEM private-key block.
+REDACTED_PRIVATE_KEY = "[redacted private key]"
+
+_PEM_BEGIN = "-----BEGIN "
+_PEM_KEY_TAIL = "PRIVATE KEY-----"
+#: The longest BEGIN line accepted, from its first dash to its last.
+_PEM_HEADER_MAX = 80
+
+
+def private_key_spans(text: str) -> List[Tuple[int, int]]:
+    """``(start, end)`` of each PEM private key in *text*, BEGIN line to END line.
+
+    A block cut short (no END line) runs to the end of *text*. Certificates
+    and public keys are not included.
+    """
+    spans: List[Tuple[int, int]] = []
+    if not text or _PEM_BEGIN not in text:
+        return spans
+    at = 0
+    while (at := text.find(_PEM_BEGIN, at)) >= 0:
+        dashes = text.find("-----", at + len(_PEM_BEGIN))
+        if dashes < 0:
+            break
+        head_end = dashes + 5
+        header = text[at:head_end]
+        if (
+            len(header) > _PEM_HEADER_MAX
+            or len(header) < len(_PEM_BEGIN) + len(_PEM_KEY_TAIL)
+            or not header.endswith(_PEM_KEY_TAIL)
+        ):
+            at += len(_PEM_BEGIN)
+            continue
+        end = len(text)
+        footer = text.find("-----END ", head_end)
+        if footer >= 0:
+            close = text.find("-----", footer + 9)
+            if close >= 0:
+                end = close + 5
+        spans.append((at, end))
+        at = end
+    return spans
+
+
+def mask_private_keys(text: str, marker: str = REDACTED_PRIVATE_KEY) -> str:
+    """*text* with each span from :func:`private_key_spans` replaced by *marker*."""
+    out = []
+    kept = 0
+    for start, end in private_key_spans(text):
+        out.append(text[kept:start])
+        out.append(marker)
+        kept = end
+    if not out:
+        return text
+    out.append(text[kept:])
+    return "".join(out)
 
 
 def redact_url_userinfo(url: Optional[str]) -> Optional[str]:
@@ -166,6 +223,11 @@ def _map_strings(value: Any, mask: Callable[[str], str]) -> Any:
     return value
 
 
+def redact_credentials_in(value: Any) -> Any:
+    """*value* with :func:`redact_credentials` applied to every string in it."""
+    return _map_strings(value, redact_credentials)
+
+
 def _mask_command_output(text: str) -> str:
     return redact_credentials(mask_credential_file_lines(text))
 
@@ -274,7 +336,7 @@ def redact_file_text(text: str) -> str:
     text = _FILE_SECRET_QUERY.sub(_mask_file_query, text)
     for pattern in _TOKENS:
         text = pattern.sub(_mask_file_token, text)
-    return text
+    return mask_private_keys(text)
 
 
 def redact_file_content(value: Any) -> Any:

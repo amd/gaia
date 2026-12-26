@@ -165,6 +165,9 @@ class OutputHandler(ABC):
         total_tokens: Optional[int] = None,
         ttft_seconds: Optional[float] = None,
         tok_per_s: Optional[float] = None,
+        input_tokens: Optional[int] = None,
+        cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         """Print final answer/result.
 
@@ -172,8 +175,10 @@ class OutputHandler(ABC):
         known. ttft_seconds: real time-to-first-token for the LLM call that
         produced this answer, if known. tok_per_s: the backend's own
         generation rate for this turn, if it reported one — never derived
-        from the turn's wall clock, which includes tool time. All None when
-        no real value is available — never a substituted estimate.
+        from the turn's wall clock, which includes tool time. input_tokens
+        and cached_tokens: the turn's summed input and cached counts, if
+        reported. steps_taken: the agent's own step count for the turn.
+        All None when no real value is available: never a substituted estimate.
         """
         ...
 
@@ -185,16 +190,6 @@ class OutputHandler(ABC):
     @abstractmethod
     def print_completion(self, steps_taken: int, steps_limit: int):
         """Print completion summary."""
-        ...
-
-    @abstractmethod
-    def print_step_paused(self, description: str):
-        """Print step paused message."""
-        ...
-
-    @abstractmethod
-    def print_command_executing(self, command: str):
-        """Print command executing message."""
         ...
 
     # === Optional Methods (with default no-op implementations) ===
@@ -219,6 +214,8 @@ class OutputHandler(ABC):
 
     auto_approve_gated_tools: bool = False   # explicit unattended opt-in
     full_access: bool = False   # a person turned full access on
+    workspace_access: bool = False   # edits and sandboxed commands in edit_roots
+    edit_roots: Tuple[str, ...] = ()   # the folders accept edits and workspace cover
 
     def confirm_tool_execution(self, tool_name: str, tool_args: Dict[str, Any]) -> bool:
         """Approve or deny a tool in ``Agent.confirmation_required_tools()``.
@@ -249,6 +246,10 @@ class OutputHandler(ABC):
   `full_access` lifts that: the shell runs any command and Python any code. Only
   a person's opt-in sets it (the TUI's `/full-access`, `gaia -p --full-access`,
   an Agent UI chat's Full access), alongside `auto_approve_gated_tools`.
+  `workspace_access` (an Agent UI chat's Workspace) answers neither: it covers
+  file edits inside `edit_roots` (`edit_is_auto_accepted`) and shell lines that
+  run in the OS sandbox there (`ShellToolsMixin.workspace_fence_for`), and
+  leaves every other call to the prompt.
 </Warning>
 
 ### TerminalConfirmationMixin
@@ -286,7 +287,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
     Provides:
     - Syntax highlighting for code and JSON
     - Progress spinners
-    - Live file preview during code generation
     - Colored output with emojis
     - Formatted tables for statistics
     """
@@ -312,33 +312,10 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         """
         ...
 
-    # File Preview Methods
-
-    def start_file_preview(
-        self,
-        filename: str,
-        max_lines: int = 15,
-        title_prefix: str = "📄"
-    ) -> None:
-        """Start a live streaming file preview window."""
-        ...
-
-    def update_file_preview(self, content_chunk: str) -> None:
-        """Update the live file preview with new content."""
-        ...
-
-    def stop_file_preview(self) -> None:
-        """Stop the live file preview and show final summary."""
-        ...
-
     # Additional Display Methods
 
     def print_diff(self, diff: str, filename: str) -> None:
         """Print a code diff with syntax highlighting."""
-        ...
-
-    def print_checklist(self, items: List[Any], current_idx: int) -> None:
-        """Print checklist with current item highlighted."""
         ...
 
     def get_streaming_buffer(self) -> str:
@@ -390,6 +367,9 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
         total_tokens: Optional[int] = None,
         ttft_seconds: Optional[float] = None,
         tok_per_s: Optional[float] = None,
+        input_tokens: Optional[int] = None,
+        cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ) -> None:
         """
         Print the final answer.

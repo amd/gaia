@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 import psutil
 
 from gaia.ports import AGENT_UI_PORT
+from gaia.tls import client_ssl_context
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 
 logger = logging.getLogger(__name__)
@@ -746,9 +747,13 @@ class TunnelManager:
 
         ``--log=stdout --log-format=logfmt`` makes ngrok emit structured logs so
         we can surface meaningful errors instead of staring at a hung process.
-        It also marks the agent as GAIA's: see :meth:`_kill_stale_ngrok`.
+        ``--inspect=false`` stops ngrok recording each request and response
+        (the access link, then every chat) for its unauthenticated :4040
+        inspector; the agent API GAIA reads the public URL from still answers.
+        The argument list also marks the agent as GAIA's: see
+        :meth:`_kill_stale_ngrok`.
         """
-        args = ["http", "--log=stdout", "--log-format=logfmt"]
+        args = ["http", "--log=stdout", "--log-format=logfmt", "--inspect=false"]
         if self.domain:
             args += ["--domain", self.domain]
         return [*args, str(self.port)]
@@ -924,7 +929,9 @@ class TunnelManager:
             if api is None:
                 continue
             try:
-                async with httpx.AsyncClient(timeout=3.0) as client:
+                async with httpx.AsyncClient(
+                    timeout=3.0, verify=await client_ssl_context()
+                ) as client:
                     resp = await client.get(f"http://{api}/api/tunnels")
                     if resp.status_code == 200:
                         data = resp.json()

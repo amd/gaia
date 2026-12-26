@@ -50,6 +50,7 @@ def build_schemas() -> Dict[str, Any]:
     app = create_app(db_path=":memory:")
     schemas = app.openapi()["components"]["schemas"]
     _drop_binary_format(schemas)
+    _lowercase_bool_mapping_keys(schemas)
     return schemas
 
 
@@ -68,6 +69,27 @@ def _drop_binary_format(node: Any) -> None:
     elif isinstance(node, list):
         for item in node:
             _drop_binary_format(item)
+
+
+def _lowercase_bool_mapping_keys(node: Any) -> None:
+    """Write a bool discriminator's mapping keys as JSON spells them, in place.
+
+    pydantic 2.14 writes ``"true"``/``"false"`` where 2.13 wrote
+    ``"True"``/``"False"``; one spelling keeps the snapshot identical across
+    versions.
+    """
+    if isinstance(node, dict):
+        mapping = node.get("mapping")
+        if isinstance(node.get("propertyName"), str) and isinstance(mapping, dict):
+            node["mapping"] = {
+                {"True": "true", "False": "false"}.get(k, k): v
+                for k, v in mapping.items()
+            }
+        for value in node.values():
+            _lowercase_bool_mapping_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            _lowercase_bool_mapping_keys(item)
 
 
 def render(schemas: Dict[str, Any]) -> str:

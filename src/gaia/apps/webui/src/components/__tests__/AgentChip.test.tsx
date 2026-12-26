@@ -10,17 +10,19 @@ import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import { AGENT_PROGRAMS, SETTINGS } from '../../test/setupApiMocks';
+import type { HarnessView } from '../../types';
 import { log } from '../../utils/logger';
 
 vi.mock('../../services/api', async (importOriginal) => {
     const real = await importOriginal<typeof api>();
-    return { ...real, getAgentPrograms: vi.fn(), updateSettings: vi.fn() };
+    return { ...real, getAgentPrograms: vi.fn(), updateSettings: vi.fn(), getHarness: vi.fn() };
 });
 const getAgentPrograms = vi.mocked(api.getAgentPrograms);
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useActiveAgentStore.setState({ current: null });
+    vi.mocked(api.getHarness).mockResolvedValue({ mode: 'balanced' } as HarnessView);
+    useActiveAgentStore.setState({ current: null, mode: null });
     useChatStore.setState({ settingsSection: null });
 });
 
@@ -28,7 +30,7 @@ describe('AgentChip', () => {
     it('says Fast and light is the agent, and opens a menu, not Settings', async () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         render(<AgentChip />);
-        const chip = await screen.findByRole('button', { name: 'Fast and light · Beta' });
+        const chip = await screen.findByRole('button', { name: 'Fast and light' });
         expect(chip).toHaveClass('composer-chip');
         expect(chip).not.toHaveClass('is-on');
 
@@ -39,15 +41,15 @@ describe('AgentChip', () => {
         expect(within(menu).getByRole('radio', { name: /Full-featured/ })).not.toBeChecked();
     });
 
-    it('switches to Full-featured from the menu, and the chip goes away', async () => {
+    it('switches to Full-featured from the menu, and the chip says so', async () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         vi.mocked(api.updateSettings).mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiapy' });
-        const { container } = render(<AgentChip />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        render(<AgentChip />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light' }));
         await userEvent.click(screen.getByRole('radio', { name: /Full-featured/ }));
 
         expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
-        await waitFor(() => expect(container).toBeEmptyDOMElement());
+        expect(await screen.findByRole('button', { name: 'Full-featured' })).toHaveAttribute('aria-expanded', 'false');
         expect(useActiveAgentStore.getState().current).toBe('gaiapy');
     });
 
@@ -55,7 +57,7 @@ describe('AgentChip', () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         vi.mocked(api.updateSettings).mockRejectedValue(new Error('a chat is answering'));
         render(<AgentChip />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light' }));
         await userEvent.click(screen.getByRole('radio', { name: /Full-featured/ }));
 
         expect(await screen.findByRole('alert')).toHaveTextContent('a chat is answering');
@@ -74,7 +76,7 @@ describe('AgentChip', () => {
             new api.ApiError(raw, 409, raw, 'agent_switch_chat_busy', [], { status: 'agent_switch_chat_busy', message: raw, chats }),
         );
         render(<AgentChip />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light' }));
         await userEvent.click(screen.getByRole('radio', { name: /Full-featured/ }));
 
         const alert = await screen.findByRole('alert');
@@ -90,16 +92,50 @@ describe('AgentChip', () => {
     it('leads to the full agent settings from the menu', async () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         render(<AgentChip />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light' }));
         await userEvent.click(screen.getByRole('button', { name: 'Agent settings…' }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(useChatStore.getState().settingsSection).toBe('agent');
     });
 
-    it('shows nothing for the default Full-featured agent', async () => {
+    it('names the Full-featured agent too, and switches from it', async () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiapy' });
-        const { container } = render(<AgentChip />);
-        await waitFor(() => expect(useActiveAgentStore.getState().current).toBe('gaiapy'));
-        expect(container).toBeEmptyDOMElement();
+        vi.mocked(api.updateSettings).mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+        render(<AgentChip />);
+        const chip = await screen.findByRole('button', { name: 'Full-featured' });
+        expect(chip).toHaveAttribute('title', expect.stringMatching(/^Full-featured is your agent/));
+        await userEvent.click(chip);
+        await userEvent.click(screen.getByRole('radio', { name: /Fast and light/ }));
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
+        expect(await screen.findByRole('button', { name: 'Fast and light' })).toBeInTheDocument();
+    });
+
+    it('says how much of GAIA runs, and leads to where it is changed', async () => {
+        getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        useActiveAgentStore.setState({ mode: 'balanced' });
+        render(<AgentChip />);
+        const chip = await screen.findByRole('button', { name: 'Fast and light' });
+        await waitFor(() => expect(chip).toHaveTextContent('Fast and lightBalanced'));
+        await userEvent.click(chip);
+        await userEvent.click(screen.getByRole('button', { name: /Features: .*Balanced/ }));
+        expect(useChatStore.getState().settingsSection).toBe('features');
+    });
+
+    it('reads the size again when Settings closes, and names only the agent when it cannot', async () => {
+        const warn = vi.spyOn(log.api, 'warn').mockImplementation(() => {});
+        getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        render(<AgentChip />);
+        const chip = await screen.findByRole('button', { name: 'Fast and light' });
+        expect(api.getHarness).not.toHaveBeenCalled();
+        const reopen = () => {
+            act(() => useChatStore.setState({ settingsSection: 'features' }));
+            act(() => useChatStore.setState({ settingsSection: null }));
+        };
+        reopen();
+        await waitFor(() => expect(chip).toHaveTextContent('Fast and lightBalanced'));
+        vi.mocked(api.getHarness).mockRejectedValue(new Error('down'));
+        reopen();
+        await waitFor(() => expect(chip.textContent).toBe('Fast and light'));
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/how much of GAIA runs/), expect.any(Error));
     });
 
     it('shows nothing while the agent is not known yet', () => {
@@ -125,15 +161,15 @@ describe('AgentChip', () => {
 
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         act(() => useChatStore.setState({ settingsSection: null }));
-        expect(await screen.findByRole('button', { name: 'Fast and light · Beta' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Fast and light' })).toBeInTheDocument();
     });
 
-    it('goes away as soon as this app switches back to Full-featured', async () => {
+    it('follows this app back to Full-featured at once', async () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         render(<AgentChip />);
-        await screen.findByRole('button', { name: 'Fast and light · Beta' });
+        await screen.findByRole('button', { name: 'Fast and light' });
         act(() => useActiveAgentStore.getState().setCurrent('gaiapy'));
-        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Full-featured' })).toBeInTheDocument();
     });
 
     it('never hides the whole chip in a narrow composer; the icon stays to name the agent', () => {

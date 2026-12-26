@@ -145,3 +145,88 @@ describe('Memory page when it cannot tell whose memory this is', () => {
         expect(await screen.findByText('Sister Odalys lives in Trondheim')).toBeInTheDocument();
     });
 });
+
+describe('Delete all confirmation', () => {
+    async function openAdvanced() {
+        await open();
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete all' }));
+    }
+
+    it('asks in the shared dialog and Cancel leaves every memory', async () => {
+        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
+        await openAdvanced();
+
+        const sheet = screen.getByRole('alertdialog');
+        expect(sheet).toHaveTextContent('Delete all memories');
+        expect(sheet).toHaveTextContent('Permanently wipe all knowledge entries');
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+        expect(screen.getByText('Sister Odalys lives in Trondheim')).toBeInTheDocument();
+    });
+
+    it('Escape cancels the same way', async () => {
+        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
+        await openAdvanced();
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+    });
+
+    it('Yes, delete all clears the memory', async () => {
+        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
+        await openAdvanced();
+
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Yes, delete all' }));
+
+        await waitFor(() => expect(mockedApi.clearAllMemory).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+});
+
+describe('Re-initialize confirmation', () => {
+    async function openReinit() {
+        await open();
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Re-initialize' }));
+    }
+
+    const reinitialized = { system_context: { stored: 1 }, cleared: { knowledge: 2, tool_history: 0, conversations: 0 } };
+
+    it('asks in the shared dialog and Cancel leaves everything', async () => {
+        mockedApi.reinitializeMemory.mockResolvedValue(reinitialized);
+        await openReinit();
+
+        const sheet = screen.getByRole('alertdialog');
+        expect(sheet).toHaveTextContent('Re-initialize memory');
+        expect(sheet).toHaveTextContent('Wipe all memories, conversations, and tool logs');
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.reinitializeMemory).not.toHaveBeenCalled();
+    });
+
+    it('Escape cancels the same way', async () => {
+        mockedApi.reinitializeMemory.mockResolvedValue(reinitialized);
+        await openReinit();
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.reinitializeMemory).not.toHaveBeenCalled();
+    });
+
+    it('Yes, re-initialize runs it', async () => {
+        mockedApi.reinitializeMemory.mockResolvedValue(reinitialized);
+        await openReinit();
+
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Yes, re-initialize' }));
+
+        await waitFor(() => expect(mockedApi.reinitializeMemory).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+});

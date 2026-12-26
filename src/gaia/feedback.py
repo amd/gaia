@@ -3,9 +3,10 @@
 """Send feedback to the GAIA team at amd-gaia.ai.
 
 The Agent UI's Send feedback dialog and ``gaia feedback`` both end here. The
-message, the system details and, only when the user ticks the box, the current
-chat are redacted on this PC (secrets and the home folder) and posted to the
-intake that the amd-gaia.ai admin dashboard triages (``workers/admin``).
+message, the app details the user left in and anything they attached are
+redacted on this PC (secrets and the home folder) and posted to the intake that
+the amd-gaia.ai admin dashboard triages (``workers/admin``). Nothing identifies
+the person or the install, and nothing is sent except when they press Send.
 """
 
 from __future__ import annotations
@@ -18,12 +19,13 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
-from gaia.feedback_identity import Identity
-
 FEEDBACK_URL = "https://amd-gaia.ai/api/feedback"
 #: Where people write about issues, collaboration or feature requests (as the README says).
 HELP_EMAIL = "gaia@amd.com"
+ISSUES_URL = "https://github.com/amd/gaia/issues"
 KINDS = ("bug", "idea", "comment")
+#: The details that go with a report unless the user leaves one out.
+META_FIELDS = ("app_version", "os", "model", "harness", "surface")
 # The intake's own limits (workers/admin/src/feedback.ts); checked here so the
 # user hears about them before anything is sent.
 MAX_MESSAGE = 5000
@@ -129,34 +131,37 @@ def _clip(value: Optional[str], limit: int = MAX_META) -> Optional[str]:
 
 def _harness() -> str:
     from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.harnesses import default_harness
 
     try:
-        return GaiaConfig.load().flagship_agent or "gaiapy"
-    except GaiaConfigError as e:
-        # A broken config is often the very thing being reported; say so instead of guessing.
-        return f"unknown (config.json unreadable: {e})"
+        return GaiaConfig.load().flagship_agent or default_harness()
+    except GaiaConfigError:
+        # A broken config is often the very thing being reported; its error can name a path.
+        return "unknown (config.json unreadable)"
 
 
-def system_meta(
-    surface: str, locale: Optional[str] = None, model: Optional[str] = None
-) -> Dict[str, Optional[str]]:
-    """The non-personal details sent with every report."""
+def _model_name(model: str) -> str:
+    """*model* when GAIA or a cloud provider lists it; one the user added can carry a file or project name."""
+    from gaia.llm.lemonade_client import MODELS, is_cloud_model
+
+    known = {m.model_id for m in MODELS.values()}
+    return model if model in known or is_cloud_model(model) else "custom model"
+
+
+def system_meta(surface: str, model: Optional[str] = None) -> Dict[str, Optional[str]]:
+    """The app details a report carries; the user can leave out any of them."""
     from gaia.version import __version__
 
     system = platform.system()
     os_name = f"{system} {platform.release()}".strip()
-    if system == "Windows":
-        os_name = f"Windows {platform.version()}"
-    elif system == "Darwin":
+    if system == "Darwin":
         os_name = f"macOS {platform.mac_ver()[0]}"
     return {
         "app_version": _clip(__version__),
-        "os": _clip(os_name),
-        "arch": _clip(platform.machine()),
-        "model": _clip(_redact(model)) if model else None,
-        "harness": _clip(_redact(_harness())),
+        "os": _clip(f"{os_name} ({platform.machine()})"),
+        "model": _clip(_model_name(model)) if model else None,
+        "harness": _clip(_harness()),
         "surface": _clip(surface),
-        "locale": _clip(locale),
     }
 
 
@@ -346,7 +351,6 @@ def build_payload(
     logs: Optional[str] = None,
     system: Optional[str] = None,
     meta: Optional[Mapping[str, Optional[str]]] = None,
-    identity: Optional[Identity] = None,
     require_message: bool = True,
 ) -> Dict[str, Any]:
     """The JSON the intake accepts; raises FeedbackError (400) on what it would refuse.
@@ -379,11 +383,9 @@ def build_payload(
         payload["logs"] = logs[-MAX_LOGS:]
     if system:
         payload["system"] = system[:MAX_SYSTEM]
-    if meta:
-        payload["meta"] = {k: v for k, v in meta.items() if v}
-    if identity is not None:
-        payload["feedback_id"] = identity.id
-        payload["feedback_key"] = identity.key_hash
+    kept = {k: v for k, v in (meta or {}).items() if v}
+    if kept:
+        payload["meta"] = kept
     _fit(payload)
     return payload
 
@@ -392,9 +394,7 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
     """Posts *payload* (from :func:`build_payload`); raises FeedbackError saying why it wasn't taken."""
     import requests
 
-    from gaia.version import __version__
-
-    _require_online("feedback")
+    _require_online()
     url = feedback_url()
     host = urlparse(url).netloc
     try:
@@ -402,20 +402,29 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
             url,
             data=encode(payload),
             timeout=TIMEOUT_S,
+            # A redirect could hand the text to another host, or drop it as a GET.
+            allow_redirects=False,
+            # No version here: the user may have left it out of the report.
             headers={
                 "content-type": "application/json; charset=utf-8",
-                "user-agent": f"gaia/{__version__}",
+                "user-agent": "gaia",
             },
         )
     except requests.RequestException as e:
         raise FeedbackError(
             f"Couldn't reach {host} to send feedback ({type(e).__name__}). "
-            "Check the internet connection and try again; nothing was sent.",
+            "It isn't confirmed as sent; check the internet connection and try again.",
             status=502,
         ) from e
     body = _json_body(resp)
     if resp.status_code in (200, 201) and isinstance(body.get("id"), int):
         return FeedbackResult(id=body["id"], duplicate=bool(body.get("duplicate")))
+    if 300 <= resp.status_code < 400 or resp.status_code in (404, 405, 501):
+        raise FeedbackError(
+            f"The GAIA team's feedback inbox at {host} isn't open yet, so nothing was "
+            f"sent. Report it at {ISSUES_URL} instead.",
+            status=501,
+        )
     reason = _reason(resp, body)
     if resp.status_code == 429:
         raise FeedbackError(f"Not sent: {reason}", status=429)
@@ -426,7 +435,7 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
         raise FeedbackError(f"Not sent: {reason}", status=503)
     raise FeedbackError(
         f"{host} couldn't take the feedback right now ({reason}). Try again later, "
-        "or report it at https://github.com/amd/gaia/issues.",
+        f"or report it at {ISSUES_URL}.",
         status=502,
     )
 
@@ -446,60 +455,23 @@ def _reason(resp: Any, body: Mapping[str, Any]) -> str:
     return f"HTTP {resp.status_code} {resp.reason or ''}".strip()
 
 
-def _require_online(what: str) -> None:
+def blocked_by() -> Optional[str]:
+    """The privacy setting that keeps feedback on this PC: ``offline``, ``local_only`` or None."""
     from gaia.llm.local_only import NetworkPolicy, effective_policy
 
-    if effective_policy() is NetworkPolicy.OFFLINE:
+    policy = effective_policy()
+    if policy is NetworkPolicy.CLOUD_ALLOWED:
+        return None
+    return "offline" if policy is NetworkPolicy.OFFLINE else "local_only"
+
+
+def _require_online() -> None:
+    blocked = blocked_by()
+    if blocked:
+        setting = "Offline" if blocked == "offline" else "Local only"
         raise FeedbackError(
-            f"GAIA is set to Offline, so it sends nothing off this PC, {what} included. "
-            "Change the network setting in Settings › Privacy, or report it at "
-            "https://github.com/amd/gaia/issues.",
+            f"{setting} is on, so GAIA sends nothing off this PC, feedback included. "
+            "Turn it off in Settings › Privacy (or run `gaia config set network_policy "
+            f"cloud_allowed`), or report it at {ISSUES_URL}.",
             status=409,
         )
-
-
-def delete_reports(identity: Identity) -> int:
-    """Delete every report sent under *identity* from amd-gaia.ai; returns how many went.
-
-    Only the install holding the ID's secret can; the server answers 0 alike for
-    an unknown ID and a wrong key, so neither can be probed.
-    """
-    import requests
-
-    from gaia.version import __version__
-
-    _require_online("deleting your reports")
-    url = feedback_url().rstrip("/") + "/delete"
-    host = urlparse(url).netloc
-    try:
-        resp = requests.post(
-            url,
-            data=encode({"feedback_id": identity.id}),
-            timeout=TIMEOUT_S,
-            headers={
-                "authorization": f"Bearer {identity.secret}",
-                "content-type": "application/json; charset=utf-8",
-                "user-agent": f"gaia/{__version__}",
-            },
-        )
-    except requests.RequestException as e:
-        raise FeedbackError(
-            f"Couldn't reach {host} to delete your reports ({type(e).__name__}). "
-            "Check the internet connection and try again; nothing was deleted.",
-            status=502,
-        ) from e
-    body = _json_body(resp)
-    if resp.status_code == 200 and isinstance(body.get("deleted"), int):
-        return body["deleted"]
-    reason = _reason(resp, body)
-    if resp.status_code == 429:
-        raise FeedbackError(f"Not deleted: {reason}", status=429)
-    if resp.status_code in (400, 401, 413, 415):
-        raise FeedbackError(f"{host} refused to delete the reports: {reason}")
-    if resp.status_code == 503:
-        raise FeedbackError(f"Not deleted: {reason}", status=503)
-    raise FeedbackError(
-        f"{host} couldn't delete the reports right now ({reason}). Try again later; "
-        "nothing was deleted.",
-        status=502,
-    )

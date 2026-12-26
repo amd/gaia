@@ -5,8 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { createHash } from "node:crypto";
-import { DAILY_CHARS, DELETE_RATE, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, pruneDeletionLog, removeOldTranscripts, senderKey, timingSafeEqual } from "../src/feedback";
+import { DAILY_CHARS, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, pruneSenders, removeOldTranscripts, senderKey } from "../src/feedback";
 import { memoryD1 } from "./d1";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -57,6 +56,8 @@ describe("parseSubmission", () => {
     [{ message: "x", extra: 1 }, /Unknown field\(s\): extra/],
     [{ message: "x", meta: { ip: "1.2.3.4" } }, /Unknown meta field\(s\): ip/],
     [{ message: "x", meta: [] }, /meta must be an object/],
+    [{ message: "x", feedback_id: "3f2b8c1e-9d4a-4b6e-8f1a-2c3d4e5f6a7b" }, /Unknown field\(s\): feedback_id/],
+    [{ message: "x", meta: { install_id: "abc" } }, /Unknown meta field\(s\): install_id/],
     [{ message: "x".repeat(LIMITS.message + 1) }, /the most accepted is 5000/],
     [[], /Send a JSON object/],
   ])("refuses %j", (body, msg) => {
@@ -73,7 +74,37 @@ describe("POST /api/feedback (public)", () => {
     const row = await env.DB.prepare("SELECT * FROM feedback WHERE id = ?").bind(id).first<Record<string, string>>();
     expect(row).toMatchObject({ message: "Love the NPU speed", kind: "comment", status: "new", app_version: "0.26.0" });
     expect(JSON.stringify(row)).not.toContain("203.0.113.7");
-    expect(row!.ip_hash).toMatch(/^[0-9a-f]{32}$/);
+    // Nor anything derived from it: a report has no column that says who sent it.
+    expect(Object.keys(row!).filter((k) => /ip_|hash|sender|address|_id$/.test(k))).toEqual([]);
+  });
+
+  it("forgets the rate-limit code after a day and the repeat code after an hour, never the report", async () => {
+    const env = prodEnv();
+    await send(env, { message: "hi" });
+    const counts = async () => ({
+      rate: (await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_rate").first<{ n: number }>())!.n,
+      repeat: (await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_repeat").first<{ n: number }>())!.n,
+      kept: (await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback").first<{ n: number }>())!.n,
+    });
+    expect(JSON.stringify((await env.DB.prepare("SELECT * FROM feedback_rate").all()).results)).not.toContain("203.0.113.7");
+    expect(await counts()).toEqual({ rate: 1, repeat: 1, kept: 1 });
+    await pruneSenders(env.DB, new Date(NOW.getTime() + 2 * 3_600_000));
+    expect(await counts()).toEqual({ rate: 1, repeat: 0, kept: 1 });
+    await pruneSenders(env.DB, new Date(NOW.getTime() + 25 * 3_600_000));
+    expect(await counts()).toEqual({ rate: 0, repeat: 0, kept: 1 });
+  });
+
+  it("holds the limit when a burst arrives at once", async () => {
+    const env = prodEnv();
+    const all = await Promise.all(Array.from({ length: RATE.perSender10Min * 3 }, (_, i) => send(env, { message: `burst ${i}` })));
+    expect(all.filter((x) => x.status === 201)).toHaveLength(RATE.perSender10Min);
+    expect(all.filter((x) => x.status === 429)).toHaveLength(RATE.perSender10Min * 2);
+  });
+
+  it("keeps the same words from two people as two reports", async () => {
+    const env = prodEnv();
+    expect((await send(env, { message: "It froze" })).status).toBe(201);
+    expect((await send(env, { message: "It froze" }, {}, "198.51.100.1")).status).toBe(201);
   });
 
   it("keeps the rest of the Worker behind Access", async () => {
@@ -158,9 +189,9 @@ describe("POST /api/feedback (public)", () => {
 
   it("caps a sender per day", async () => {
     const env = prodEnv();
-    const stmt = env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash) VALUES (?, ?, (SELECT ip_hash FROM feedback LIMIT 1))");
+    const stmt = env.DB.prepare("INSERT INTO feedback_rate (sender, created_at) VALUES ((SELECT sender FROM feedback_rate LIMIT 1), ?)");
     await send(env, { message: "first" });
-    for (let i = 1; i < RATE.perSenderDay; i++) await stmt.bind(new Date(NOW.getTime() - 3600_000).toISOString(), `old${i}`).run();
+    for (let i = 1; i < RATE.perSenderDay; i++) await stmt.bind(new Date(NOW.getTime() - 3600_000).toISOString()).run();
     const res = await send(env, { message: "today again" });
     expect(res.status).toBe(429);
     expect(((await res.json()) as { error: string }).error).toMatch(/tomorrow/);
@@ -184,7 +215,7 @@ describe("POST /api/feedback (public)", () => {
   it("pauses for everyone once a day's stored characters reach the cap", async () => {
     const env = prodEnv();
     const at = new Date(NOW.getTime() - 60_000).toISOString();
-    await env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash) VALUES (?, ?, 'h')").bind(at, "x".repeat(DAILY_CHARS)).run();
+    await env.DB.prepare("INSERT INTO feedback (created_at, message) VALUES (?, ?)").bind(at, "x".repeat(DAILY_CHARS)).run();
     expect((await send(env, { message: "late" })).status).toBe(503);
   });
 
@@ -201,7 +232,7 @@ describe("POST /api/feedback (public)", () => {
   it("pauses for everyone past the daily total", async () => {
     const env = prodEnv();
     const at = new Date(NOW.getTime() - 60_000).toISOString();
-    await env.DB.batch(Array.from({ length: RATE.perDay }, (_, i) => env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash) VALUES (?, ?, ?)").bind(at, `x${i}`, `h${i}`)));
+    await env.DB.batch(Array.from({ length: RATE.perDay }, (_, i) => env.DB.prepare("INSERT INTO feedback (created_at, message) VALUES (?, ?)").bind(at, `x${i}`)));
     expect((await send(env, { message: "late" })).status).toBe(503);
   });
 });
@@ -226,7 +257,6 @@ describe("triage API (/admin/api/feedback)", () => {
     expect(r.items[0]).toMatchObject({ has_transcript: false, has_logs: false });
     expect(r.items[1]).not.toHaveProperty("logs");
     expect(r.items[1]).not.toHaveProperty("transcript");
-    expect(r.items[1]).not.toHaveProperty("ip_hash");
     expect(r.oldestNewAt).toBe(NOW.toISOString());
     expect(r).toMatchObject({ newCount: 2 });
     expect(r.counts).toContainEqual({ status: "spam", kind: "none", n: 1 });
@@ -251,11 +281,10 @@ describe("triage API (/admin/api/feedback)", () => {
     expect((await admin(env, "/api/feedback?range=3")).status).toBe(400);
   });
 
-  it("returns one item in full with how many its sender sent, never the hash", async () => {
+  it("returns one item in full", async () => {
     const env = await seeded();
     const r = (await (await admin(env, "/api/feedback/1")).json()) as Record<string, unknown>;
-    expect(r).toMatchObject({ id: 1, transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", system: "PC\n- Memory: 64 GB", from_sender: 1 });
-    expect(r).not.toHaveProperty("ip_hash");
+    expect(r).toMatchObject({ id: 1, transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", system: "PC\n- Memory: 64 GB" });
     expect((await admin(env, "/api/feedback/99")).status).toBe(404);
   });
 
@@ -306,209 +335,24 @@ describe("removeOldTranscripts", () => {
     const old = new Date(NOW.getTime() - (TRANSCRIPT_DAYS + 1) * 86_400_000).toISOString();
     const recent = new Date(NOW.getTime() - 86_400_000).toISOString();
     for (const [at, msg] of [[old, "old"], [recent, "new"]]) {
-      await db.prepare("INSERT INTO feedback (created_at, message, transcript, logs, ip_hash) VALUES (?, ?, 'chat', 'log', 'h')").bind(at, msg).run();
+      await db.prepare("INSERT INTO feedback (created_at, message, email, transcript, logs) VALUES (?, ?, 'a@b.co', 'chat', 'log')").bind(at, msg).run();
       await db.prepare("UPDATE feedback SET system = 'pc' WHERE message = ?").bind(msg).run();
     }
     expect(await removeOldTranscripts(db)).toBe(1);
-    const rows = (await db.prepare("SELECT message, transcript, logs, system, transcript_removed_at FROM feedback ORDER BY id").all()).results;
+    const rows = (await db.prepare("SELECT message, email, transcript, logs, system, transcript_removed_at FROM feedback ORDER BY id").all()).results;
     expect(rows).toEqual([
-      { message: "old", transcript: null, logs: null, system: null, transcript_removed_at: NOW.toISOString() },
-      { message: "new", transcript: "chat", logs: "log", system: "pc", transcript_removed_at: null },
+      { message: "old", email: null, transcript: null, logs: null, system: null, transcript_removed_at: NOW.toISOString() },
+      { message: "new", email: "a@b.co", transcript: "chat", logs: "log", system: "pc", transcript_removed_at: null },
     ]);
   });
 });
 
-// ---- Feedback ID and an install deleting its own reports ----
-
-const ID_A = "3f2b8c1e-9d4a-4b6e-8f1a-2c3d4e5f6a7b";
-const ID_B = "0a1b2c3d-4e5f-4a6b-9c8d-7e6f5a4b3c2d";
-const SECRET_A = "a".repeat(20) + "_-" + "b".repeat(21);
-const SECRET_B = "Z9".repeat(22);
-const keyOf = (secret: string) => createHash("sha256").update(secret).digest("hex");
-const forget = (env: object, body: unknown, auth: string | null = `Bearer ${SECRET_A}`, ip = "203.0.113.7", contentType = "application/json") =>
-  worker.fetch(
-    new Request("https://amd-gaia.ai/api/feedback/delete", {
-      method: "POST",
-      headers: { "content-type": contentType, "cf-connecting-ip": ip, ...(auth ? { authorization: auth } : {}) },
-      body: typeof body === "string" ? body : JSON.stringify(body),
-    }),
-    env as never,
-  );
-
-describe("feedback ID on the intake", () => {
-  it("stores the install's ID and the hash of its key, never the key", async () => {
-    const env = prodEnv();
-    const res = await send(env, { message: "hi", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
-    expect(res.status).toBe(201);
-    const row = await env.DB.prepare("SELECT feedback_id, key_hash FROM feedback").first<Record<string, string>>();
-    expect(row).toEqual({ feedback_id: ID_A, key_hash: keyOf(SECRET_A) });
-    expect(JSON.stringify(row)).not.toContain(SECRET_A);
-  });
-
-  it.each([
-    [{ message: "x", feedback_id: ID_A }, /go together/],
-    [{ message: "x", feedback_key: keyOf(SECRET_A) }, /go together/],
-    [{ message: "x", feedback_id: ID_A.toUpperCase(), feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
-    [{ message: "x", feedback_id: "3f2b8c1e-9d4a-1b6e-8f1a-2c3d4e5f6a7b", feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
-    [{ message: "x", feedback_id: "<script>", feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
-    [{ message: "x", feedback_id: ID_A, feedback_key: SECRET_A }, /64 lowercase hex/],
-    [{ message: "x", feedback_id: 5, feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
-  ])("refuses %j", (body, msg) => {
-    expect(() => parseSubmission(body)).toThrow(msg);
-  });
-
-  it("answers a half-sent ID with 400 and the reason", async () => {
-    const res = await send(prodEnv(), { message: "x", feedback_id: ID_A });
-    expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toMatch(/feedback_id and feedback_key/);
-  });
-});
-
-describe("POST /api/feedback/delete (public)", () => {
-  async function seeded() {
-    const env = devEnv();
-    await send(env, { message: "a1", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
-    await send(env, { message: "a2", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) }, {}, "198.51.100.4");
-    await send(env, { message: "b1", feedback_id: ID_B, feedback_key: keyOf(SECRET_B) });
-    // Someone who learned ID_A sends under it with their own key: it must neither block nor ride the owner's delete.
-    await send(env, { message: "spoof", feedback_id: ID_A, feedback_key: keyOf(SECRET_B) }, {}, "198.51.100.5");
-    await send(env, { message: "no id" });
-    return env;
-  }
-  const messages = async (env: { DB: D1Database }) =>
-    (await env.DB.prepare("SELECT message FROM feedback ORDER BY id").all<{ message: string }>()).results.map((r) => r.message);
-
-  it("deletes every report under the ID that the key matches, and the dashboard stops showing them", async () => {
-    const env = await seeded();
-    const res = await forget(env, { feedback_id: ID_A });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ deleted: 2 });
-    expect(await messages(env)).toEqual(["b1", "spoof", "no id"]);
-    const list = (await (await admin(env, `/api/feedback?status=all&sender=${ID_A}`)).json()) as { items: { message: string }[] };
-    expect(list.items.map((i) => i.message)).toEqual(["spoof"]);
-    expect((await admin(env, "/api/feedback/1")).status).toBe(404);
-  });
-
-  it("answers a wrong key exactly like an unknown ID, and deletes nothing", async () => {
-    const env = await seeded();
-    const wrong = await forget(env, { feedback_id: ID_B }, `Bearer ${SECRET_A}`);
-    const unknown = await forget(env, { feedback_id: "11111111-2222-4333-8444-555555555555" });
-    expect(wrong.status).toBe(200);
-    expect(unknown.status).toBe(200);
-    expect(await wrong.text()).toBe(await unknown.text());
-    expect(await messages(env)).toEqual(["a1", "a2", "b1", "spoof", "no id"]);
-  });
-
-  it("leaves another install's reports alone", async () => {
-    const env = await seeded();
-    expect(await (await forget(env, { feedback_id: ID_B }, `Bearer ${SECRET_B}`)).json()).toEqual({ deleted: 1 });
-    expect(await messages(env)).toEqual(["a1", "a2", "spoof", "no id"]);
-  });
-
-  it.each([
-    [null],
-    ["Bearer"],
-    ["Bearer short"],
-    ["Basic " + SECRET_A],
-    [`Bearer ${SECRET_A} extra`],
-    [`Bearer ${"x".repeat(129)}`],
-    [`Bearer ${"a".repeat(40)}%`],
-  ])("refuses authorization %j with 401", async (auth) => {
-    const env = await seeded();
-    const res = await forget(env, { feedback_id: ID_A }, auth);
-    expect(res.status).toBe(401);
-    expect(((await res.json()) as { error: string }).error).toMatch(/Bearer/);
-    expect(await messages(env)).toHaveLength(5);
-  });
-
-  it.each([[{}], [{ feedback_id: "nope" }], [{ feedback_id: ID_A, extra: 1 }], [[ID_A]], ["{not json"]])("refuses body %j with 400", async (body) => {
-    expect((await forget(await seeded(), body)).status).toBe(400);
-  });
-
-  it("refuses a non-JSON request, another method, a body past a few KB, and an unconfigured server", async () => {
-    const env = await seeded();
-    expect((await forget(env, { feedback_id: ID_A }, `Bearer ${SECRET_A}`, "203.0.113.7", "text/plain")).status).toBe(415);
-    expect((await worker.fetch(new Request("https://amd-gaia.ai/api/feedback/delete"), env as never)).status).toBe(405);
-    expect((await forget(env, JSON.stringify({ feedback_id: ID_A, pad: "x".repeat(5000) }))).status).toBe(413);
-    expect((await forget({ ...env, FEEDBACK_SALT: "" }, { feedback_id: ID_A })).status).toBe(503);
-    expect(await messages(env)).toHaveLength(5);
-  });
-
-  it("is outside Access, like the intake", async () => {
-    expect((await forget(prodEnv(), { feedback_id: ID_A })).status).toBe(200);
-  });
-
-  it("rate-limits one address, with Retry-After, without blocking anyone else", async () => {
-    const env = await seeded();
-    for (let i = 0; i < DELETE_RATE; i++) expect((await forget(env, { feedback_id: ID_B })).status).toBe(200);
-    const limited = await forget(env, { feedback_id: ID_A });
-    expect(limited.status).toBe(429);
-    expect(limited.headers.get("retry-after")).toBe("600");
-    expect(await messages(env)).toHaveLength(5);
-    expect((await forget(env, { feedback_id: ID_A }, `Bearer ${SECRET_A}`, "198.51.100.9")).status).toBe(200);
-  });
-
-  it("never deletes reports sent without a key", async () => {
-    const env = devEnv();
-    await env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash, feedback_id) VALUES (?, 'old app', 'h', ?)").bind(NOW.toISOString(), ID_A).run();
-    expect(await (await forget(env, { feedback_id: ID_A })).json()).toEqual({ deleted: 0 });
-  });
-
-  it("forgets rate-limit records after a day", async () => {
-    const env = devEnv();
-    const ins = env.DB.prepare("INSERT INTO feedback_deletions (ip_hash, created_at) VALUES ('h', ?)");
-    await ins.bind(new Date(NOW.getTime() - 2 * 86_400_000).toISOString()).run();
-    await ins.bind(NOW.toISOString()).run();
-    await pruneDeletionLog(env.DB, NOW);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_deletions").first<{ n: number }>())!.n).toBe(1);
-  });
-
-  it("compares keys by value, refusing a different length", () => {
-    expect(timingSafeEqual("abc", "abc")).toBe(true);
-    expect(timingSafeEqual("abc", "abd")).toBe(false);
-    expect(timingSafeEqual("abc", "abcd")).toBe(false);
-  });
-});
-
-describe("feedback ID on the triage API", () => {
-  async function seeded() {
-    const env = devEnv();
-    await send(env, { message: "a1", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
-    await send(env, { message: "a2", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
-    await send(env, { message: "b1", feedback_id: ID_B, feedback_key: keyOf(SECRET_B) });
-    await send(env, { message: "none" });
-    return env;
-  }
-
-  it("lists each row's ID and filters by sender; search finds an ID too", async () => {
-    const env = await seeded();
-    const all = (await (await admin(env, "/api/feedback")).json()) as { items: Record<string, unknown>[] };
-    expect(all.items.map((i) => i.feedback_id)).toEqual([null, ID_B, ID_A, ID_A]);
-    expect(all.items[0]).not.toHaveProperty("key_hash");
-    const byA = (await (await admin(env, `/api/feedback?sender=${ID_A}`)).json()) as { items: { message: string }[] };
-    expect(byA.items.map((i) => i.message)).toEqual(["a2", "a1"]);
-    const q = (await (await admin(env, `/api/feedback?q=${ID_B.slice(0, 8)}`)).json()) as { items: { message: string }[] };
-    expect(q.items.map((i) => i.message)).toEqual(["b1"]);
-  });
-
-  it("refuses a sender filter that is not an ID", async () => {
-    const env = await seeded();
-    expect((await admin(env, "/api/feedback?sender=%3Cscript%3E")).status).toBe(400);
-    expect((await admin(env, `/api/feedback?sender=${ID_A.toUpperCase()}`)).status).toBe(400);
-  });
-
-  it("shows one item's ID and how many that install sent, never the key hash or address hash", async () => {
-    const env = await seeded();
-    const r = (await (await admin(env, "/api/feedback/1")).json()) as Record<string, unknown>;
-    expect(r).toMatchObject({ feedback_id: ID_A, from_id: 2 });
-    expect(r).not.toHaveProperty("key_hash");
-    expect(r).not.toHaveProperty("ip_hash");
-    expect(JSON.stringify(r)).not.toContain(keyOf(SECRET_A));
-    expect(await (await admin(env, "/api/feedback/4")).json()).toMatchObject({ feedback_id: null, from_id: 0 });
-  });
-});
-
 describe("adversarial intake", () => {
+  it("has no other public route", async () => {
+    const res = await worker.fetch(new Request("https://amd-gaia.ai/api/feedback/delete", { method: "POST" }), prodEnv() as never);
+    expect(res.status).toBe(404);
+  });
+
   it("refuses a message one character past the limit, and takes RTL and emoji counted by code point", async () => {
     const env = prodEnv();
     expect((await send(env, { message: "x".repeat(LIMITS.message + 1) })).status).toBe(400);

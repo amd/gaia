@@ -15,9 +15,12 @@ The GAIA admin dashboard at `amd-gaia.ai/admin`, in six pages:
   and P90), pending contributors (people with an issue or pull request still open, how long
   they have waited, and who they are), commits, lines of code, contributors (with a filter to
   hide chosen people or bots), stars and forks.
-- **CI** (`/admin/ci`): run outcomes, unit-test counts, where CI time goes, per-workflow health.
+- **CI** (`/admin/ci`): run outcomes, unit-test counts, where CI time goes, per-workflow health,
+  and line coverage per area against the baseline CI holds it to.
 - **Evals** (`/admin/evals`): agent-eval pass rate per run and tier, tied to the commit, tag
-  or branch measured; per-category and per-scenario results with regressions; SWE-bench.
+  or branch measured, kept apart per harness (gaiacpp or gaiapy) and agent model;
+  per-category and per-scenario results with regressions; SWE-bench; whether each harness
+  and model has a committed baseline; and the issues the evals found, with their fixes.
 - **Feedback** (`/admin/feedback`): what people send with **Send feedback** in the Agent UI
   and `gaia feedback`: read each item, set its status (New, Triaged, Resolved, Won't fix,
   Spam), add a note, link the GitHub issue it became, or delete it for good.
@@ -32,32 +35,28 @@ feedback, which a person writes and sends on purpose.
 
 ### The feedback intake
 
-`POST amd-gaia.ai/api/feedback` and `POST amd-gaia.ai/api/feedback/delete` are the only routes
-outside Cloudflare Access. The GAIA backend sends the first JSON: `{"message", "kind"?:
-"bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?, "system"?, "meta"?: {app_version, os,
-arch, model, harness, surface, locale}, "feedback_id"?, "feedback_key"?}`. `transcript` is
-the chat, `logs` the error being reported plus GAIA's newest log lines, and `system` the PC's
-specs (processor, memory, GPU, NPU, disk) with GAIA's `config.json`; the user ticks each, and
-all three are redacted on their PC first. It answers `201 {"id"}`, or
-`200 {"id", "duplicate": true}` when the same sender repeats the same text within the hour.
+`POST amd-gaia.ai/api/feedback` is the only route outside Cloudflare Access. The GAIA backend
+sends JSON: `{"message", "kind"?: "bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?,
+"system"?, "meta"?: {app_version, os, model, harness, surface}}`. `transcript` is the chat,
+`logs` the error being reported plus GAIA's newest log lines, and `system` the PC's specs with
+GAIA's `config.json`; the user adds each, and all three are redacted on their PC first. It
+answers `201 {"id"}`, or `200 {"id", "duplicate": true}` when the same sender repeats the same
+submission within the hour.
 
 - **Limits:** message 5,000 characters, transcript 200,000, logs 100,000, system 20,000, whole body
   1.5 MB of UTF-8 (the app trims the oldest part of the chat to fit); unknown fields are
   refused with 400 so a client and the Worker cannot drift apart silently.
 - **Abuse:** JSON only (a cross-site browser form cannot send it), 5 per sender per 10
   minutes, 30 per sender per day, and for everyone together 2,000 items or 30 million
-  stored characters a day (429/503 with `Retry-After`). A sender is an IPv4 address or an
-  IPv6 /64 network, kept only as an HMAC under the `FEEDBACK_SALT` secret; the address is
-  never stored. Also add a Cloudflare rate-limiting rule on `/api/feedback` (Security →
-  WAF → Rate limiting rules, for example 10 requests a minute per IP) so a flood is
-  stopped at the edge before it reaches the Worker.
-- **Retention:** transcripts, logs and system details are deleted 90 days after they arrive, by the nightly
-  job; the message stays until someone deletes it on the Feedback page.
-- **Feedback ID:** `feedback_id` is a random per-install UUIDv4, so the Feedback page can group one
-  install's reports; `feedback_key` is the SHA-256 of a secret that stays on the user's PC. Sending
-  that secret as `Authorization: Bearer <secret>` with `{"feedback_id"}` to `/api/feedback/delete`
-  deletes every report stored with that ID and key, and answers `{"deleted": n}`. A wrong key and
-  an unknown ID both answer `{"deleted": 0}`; 10 requests per sender per 10 minutes.
+  stored characters a day (429/503 with `Retry-After`). Also add a Cloudflare rate-limiting
+  rule on `/api/feedback` (Security → WAF → Rate limiting rules, for example 10 requests a
+  minute per IP) so a flood is stopped before it reaches the Worker.
+- **No identity:** a report's row holds nothing about its sender. Rate limiting keeps an HMAC of
+  the IPv4 address or IPv6 /64 network, under the `FEEDBACK_SALT` secret, in a separate table
+  and deletes it within two days; the address itself is never stored.
+- **Retention:** the reply email, transcript, logs and system details are deleted 90 days after
+  they arrive, by the nightly job; the message stays until someone deletes it on the Feedback
+  page.
 
 ## Run it locally
 
@@ -198,9 +197,8 @@ dashboard unauthenticated. Neither value is a secret.
 npx wrangler deploy
 ```
 
-Apply migrations `0013` and `0014` first (step 2's `migrations apply` does both). This creates
-the `amd-gaia.ai/admin*`, `amd-gaia.ai/api/feedback` and `amd-gaia.ai/api/feedback/delete` routes and the
-nightly 03:17 UTC collection.
+Apply migrations `0013` to `0015` first (step 2's `migrations apply` runs them). This creates
+the `amd-gaia.ai/admin*` and `amd-gaia.ai/api/feedback` routes and the nightly 03:17 UTC collection.
 
 ### 6. Check the sign-in
 
@@ -260,6 +258,11 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   needed: a source that has never succeeded reads its whole history). It is about 170 GitHub
   pages, so run it on its own rather than with `full=1`. First-response figures
   stay hidden until it has.
+  After `0013_coverage.sql`, run one collection with `only=coverage` to read the 90 days
+  of coverage artifacts GitHub still holds.
+  After `0014_eval_harness.sql`, repeat `only=evals&full=1` until the footer no longer says
+  runs are left, so stored runs whose artifacts GitHub still holds get their harness; older
+  runs show no harness (—) and are kept apart from runs that record one. Then run `only=eval%20baselines,eval%20issues`.
 
 ### If something is wrong
 
@@ -273,7 +276,7 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
 | Collection fails with HTTP 403/429 from GitHub | `GITHUB_TOKEN` missing, expired, or lacking Actions read |
 | Apps say feedback is "not configured on the server" | `FEEDBACK_SALT` secret missing; step 3 |
 | `/api/feedback` returns the website's 404 page | The `amd-gaia.ai/api/feedback` route was not deployed with this Worker |
-| The Access sign-in page appears for `/api/feedback` or `/api/feedback/delete` | The Access application covers more than `admin` and `admin/*`; narrow it |
+| The Access sign-in page appears for `/api/feedback` | The Access application covers more than `admin` and `admin/*`; narrow it |
 
 ## Things to know
 
@@ -320,12 +323,34 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   in `wrangler.toml` to follow a different workflow.
 - The Actions API returns at most 1,000 runs per query, so a busy day is split into
   smaller windows until each fits.
-- Eval results come from the artifacts of `eval_flagship.yml`, `test_gaia_agent_eval.yml`
-  and `eval_swebench.yml` (`EVAL_WORKFLOWS` in `src/evals.ts`). GitHub deletes those
-  artifacts after 14 days, so the nightly job re-reads the last 14 days and this
-  database is the only long-term record. Re-read one source with `?only=evals`.
+- Eval results come from the eval artifacts (`eval-*`, `flagship-*`, `swebench-*`,
+  `gaia-agent-eval`) of `eval_flagship.yml`, `eval_flagship_gemma_stx.yml`,
+  `test_gaia_agent_eval.yml`, `release_agent_gaia.yml` (which runs the agent release eval)
+  and `eval_swebench.yml` (`EVAL_WORKFLOWS` in `src/evals.ts`). A run's other artifacts are
+  never downloaded. GitHub deletes eval artifacts after 14 days, so the nightly job re-reads
+  the last 14 days and this database is the only long-term record. Re-read one source with
+  `?only=evals`.
+- Each run stores the harness and agent model its scorecards record (`config.harness`,
+  `config.agent_model`); a run whose lanes disagree is refused rather than stored. Trends,
+  previous-run comparisons and per-scenario reliability never mix two harnesses or models.
+- Scenario cost is what the Claude CLI billed (`claude_usage` in the scorecard), not the
+  `cost_estimate` the driving model writes into its own answer.
+- The `eval baselines` source reads `harness_baselines` in `eval/ci_tiers.json` and each
+  baseline folder on the default branch. A folder with `meta.json` and no scorecards is
+  "no baseline yet": CI does not compare those runs and reports NOT CHECKED.
+- The `eval issues` source counts an issue as eval-found when its body cites a collected
+  eval run by id, the way findings are filed (`Run: 49144778847`), or when it carries the
+  `eval-finding` label, for findings from runs not collected here (a local eval, say). It
+  searches for runs of the last 30 days and for the label, and re-reads stored issues by
+  number; it needs `GITHUB_TOKEN`, since
+  the pull requests that close an issue come from the GraphQL API.
 - SWE-bench tasks whose model backend never answered are stored as `INFRA_ERROR`, not
   `FAIL`, so a broken backend does not look like a broken agent.
+- Test coverage comes from the `coverage-areas-<lang>` artifacts that `test_unit.yml`,
+  `build_tui.yml` and `test_electron.yml` upload on main (`src/coverage.ts`): one point per
+  area per day, the day's latest run. The floor beside it is `tests/coverage-baseline.json`
+  on main. Those artifacts last 90 days; re-read with `?only=coverage`. Until a main push
+  has uploaded every language, the coverage source reports which ones are missing.
 
 ## Tests
 

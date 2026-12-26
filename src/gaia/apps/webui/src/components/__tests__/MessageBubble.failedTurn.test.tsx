@@ -5,8 +5,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
 import { useChatStore } from '../../stores/chatStore';
-import { describeFailedTurn } from '../../utils/failedTurn';
+import { describeFailedTurn, retryWontHelp } from '../../utils/failedTurn';
 import type { AgentStep, Message } from '../../types';
+import { stripIsolates } from '../../i18n/registry';
 
 vi.mock('../../services/api');
 
@@ -49,9 +50,9 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(outside.textContent).not.toMatch(/gaia lemonade|re-run your/);
     });
 
-    it('offers Settings > Agent & model as a button', () => {
+    it('offers Settings > Models > Model provider as a button', () => {
         renderFailed(RAW);
-        fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Agent & model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Model provider' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
     });
 
@@ -60,14 +61,16 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(screen.getByText("This model isn't available")).toBeInTheDocument();
         expect(container.querySelector('details.msg-failed-details')).toBeNull();
         expect(container.textContent).toContain('Check the name for a typo');
-        expect(screen.getByRole('button', { name: 'Open Settings › Agent & model' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Open Settings › Model provider' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Advanced' }));
         expect(useChatStore.getState().settingsSection).toBe('advanced');
     });
 
     it('reads the tab by its new name and its old one', () => {
         expect(describeFailedTurn('Pick a smaller model in Settings › Agent & model.').sections).toEqual(['model']);
-        expect(describeFailedTurn('Pick a smaller model in Settings > Model.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Pick a smaller model in Settings > Models > Model provider.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Pick a smaller model in Settings › Models › Model provider.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Unpin it in Settings → General → Updates.').sections).toEqual(['general']);
     });
 
     it('lands on the setting the sentence names, with no way "back" to a Settings tab it never came from', () => {
@@ -88,7 +91,7 @@ describe('describeFailedTurn', () => {
 
     it('does not call an assistant that failed to load a model problem', () => {
         for (const text of [
-            "GAIA's assistant failed to load: the package is missing. Open Settings > Setup and press Run setup again, then try again.",
+            "GAIA's assistant failed to load: the package is missing. Open Settings > Models > Setup and press Run setup again, then try again.",
             "I couldn't load the agent for this chat.",
         ]) {
             expect(describeFailedTurn(text).kind).toBe('unknown');
@@ -98,12 +101,12 @@ describe('describeFailedTurn', () => {
     });
 
     it('finds a tab by the label it shows, including one that differs from its id', () => {
-        const text = 'Turn it on under Settings > Read aloud, then check Settings > Automations and Settings > About.';
-        expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'about']);
+        const text = 'Turn it on under Settings > Models > Read aloud, then check Settings > Abilities > Automations and Settings > General.';
+        expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'general']);
     });
 
     it('finds the Developer tab, where dynamic tools now live', () => {
-        expect(describeFailedTurn('Turn it off under Settings › Developer › Dynamic tools.').sections).toEqual(['developer']);
+        expect(describeFailedTurn('Turn it off under Settings › Advanced › Dynamic tools.').sections).toEqual(['developer']);
     });
 
     it('puts an exception dump under Details', () => {
@@ -114,5 +117,145 @@ describe('describeFailedTurn', () => {
     it('does not hide a long answer that only mentions a command', () => {
         const answer = `${'Here is how the tool works. '.repeat(80)}Then run: gaia chat`;
         expect(describeFailedTurn(answer).raw).toBe(false);
+    });
+});
+
+describe('a turn that failed because the memory file is damaged', () => {
+    const SAID = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+        + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+    afterEach(() => useChatStore.setState({ locale: 'en', showMemoryDashboard: false }));
+
+    it('says so in one sentence and opens Memory, where the repair is', () => {
+        const { container } = renderFailed(SAID, { onTryAgain: () => {} });
+        expect(screen.getByText("GAIA's memory file is damaged")).toBeInTheDocument();
+        expect(screen.queryByText('Something went wrong')).toBeNull();
+        expect(container.querySelector('.msg-failed-lead')?.textContent).toContain('press Repair memory');
+        expect((container.querySelector('details.msg-failed-details') as HTMLDetailsElement).open).toBe(false);
+        expect(screen.queryByRole('button', { name: 'Model server log' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open Memory' }));
+        expect(useChatStore.getState().showMemoryDashboard).toBe(true);
+    });
+
+    it('reads in the UI language', () => {
+        useChatStore.setState({ locale: 'de' });
+        const { container } = renderFailed(SAID);
+        expect(container.querySelector('.error-banner')?.textContent).toContain('beschädigt');
+        expect(container.querySelector('.msg-failed-lead')?.textContent).toContain('Erinnerungen reparieren');
+    });
+
+    it('is not claimed for an answer about memory', () => {
+        expect(describeFailedTurn('The memory module in your server is damaged.').kind).toBe('unknown');
+    });
+});
+
+describe('a failure on a local model that its server log cannot explain', () => {
+    const DAMAGED = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+        + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+    const FULL = "The disk is full (C:), so GAIA couldn't save this; free some space on it and you can carry on.";
+    const local = { model: { remote: false } } as Message['turnSummary'];
+    const buttons = (container: HTMLElement) => [...container.querySelectorAll('.msg-try-again')].map((b) => b.textContent);
+    const renderLocal = (content: string, failure?: string) => render(
+        <MessageBubble message={{ ...baseMessage, content, failed: true, failure, turnSummary: local }} onTryAgain={() => {}} />,
+    ).container;
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it('offers Try again alone when the disk is full, also in another language', () => {
+        const english = renderLocal(FULL, 'disk_full');
+        expect(buttons(english)).toEqual(['Try again']);
+        expect(english.textContent).toContain(FULL);
+        useChatStore.setState({ locale: 'de' });
+        const said = 'Der Datenträger ist voll (C:), daher konnte GAIA das nicht speichern.';
+        expect(buttons(renderLocal(said, 'disk_full'))).toEqual(['Erneut versuchen']);
+    });
+
+    it('offers Try again and Open Memory when the memory file is damaged', () => {
+        const container = renderLocal(DAMAGED);
+        expect(buttons(container)).toEqual(['Try again', 'Open Memory']);
+        expect(container.textContent).toContain("GAIA's memory file is damaged");
+        expect(container.textContent).not.toContain('The disk is full');
+    });
+
+    it('still offers the server log for a model failure', () => {
+        expect(buttons(renderLocal('Something odd happened.'))).toContain('Model server log');
+    });
+});
+
+describe('a turn that failed because the model server is down', () => {
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it('reads in the UI language, in the card and its error step', () => {
+        const english = "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, "
+            + 'so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: english, failed: true }} agentSteps={[errorStep(english)]} />,
+        );
+        expect(container.textContent).toContain('خادم النماذج لا يستجيب، لذلك لا يستطيع GAIA الرد بعد.');
+        // Arabic glosses a label with its English in brackets, so the sentence is only ever that gloss.
+        expect(container.textContent).toContain(`(${english})`);
+        expect(container.textContent?.split("isn't answering").length).toBe(2);
+    });
+
+    it('words a model-server-down reply in the UI language, address and note kept', () => {
+        const reply = 'The model call failed at step 1, so this request is unfinished. '
+            + "The local model server at 127.0.0.1:13305 isn't answering, so the message never reached Fireworks AI."
+            + '\n\nNothing had run yet.\n\nStart the model server, then send the message again.'
+            + '\n\nA problem report for this was saved on this PC as GF-123; nothing was sent anywhere.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true, failure: 'model_server_down' }} />,
+        );
+        const text = stripIsolates(container.textContent ?? '');
+        expect(text).toContain('فشل استدعاء النموذج عند الخطوة 1، لذلك هذا الطلب غير مكتمل.');
+        expect(text).toContain('خادم النماذج المحلي على 127.0.0.1:13305 لا يستجيب');
+        expect(container.textContent).toContain('\u2068127.0.0.1:13305\u2069');
+        expect(text).toContain('لم يعمل شيء بعد.');
+        expect(text).toContain('A problem report for this was saved on this PC as GF-123; nothing was sent anywhere.');
+    });
+
+    it('keeps the backend reply word for word in English', () => {
+        const reply = "The local model server at 127.0.0.1:13305 isn't answering. "
+            + 'Start the model server, then send the message again.';
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true, failure: 'model_server_down' }} />,
+        );
+        expect(container.textContent).toContain(reply);
+    });
+
+    it('leaves the same reply as sent when no cause names the server down', () => {
+        const reply = "The local model server at 127.0.0.1:13305 isn't answering. "
+            + 'Start the model server, then send the message again.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true }} />,
+        );
+        expect(container.textContent).not.toContain('خادم النماذج المحلي على');
+        expect(container.textContent).toContain(reply);
+    });
+});
+
+describe('retryWontHelp', () => {
+    it('recognises a model that cannot be reached by asking again', () => {
+        expect(retryWontHelp("`fireworks.nope` isn't available on Fireworks AI (HTTP 404): it isn't deployed there. Trying again won't help.")).toBe(true);
+        expect(retryWontHelp(WORDED)).toBe(true);
+        expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
+        expect(retryWontHelp("Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model from the model menu next to the Send button.")).toBe(true);
+        expect(retryWontHelp("Fireworks AI refused this request for flux-pro: your account may not have access to it, or its content filter blocked the message. Resending it is refused again; reword the message if it may have been filtered.")).toBe(true);
+        expect(describeFailedTurn("Fireworks AI doesn't offer gpt-oss-120b any more.").sections).toEqual(['model']);
+    });
+
+    it('keeps Try again for a fixable failure, whose fix is named in its text', () => {
+        expect(retryWontHelp("Sending the message again won't help until it is repaired.")).toBe(false);
+        expect(retryWontHelp("Your cloud provider refused the request: the account may be out of credit. Retrying won't help, check billing in the provider's console, then send the message again.")).toBe(false);
+        expect(retryWontHelp('Cloud authentication or access was denied (HTTP 401): check the key configured as LEMONADE_API_KEY in Settings.')).toBe(false);
+    });
+
+    it('keeps Try again for a transient failure, including after partial output', () => {
+        expect(retryWontHelp('The model service is busy (HTTP 429). Send the message again once the service is back.')).toBe(false);
+        expect(retryWontHelp('Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly.')).toBe(false);
+        expect(retryWontHelp('Here is a partial answer.\n\nThe model stopped responding at step 2, so this request is unfinished. Send the message again once the service is back.')).toBe(false);
+        expect(retryWontHelp('Not enough free memory to load Gemma-4-E4B-it-GGUF with a 32,768-token window: needs about 7.8 GB and only 6.0 GB is free. Close apps that use a lot of memory, then try again.')).toBe(false);
     });
 });

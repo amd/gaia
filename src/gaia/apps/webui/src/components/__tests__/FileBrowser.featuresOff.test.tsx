@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Adding a file from the file browser while Document search is off under Settings › Features. */
+/** Adding a file from the file browser while Document search is off under Settings › Abilities. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +40,7 @@ describe('file browser with Document search off', () => {
         await waitFor(() => expect(mockedApi.uploadDocumentByPath).toHaveBeenCalledTimes(1));
         expect(ensureModel).not.toHaveBeenCalled();
         const toast = await screen.findByRole('alert');
-        expect(toast).toHaveTextContent('The document library is turned off under Settings › Features.');
+        expect(toast).toHaveTextContent('The document library is turned off under Settings › Abilities › Features.');
         expect(toast).not.toHaveTextContent('Server sentence');
     });
 });

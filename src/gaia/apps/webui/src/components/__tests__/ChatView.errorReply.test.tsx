@@ -15,9 +15,18 @@ import { useFeedbackStore } from '../../stores/feedbackStore';
 import type { Message, Session } from '../../types';
 import * as api from '../../services/api';
 
-vi.mock('../../services/api');
+// The error classes stay real: streamErrors matches them against services/apiErrors, which api re-exports.
+vi.mock('../../services/api', async (importOriginal) => {
+    const actual = await importOriginal<typeof api>();
+    const stubbed = Object.fromEntries(
+        Object.entries(actual).map(([k, v]) => [k, typeof v === 'function' && !/^(Api|Stream)\w*Error$/.test(k) ? vi.fn() : v]),
+    );
+    return stubbed;
+});
 
 const mockedApi = vi.mocked(api);
+/** The question the last send asked the server to replace, if any. */
+const replacedFrom = () => (mockedApi.sendMessageStream.mock.lastCall?.[2] as api.SendExtras | undefined)?.replaceFrom;
 
 const SESSION: Session = {
     id: 'session-1',
@@ -58,16 +67,11 @@ beforeEach(() => {
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
     mockedApi.cancelStream.mockResolvedValue(undefined as never);
     mockedApi.updateSession.mockResolvedValue(undefined as never);
-    // The real endpoint 404s on an id it never saved.
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        if (at < 0) throw new Error('Message not found');
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text, cbs) => {
         sends.push({ text: text as string, cbs: cbs as api.StreamCallbacks });
+        // The real server sets these aside until the turn ends; no turn here restores them.
+        const from = (cbs as api.SendExtras).replaceFrom;
+        if (from != null) server = server.slice(0, server.findIndex((m) => m.id === from));
         if (persists) server.push(row('user', text as string));
         return new AbortController();
     });
@@ -197,7 +201,7 @@ describe('Try again on a failed turn', () => {
         });
     };
 
-    it("deletes the server's saved question, not the temporary id, then resends", async () => {
+    it("replaces the server's saved question, not the temporary id", async () => {
         const reply = await sendAndFail(new Error('Lemonade returned 500'));
         const question = useChatStore.getState().messages.find((m) => m.role === 'user')!;
         expect(question.id).not.toBe(server[0].id);
@@ -205,8 +209,7 @@ describe('Try again on a failed turn', () => {
         await tryAgain();
 
         await waitFor(() => expect(sends).toHaveLength(2));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledTimes(1);
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 101);
+        expect(replacedFrom()).toBe(101);
         expect(sends[1].text).toBe('summarize the report');
         // The new attempt replaced the failed turn on both sides.
         const messages = useChatStore.getState().messages;
@@ -215,14 +218,14 @@ describe('Try again on a failed turn', () => {
         expect(server.map((m) => m.content)).toEqual(['summarize the report']);
     });
 
-    it('resends a question the server never saved without deleting anything', async () => {
+    it('resends a question the server never saved without replacing anything', async () => {
         persists = false;
         await sendAndFail(new Error('Failed to fetch'));
 
         await tryAgain();
 
         await waitFor(() => expect(sends).toHaveLength(2));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(useChatStore.getState().messages.filter((m) => m.role === 'user')).toHaveLength(1);
     });
 
@@ -235,7 +238,7 @@ describe('Try again on a failed turn', () => {
         await tryAgain();
 
         await waitFor(() => expect(sends).toHaveLength(2));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(server.map((m) => m.content)).toEqual(['summarize the report', 'Here it is.']);
     });
 
@@ -249,7 +252,7 @@ describe('Try again on a failed turn', () => {
         await tryAgain();
 
         await waitFor(() => expect(sends).toHaveLength(2));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 101);
+        expect(replacedFrom()).toBe(101);
         expect(useChatStore.getState().messages.some((m) => m.failed)).toBe(false);
     });
 
@@ -284,8 +287,8 @@ describe('Try again on a failed turn', () => {
         act(() => useFeedbackStore.setState({ open: false, error: null }));
         fireEvent.click(screen.getByRole('button', { name: 'Report this' }));
         const fb = useFeedbackStore.getState();
-        expect(fb).toMatchObject({ open: true, prompted: false });
-        expect(fb.draft).toMatchObject({ kind: 'bug', includeLogs: false, includeSystem: false, includeChat: false });
+        expect(fb.open).toBe(true);
+        expect(fb.draft).toMatchObject({ kind: 'bug', logs: false, system: false, chatId: null });
         expect(fb.draft.message).toBe('');
         expect(fb.error).toBeTruthy();
     });
@@ -300,7 +303,6 @@ describe('Try again on a failed turn', () => {
         });
 
         await waitFor(() => expect(sends).toHaveLength(2));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledTimes(1);
         expect(useChatStore.getState().messages.filter((m) => m.role === 'user')).toHaveLength(1);
     });
 
@@ -342,11 +344,11 @@ describe('Try again the reply asks for (#6588)', () => {
         });
         await waitFor(() => expect(sends).toHaveLength(1));
         expect(sends[0].text).toBe('write an essay');
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 101);
+        expect(replacedFrom()).toBe(101);
     });
 });
 
-describe('Try again never deletes an answer written since the failure', () => {
+describe('Try again never replaces an answer written since the failure', () => {
     const pollServer = async () => {
         await act(async () => {
             document.dispatchEvent(new Event('visibilitychange'));
@@ -370,7 +372,7 @@ describe('Try again never deletes an answer written since the failure', () => {
         expect(server.map((m) => m.content)).toEqual(['summarize the report', 'REAL ANSWER']);
     });
 
-    it('does not delete that answer when Try again is pressed before the poll', async () => {
+    it('does not replace that answer when Try again is pressed before the poll', async () => {
         persists = false;
         await sendAndFail(new TypeError('Failed to fetch'));
         answeredElsewhere();
@@ -380,7 +382,7 @@ describe('Try again never deletes an answer written since the failure', () => {
         });
 
         await waitFor(() => expect(useChatStore.getState().messages.map((m) => m.content)).toEqual(['summarize the report', 'REAL ANSWER']));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(sends).toHaveLength(1);
         expect(server.map((m) => m.content)).toEqual(['summarize the report', 'REAL ANSWER']);
     });
@@ -398,51 +400,26 @@ describe('Try again never deletes an answer written since the failure', () => {
         expect(server.map((m) => m.content)).toEqual(['summarize the report', 'REAL ANSWER']);
     });
 
-    it('asks again through the background queue when the chat is left mid-delete', async () => {
+    it('sends nothing and changes nothing when the chat is left before it goes out', async () => {
         await sendAndFail(new Error('Lemonade returned 500'));
+        const saved = [...server];
         let release!: () => void;
         const gate = new Promise<void>((r) => { release = r; });
-        const realDelete = mockedApi.deleteMessagesFrom.getMockImplementation()!;
-        mockedApi.deleteMessagesFrom.mockImplementationOnce(async (sid, id) => {
+        mockedApi.getMessages.mockImplementationOnce(async () => {
             await gate;
-            return realDelete(sid, id);
+            return { messages: saved, total: saved.length };
         });
 
         await act(async () => {
             fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         });
-        await waitFor(() => expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledTimes(1));
         await act(async () => {
             useChatStore.setState({ currentSessionId: 'other-chat' });
             release();
         });
 
-        await waitFor(() => expect(useChatStore.getState().messageQueues[SESSION.id]?.map((m) => m.text)).toEqual(['summarize the report']));
-        expect(server).toEqual([]);
-    });
-
-    it('does not queue the question again when the chat is deleted mid-delete', async () => {
-        await sendAndFail(new Error('Lemonade returned 500'));
-        let release!: () => void;
-        const gate = new Promise<void>((r) => { release = r; });
-        const realDelete = mockedApi.deleteMessagesFrom.getMockImplementation()!;
-        mockedApi.deleteMessagesFrom.mockImplementationOnce(async (sid, id) => {
-            await gate;
-            return realDelete(sid, id);
-        });
-
-        await act(async () => {
-            fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-        });
-        await waitFor(() => expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledTimes(1));
-        await act(async () => {
-            useChatStore.getState().removeSession(SESSION.id);
-            release();
-        });
-
-        await waitFor(() => expect(server).toEqual([]));
-        await act(async () => { await Promise.resolve(); });
-        expect(useChatStore.getState().messageQueues[SESSION.id]).toBeUndefined();
         expect(sends).toHaveLength(1);
+        expect(server).toEqual(saved);
+        expect(useChatStore.getState().messageQueues[SESSION.id]).toBeUndefined();
     });
 });

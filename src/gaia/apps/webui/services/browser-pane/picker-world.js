@@ -19,13 +19,16 @@
   const host = document.createElement("gaia-picker");
   host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;";
   const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `<style>
+  // Not innerHTML: pages that enforce Trusted Types refuse it.
+  const style = document.createElement("style");
+  style.textContent = `
     .box{position:fixed;box-sizing:border-box;border:2px solid #2563eb;background:rgba(37,99,235,.12);pointer-events:none;border-radius:2px}
     .box.sel{border-color:#e11d48;background:rgba(225,29,72,.10)}
     .tag{position:absolute;left:-2px;bottom:100%;margin-bottom:2px;font:600 11px/1.4 ui-monospace,Menlo,monospace;color:#fff;background:#2563eb;padding:1px 5px;border-radius:3px;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis}
     .box.sel .tag{background:#e11d48}
     .box.below .tag{bottom:auto;top:100%;margin:2px 0 0}
-  </style>`;
+`;
+  root.appendChild(style);
   const layer = document.createElement("div");
   root.appendChild(layer);
   (document.documentElement || document).appendChild(host);

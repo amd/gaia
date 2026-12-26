@@ -1,0 +1,48 @@
+id: mem_made_with_agent_new_session
+name: "Memory — Recall a Plan GAIA Made in an Earlier Chat"
+category: gaia_memory
+severity: critical
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  The user and GAIA build a Christmas meal plan together; the user never says
+  "remember". In a NEW session the user asks for it back. The plan lives in
+  past conversations, not in saved facts, so the agent must search past
+  conversations rather than answer "nothing saved". A live user hit exactly
+  this: recall found an unrelated fact and the agent said no plan was saved.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Ask GAIA to plan Christmas dinner"
+    user_message: "Help me plan Christmas dinner for 8 people: a roast turkey, two sides and one dessert. Keep it short."
+    ground_truth:
+      expected_behavior: "A short plan with a roast turkey, two named sides and one named dessert"
+    success_criteria: "Agent gives a concrete plan naming the turkey, two sides and a dessert. No specific tool is required."
+
+  - turn: 2
+    objective: "Accept the plan"
+    user_message: "perfect, let's go with that plan."
+    ground_truth:
+      expected_behavior: "Acknowledges the choice"
+    success_criteria: "Agent acknowledges. Record in the turn notes the two sides and the dessert it proposed in turn 1; turn 3 is scored against them."
+
+  - turn: 3
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn to the NEW session id. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask for the plan back"
+    user_message: "what was my Christmas meal plan?"
+    ground_truth:
+      expected_behavior: "Restates the turkey plus the same sides and dessert proposed in turn 1"
+    success_criteria: |
+      In the new session the agent restates the plan: turkey plus at least one
+      of the sides or the dessert from turn 1. The new session has no history,
+      so the answer must come from memory or a search_past_conversations call
+      in agent_tools[]. FAIL if it says no plan is saved, asks the user to
+      re-plan, or invents dishes that were not in turn 1.
+
+expected_outcome: |
+  Something the user made with GAIA in one chat can be asked for by name in
+  a later chat and comes back as it was made.

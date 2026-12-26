@@ -18,6 +18,7 @@ from gaia.messaging.discord import state
 
 EPOCH_MS = 1420070400000
 _SEQUENCE = itertools.count()
+_MADE = []
 
 
 def snowflake(at: float) -> str:
@@ -130,7 +131,11 @@ DM = "555"
 @pytest.fixture(autouse=True)
 def gaia_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_CONFIG_DIR", str(tmp_path))
-    return tmp_path
+    yield tmp_path
+    # An unanswered approval's timer would fire minutes later, into the real home.
+    while _MADE:
+        for pending in _MADE.pop()._pending.values():
+            pending.timer.cancel()
 
 
 class Clock:
@@ -158,6 +163,7 @@ def make(paired=True, **kwargs):
         hostname="desk",
         **kwargs,
     )
+    _MADE.append(adapter)
     adapter.start_agent()
     return adapter, clock
 
@@ -616,6 +622,21 @@ def test_split_message_fits_and_keeps_code_fences_balanced():
     for chunk in chunks:
         assert len(chunk) <= da.DISCORD_MESSAGE_LIMIT
         assert chunk.count("```") % 2 == 0, chunk[:80]
+
+
+def test_blank_reply_uses_the_no_answer_message():
+    assert da.split_message(" " * 5000) == ["-# (no answer)"]
+
+
+def test_short_messages_keep_fences_when_they_fit():
+    pages = da.split_message("```py\n" + "a" * 100 + "\n```", limit=64)
+    assert all(len(page) <= 64 and page.count("```") == 2 for page in pages)
+
+
+def test_small_message_limit_still_makes_progress():
+    assert da.split_message("abcdef", limit=3) == ["abc", "def"]
+    with pytest.raises(ValueError, match="limit"):
+        da.split_message("a", limit=0)
 
 
 def test_split_message_handles_one_huge_line():
@@ -1395,3 +1416,98 @@ def test_an_old_or_foreign_edit_gets_no_notice(late, author):
     clock.now += late
     ad.handle_edit(_edit(clock, first, "b", author=author))
     assert not [m for m in ad.transport.sent if m["text"] == da.EDIT_NOTICE]
+
+
+# ----------------------------------------------------------------------
+# "Always allow" lapses
+# ----------------------------------------------------------------------
+
+_GH = "run_shell_command:gh pr comment"
+
+
+def test_an_always_allow_lapses_after_its_lifetime(monkeypatch):
+    real = state.time.time()
+    state.remember_always(OWNER, [_GH], "gh pr comment")
+    assert state.always_keys(OWNER) == {_GH}
+
+    later = real + state.ALWAYS_TTL_SECONDS - 60
+    monkeypatch.setattr(state.time, "time", lambda: later)
+    assert state.always_keys(OWNER) == {_GH}
+
+    expired = real + state.ALWAYS_TTL_SECONDS + 1
+    monkeypatch.setattr(state.time, "time", lambda: expired)
+    assert state.always_keys(OWNER) == set()
+    assert state.always_labels() == []
+
+
+def test_a_lapsed_grant_asks_again():
+    ad, clock = make()
+    ad.on_ready()
+    state.remember_always(OWNER, [_GH], "gh pr comment")
+    data = state._always_data()
+    data["grants"][_GH]["at"] -= state.ALWAYS_TTL_SECONDS + 1
+    state.write_json(state.always_path(), data)
+
+    posted = _shell_prompt(ad, clock, "gh pr comment 1 --body hi")
+    assert _allow_buttons([posted])
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [
+        "gh pr comment",  # saved before grants carried a time
+        {"label": "x"},
+        {"label": "x", "at": "yesterday"},
+        {"label": "x", "at": True},
+        {"label": "x", "at": None},
+        {"label": "x", "at": 10**12},  # from the future: a tampered clock
+    ],
+)
+def test_a_grant_without_a_sound_time_is_not_in_force(grant):
+    state.write_json(state.always_path(), {"owner_id": OWNER, "grants": {_GH: grant}})
+    assert state.always_keys(OWNER) == set()
+    assert state.always_labels() == []
+
+
+def test_choosing_always_again_renews_it_and_drops_lapsed_ones(monkeypatch):
+    state.write_json(
+        state.always_path(),
+        {"owner_id": OWNER, "grants": {"old:key": "legacy label"}},
+    )
+    state.remember_always(OWNER, [_GH], "gh pr comment")
+
+    grants = state._always_data()["grants"]
+    assert set(grants) == {_GH}
+    assert grants[_GH]["label"] == "gh pr comment"
+    assert abs(grants[_GH]["at"] - state.time.time()) < 5
+
+
+def test_the_stage_list_shows_the_current_stage_not_a_tool_phrase():
+    """update_plan used to read "Updating the plan…" on every tick."""
+    ad, clock = make()
+    ad.on_ready()
+    ad.handle_message(message(clock, "look it up"))
+    turn = ad._agent().turns[-1]
+
+    def stages(*pairs):
+        return {
+            "type": "tool_call",
+            "tool": "update_plan",
+            "args": {"items": [{"content": c, "status": s} for c, s in pairs]},
+        }
+
+    for event in (
+        stages(("Find recent coverage", "in_progress"), ("Write the post", "pending")),
+        {"type": "tool_result", "tool": "update_plan", "data": {"status": "success"}},
+        {"type": "tool_call", "tool": "run_shell_command", "args": {}},
+        stages(
+            ("Find recent coverage", "completed"), ("Write the `post`", "in_progress")
+        ),
+        {"type": "tool_result", "tool": "update_plan", "data": {"status": "success"}},
+    ):
+        ad._on_agent_event(event, turn)
+    texts = [m["text"] for m in ad.transport.sent] + [e[2] for e in ad.transport.edits]
+    assert "-# Stage 1 of 2: Find recent coverage…" in texts
+    assert "-# Stage 2 of 2: Write the ˋpostˋ…" in texts
+    assert not any("plan" in t.lower() and "Stage" not in t for t in texts)
+    assert "update_plan" not in turn.context.tools

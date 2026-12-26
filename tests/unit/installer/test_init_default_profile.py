@@ -301,7 +301,7 @@ class TestGoTuiContract:
         with pytest.raises(SystemExit) as exc:
             main()
         assert exc.value.code == 2
-        assert "only apply with --check" in capsys.readouterr().err
+        assert "--load only applies with --check" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "error",
@@ -401,7 +401,7 @@ class TestUnsupportedPlatformDoesNotFailTheRun:
             ),
             patch.object(hub_installer, "install", side_effect=exc),
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
 
     def test_no_build_for_this_platform_is_survivable(self):
         from gaia.hub.installer import CompatibilityError

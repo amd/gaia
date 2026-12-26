@@ -14,10 +14,8 @@ answer text in either.
 
 from unittest.mock import patch
 
-import pytest
-
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm.lemonade_client import GPT_OSS_20B_MODEL_NAME
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
@@ -99,17 +97,8 @@ class _WeatherAgent(Agent):
         return AgentConsole()
 
 
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
-def _run(clean_registry, *replies, query="What's the weather in Paris?"):
+def _run(*replies, query="What's the weather in Paris?"):
     """Drive one turn; return (result, handler events, canonical events, backend)."""
-    del clean_registry
     queue = [list(r) for r in replies]
     with patch("gaia.llm.providers.lemonade.LemonadeClient") as backend_cls:
         backend = backend_cls.return_value
@@ -164,9 +153,8 @@ def _tokens(canonical):
     return "".join(c["delta"] for c in tokens)
 
 
-def test_tool_then_answer_reaches_both_apps_without_reasoning(clean_registry):
+def test_tool_then_answer_reaches_both_apps_without_reasoning():
     result, events, canonical, agent, _ = _run(
-        clean_registry,
         _reasoning(_TRICKY_REASONING)
         + _tool_call("c1", "weather_contract_test", {"city": "Paris"}),
         _answer(_ANSWER),
@@ -187,9 +175,8 @@ def test_tool_then_answer_reaches_both_apps_without_reasoning(clean_registry):
     assert [c["type"] for c in canonical].count("tool_call") == 1
 
 
-def test_reasoning_resent_within_the_turn_is_never_the_answer(clean_registry):
+def test_reasoning_resent_within_the_turn_is_never_the_answer():
     _, _, _, _, backend = _run(
-        clean_registry,
         _reasoning(_TRICKY_REASONING)
         + _tool_call("c1", "weather_contract_test", {"city": "Paris"}),
         _answer(_ANSWER),
@@ -202,9 +189,8 @@ def test_reasoning_resent_within_the_turn_is_never_the_answer(clean_registry):
     assert assistant["tool_calls"][0]["function"]["name"] == "weather_contract_test"
 
 
-def test_cut_off_mid_reasoning_shows_no_reasoning_as_the_answer(clean_registry):
+def test_cut_off_mid_reasoning_shows_no_reasoning_as_the_answer():
     result, events, canonical, _, _ = _run(
-        clean_registry,
         _reasoning("We need to produce a proof. Classic: Euclid. Provide")
         + [{"choices": [{"delta": {}, "finish_reason": "length"}]}],
         _answer("There are infinitely many primes (Euclid)."),
@@ -215,7 +201,7 @@ def test_cut_off_mid_reasoning_shows_no_reasoning_as_the_answer(clean_registry):
     assert "Classic: Euclid. Provide" not in _tokens(canonical)
 
 
-def test_many_tool_calls_in_a_row(clean_registry):
+def test_many_tool_calls_in_a_row():
     cities = [f"City{i}" for i in range(12)]
     replies = [
         _reasoning(f"Next is {c}. " * 30)
@@ -224,7 +210,7 @@ def test_many_tool_calls_in_a_row(clean_registry):
     ]
     replies.append(_answer("All twelve are clear."))
     result, events, canonical, agent, _ = _run(
-        clean_registry, *replies, query="Weather for twelve cities, one at a time."
+        *replies, query="Weather for twelve cities, one at a time."
     )
     assert agent.calls == cities
     assert result["result"] == "All twelve are clear."
@@ -232,10 +218,10 @@ def test_many_tool_calls_in_a_row(clean_registry):
     assert [c["type"] for c in canonical].count("tool_call") == 12
 
 
-def test_long_reasoning_streams_as_thinking_not_answer(clean_registry):
+def test_long_reasoning_streams_as_thinking_not_answer():
     long_thought = "Step: weigh the options carefully.\n" * 2000
     result, events, canonical, _, _ = _run(
-        clean_registry, _answer(_ANSWER, reasoning=long_thought), query="Think hard."
+        _answer(_ANSWER, reasoning=long_thought), query="Think hard."
     )
     assert result["result"] == _ANSWER
     assert "weigh the options" not in _answer_text(events)
@@ -243,9 +229,7 @@ def test_long_reasoning_streams_as_thinking_not_answer(clean_registry):
     assert "weigh the options" in _thinking_text(events)
 
 
-def test_stream_dropped_mid_reasoning_never_shows_the_partial_thought(
-    clean_registry, monkeypatch
-):
+def test_stream_dropped_mid_reasoning_never_shows_the_partial_thought(monkeypatch):
     import gaia.agents.base.agent as agent_mod
 
     partial = _reasoning("Half a thought about the forecast and")

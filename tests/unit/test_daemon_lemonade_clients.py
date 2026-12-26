@@ -7,12 +7,17 @@ is still using them. Rule 2: with nobody connected for the idle timeout, the
 server is stopped. Both only ever reach GAIA's own server.
 """
 
+import threading
 import time
 from unittest import mock
 
 import pytest
 
-from gaia.daemon.lemonade import EmbeddedLemonadeOwner, LemonadeActivity
+from gaia.daemon.lemonade import (
+    EmbeddedLemonadeOwner,
+    LemonadeActivity,
+    activity_from_health,
+)
 from gaia.daemon.lemonade_clients import ClientRejected, LemonadeClients
 from gaia.llm.lemonade_embedded import EmbeddedLemonadeError, EmbeddedStatus
 
@@ -251,6 +256,51 @@ class TestSidecarAgentsDoNotPinTheModels:
         clients.sweep()
         world.owner.stop.assert_called_once()
 
+    def test_the_idle_timeout_stops_an_agent_a_command_started(self, world):
+        """No app was ever open: the agent must not outlive the server."""
+        clients = world.clients()
+        cli = clients.register("cli", [world.spawn(20)], "gaia -p")["client_id"]
+        world.sidecar(500)
+        clients.release(cli)
+        world.stop_agents.assert_not_called()
+
+        order = []
+        world.stop_agents.side_effect = lambda: order.append("agents")
+        world.owner.stop.side_effect = lambda **_: order.append("server") or True
+        world.now += world.timeout + 1
+        clients.sweep()
+
+        assert order == ["agents", "server"]
+
+    def test_the_idle_timeout_leaves_an_agent_with_an_open_turn(self, world):
+        clients = world.clients()
+        world.sidecar(500)
+        world.busy = True
+        world.now += world.timeout + 1
+        clients.sweep()
+
+        world.stop_agents.assert_not_called()
+        world.owner.stop.assert_not_called()
+
+    def test_the_idle_timeout_stops_no_agent_before_it_is_due(self, world):
+        clients = world.clients()
+        world.sidecar(500)
+        world.now += world.timeout - 1
+        clients.sweep()
+
+        world.stop_agents.assert_not_called()
+
+    def test_an_agent_that_will_not_stop_still_lets_the_server_stop(self, world):
+        from gaia.daemon.sidecars.errors import StopFailedError
+
+        clients = world.clients()
+        world.sidecar(500)
+        world.stop_agents.side_effect = StopFailedError("pid 500 survived")
+        world.now += world.timeout + 1
+        clients.sweep()
+
+        world.owner.stop.assert_called_once()
+
     def test_an_agents_lease_does_not_count_as_connected(self, world):
         clients = world.clients()
         result = clients.register("cli", [world.sidecar(500)], "gaia-agent")
@@ -407,6 +457,68 @@ class TestAppSeen:
         clients = world.clients()
         clients.register("app", [world.sidecar(500, child=501)], "gaia-agent")
         assert clients.snapshot()["app_seen"] is False
+
+
+class TestUnusedSeconds:
+    """The daemon's exit clock also counts a program that never leased."""
+
+    def _closed_app(self, world):
+        clients = world.clients()
+        clients.register("app", [world.spawn(10)], "agent-ui")
+        world.exit(10)
+        clients.sweep()
+        return clients
+
+    def test_a_request_in_flight_is_use(self, world):
+        clients = self._closed_app(world)
+        world.activity = LemonadeActivity(busy=True, marker=("idle",))
+        for _ in range(12):
+            world.now += 5
+            clients.sweep()
+        assert clients.snapshot()["idle_seconds"] == 60
+        assert clients.unused_seconds(30) == 0
+
+        world.activity = LemonadeActivity(busy=False, marker=("idle",))
+        clients.sweep()
+        world.now += 40
+        clients.sweep()
+        assert clients.unused_seconds(30) == 40
+
+    def test_a_request_between_two_looks_is_use(self, world):
+        clients = self._closed_app(world)
+        world.now += 25
+        world.activity = LemonadeActivity(busy=False, marker=("served",))
+        clients.sweep()
+        world.now += 10
+        assert clients.unused_seconds(30) == 10
+
+    @pytest.mark.parametrize("busy", [True, False])
+    def test_a_request_since_the_last_sweep_is_use(self, world, busy):
+        """The exit check and the sweep run on separate clocks."""
+        clients = self._closed_app(world)
+        world.now += 25
+        clients.sweep()
+        world.now += 5
+        world.activity = LemonadeActivity(busy=busy, marker=("served",))
+        assert clients.unused_seconds(30) == 0
+
+    def test_the_server_is_read_only_once_the_limit_is_near(self, world):
+        clients = self._closed_app(world)
+        world.now += 5
+        world.activity = LemonadeActivity(busy=True, marker=("idle",))
+        assert clients.unused_seconds(30) == 5
+        assert clients.unused_seconds(None) == 5
+
+    def test_a_quiet_server_counts_from_the_last_client(self, world):
+        clients = self._closed_app(world)
+        world.now += 35
+        clients.sweep()
+        assert clients.unused_seconds(30) == 35
+
+    def test_a_connected_client_is_use(self, world):
+        clients = world.clients()
+        clients.register("cli", [world.spawn(30)], "gaia llm")
+        assert clients.unused_seconds(30) is None
 
 
 class TestAncestorPids:
@@ -918,6 +1030,65 @@ class TestNoStopUnderANewClient:
             world.clients().register("app", [world.spawn(10)], client_id="../x")
 
 
+def _wait_until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+class TestEarlyRelease:
+    """#8544: a quitting app is answered before the agents are stopped."""
+
+    def _slow_stop(self, world):
+        stopping, go_on = threading.Event(), threading.Event()
+
+        def _stop():
+            stopping.set()
+            assert go_on.wait(5)
+
+        world.stop_agents.side_effect = _stop
+        return stopping, go_on
+
+    def test_the_release_is_answered_before_a_slow_agent_stop(self, world):
+        clients = world.clients()
+        world.sidecar(50)
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        stopping, go_on = self._slow_stop(world)
+
+        started = time.monotonic()
+        result = clients.release(app, wait=False)
+        assert time.monotonic() - started < 1.0
+        assert result == {"clients": 0, "unloaded": False, "unloading": True}
+        assert stopping.wait(5)
+        world.owner.unload_models.assert_not_called()  # agents stop first
+        go_on.set()
+        _wait_until(lambda: world.owner.unload_models.called)
+
+    def test_a_sweep_during_the_late_unload_does_not_unload_twice(self, world):
+        clients = world.clients()
+        world.sidecar(50)
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        stopping, go_on = self._slow_stop(world)
+        clients.release(app, wait=False)
+        assert stopping.wait(5)
+        sweeper = threading.Thread(target=clients.sweep)
+        sweeper.start()
+        go_on.set()
+        sweeper.join(timeout=5)
+        _wait_until(lambda: world.owner.unload_models.called)
+        time.sleep(0.1)
+        assert world.owner.unload_models.call_count == 1
+        assert world.stop_agents.call_count == 1
+
+    def test_a_failed_late_unload_is_logged_not_raised(self, world, caplog):
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        world.owner.unload_models.side_effect = RuntimeError("boom")
+        clients.release(app, wait=False)
+        _wait_until(lambda: "freeing memory after a release failed" in caplog.text)
+
+
 class TestRoutes:
     def _client(self, world, owner=None):
         from fastapi.testclient import TestClient
@@ -960,7 +1131,9 @@ class TestRoutes:
             f"/daemon/v1/lemonade/clients/{r.json()['client_id']}", headers=auth
         )
         assert r.status_code == 200
-        assert r.json()["unloaded"] is True
+        # Answered before the unload, which follows on its own.
+        assert r.json() == {"clients": 0, "unloaded": False, "unloading": True}
+        _wait_until(lambda: world.owner.unload_models.called)
 
     def test_an_app_reports_its_window_hidden_through_the_route(self, world):
         http = self._client(world)
@@ -1357,3 +1530,123 @@ class TestLeases:
         clients.sweep()
         assert len(clients.snapshot()["clients"]) == 1
         assert lemonade.unloaded == 0
+
+
+class TestDoneWithMedia:
+    """Rule 4: a voice or picture model does not stay for the whole session."""
+
+    IDLE = 5 * 60.0
+
+    @pytest.fixture
+    def server(self, world):
+        """``/health`` as Lemonade 2026.50 reports it, by model name."""
+        loaded = {}
+
+        def use(name, kind, **extra):
+            loaded[name] = {
+                "model_name": name,
+                "type": kind,
+                "last_use": int(world.now * 1000),
+                **extra,
+            }
+            self._read(world, loaded)
+
+        def unload_model(name, still_wanted):
+            if not still_wanted():
+                return False
+            del loaded[name]
+            self._read(world, loaded)
+            return True
+
+        world.owner.unload_model.side_effect = unload_model
+        use.loaded = loaded
+        return use
+
+    @staticmethod
+    def _read(world, loaded):
+        newest = max(loaded.values(), key=lambda m: m["last_use"], default={})
+        world.activity = activity_from_health(
+            {
+                "model_loaded": newest.get("model_name"),
+                "all_models_loaded": list(loaded.values()),
+            }
+        )
+
+    @staticmethod
+    def _pass(world, clients, seconds):
+        for _ in range(int(seconds // 5)):
+            world.now += 5
+            for c in clients.snapshot()["clients"]:
+                clients.register(c["kind"], c["pids"], c["name"], c["client_id"])
+            clients.sweep()
+
+    def _open(self, world, hidden=False):
+        clients = world.clients()
+        clients.register("app", [world.spawn(10)], "agent-ui", hidden=hidden)
+        return clients
+
+    def test_unused_media_models_go_while_the_window_is_open(self, world, server):
+        clients = self._open(world)
+        server("Qwen4", "llm")
+        server("embed", "embedding")
+        for name, kind in [
+            ("kokoro-v1", "tts"),
+            ("Whisper", "transcription"),
+            ("SDXL-Turbo", "image"),
+            ("music", "audio-generation"),
+        ]:
+            server(name, kind)
+        self._pass(world, clients, self.IDLE - 30)
+        assert len(server.loaded) == 6, "unloaded too soon"
+        self._pass(world, clients, 90)
+        assert set(server.loaded) == {"Qwen4", "embed"}
+        world.owner.unload_models.assert_not_called()
+
+    def test_each_use_restarts_that_models_wait(self, world, server):
+        clients = self._open(world)
+        server("kokoro-v1", "tts")
+        server("SDXL-Turbo", "image")
+        for _ in range(4):
+            self._pass(world, clients, self.IDLE - 60)
+            server("kokoro-v1", "tts")
+        assert set(server.loaded) == {"kokoro-v1"}
+
+    @pytest.mark.parametrize("held", [{"is_busy": True}, {"pinned": True}])
+    def test_a_model_at_work_or_pinned_stays(self, world, server, held):
+        clients = self._open(world)
+        server("Whisper", "transcription", **held)
+        self._pass(world, clients, 4 * self.IDLE)
+        assert set(server.loaded) == {"Whisper"}
+
+    def test_a_request_landing_mid_decision_wins(self, world, server):
+        clients = self._open(world)
+        server("SDXL-Turbo", "image")
+        unload = world.owner.unload_model.side_effect
+
+        def late(name, still_wanted):
+            server("SDXL-Turbo", "image")
+            return unload(name, still_wanted)
+
+        world.owner.unload_model.side_effect = late
+        self._pass(world, clients, self.IDLE + 60)
+        assert world.owner.unload_model.call_count == 1
+        assert set(server.loaded) == {"SDXL-Turbo"}
+
+    def test_a_refused_unload_is_not_retried_on_every_check(self, world, server):
+        clients = self._open(world)
+        server("SDXL-Turbo", "image")
+        world.owner.unload_model.side_effect = EmbeddedLemonadeError("refused")
+        self._pass(world, clients, self.IDLE + 120)
+        assert world.owner.unload_model.call_count == 1
+
+    def test_it_does_not_put_off_unloading_a_hidden_apps_chat_model(
+        self, world, server
+    ):
+        clients = self._open(world, hidden=True)
+        server("Qwen4", "llm")
+        server("SDXL-Turbo", "image")
+        self._pass(world, clients, world.hidden_idle - 30)
+        assert set(server.loaded) == {"Qwen4"}
+        world.owner.unload_models.assert_not_called()
+        self._pass(world, clients, 90)
+        world.owner.unload_models.assert_called_once()

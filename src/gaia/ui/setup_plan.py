@@ -14,6 +14,7 @@ only when asked.
 
 from __future__ import annotations
 
+import copy
 import os
 from typing import Any, Dict, List, Optional
 
@@ -60,10 +61,16 @@ def _lemonade() -> Dict[str, Any]:
     except (choice.LemonadeChoiceError, GaiaConfigError) as e:
         raise SetupPlanError(str(e)) from e
     external = info["mode"] == choice.MODE_EXTERNAL
-    return {
+    lemonade = {
         "mode": info["mode"],
         "url": info["base_url"] if external else running_embedded_lemonade_url(),
     }
+    lemonade["remote"] = not _is_local(lemonade)
+    if not external:
+        from gaia.config import GaiaConfig
+
+        lemonade["models_folder"] = GaiaConfig.load().lemonade_models_dir
+    return lemonade
 
 
 def _client(url: Optional[str]):
@@ -79,6 +86,37 @@ def _client(url: Optional[str]):
         logger.info("Setup plan: no Lemonade at %s yet (%s)", url, e)
         return None
     return client
+
+
+def _read_once(client):
+    """A copy of *client* that asks the server for each thing once.
+
+    For one plan only: its helpers each read the same hardware and catalog, and a
+    busy server takes seconds per answer. Nothing that changes the server may use it.
+    """
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    def once(read):
+        answers: Dict[Any, Any] = {}
+
+        def ask(*args, timeout=None, **kwargs):
+            key = (args, tuple(sorted(kwargs.items())))
+            if key not in answers:
+                limit = {} if timeout is None else {"timeout": timeout}
+                try:
+                    answers[key] = read(*args, **limit, **kwargs)
+                except LemonadeClientError as e:
+                    answers[key] = e
+            if isinstance(answers[key], LemonadeClientError):
+                raise answers[key]
+            return answers[key]
+
+        return ask
+
+    reader = copy.copy(client)
+    for name in ("health_check", "get_system_info", "list_models"):
+        setattr(reader, name, once(getattr(client, name)))
+    return reader
 
 
 class _NoServer:
@@ -191,18 +229,28 @@ def _is_local(lemonade: Dict[str, Any]) -> bool:
     )
 
 
-def _known_chat_models(capacity=None) -> List[str]:
-    """GAIA's chat models, with its NPU ones on a PC whose NPU holds them."""
+def _known_chat_models(
+    capacity=None, listed=None, *, experimental: bool = False, keep=()
+) -> List[str]:
+    """GAIA's chat models, with its NPU ones on a PC whose NPU holds them.
+    *listed*, *experimental* and *keep* are ``npu_chat_models_that_fit``'s.
+    An experimental one follows the ladder."""
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        EXPERIMENTAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
         OPTIONAL_CHAT_MODELS,
         npu_chat_models_that_fit,
     )
 
-    npu = npu_chat_models_that_fit(capacity) if capacity is not None else []
+    npu = (
+        npu_chat_models_that_fit(capacity, listed, experimental=experimental, keep=keep)
+        if capacity is not None
+        else []
+    )
     return [
-        *DEFAULT_MODEL_LADDER,
+        *(m for m in DEFAULT_MODEL_LADDER if m not in EXPERIMENTAL_CHAT_MODELS),
+        *(m for m in DEFAULT_MODEL_LADDER if m in EXPERIMENTAL_CHAT_MODELS),
         *npu,
         *OPTIONAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
@@ -398,28 +446,36 @@ def _catalog(
     skipped: List[str],
     selected: List[str],
     system_info: Optional[Dict[str, Any]] = None,
+    *,
+    experimental: bool,
 ) -> List[Dict[str, Any]]:
     """Every model setup can pull or use: the plan, GAIA's chat models, each
     chat model already downloaded in this Lemonade (FLM included), and each
-    image model Settings › Image creation offers that is on this PC.
+    image model Settings › Models › Image creation offers that is on this PC.
 
     *system_info* is Lemonade's ``/system-info``: a model whose backend can't
-    run on this PC doesn't fit. None when it couldn't be read."""
+    run on this PC doesn't fit. None when it couldn't be read. A chat model on
+    an engine GAIA hasn't tested is listed only when *experimental*, or when
+    the user already chose it."""
     from gaia.installer.init_command import (
         INIT_PROFILES,
         bytes_already_on_disk,
         is_embedding_model_id,
         remaining_download_gb,
     )
+    from gaia.llm.backend_support import model_experimental, recipe_untested
+    from gaia.llm.custom_models import list_custom_models
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
         is_cloud_model_entry,
         runs_on_npu,
     )
-    from gaia.sd.settings import image_model_choices
+    from gaia.sd.settings import DEFAULT_IMAGE_MODEL, image_model_choices
 
     same = model_choice.ids_match
+    saved = [chat_id, *model_choice.saved_chat_models()]
+    added = [e["id"] for e in list_custom_models()]
     lemonade_list = (
         client.list_models(show_all=True).get("data", []) if client is not None else []
     )
@@ -430,6 +486,14 @@ def _catalog(
     def listed(model_id: str, ids: List[str]) -> bool:
         return any(same(model_id, m) for m in ids)
 
+    def chat_entry(entry: Dict[str, Any]) -> bool:
+        model_id = entry.get("id") or ""
+        # The Settings model list's rule: only proven NPU builds, or the user's own.
+        if model_choice.withheld_npu_build(model_id, [*saved, *added]):
+            return False
+        offered = experimental or listed(model_id, saved)
+        return model_choice.is_chat_catalog_entry(entry, experimental=offered)
+
     order: List[str] = []
     offered = [
         m
@@ -439,15 +503,23 @@ def _catalog(
     ]
     # Listed so Settings can remove them; setup never offers to download one.
     image_models = [
-        c["id"] for c in image_model_choices(lemonade_list) if c["downloaded"]
+        c["id"]
+        for c in image_model_choices(lemonade_list, system_info)
+        if c["downloaded"]
     ]
-    known = [*planned, *_known_chat_models(capacity), *offered, *image_models]
+    gaia_chat = _known_chat_models(
+        capacity,
+        [e.get("id") for e in lemonade_list if e.get("id")],
+        experimental=experimental,
+        keep=saved,
+    )
+    known = [*planned, *gaia_chat, *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
     # planned, but stays in the Lemonade list where they found it.
     gaia_known = [
         *(m for m in planned if not same(m, chat_id)),
         *(INIT_PROFILES[profile]["models"] or []),
-        *_known_chat_models(capacity),
+        *gaia_chat,
         *offered,
         *image_models,
     ]
@@ -459,7 +531,7 @@ def _catalog(
         if (
             model_id
             and e.get("downloaded")
-            and model_choice.is_chat_catalog_entry(e)
+            and chat_entry(e)
             # Lemonade marks every cloud model downloaded; none is on this PC.
             and not is_cloud_model_entry(e)
             and not listed(model_id, order)
@@ -501,7 +573,9 @@ def _catalog(
             "flm" if runs_on_npu(model_id) else None
         )
         fit = model_choice.backend_fit(
-            model_choice.memory_fit(model_id, full, capacity), recipe, system_info
+            model_choice.memory_fit(model_id, full, capacity, recipe),
+            recipe,
+            system_info,
         )
         catalog.append(
             {
@@ -518,7 +592,8 @@ def _catalog(
                 "size_gb": remaining,
                 # Shown only: Settings' decimal GB, not the server's GiB figure.
                 "full_size_gb": model_choice.download_size_gb(model_id, full),
-                "partial": partial_gb > 0,
+                # Nothing left to fetch is not an interrupted download to resume.
+                "partial": partial_gb > 0 and bool(remaining),
                 "partial_gb": partial_gb,
                 "downloaded": downloaded if client is not None else None,
                 "in_lemonade": entry is not None,
@@ -534,9 +609,20 @@ def _catalog(
                 "chat_choice": not is_embedding_model_id(model_id)
                 and not model_choice.optional_role(model_id)
                 and not model_choice.is_vision_only(model_id)
-                and (entry is None or model_choice.is_chat_catalog_entry(entry)),
+                and (entry is None or chat_entry(entry)),
                 "support": None if is_image else model_choice.support_label(model_id),
+                # Its engine isn't one GAIA has tested; separate from ``support``.
+                "backend_untested": entry is not None and recipe_untested(entry),
+                # Tagged Experimental with a crash warning; never setup's own pick.
+                "experimental": model_experimental(model_id),
                 "reads_images": model_choice.reads_images(model_id),
+                # An image model already on the server, offered beside SDXL-Turbo.
+                "image_choice": is_image
+                and downloaded
+                and not same(model_id, DEFAULT_IMAGE_MODEL),
+                # Lemonade's label: never auto-picked; choosable with untested backends on.
+                "vision_label": "vision"
+                in {str(label).lower() for label in (entry or {}).get("labels") or []},
                 "feature_tier": model_choice.feature_tier(model_id),
                 "source": _model_source(entry),
                 # Only what runs here, never config-only Flash; the user's own stays.
@@ -573,6 +659,7 @@ def build_plan(
         resolve_init_chat_model,
         with_chat_model,
     )
+    from gaia.llm.backend_support import experimental_backends_on
     from gaia.llm.lemonade_client import (
         LemonadeClientError,
         recommend_default_chat_model,
@@ -586,6 +673,8 @@ def build_plan(
         )
     lemonade = _lemonade()
     client = _client(lemonade["url"])
+    if client is not None:
+        client = _read_once(client)
     lemonade["reachable"] = client is not None
     try:
         if skip_chat_model is None:
@@ -627,6 +716,7 @@ def build_plan(
             except LemonadeClientError as e:
                 logger.warning("Setup plan: /system-info failed: %s", e)
         disk = model_choice.model_store(system_info, local=_is_local(lemonade))
+        experimental = experimental_backends_on()
         catalog = _catalog(
             client,
             profile,
@@ -638,6 +728,7 @@ def build_plan(
             skipped,
             selected,
             system_info,
+            experimental=experimental,
         )
     except (GaiaConfigError, ModelFitError) as e:
         raise SetupPlanError(str(e)) from e
@@ -672,6 +763,8 @@ def build_plan(
             round(model_choice.to_decimal_gb(capacity.memory_gb)) if capacity else None
         ),
         "memory_source": capacity.memory_source if capacity else None,
+        # The GPU that memory is; None for system RAM or an unnamed GPU.
+        "gpu_name": capacity.gpu_name if capacity else None,
         "capacity_gb": (
             round(model_choice.to_decimal_gb(capacity.memory_gb), 1)
             if capacity
@@ -685,6 +778,7 @@ def build_plan(
         ),
         "disk_warning": shortfall["message"] if shortfall else None,
         "skipped_models": skipped,
+        "experimental_backends": experimental,
         "options": _options(client, capacity),
         "models": models,
         "catalog": catalog,
@@ -693,6 +787,7 @@ def build_plan(
         "npu": _npu_status(capacity),
         "system": _system_summary(system_info, client),
         "vision_model": _saved_vision_model(),
+        "image_model": _saved_image_model(),
     }
 
 
@@ -763,6 +858,26 @@ def check_extra_models(model_ids: List[str]) -> List[str]:
     return out
 
 
+def extra_model_fit_warnings(model_ids: List[str]) -> List[str]:
+    """One line for each of *model_ids* the plan says may not fit this PC."""
+    if not model_ids:
+        return []
+    catalog = build_plan()["catalog"]
+    out = []
+    for model_id in model_ids:
+        entry = next(
+            (e for e in catalog if model_choice.ids_match(e["id"], model_id)), None
+        )
+        if entry is not None and entry.get("fits") is False:
+            reason = entry.get("fit_reason")
+            out.append(
+                f"{_display_name(entry['id'])} may not fit this PC"
+                + (f" ({reason})" if reason else "")
+                + ". Setup downloads it anyway, since you asked for it by name."
+            )
+    return out
+
+
 def _require_client(action: str):
     """A client for the server setup uses; raises when it isn't running yet."""
     client = _client(_lemonade()["url"])
@@ -801,11 +916,14 @@ def choose_chat_model(
     only checks.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.backend_support import experimental_backends_on, npu_build_untested
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        NPU_OPTIONAL_CHAT_MODELS,
         LemonadeClientError,
         below_gemma,
         recommend_default_chat_model,
+        runs_on_npu,
     )
 
     client = _require_client("check this PC's memory for that model")
@@ -825,10 +943,44 @@ def choose_chat_model(
         ),
         None,
     )
+    if (
+        entry is None
+        and npu_build_untested(model_id)
+        and not experimental_backends_on()
+        and not any(
+            model_choice.ids_match(model_id, m)
+            for m in model_choice.saved_chat_models()
+        )
+    ):
+        raise UnknownModel(
+            f"GAIA hasn't tested {_display_name(model_id)}, so it is offered only "
+            "with Experimental backends on (Settings → Advanced → Model server). "
+            "Choose another chat model, or turn that on first."
+        )
+    if entry is None and any(
+        model_choice.ids_match(model_id, m) for m in NPU_OPTIONAL_CHAT_MODELS
+    ):
+        raise CantRunHere(
+            f"{_display_name(model_id)} can't be the chat model on this PC: it needs "
+            "a Ryzen AI NPU with the memory to hold it and a Lemonade Server that "
+            "lists it. Choose another chat model."
+        )
+    if entry is None and model_choice.withheld_npu_build(model_id, ()):
+        raise UnknownModel(
+            f"{_display_name(model_id)} is an NPU build GAIA hasn't tested, so it "
+            "can't be the chat model. Choose another chat model in Settings → "
+            "Models → Model provider."
+        )
+    if entry is None and runs_on_npu(model_id):
+        # The plan lists NPU models only on a PC whose NPU can run them.
+        raise CantRunHere(
+            f"{_display_name(model_id)} runs only on a Ryzen AI NPU, and this PC "
+            "has none GAIA can use. Choose another chat model."
+        )
     if entry is None or not entry["chat_choice"]:
         raise UnknownModel(
             f"{model_id} is not a chat model GAIA knows or one this Lemonade "
-            "Server has downloaded. Download it first (Settings → Agent & model in the "
+            "Server has downloaded. Download it first (Settings → Models → Model provider in the "
             "Agent UI), then pick it."
         )
     model_id = entry["id"]
@@ -884,6 +1036,16 @@ def choose_chat_model(
         raise SetupPlanError(str(e)) from e
 
 
+def _saved_image_model() -> Optional[str]:
+    """The image-creation model Settings saved; None is SDXL-Turbo, GAIA's own."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        return GaiaConfig.load().image_model
+    except GaiaConfigError as e:
+        raise SetupPlanError(str(e)) from e
+
+
 def _saved_vision_model() -> Optional[str]:
     from gaia.config import GaiaConfig, GaiaConfigError
 
@@ -891,6 +1053,17 @@ def _saved_vision_model() -> Optional[str]:
         return GaiaConfig.load().vision_model
     except GaiaConfigError as e:
         raise SetupPlanError(str(e)) from e
+
+
+def _untested_vision_allowed(model_id: str) -> bool:
+    """An untested vision-labelled model is accepted only with untested backends on,
+    or when it is already the saved choice."""
+    from gaia.llm.backend_support import experimental_backends_on
+
+    saved = _saved_vision_model()
+    return experimental_backends_on() or bool(
+        saved and model_choice.ids_match(saved, model_id)
+    )
 
 
 def choose_vision_model(model_id: Optional[str]) -> None:
@@ -907,7 +1080,9 @@ def choose_vision_model(model_id: Optional[str]) -> None:
             None,
         )
         if entry is None or not (
-            entry["reads_images"] or model_choice.ROLE_VISION in entry["roles"]
+            entry["reads_images"]
+            or model_choice.ROLE_VISION in entry["roles"]
+            or (entry.get("vision_label") and _untested_vision_allowed(entry["id"]))
         ):
             raise UnknownModel(f"{model_id} can't read images.")
         model_id = entry["id"]
@@ -945,6 +1120,62 @@ def _job_model(job: str) -> Optional[str]:
     )
 
 
+def _is_downloaded(model_id: str) -> bool:
+    """Whether the Lemonade setup uses lists *model_id* as downloaded."""
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    client = _client(_lemonade()["url"])
+    if client is None:
+        return False
+    try:
+        listed = client.list_models(show_all=True).get("data", [])
+    except LemonadeClientError as e:
+        raise SetupPlanError(f"Lemonade could not list its models: {e}") from e
+    return any(
+        e.get("downloaded") and model_choice.ids_match(e.get("id"), model_id)
+        for e in listed
+    )
+
+
+def model_disk_state(model_id: str) -> Dict[str, Any]:
+    """Whether *model_id* is on this PC, GB of it already here, and its drive.
+
+    ``downloaded`` is None when nothing could say: the server setup uses isn't
+    running yet, or couldn't list its models. ``disk`` is the drive the plan
+    measures (:func:`model_choice.model_store`).
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.installer.init_command import bytes_already_on_disk
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    lemonade = _lemonade()
+    client = _client(lemonade["url"])
+    system_info = None
+    downloaded: Optional[bool] = None
+    on_disk_gb = 0.0
+    if client is not None:
+        try:
+            system_info = client.get_system_info(timeout=15)
+        except LemonadeClientError as e:
+            logger.warning("Model disk check: /system-info failed: %s", e)
+    try:
+        disk = model_choice.model_store(system_info, local=_is_local(lemonade))
+    except GaiaConfigError as e:
+        raise SetupPlanError(str(e)) from e
+    if client is not None:
+        try:
+            downloaded = any(
+                e.get("downloaded") and model_choice.ids_match(e.get("id"), model_id)
+                for e in client.list_models(show_all=True).get("data", [])
+            )
+            if not downloaded and disk["source"] == "lemonade":
+                found = bytes_already_on_disk(client, [model_id], disk["path"])
+                on_disk_gb = (found.get(model_id) or 0) / 1e9
+        except LemonadeClientError as e:
+            logger.warning("Model disk check: could not list models: %s", e)
+    return {"downloaded": downloaded, "on_disk_gb": on_disk_gb, "disk": disk}
+
+
 def model_need(job: str) -> Dict[str, Any]:
     """Whether *job* needs a model that isn't here, and which: the prompt's facts.
 
@@ -967,15 +1198,24 @@ def model_need(job: str) -> Dict[str, Any]:
             "disk_free_gb": None,
             "off": "npu",
         }
+    nothing_needed = {
+        "job": job,
+        "needed": False,
+        "model": None,
+        "disk_free_gb": None,
+    }
+    # Every send asks this, so the full plan waits until a model is missing.
+    if model_id is None or _is_downloaded(model_id):
+        return nothing_needed
     plan = build_plan()
-    if model_id is None or not plan["lemonade"]["reachable"]:
-        return {"job": job, "needed": False, "model": None, "disk_free_gb": None}
+    if not plan["lemonade"]["reachable"]:
+        return nothing_needed
     entry = next(
         (e for e in plan["catalog"] if model_choice.ids_match(e["id"], model_id)),
         None,
     )
     if entry is None or entry["downloaded"]:
-        return {"job": job, "needed": False, "model": None, "disk_free_gb": None}
+        return nothing_needed
     return {
         "job": job,
         "needed": True,
@@ -1002,11 +1242,17 @@ def set_model_skipped(
         _refuse_withheld(model_id)
     if skipped:
         plan = build_plan(profile, skip_chat_model)
-        planned = [e["id"] for e in plan["catalog"] if e["planned"]]
-        if not any(model_choice.ids_match(model_id, m) for m in planned):
+        # A vision model already on disk is skippable too: setup would test it.
+        skippable = [
+            e["id"]
+            for e in plan["catalog"]
+            if e["planned"]
+            or (model_choice.ROLE_VISION in e["roles"] and e["downloaded"])
+        ]
+        if not any(model_choice.ids_match(model_id, m) for m in skippable):
             raise UnknownModel(
                 f"{model_id} is not one of the models setup downloads "
-                f"({', '.join(planned)}), so there is nothing to skip."
+                f"({', '.join(skippable)}), so there is nothing to skip."
             )
     try:
         model_choice.set_skipped(model_id, skipped)
@@ -1020,7 +1266,7 @@ def remove_model(model_id: str) -> float:
     It joins ``skipped_models`` so the next setup does not pull it back.
     """
     from gaia.config import GaiaConfigError
-    from gaia.llm.lemonade_client import LemonadeClientError
+    from gaia.llm.lemonade_client import LemonadeClientError, listed_download_gb
 
     client = _require_client(f"remove {model_id}")
     try:
@@ -1046,7 +1292,7 @@ def remove_model(model_id: str) -> float:
             f"{model_id} was removed, but GAIA could not record it as skipped, so "
             f"the next setup downloads it again: {e}"
         ) from e
-    size = entry.get("size")
+    size = listed_download_gb(model_id, entry.get("size"))
     return round(float(size), 1) if isinstance(size, (int, float)) else 0.0
 
 
@@ -1060,7 +1306,7 @@ def _download_entry(model_id: str):
     if entry is None:
         raise UnknownModel(
             f"{model_id} is not a model GAIA knows or one in this Lemonade "
-            "Server. Add it in Settings → Agent & model first."
+            "Server. Add it in Settings → Models → Model provider first."
         )
     return plan, entry
 

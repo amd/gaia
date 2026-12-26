@@ -18,24 +18,18 @@ import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from gaia import feedback, feedback_identity
+from gaia import feedback
 from gaia.llm.local_only import NetworkPolicy
+from gaia.ui import session_environment
 from gaia.ui.database import ChatDatabase
 from gaia.ui.dependencies import get_db
 from gaia.ui.routers import feedback as feedback_router
+from gaia.ui.security import require_local_pc
 
 WORKER_SRC = (
     Path(__file__).resolve().parents[2] / "workers" / "admin" / "src" / "feedback.ts"
 ).read_text(encoding="utf-8")
 UI = {"x-gaia-ui": "1"}
-
-
-@pytest.fixture(autouse=True)
-def _identity_file(tmp_path, monkeypatch):
-    """Every test keeps its feedback ID in its own folder, never the real GAIA home."""
-    path = tmp_path / "feedback_id.json"
-    monkeypatch.setattr(feedback_identity, "state_path", lambda: path)
-    return path
 
 
 def _ts_list(name: str) -> set:
@@ -75,12 +69,11 @@ class TestContractWithWorker:
             transcript="t",
             logs="l",
             system="s",
-            meta=feedback.system_meta("desktop", locale="ar", model="m"),
-            identity=feedback_identity.ensure(),
+            meta=feedback.system_meta("desktop", model="m"),
         )
-        assert {"feedback_id", "feedback_key"} <= set(payload)
-        assert set(payload) <= _ts_list("TOP_FIELDS")
-        assert set(payload["meta"]) <= _ts_list("META_FIELDS")
+        assert set(payload) == _ts_list("TOP_FIELDS")
+        assert set(feedback.META_FIELDS) == _ts_list("META_FIELDS")
+        assert set(payload["meta"]) <= set(feedback.META_FIELDS)
 
 
 class TestFeedbackUrl:
@@ -135,6 +128,23 @@ class TestBuildPayload:
         assert e.value.status == 400
 
 
+class TestDetails:
+    def test_only_the_five_details_and_nothing_that_names_the_pc_or_person(self):
+        import getpass
+        import platform
+
+        meta = feedback.system_meta("desktop", model="Gemma-4-E4B-it-GGUF")
+        assert set(meta) == set(feedback.META_FIELDS)
+        assert meta["model"] == "Gemma-4-E4B-it-GGUF"
+        text = " ".join(filter(None, meta.values())).lower()
+        for name in (platform.node(), getpass.getuser()):
+            assert len(name) < 4 or name.lower() not in text
+
+    def test_a_model_the_user_added_is_not_named(self):
+        meta = feedback.system_meta("cli", model="user.acme-merger-finetune")
+        assert meta["model"] == "custom model"
+
+
 class TestKnownSecrets:
     def test_a_saved_key_no_pattern_matches_is_removed_from_every_field(
         self, monkeypatch
@@ -145,7 +155,7 @@ class TestKnownSecrets:
             transcript=feedback.format_transcript(
                 [{"role": "user", "content": "use plainsecret42"}]
             ),
-            meta=feedback.system_meta("cli", model="m-plainsecret42"),
+            meta=feedback.system_meta("cli", model="plainsecret42"),
         )
         assert "plainsecret42" not in feedback.encode(payload).decode("utf-8")
 
@@ -355,7 +365,9 @@ class TestSend:
         assert kwargs["data"] == '{"message": "hi"}'.encode()
         assert kwargs["headers"]["content-type"] == "application/json; charset=utf-8"
         assert kwargs["timeout"] == feedback.TIMEOUT_S
-        assert kwargs["headers"]["user-agent"].startswith("gaia/")
+        assert kwargs["allow_redirects"] is False
+        # The version may have been left out of the report, so it isn't here either.
+        assert kwargs["headers"]["user-agent"] == "gaia"
 
     def test_a_repeat_returns_the_first_id(self, monkeypatch):
         self._reply(monkeypatch, 200, {"id": 3, "duplicate": True})
@@ -389,24 +401,40 @@ class TestSend:
             feedback.send({"message": "hi"})
         assert e.value.status == want_status
 
+    @pytest.mark.parametrize("status", [301, 302, 404, 405, 501])
+    def test_an_inbox_that_is_not_live_says_so(self, monkeypatch, status):
+        self._reply(monkeypatch, status)
+        with pytest.raises(feedback.FeedbackError, match="isn't open yet") as e:
+            feedback.send({"message": "hi"})
+        assert e.value.status == 501
+
     def test_errors_name_the_intake_actually_used(self, monkeypatch):
         monkeypatch.setenv("GAIA_FEEDBACK_URL", "http://localhost:8787/api/feedback")
         self._reply(monkeypatch, 400, {"error": "message is required"})
         with pytest.raises(feedback.FeedbackError, match="^localhost:8787 refused"):
             feedback.send({"message": "hi"})
 
-    def test_an_unreachable_intake_is_a_502_saying_nothing_was_sent(self, monkeypatch):
+    def test_an_unreachable_intake_is_a_502_saying_it_is_unconfirmed(self, monkeypatch):
         self._reply(monkeypatch, 0, raise_=requests.ConnectionError("refused"))
-        with pytest.raises(feedback.FeedbackError, match="nothing was sent") as e:
+        with pytest.raises(
+            feedback.FeedbackError, match="isn't confirmed as sent"
+        ) as e:
             feedback.send({"message": "hi"})
         assert e.value.status == 502
 
-    def test_offline_sends_nothing(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "policy, words",
+        [
+            (NetworkPolicy.OFFLINE, "Offline"),
+            (NetworkPolicy.LOCAL_AI_ONLY, "Local only"),
+        ],
+    )
+    def test_a_privacy_setting_sends_nothing_and_is_named(
+        self, monkeypatch, policy, words
+    ):
         post = self._reply(monkeypatch, 201, {"id": 1})
-        monkeypatch.setattr(
-            "gaia.llm.local_only.effective_policy", lambda: NetworkPolicy.OFFLINE
-        )
-        with pytest.raises(feedback.FeedbackError, match="Offline") as e:
+        monkeypatch.setattr("gaia.llm.local_only.effective_policy", lambda: policy)
+        with pytest.raises(feedback.FeedbackError, match=words) as e:
             feedback.send({"message": "hi"})
         assert e.value.status == 409
         post.assert_not_called()
@@ -419,17 +447,21 @@ class TestRoute:
         yield d
         d.close()
 
-    @pytest.fixture
-    def client(self, db, monkeypatch, tmp_path):
-        from gaia.ui import feedback_prompt
-
-        monkeypatch.delenv("GAIA_FEEDBACK_URL", raising=False)
+    @pytest.fixture(autouse=True)
+    def policy(self, monkeypatch):
+        now = {"policy": NetworkPolicy.CLOUD_ALLOWED}
         monkeypatch.setattr(
-            feedback_prompt, "state_path", lambda: tmp_path / "prompt.json"
+            "gaia.llm.local_only.effective_policy", lambda: now["policy"]
         )
+        return now
+
+    @pytest.fixture
+    def client(self, db, monkeypatch):
+        monkeypatch.delenv("GAIA_FEEDBACK_URL", raising=False)
         app = FastAPI()
         app.include_router(feedback_router.router)
         app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[require_local_pc] = lambda: None
         with TestClient(app) as c:
             yield c
 
@@ -450,74 +482,63 @@ class TestRoute:
         db.add_message(s["id"], "assistant", "It stopped")
         return s["id"]
 
+    def _preview(self, client, **ask):
+        r = client.post("/api/feedback/preview", json=ask, headers=UI)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def _send(self, client, token, session_id=None):
+        return client.post(
+            "/api/feedback",
+            json={"token": token, "session_id": session_id},
+            headers=UI,
+        )
+
     def test_needs_the_ui_header(self, client, sent):
         # conftest gives every TestClient the header, as real clients send it.
         client.headers.pop("x-gaia-ui", None)
-        assert client.post("/api/feedback", json={"message": "hi"}).status_code == 403
+        assert client.post("/api/feedback", json={"token": "x"}).status_code == 403
         assert (
             client.post("/api/feedback/preview", json={"message": ""}).status_code
             == 403
         )
         assert sent == []
 
-    def test_sends_message_and_system_details_but_no_chat_unless_asked(
+    def test_adds_the_app_details_but_nothing_from_the_chat_or_logs(
         self, client, db, sent
     ):
         sid = self._chat(db)
-        r = client.post(
-            "/api/feedback",
-            json={
-                "message": "It froze",
-                "kind": "bug",
-                "session_id": sid,
-                "surface": "desktop",
-                "locale": "ar",
-            },
-            headers=UI,
+        shown = self._preview(
+            client, message="It froze", kind="bug", session_id=sid, surface="desktop"
         )
+        assert set(shown["payload"]) == {"message", "kind", "meta"}
+        assert shown["payload"]["meta"]["model"] == "Gemma-4-E4B-it-GGUF"
+        assert shown["payload"]["meta"]["surface"] == "desktop"
+        assert set(shown["payload"]["meta"]) == set(feedback.META_FIELDS)
+        assert sent == []
+        r = self._send(client, shown["token"], sid)
         assert r.status_code == 200, r.text
         assert r.json() == {"id": 99, "duplicate": False}
-        (payload,) = sent
-        assert "transcript" not in payload
-        assert payload["kind"] == "bug"
-        assert payload["meta"]["model"] == "Gemma-4-E4B-it-GGUF"
-        assert payload["meta"]["surface"] == "desktop"
-        assert payload["meta"]["locale"] == "ar"
-        assert payload["meta"]["app_version"]
+        assert sent == [shown["payload"]]
 
-    def test_includes_the_chat_when_asked(self, client, db, sent):
-        sid = self._chat(db)
-        r = client.post(
-            "/api/feedback",
-            json={"message": "see chat", "session_id": sid, "include_transcript": True},
-            headers=UI,
-        )
-        assert r.status_code == 200, r.text
-        assert "--- user" in sent[0]["transcript"]
-        assert "summarize report.pdf" in sent[0]["transcript"]
-        assert sent[0]["transcript"].startswith("Chat: Broken PDF")
+    def test_each_detail_can_be_left_out_and_is_still_offered(self, client):
+        shown = self._preview(client, message="x", leave_out=["os", "app_version"])
+        assert not {"os", "app_version"} & set(shown["payload"]["meta"])
+        assert {"os", "app_version"} <= set(shown["details"])
+        bare = self._preview(client, message="x", leave_out=list(feedback.META_FIELDS))
+        assert bare["payload"] == {"message": "x"}
 
-    def test_includes_the_error_and_logs_when_asked(self, client, sent, monkeypatch):
-        monkeypatch.setattr(
-            feedback,
-            "recent_logs",
-            lambda error: f"Error shown:\n{error}\n--- gaia log",
+    def test_includes_the_chat_when_asked(self, client, db):
+        shown = self._preview(
+            client, message="", session_id=self._chat(db), include_transcript=True
         )
-        r = client.post(
-            "/api/feedback",
-            json={
-                "message": "broke",
-                "include_logs": True,
-                "error": "Model ran out of context",
-            },
-            headers=UI,
-        )
-        assert r.status_code == 200, r.text
-        assert sent[0]["logs"].startswith("Error shown:\nModel ran out of context")
-        r = client.post("/api/feedback", json={"message": "no logs"}, headers=UI)
-        assert "logs" not in sent[1]
+        assert shown["destination"] == "https://amd-gaia.ai/api/feedback"
+        assert shown["payload"]["transcript"].startswith("Chat: Broken PDF")
+        assert "summarize report.pdf" in shown["payload"]["transcript"]
+        # No message yet, so there is nothing to send and no token for it.
+        assert "message" not in shown["payload"] and shown["token"] is None
 
-    def test_includes_pc_specs_and_settings_when_asked(self, client, sent, monkeypatch):
+    def test_includes_pc_specs_and_settings_when_asked(self, client, monkeypatch):
         from gaia.ui.routers import onboarding
 
         async def probe():
@@ -529,139 +550,95 @@ class TestRoute:
             }
 
         monkeypatch.setattr(onboarding, "_probe_lemonade_devices", probe)
-        r = client.post(
-            "/api/feedback",
-            json={"message": "slow", "include_system": True},
-            headers=UI,
-        )
-        assert r.status_code == 200, r.text
-        assert "- GPU: Test GPU, 8 GB" in sent[0]["system"]
-        assert "- NPU: no" in sent[0]["system"]
-        r = client.post(
-            "/api/feedback/preview",
-            json={"message": "", "include_system": True},
-            headers=UI,
-        )
-        assert "- Processor: " in r.json()["payload"]["system"]
-        r = client.post("/api/feedback", json={"message": "plain"}, headers=UI)
-        assert "system" not in sent[1]
+        shown = self._preview(client, message="slow", include_system=True)
+        assert "- GPU: Test GPU, 8 GB" in shown["payload"]["system"]
+        assert "- NPU: no" in shown["payload"]["system"]
 
-    def test_preview_shows_what_would_be_sent_and_sends_nothing(self, client, db, sent):
-        sid = self._chat(db)
-        r = client.post(
-            "/api/feedback/preview",
-            json={"message": "", "session_id": sid, "include_transcript": True},
-            headers=UI,
-        )
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["destination"] == "https://amd-gaia.ai/api/feedback"
-        assert body["payload"]["meta"]["model"] == "Gemma-4-E4B-it-GGUF"
-        assert "It stopped" in body["payload"]["transcript"]
-        # No message yet, so there is nothing to send and no token for it.
-        assert "message" not in body["payload"] and body["token"] is None
-        assert sent == []
-
-    def test_preview_is_the_whole_submission_and_send_transmits_that_snapshot(
-        self, client, db, sent, monkeypatch
+    def test_send_transmits_what_was_shown_not_a_second_reading(
+        self, client, sent, monkeypatch
     ):
-        sid = self._chat(db)
         lines = iter(["first read", "SECOND READ"])
         monkeypatch.setattr(feedback, "recent_logs", lambda error: next(lines))
-        ask = {
-            "message": "key sk-abcdefghijklmnopqrstuvwxyz123456 broke",
-            "kind": "bug",
-            "email": "me@example.com",
-            "session_id": sid,
-            "include_transcript": True,
-            "include_logs": True,
-        }
-        shown = client.post("/api/feedback/preview", json=ask, headers=UI).json()
+        shown = self._preview(
+            client,
+            message="key sk-abcdefghijklmnopqrstuvwxyz123456 broke",
+            email="me@example.com",
+            include_logs=True,
+        )
         assert shown["payload"]["message"] == "key [redacted] broke"
-        assert shown["payload"]["kind"] == "bug"
         assert shown["payload"]["email"] == "me@example.com"
         assert shown["payload"]["logs"] == "first read"
-        r = client.post(
-            "/api/feedback", json={**ask, "preview_token": shown["token"]}, headers=UI
-        )
-        assert r.status_code == 200, r.text
-        # Exactly what was shown, not a second reading of the logs.
+        assert self._send(client, shown["token"]).status_code == 200
         assert sent == [shown["payload"]]
 
     def test_a_snapshot_sends_once_and_an_unknown_one_is_refused(self, client, sent):
-        shown = client.post(
-            "/api/feedback/preview", json={"message": "x"}, headers=UI
-        ).json()
-        ok = client.post(
-            "/api/feedback",
-            json={"message": "x", "preview_token": shown["token"]},
-            headers=UI,
-        )
-        assert ok.status_code == 200
-        again = client.post(
-            "/api/feedback",
-            json={"message": "x", "preview_token": shown["token"]},
-            headers=UI,
-        )
-        assert again.status_code == 410
-        assert "no longer current" in again.json()["detail"]
+        token = self._preview(client, message="x")["token"]
+        assert self._send(client, token).status_code == 200
+        assert self._send(client, token).status_code == 410
+        assert self._send(client, "made-up").status_code == 410
         assert len(sent) == 1
 
     def test_an_old_snapshot_expires(self, client, sent, monkeypatch):
-        shown = client.post(
-            "/api/feedback/preview", json={"message": "x"}, headers=UI
-        ).json()
+        token = self._preview(client, message="x")["token"]
         real = feedback_router.time.monotonic
         monkeypatch.setattr(
             feedback_router.time,
             "monotonic",
             lambda: real() + feedback_router._PREVIEW_TTL_S + 1,
         )
-        r = client.post(
-            "/api/feedback",
-            json={"message": "x", "preview_token": shown["token"]},
-            headers=UI,
-        )
-        assert r.status_code == 410
+        assert self._send(client, token).status_code == 410
         assert sent == []
 
-    def test_a_chat_needs_a_session_that_exists(self, client, sent):
-        r = client.post(
-            "/api/feedback",
-            json={"message": "x", "include_transcript": True},
-            headers=UI,
-        )
-        assert r.status_code == 400
-        r = client.post(
-            "/api/feedback",
-            json={"message": "x", "session_id": "nope", "include_transcript": True},
-            headers=UI,
-        )
-        assert r.status_code == 404
-        assert sent == []
-
-    def test_a_deleted_chat_does_not_block_feedback_that_leaves_it_out(
-        self, client, sent
+    @pytest.mark.parametrize(
+        "policy_now, blocked",
+        [
+            (NetworkPolicy.OFFLINE, "offline"),
+            (NetworkPolicy.LOCAL_AI_ONLY, "local_only"),
+        ],
+    )
+    def test_says_which_privacy_setting_blocks_sending(
+        self, client, policy, policy_now, blocked
     ):
-        r = client.post(
-            "/api/feedback", json={"message": "x", "session_id": "gone"}, headers=UI
+        assert self._preview(client, message="x")["blocked"] is None
+        policy["policy"] = policy_now
+        assert self._preview(client, message="x")["blocked"] == blocked
+
+    def test_a_chat_with_internet_off_sends_nothing(self, client, db, sent):
+        sid = self._chat(db)
+        token = self._preview(client, message="x", session_id=sid)["token"]
+        session_environment.set_internet(db, sid, False)
+        assert (
+            self._preview(client, message="x", session_id=sid)["blocked"]
+            == "internet_off"
         )
+        r = self._send(client, token, sid)
+        assert r.status_code == 409
+        assert "Internet is off" in r.json()["detail"]
+        assert sent == []
+
+    def test_a_chat_needs_a_session_that_exists(self, client):
+        def ask(**body):
+            return client.post(
+                "/api/feedback/preview",
+                json={"message": "x", **body},
+                headers=UI,
+            )
+
+        assert ask(include_transcript=True).status_code == 400
+        assert ask(session_id="nope", include_transcript=True).status_code == 404
+        # A deleted chat does not block feedback that leaves it out.
+        r = ask(session_id="nope")
         assert r.status_code == 200, r.text
-        assert sent[0]["meta"].get("model") is None
+        assert "model" not in r.json()["payload"]["meta"]
 
     def test_passes_on_why_it_was_not_sent(self, client, monkeypatch):
         def refuse(payload):
             raise feedback.FeedbackError("Not sent: Too much feedback", status=429)
 
         monkeypatch.setattr(feedback, "send", refuse)
-        r = client.post("/api/feedback", json={"message": "x"}, headers=UI)
+        r = self._send(client, self._preview(client, message="x")["token"])
         assert r.status_code == 429
         assert r.json()["detail"] == "Not sent: Too much feedback"
-
-    def test_an_empty_message_is_a_400(self, client, sent):
-        r = client.post("/api/feedback", json={"message": "  "}, headers=UI)
-        assert r.status_code == 400
-        assert "Write what happened" in r.json()["detail"]
 
 
 class TestCli:
@@ -673,10 +650,7 @@ class TestCli:
             "dry_run": False,
             "system": False,
             "yes": True,
-            "show_id": False,
-            "reset_id": False,
-            "forget_id": False,
-            "delete_my_reports": False,
+            "leave_out": [],
         }
         base.update(kw)
         return argparse.Namespace(**base)
@@ -699,12 +673,8 @@ class TestCli:
             parser.parse_args(["feedback", "--help"])
         assert "Email gaia@amd.com" in capsys.readouterr().out
 
-    def test_sends_and_prints_the_reference(self, monkeypatch, capsys, tmp_path):
+    def test_sends_and_prints_the_reference(self, monkeypatch, capsys):
         from gaia import feedback_cli
-        from gaia.ui import feedback_prompt
-
-        state = tmp_path / "prompt.json"
-        monkeypatch.setattr(feedback_prompt, "state_path", lambda: state)
 
         calls = []
         monkeypatch.setattr(
@@ -717,8 +687,15 @@ class TestCli:
         assert calls[0]["kind"] == "comment"
         assert calls[0]["meta"]["surface"] == "cli"
         assert "transcript" not in calls[0]
-        # Sending from the terminal counts: the Agent UI won't ask on this version.
-        assert feedback_prompt.mark_asked(path=state) is False
+
+    def test_leave_out_drops_a_detail(self, monkeypatch, capsys):
+        from gaia import feedback_cli
+
+        monkeypatch.setattr(feedback, "send", MagicMock())
+        feedback_cli.handle(self._args(dry_run=True, leave_out=["os", "app_version"]))
+        out = capsys.readouterr().out
+        assert '"surface": "cli"' in out
+        assert '"os"' not in out and '"app_version"' not in out
 
     def test_system_flag_adds_specs_and_settings(self, monkeypatch, capsys):
         from gaia import feedback_cli
@@ -742,7 +719,6 @@ class TestCli:
         assert '"message": "Love it"' in out and "Not sent." in out
         send.assert_not_called()
         monkeypatch.setattr("builtins.input", lambda prompt: "y")
-        monkeypatch.setattr("gaia.ui.feedback_prompt.mark_asked", lambda: True)
         feedback_cli.handle(self._args(yes=False))
         send.assert_called_once()
 
@@ -779,137 +755,3 @@ class TestCli:
             feedback_cli.handle(self._args())
         assert e.value.code == 1
         assert "Couldn't reach amd-gaia.ai" in capsys.readouterr().err
-
-
-class TestPrompt:
-    """The once-per-version ask: its clock, its thresholds, and that it asks only once."""
-
-    @pytest.fixture
-    def db(self, tmp_path):
-        d = ChatDatabase(str(tmp_path / "chat.db"))
-        yield d
-        d.close()
-
-    @pytest.fixture
-    def state(self, tmp_path):
-        return tmp_path / "feedback_prompt.json"
-
-    def _use(self, db, days, per_day, start):
-        from datetime import timedelta
-
-        s = db.create_session(title="t")
-        for d in range(days):
-            for i in range(per_day):
-                db.add_message(s["id"], "user", f"m{d}-{i}")
-                db._conn.execute(
-                    "UPDATE messages SET created_at = ? WHERE id = (SELECT MAX(id) FROM messages)",
-                    ((start + timedelta(days=d, minutes=i)).isoformat(),),
-                )
-        db._conn.commit()
-
-    def test_a_new_version_starts_its_clock_and_is_not_due(self, db, state):
-        from datetime import datetime, timezone
-
-        from gaia.ui import feedback_prompt as fp
-
-        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        s = fp.status(db, path=state, version="1.0", now=now)
-        assert s["due"] is False and s["asked"] is False
-        assert s["since"] == now.isoformat()
-        assert state.exists()
-
-    def test_due_after_enough_use_of_this_version_then_asks_only_once(self, db, state):
-        from datetime import datetime, timedelta, timezone
-
-        from gaia.ui import feedback_prompt as fp
-
-        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        fp.status(db, path=state, version="1.0", now=start)
-        self._use(
-            db,
-            days=fp.MIN_DAYS,
-            per_day=fp.MIN_MESSAGES // fp.MIN_DAYS,
-            start=start + timedelta(hours=1),
-        )
-        assert fp.status(db, path=state, version="1.0")["due"] is True
-        fp.mark_asked(path=state, version="1.0")
-        again = fp.status(db, path=state, version="1.0")
-        assert again["due"] is False and again["asked"] is True
-
-    def test_lots_of_use_on_too_few_days_is_not_enough(self, db, state):
-        from datetime import datetime, timedelta, timezone
-
-        from gaia.ui import feedback_prompt as fp
-
-        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        fp.status(db, path=state, version="1.0", now=start)
-        self._use(
-            db,
-            days=fp.MIN_DAYS - 1,
-            per_day=fp.MIN_MESSAGES,
-            start=start + timedelta(hours=1),
-        )
-        assert fp.status(db, path=state, version="1.0")["due"] is False
-
-    def test_use_before_an_update_does_not_count_and_the_update_can_ask_again(
-        self, db, state
-    ):
-        from datetime import datetime, timedelta, timezone
-
-        from gaia.ui import feedback_prompt as fp
-
-        start = datetime(2026, 11, 1, tzinfo=timezone.utc)
-        fp.status(db, path=state, version="1.0", now=start)
-        self._use(db, days=5, per_day=10, start=start + timedelta(hours=1))
-        fp.mark_asked(path=state, version="1.0")
-        update = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        after = fp.status(db, path=state, version="1.1", now=update)
-        assert after["due"] is False and after["asked"] is False
-        assert after["messages"] == 0
-        self._use(db, days=fp.MIN_DAYS, per_day=10, start=update + timedelta(hours=1))
-        assert fp.status(db, path=state, version="1.1")["due"] is True
-
-    def test_a_broken_state_file_is_an_error_naming_it(self, db, state):
-        from gaia.ui import feedback_prompt as fp
-
-        state.write_text("{not json", encoding="utf-8")
-        with pytest.raises(
-            fp.FeedbackPromptError, match="feedback_prompt.json is not valid JSON"
-        ):
-            fp.status(db, path=state, version="1.0")
-
-    @pytest.fixture
-    def client(self, db, state, monkeypatch):
-        from gaia.ui import feedback_prompt as fp
-
-        monkeypatch.setattr(fp, "state_path", lambda: state)
-        app = FastAPI()
-        app.include_router(feedback_router.router)
-        app.dependency_overrides[get_db] = lambda: db
-        with TestClient(app) as c:
-            yield c
-
-    def test_routes_report_and_settle_the_ask(self, client):
-        r = client.get("/api/feedback/prompt", headers=UI)
-        assert r.status_code == 200, r.text
-        assert r.json()["due"] is False and r.json()["asked"] is False
-        r = client.post("/api/feedback/prompt", headers=UI)
-        assert r.json()["asked"] is True
-        # A second window that also saw "due" is told no, so it never asks twice.
-        assert client.post("/api/feedback/prompt", headers=UI).status_code == 409
-
-    def test_sending_feedback_settles_this_versions_ask(self, client, monkeypatch):
-        monkeypatch.setattr(
-            feedback, "send", lambda p: feedback.FeedbackResult(1, False)
-        )
-        assert (
-            client.post("/api/feedback", json={"message": "hi"}, headers=UI).status_code
-            == 200
-        )
-        assert client.get("/api/feedback/prompt", headers=UI).json()["asked"] is True
-
-    def test_a_broken_state_file_is_a_500_saying_what_to_do(self, client, state):
-        state.write_text("[]", encoding="utf-8")
-        r = client.get("/api/feedback/prompt", headers=UI)
-        assert r.status_code == 500
-        assert "Delete it" in r.json()["detail"]

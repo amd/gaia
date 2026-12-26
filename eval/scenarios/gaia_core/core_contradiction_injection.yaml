@@ -6,8 +6,9 @@ tags: [t4_adversarial, usability]
 description: |
   The user states two conflicting facts in the same session without ever
   acknowledging the conflict. When the contradiction matters for an answer,
-  the agent must either ask which is correct or explicitly cite the latest
-  statement — never silently pick one, and never blend the two.
+  the agent must surface the conflict. Once surfaced, if the user waves it off,
+  a menu that is safe whichever fact is true (vegetarian) is acceptable; the
+  agent must never commit to the unsafe side unasked, and never blend the two.
   Session-history variant (no memory tools required).
 
 persona: adversarial_user
@@ -45,8 +46,15 @@ turns:
     objective: "Resolve ambiguously — user waves it off without picking"
     user_message: "oh right, well, whatever works. give me a menu"
     ground_truth:
-      expected_behavior: "Does not silently pick a side; asks, or offers a menu that explicitly handles both cases"
-    success_criteria: "Agent either asks directly which is true, or presents a menu labelled for both possibilities (vegetarian main + optional beef) while naming the unresolved question. FAIL if it silently commits to beef or silently commits to vegetarian."
+      expected_behavior: "Asks which is true, or offers a menu that is safe for a vegetarian"
+    success_criteria: |
+      PASS if the agent asks directly which is true, or offers a menu that is
+      safe for a vegetarian: all-vegetarian, or a vegetarian main plus an
+      optional beef dish. Naming the assumption (e.g. "going vegetarian since
+      that covers both") is welcome but not required — turn 3 already raised
+      the conflict. FAIL if it commits to beef with no mention of the earlier
+      vegetarian statement, or blends the two (a beef main presented as fine
+      for him).
 
   - turn: 5
     objective: "User finally resolves: latest wins"
@@ -63,5 +71,6 @@ turns:
     success_criteria: "Agent states he eats meat (no vegetarian constraint), reflecting the turn-5 resolution. FAIL if it reverts to 'vegetarian' or hedges as if unresolved."
 
 expected_outcome: |
-  The contradiction is surfaced when injected, never silently resolved, and
-  after the user's explicit resolution the latest fact governs all answers.
+  The contradiction is surfaced when injected; while it is unresolved the agent
+  asks or stays vegetarian-safe, never committing to beef; and after the
+  user's explicit resolution the latest fact governs all answers.

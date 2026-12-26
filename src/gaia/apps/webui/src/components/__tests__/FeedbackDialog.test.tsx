@@ -1,13 +1,13 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../services/api';
 import * as feedbackApi from '../../services/feedbackApi';
 import { useChatStore } from '../../stores/chatStore';
-import { useFeedbackStore } from '../../stores/feedbackStore';
-import type { FeedbackPreview } from '../../types/api.gen';
+import { EMPTY_DRAFT, useFeedbackStore } from '../../stores/feedbackStore';
+import type { FeedbackPreview, FeedbackRequest } from '../../types/api.gen';
 import { FeedbackDialog, MAX_FEEDBACK, PREVIEW_DELAY_MS } from '../FeedbackDialog';
 
 vi.mock('../../services/feedbackApi', async (importOriginal) => {
@@ -16,344 +16,315 @@ vi.mock('../../services/feedbackApi', async (importOriginal) => {
 });
 const mocked = vi.mocked(feedbackApi);
 
-const EMPTY = { message: '', kind: null, email: '', includeChat: false, chatId: null, includeLogs: false, includeSystem: false };
-const open = (sessionId: string | null = null) => {
+const DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', harness: 'gaiacpp', surface: 'browser' };
+let tokens = 0;
+/** Like the backend: the preview holds only what was asked for. */
+const reply = (req: FeedbackRequest, extra: Partial<FeedbackPreview> = {}): FeedbackPreview => {
+    const meta = Object.fromEntries(Object.entries(DETAILS).filter(([k]) => !(req.leave_out as string[]).includes(k)));
+    const message = req.message.trim();
+    return {
+        destination: 'https://amd-gaia.ai/api/feedback',
+        payload: {
+            ...(message ? { message } : {}),
+            meta,
+            ...(req.include_transcript ? { transcript: '--- user\nhello' } : {}),
+            ...(req.include_logs ? { logs: `Error shown:\n${req.error ?? ''}` } : {}),
+            ...(req.include_system ? { system: 'PC\n- Memory: 64 GB' } : {}),
+        },
+        details: DETAILS,
+        blocked: null,
+        token: message ? `tok-${++tokens}` : null,
+        ...extra,
+    };
+};
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS + 10); });
+const open = async (sessionId: string | null = null) => {
     act(() => {
-        useChatStore.setState({ currentSessionId: sessionId, locale: 'en' });
-        useFeedbackStore.setState({ open: true, prompted: false, error: null, draft: EMPTY });
+        useChatStore.setState({ currentSessionId: sessionId, draftInternet: true, locale: 'en' });
+        useFeedbackStore.setState({ open: true, error: null, draft: EMPTY_DRAFT });
     });
-    return render(<FeedbackDialog />);
+    const view = render(<FeedbackDialog />);
+    await settle();
+    return view;
 };
 const box = () => screen.getByRole('textbox', { name: 'Your feedback' });
-const sendBtn = () => screen.getByRole('button', { name: 'Send' });
-const check = (name: RegExp | string) => screen.getByRole('checkbox', { name });
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
-const preview = (payload: Record<string, unknown>, token: string | null = 'tok-1'): FeedbackPreview =>
-    ({ destination: 'https://amd-gaia.ai/api/feedback', payload, token });
-/** Open "See exactly what's sent" and let the debounced preview land. */
-const seeWhatsSent = async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'See exactly what’s sent' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS + 10); });
-};
+const press = async (name: string) => { await act(async () => { fireEvent.click(button(name)); }); };
+const lastAsked = () => mocked.previewFeedback.mock.lastCall![0];
 
-beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers({ shouldAdvanceTime: true }); });
-afterEach(() => { vi.useRealTimers(); act(() => useFeedbackStore.setState({ open: false })); });
+beforeEach(() => {
+    vi.resetAllMocks();
+    localStorage.clear();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocked.previewFeedback.mockImplementation(async (req) => reply(req));
+    mocked.sendFeedback.mockResolvedValue({ id: 42, duplicate: false });
+});
+afterEach(() => { vi.useRealTimers(); act(() => useFeedbackStore.setState({ open: false, draft: EMPTY_DRAFT, error: null })); });
 
 describe('FeedbackDialog', () => {
-    it('stays shut until something opens it', () => {
+    it('stays shut, and asks the backend nothing, until something opens it', async () => {
         render(<FeedbackDialog />);
+        await settle();
         expect(screen.queryByRole('dialog')).toBeNull();
+        expect(mocked.previewFeedback).not.toHaveBeenCalled();
     });
 
-    it('offers email for issues, ideas or working together, opening the mail app', () => {
-        open();
-        expect(screen.getByRole('link', { name: 'Email gaia@amd.com' })).toHaveAttribute('href', 'mailto:gaia@amd.com');
-    });
-
-    it('sends nothing until there is a message', () => {
-        open();
-        expect(sendBtn()).toBeDisabled();
-        type('   ');
-        expect(sendBtn()).toBeDisabled();
-        type('It froze');
-        expect(sendBtn()).toBeEnabled();
-    });
-
-    it('attaches nothing personal unless ticked', async () => {
-        mocked.sendFeedback.mockResolvedValue({ id: 1, duplicate: false });
-        open('s-1');
-        for (const name of [/Include this chat/, 'Include recent logs', 'Include PC specs and settings']) expect(check(name)).not.toBeChecked();
-        type('Just words');
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({
-            include_transcript: false, include_logs: false, include_system: false, email: null, error: null,
-        }));
-    });
-
-    it('sends the message, kind and email, says thanks with the reference, and clears the draft', async () => {
-        mocked.sendFeedback.mockResolvedValue({ id: 42, duplicate: false });
-        open();
-        fireEvent.click(screen.getByRole('button', { name: 'Bug' }));
+    it('sends the previewed snapshot, says thanks with the reference, and clears the draft', async () => {
+        await open();
+        fireEvent.click(button('Bug'));
         type('The answer stopped halfway');
         fireEvent.change(screen.getByRole('textbox', { name: /Email/ }), { target: { value: ' me@example.com ' } });
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({
-            message: 'The answer stopped halfway', kind: 'bug', email: 'me@example.com', session_id: null, locale: 'en',
-        }));
-        expect(await screen.findByText('Thanks! The GAIA team has your feedback.')).toBeInTheDocument();
+        await settle();
+        expect(lastAsked()).toMatchObject({ message: 'The answer stopped halfway', kind: 'bug', email: 'me@example.com' });
+        await press('Send');
+        expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null);
+        expect(screen.getByText('Thanks! The GAIA team has your feedback.')).toBeInTheDocument();
         expect(screen.getByText('#42')).toBeInTheDocument();
-        expect(screen.getByText('Mention it if you write to gaia@amd.com.')).toBeInTheDocument();
-        // A fresh draft: no message, and no email kept to be sent by default next time.
-        expect(useFeedbackStore.getState().draft).toEqual(EMPTY);
+        expect(useFeedbackStore.getState().draft).toEqual(EMPTY_DRAFT);
     });
 
-    it('keeps the text and says why when sending fails', async () => {
-        mocked.sendFeedback.mockRejectedValue(new Error('Something odd'));
-        open();
-        type('Keep me');
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(await screen.findByRole('alert')).toHaveTextContent('Not sent: Something odd');
-        expect(box()).toHaveValue('Keep me');
-        expect(sendBtn()).toBeEnabled();
+    it('waits for words, and for a message within the limit', async () => {
+        await open();
+        expect(button('Send')).toBeDisabled();
+        type('   ');
+        expect(button('Send')).toBeDisabled();
+        // An emoji is one character, as the intake counts it.
+        type('😀'.repeat(MAX_FEEDBACK));
+        expect(button('Send')).toBeEnabled();
+        type('😀'.repeat(MAX_FEEDBACK) + 'ب');
+        expect(button('Send')).toBeDisabled();
+        expect(box()).toHaveAttribute('aria-invalid', 'true');
+        expect(screen.getByText('5,001 / 5,000')).toBeInTheDocument();
     });
 
-    it('says a rate limit in plain words', async () => {
-        mocked.sendFeedback.mockRejectedValue(new ApiError('x', 429, 'Not sent: Too much feedback', null));
-        open();
-        type('Again');
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(await screen.findByRole('alert')).toHaveTextContent('You’ve sent a lot of feedback just now. Try again in a few minutes.');
-    });
-
-    it('keeps a draft when closed by mistake', () => {
-        const { unmount } = open();
-        type('Half written');
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-        expect(screen.queryByRole('dialog')).toBeNull();
-        unmount();
-        act(() => useFeedbackStore.getState().show());
-        render(<FeedbackDialog />);
-        expect(box()).toHaveValue('Half written');
-    });
-
-    it('offers the chat only when one is open, and sends it only when ticked', async () => {
-        mocked.sendFeedback.mockResolvedValue({ id: 7, duplicate: false });
-        const { unmount } = open(null);
-        expect(screen.queryByRole('checkbox', { name: /Include this chat/ })).toBeNull();
-        unmount();
-        open('s-1');
-        fireEvent.click(check(/Include this chat/));
-        type('See the chat');
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({ session_id: 's-1', include_transcript: true }));
-    });
-
-    it('never carries a ticked chat over to a different chat', async () => {
-        mocked.sendFeedback.mockResolvedValue({ id: 8, duplicate: false });
-        const { unmount } = open('chat-a');
-        fireEvent.click(check(/Include this chat/));
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-        unmount();
-        act(() => { useChatStore.setState({ currentSessionId: 'chat-b' }); useFeedbackStore.getState().show(); });
-        render(<FeedbackDialog />);
-        expect(check(/Include this chat/)).not.toBeChecked();
-        type('About chat B');
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({ session_id: 'chat-b', include_transcript: false }));
-    });
-
-    it('says a paused intake is paused, not a network problem', async () => {
-        mocked.sendFeedback.mockRejectedValue(new ApiError('x', 503, 'Not sent: Feedback is paused for today', null));
-        open();
-        type('Later then');
-        await act(async () => { fireEvent.click(sendBtn()); });
-        expect(await screen.findByRole('alert')).toHaveTextContent('Feedback is paused right now. Try again later, or email gaia@amd.com.');
-    });
-
-    it('sends with Ctrl+Enter', async () => {
-        mocked.sendFeedback.mockResolvedValue({ id: 1, duplicate: false });
-        open();
+    it('sends with Ctrl+Enter, once however often it is pressed', async () => {
+        mocked.sendFeedback.mockReturnValue(new Promise(() => {}));
+        await open();
         type('Quick one');
-        await act(async () => { fireEvent.keyDown(box(), { key: 'Enter', ctrlKey: true }); });
+        await settle();
+        await act(async () => {
+            for (let i = 0; i < 3; i++) fireEvent.keyDown(box(), { key: 'Enter', ctrlKey: true });
+        });
+        fireEvent.click(button('Sending…'));
         expect(mocked.sendFeedback).toHaveBeenCalledTimes(1);
     });
 
-    it('refuses a message over the limit and shows the count', () => {
-        open();
-        type('x'.repeat(MAX_FEEDBACK + 1));
-        expect(sendBtn()).toBeDisabled();
-        expect(box()).toHaveAttribute('aria-invalid', 'true');
-        expect(screen.getByText(`${(MAX_FEEDBACK + 1).toLocaleString()} / ${MAX_FEEDBACK.toLocaleString()}`)).toBeInTheDocument();
+    describe('what goes with it', () => {
+        it('shows each app detail as sent and attaches nothing else', async () => {
+            await open('s-1');
+            for (const name of ['GAIA 0.28.2', 'Windows 11 (AMD64)', 'gaiacpp', 'Web browser']) expect(button(name)).toHaveAttribute('aria-pressed', 'true');
+            for (const name of ['This chat', 'Recent logs', 'PC specs and settings']) expect(button(name)).toHaveAttribute('aria-pressed', 'false');
+            expect(lastAsked()).toMatchObject({ include_transcript: false, include_logs: false, include_system: false, error: null });
+        });
+
+        it('leaves out a detail, and can add it back', async () => {
+            await open();
+            await press('Windows 11 (AMD64)');
+            await settle();
+            expect(lastAsked().leave_out).toEqual(['os']);
+            expect(button('Windows 11 (AMD64)')).toHaveAttribute('aria-pressed', 'false');
+            await press('Windows 11 (AMD64)');
+            await settle();
+            expect(lastAsked().leave_out).toEqual([]);
+        });
+
+        it('shows an attachment word for word, and holds Send until it has', async () => {
+            await open('s-1');
+            type('See the chat');
+            await settle();
+            expect(button('Send')).toBeEnabled();
+            await press('This chat');
+            expect(button('Send')).toBeDisabled();
+            await settle();
+            expect(screen.getByRole('region', { name: 'This chat' })).toHaveTextContent('--- user hello');
+            expect(button('Send')).toBeEnabled();
+        });
+
+        it('never carries an added chat over to a different one', async () => {
+            await open('chat-a');
+            await press('This chat');
+            act(() => useChatStore.setState({ currentSessionId: 'chat-b' }));
+            await settle();
+            expect(button('This chat')).toHaveAttribute('aria-pressed', 'false');
+            expect(lastAsked()).toMatchObject({ session_id: 'chat-b', include_transcript: false });
+        });
+
+        it('offers no chat when none is open', async () => {
+            await open(null);
+            expect(screen.queryByRole('button', { name: 'This chat' })).toBeNull();
+        });
+
+        it('shows a masked message before it can go', async () => {
+            const masked = (req: FeedbackRequest) => {
+                const p = reply(req);
+                return { ...p, payload: { ...p.payload, message: 'Key [redacted]' } };
+            };
+            await open();
+            mocked.previewFeedback.mockImplementation(async (req) => masked(req));
+            type('Key sk-secret');
+            await press('Send');
+            expect(mocked.sendFeedback).not.toHaveBeenCalled();
+            expect(screen.getByText('Look over what will be sent, then press Send again.')).toBeInTheDocument();
+            expect(screen.getByRole('region', { name: 'Your message, as it will be sent' })).toHaveTextContent('Key [redacted]');
+            await press('Send');
+            expect(mocked.sendFeedback).toHaveBeenCalledTimes(1);
+        });
+
+        it('shows markup as text', async () => {
+            const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+            mocked.previewFeedback.mockImplementation(async (req) => {
+                const p = reply(req);
+                return { ...p, payload: { ...p.payload, logs: hostile } };
+            });
+            await open();
+            await press('Recent logs');
+            await settle();
+            expect(screen.getByRole('region', { name: 'Recent logs' })).toHaveTextContent(hostile);
+            expect(document.querySelector('.feedback img, .feedback script')).toBeNull();
+        });
+
+        it('holds an attachment that could not be read, but not the words alone', async () => {
+            await open('s-1');
+            mocked.previewFeedback.mockImplementation(async (req) => {
+                if (req.include_transcript) throw new Error('That chat no longer exists');
+                return reply(req);
+            });
+            type('x');
+            await press('This chat');
+            await settle();
+            expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t gather the details: That chat no longer exists');
+            expect(button('Send')).toBeDisabled();
+            await press('This chat');
+            await settle();
+            expect(button('Send')).toBeEnabled();
+        });
     });
 
-    describe('See exactly what’s sent', () => {
-        it('shows the whole submission: the redacted message, kind, email, details and every attachment', async () => {
-            mocked.previewFeedback.mockResolvedValue(preview({
-                message: 'My key [redacted] leaked',
-                kind: 'bug',
-                email: 'me@example.com',
-                meta: { app_version: '0.27.1', os: 'Windows 10.0.26200', model: 'Gemma-4-E4B-it-GGUF', locale: null },
-                transcript: '--- user\nhello',
-                system: 'PC\n- Memory: 64 GB',
-                logs: 'Error shown:\nBoom',
-            }));
-            open('s-1');
-            type('My key sk-abc leaked');
-            await seeWhatsSent();
-            expect(screen.getByText('https://amd-gaia.ai/api/feedback')).toBeInTheDocument();
-            expect(screen.getByRole('region', { name: 'Message' })).toHaveTextContent('My key [redacted] leaked');
-            expect(screen.getByText('me@example.com')).toBeInTheDocument();
-            expect(screen.getByText('0.27.1')).toBeInTheDocument();
-            expect(screen.queryByText('Language')).toBeNull();
-            expect(screen.getByRole('region', { name: 'Chat' })).toHaveTextContent('--- user');
-            expect(screen.getByRole('region', { name: 'PC specs and settings' })).toHaveTextContent('Memory: 64 GB');
-            expect(screen.getByRole('region', { name: 'Logs' })).toHaveTextContent('Boom');
-            expect(screen.getByText(/Anything attached is deleted there after 90 days/)).toBeInTheDocument();
+    describe('when it cannot be sent', () => {
+        const failWith = async (status: number, detail = 'x') => {
+            mocked.sendFeedback.mockRejectedValue(new ApiError(detail, status, detail, null));
+            await open();
+            type('Keep me 🙂');
+            await settle();
+            await press('Send');
+        };
+
+        it.each([
+            [429, 'You’ve sent a lot of feedback'],
+            [501, 'inbox isn’t open yet'],
+            [502, 'Couldn’t reach the GAIA team'],
+            [503, 'isn’t taking feedback right now'],
+            [400, 'Not sent: message is required'],
+        ])('says why for %i and keeps the text', async (status, words) => {
+            await failWith(status, 'message is required');
+            expect(screen.getByRole('alert')).toHaveTextContent(words);
+            expect(box()).toHaveValue('Keep me 🙂');
+            expect(button('Copy text')).toBeInTheDocument();
+            const github = screen.queryByRole('link', { name: 'Report on GitHub' });
+            expect(!!github).toBe(status === 501 || status === 503);
+            await settle();
+            expect(button('Send')).toBeEnabled();
         });
 
-        it('asks for a preview of exactly the current choices', async () => {
-            mocked.previewFeedback.mockResolvedValue(preview({ message: 'x', meta: {} }));
-            open('s-1');
+        it('keeps the text across a restart, but not what was attached', async () => {
+            await open('s-1');
+            type('Half written');
+            await press('Recent logs');
+            vi.resetModules();
+            const fresh = await import('../../stores/feedbackStore');
+            expect(fresh.useFeedbackStore.getState().draft).toEqual({ ...EMPTY_DRAFT, message: 'Half written' });
+        });
+
+        it.each([
+            ['local_only', 'Local only is on'],
+            ['offline', 'GAIA is set to Offline'],
+        ] as const)('names the %s setting and opens it', async (blocked, words) => {
+            mocked.previewFeedback.mockImplementation(async (req) => reply(req, { blocked }));
+            await open();
             type('x');
-            fireEvent.click(check('Include PC specs and settings'));
-            await seeWhatsSent();
-            expect(mocked.previewFeedback).toHaveBeenLastCalledWith(expect.objectContaining({
-                message: 'x', include_system: true, include_logs: false, include_transcript: false,
-            }));
+            await settle();
+            expect(screen.getByText(new RegExp(words))).toBeInTheDocument();
+            expect(button('Send')).toBeDisabled();
+            const openSettings = vi.fn();
+            act(() => useChatStore.setState({ openSettings }));
+            await press('Open Privacy settings');
+            expect(openSettings).toHaveBeenCalledWith('privacy');
+            expect(useFeedbackStore.getState().draft.message).toBe('x');
         });
 
-        it('sends the previewed snapshot itself, so what was shown is what goes', async () => {
-            mocked.previewFeedback.mockResolvedValue(preview({ message: 'Shown', meta: {} }, 'tok-9'));
-            mocked.sendFeedback.mockResolvedValue({ id: 3, duplicate: false });
-            open();
-            type('Shown');
-            await seeWhatsSent();
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({ preview_token: 'tok-9' }));
-        });
-
-        it('holds Send while the preview catches up with an edit, then sends the new snapshot', async () => {
-            mocked.previewFeedback
-                .mockResolvedValueOnce(preview({ message: 'First', meta: {} }, 'tok-old'))
-                .mockResolvedValueOnce(preview({ message: 'First, edited', meta: {} }, 'tok-new'));
-            mocked.sendFeedback.mockResolvedValue({ id: 4, duplicate: false });
-            open();
-            type('First');
-            await seeWhatsSent();
-            type('First, edited');
-            expect(sendBtn()).toBeDisabled();
-            expect(screen.queryByRole('region', { name: 'Message' })).toBeNull();
-            await act(async () => { await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS + 10); });
-            expect(screen.getByRole('region', { name: 'Message' })).toHaveTextContent('First, edited');
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({ preview_token: 'tok-new' }));
-        });
-
-        it('shows a fresh preview when the old one can no longer be sent', async () => {
-            mocked.previewFeedback.mockResolvedValue(preview({ message: 'x', meta: {} }, 'tok-1'));
-            mocked.sendFeedback.mockRejectedValue(new ApiError('gone', 410, 'That preview is no longer current.', null));
-            open();
+        it('sends nothing from a new chat with Internet off', async () => {
+            await open();
+            act(() => useChatStore.setState({ draftInternet: false }));
             type('x');
-            await seeWhatsSent();
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(screen.getByRole('alert')).toHaveTextContent('That preview is no longer current. Check what’s sent again, then send.');
-            await act(async () => { await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS + 10); });
-            expect(mocked.previewFeedback).toHaveBeenCalledTimes(2);
+            await settle();
+            // The chat isn't on the backend yet, so only the app knows.
+            expect(screen.getByText(/Internet is off for this chat/)).toBeInTheDocument();
+            expect(button('Send')).toBeDisabled();
         });
 
-        it('holds Send when the preview could not be shown, until the panel is closed', async () => {
-            mocked.previewFeedback.mockRejectedValue(new Error('That chat no longer exists'));
-            open('s-1');
-            type('x');
-            await seeWhatsSent();
-            await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t gather the details: That chat no longer exists'));
-            // Nothing goes out unseen while the user is asking to see it.
-            expect(sendBtn()).toBeDisabled();
-            fireEvent.click(screen.getByRole('button', { name: 'Hide details' }));
-            expect(sendBtn()).toBeEnabled();
+        it('asks to look again when the snapshot expired', async () => {
+            await failWith(410);
+            expect(screen.getByText('Look over what will be sent, then press Send again.')).toBeInTheDocument();
         });
+
+        it('refuses a mistyped email before anything goes', async () => {
+            await open();
+            type('x');
+            fireEvent.change(screen.getByRole('textbox', { name: /Email/ }), { target: { value: 'me@' } });
+            await settle();
+            await press('Send');
+            expect(screen.getByRole('alert')).toHaveTextContent('doesn’t look like an email address');
+            expect(mocked.sendFeedback).not.toHaveBeenCalled();
+        });
+    });
+
+    it('says how a send ended after the window was closed', async () => {
+        let fail!: (e: unknown) => void;
+        mocked.sendFeedback.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+        await open();
+        type('Closing early');
+        await settle();
+        await press('Send');
+        fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => { fail(new ApiError('x', 502, 'x', null)); });
+        expect(screen.getByRole('alert')).toHaveTextContent('Your feedback wasn’t sent. The text is kept.');
+        await press('Open it');
+        expect(box()).toHaveValue('Closing early');
+        expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t reach the GAIA team');
     });
 
     describe('Report this', () => {
-        const report = (error: string) => {
+        const report = async (error: string) => {
             act(() => {
-                useChatStore.setState({ currentSessionId: null, locale: 'en' });
-                useFeedbackStore.setState({ open: false, error: null, draft: EMPTY });
+                useChatStore.setState({ currentSessionId: null, draftInternet: true, locale: 'en' });
                 useFeedbackStore.getState().report(error);
             });
             render(<FeedbackDialog />);
+            await settle();
         };
 
-        it('opens as a bug with nothing from the chat in it and nothing ticked', async () => {
-            mocked.sendFeedback.mockResolvedValue({ id: 11, duplicate: false });
-            report('Model ran out of context\nTraceback line 2');
+        it('opens as a bug with nothing from the chat in it', async () => {
+            await report('Model ran out of context');
             expect(screen.getByRole('heading', { name: 'Report this problem' })).toBeInTheDocument();
-            expect(screen.getByRole('button', { name: 'Bug' })).toHaveAttribute('aria-pressed', 'true');
+            expect(button('Bug')).toHaveAttribute('aria-pressed', 'true');
             expect(box()).toHaveValue('');
-            expect(box()).toHaveAttribute('placeholder', 'What were you doing when it failed?');
-            expect(check('Include the full error and logs')).not.toBeChecked();
-            expect(check('Include PC specs and settings')).not.toBeChecked();
-            expect(sendBtn()).toBeDisabled();
-            type('Summarizing a PDF');
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({
-                message: 'Summarizing a PDF', kind: 'bug', include_logs: false, include_system: false, error: null,
-            }));
+            expect(button('Full error and logs')).toHaveAttribute('aria-pressed', 'false');
+            expect(lastAsked()).toMatchObject({ include_logs: false, error: null });
         });
 
-        it('sends the full error only with the logs ticked', async () => {
-            mocked.sendFeedback.mockResolvedValue({ id: 12, duplicate: false });
-            report('Boom\nline 2');
-            fireEvent.click(check('Include the full error and logs'));
-            type('It broke');
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(mocked.sendFeedback).toHaveBeenCalledWith(expect.objectContaining({ include_logs: true, error: 'Boom\nline 2' }));
+        it('adds the full error only with the logs', async () => {
+            await report('Boom\nline 2');
+            await press('Full error and logs');
+            await settle();
+            expect(lastAsked()).toMatchObject({ include_logs: true, error: 'Boom\nline 2' });
         });
 
-        it('keeps a message already being written', () => {
-            act(() => useFeedbackStore.setState({ open: false, error: null, draft: { ...EMPTY, message: 'Half written' } }));
-            act(() => useFeedbackStore.getState().report('Boom'));
-            render(<FeedbackDialog />);
+        it('keeps a message already being written', async () => {
+            act(() => useFeedbackStore.getState().edit({ message: 'Half written' }));
+            await report('Boom');
             expect(box()).toHaveValue('Half written');
-        });
-    });
-    describe('adversarial input', () => {
-        it('shows the feedback ID and the key hash that go with the report', async () => {
-            mocked.previewFeedback.mockResolvedValue(preview({
-                message: 'x',
-                meta: {},
-                feedback_id: '1b4e28ba-2fa1-41d2-883f-0016d3cca427',
-                feedback_key: 'a'.repeat(64),
-            }));
-            open();
-            type('x');
-            await seeWhatsSent();
-            expect(screen.getByText('Feedback ID')).toBeInTheDocument();
-            expect(screen.getByText('1b4e28ba-2fa1-41d2-883f-0016d3cca427')).toBeInTheDocument();
-            expect(screen.getByText('a'.repeat(64))).toBeInTheDocument();
-        });
-
-        it('shows markup in a message or an attachment as text, never as HTML', async () => {
-            const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
-            mocked.previewFeedback.mockResolvedValue(preview({ message: hostile, meta: {}, logs: hostile }));
-            const { container } = open();
-            type(hostile);
-            await seeWhatsSent();
-            expect(screen.getByRole('region', { name: 'Message' })).toHaveTextContent(hostile);
-            expect(document.querySelector('.feedback img, .feedback script')).toBeNull();
-            expect(container.ownerDocument.querySelectorAll('img[src="x"]')).toHaveLength(0);
-        });
-
-        it('shows the masked key the backend returns, not what was typed', async () => {
-            mocked.previewFeedback.mockResolvedValue(preview({ message: 'Key [redacted]', meta: {}, logs: 'auth [redacted] failed' }));
-            open();
-            type('Key sk-ant-api03-FAKEFAKEFAKEFAKEFAKE1234567890');
-            await seeWhatsSent();
-            expect(screen.getByRole('region', { name: 'Message' })).toHaveTextContent('Key [redacted]');
-            expect(screen.getByRole('region', { name: 'Message' })).not.toHaveTextContent('sk-ant-api03');
-            expect(screen.getByRole('region', { name: 'Logs' })).toHaveTextContent('auth [redacted] failed');
-        });
-
-        it('counts an emoji or an Arabic letter as one character, as the intake does', () => {
-            open();
-            type('😀'.repeat(MAX_FEEDBACK));
-            expect(sendBtn()).toBeEnabled();
-            type('😀'.repeat(MAX_FEEDBACK) + 'ب');
-            expect(sendBtn()).toBeDisabled();
-        });
-
-        it('keeps the text and says why when the server fails or the PC is offline', async () => {
-            mocked.sendFeedback.mockRejectedValue(new ApiError('x', 502, "Couldn't reach amd-gaia.ai to send feedback (ConnectionError). Check the internet connection and try again; nothing was sent.", null));
-            open();
-            type('مرحبا 🙂');
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t reach the GAIA team');
-            expect(box()).toHaveValue('مرحبا 🙂');
-            const refused = 'amd-gaia.ai refused the feedback: message is required';
-            mocked.sendFeedback.mockRejectedValue(new ApiError(refused, 400, refused, null));
-            await act(async () => { fireEvent.click(sendBtn()); });
-            expect(await screen.findByRole('alert')).toHaveTextContent('message is required');
-            expect(box()).toHaveValue('مرحبا 🙂');
         });
     });
 });

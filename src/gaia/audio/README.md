@@ -237,4 +237,4 @@ gaia talk --audio-device-index 1
 
 ---
 
-For more information, see the main GAIA documentation at `/docs/talk.md`
+For more information, see the [Talk guide](../../../docs/guides/talk.mdx).

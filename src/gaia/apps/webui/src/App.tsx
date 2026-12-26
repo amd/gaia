@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -21,6 +21,7 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
+import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
@@ -30,8 +31,12 @@ import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
 import { useChatStore } from './stores/chatStore';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
+import { isolate } from './i18n/registry';
 import { restoreFailedText } from './utils/restoreNotice';
+import { lostModelText } from './utils/lostModel';
+import { LostModelActions } from './components/LostModelActions';
 import { useNotificationStore } from './stores/notificationStore';
+import { handleDeviceEvent, useDeviceStore } from './stores/deviceStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
 import { useTrayBridge } from './hooks/useTrayBridge';
@@ -41,34 +46,39 @@ import { useWindowTitle } from './hooks/useWindowTitle';
 import { isModalOpen } from './hooks/useEscapeToClose';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { startActiveRunsPoll } from './services/activeRuns';
-import { startQueueDispatcher } from './services/queueDispatch';
+import { applyStatusOutcome, startQueueDispatcher } from './services/queueDispatch';
 import * as api from './services/api';
-import { createStatusPoller, modelServerHealth, type StatusOutcome } from './services/statusPoll';
+import { createStatusPoller, mayBeStarting, modelServerHealth, type StatusOutcome } from './services/statusPoll';
 import { log, logBanner } from './utils/logger';
 import { announceMobileAccess, useMobileAccessRequests } from './utils/mobileAccessEvents';
 import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
+import { isDesktopApp, isMacPlatform } from './utils/platform';
+import { NEW_CHAT_TITLE } from './utils/constants';
+import { requestErrorParam } from './utils/requestErrors';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
 import { runWhileVisible } from './utils/visibleInterval';
 import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
+import { lazyPage, warmPages } from './utils/lazyPage';
+import { DamagedFileScreen } from './components/DamagedFileScreen';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
 import { startAgentTerminal } from './terminal/terminalActions';
 import type { SetupCheck, StartCard } from './types';
 
-// Heavy, occasional screens load on first use.
-const MemoryDashboard = lazy(() => import('./components/MemoryDashboard').then((m) => ({ default: m.MemoryDashboard })));
-const UsageDashboard = lazy(() => import('./components/UsageDashboard').then((m) => ({ default: m.UsageDashboard })));
-const ScheduleManager = lazy(() => import('./components/ScheduleManager').then((m) => ({ default: m.ScheduleManager })));
-const DocumentLibrary = lazy(() => import('./components/DocumentLibrary').then((m) => ({ default: m.DocumentLibrary })));
-const FileBrowser = lazy(() => import('./components/FileBrowser').then((m) => ({ default: m.FileBrowser })));
-const MobileAccessModal = lazy(() => import('./components/MobileAccessModal').then((m) => ({ default: m.MobileAccessModal })));
+// Heavy, occasional screens stay out of the startup bundle and are fetched once the app is up.
+const MemoryDashboard = lazyPage(() => import('./components/MemoryDashboard').then((m) => m.MemoryDashboard));
+const UsageDashboard = lazyPage(() => import('./components/UsageDashboard').then((m) => m.UsageDashboard));
+const ScheduleManager = lazyPage(() => import('./components/ScheduleManager').then((m) => m.ScheduleManager));
+const DocumentLibrary = lazyPage(() => import('./components/DocumentLibrary').then((m) => m.DocumentLibrary));
+const FileBrowser = lazyPage(() => import('./components/FileBrowser').then((m) => m.FileBrowser));
+const MobileAccessModal = lazyPage(() => import('./components/MobileAccessModal').then((m) => m.MobileAccessModal));
 
 /** `checking` waits for readiness; `upgrading` blocks while an embedded server is replaced;
  * `needed` is the actual first-run flow. */
@@ -174,6 +184,8 @@ function App() {
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
     const restoreNotice = useModelStore((s) => s.restoreNotice);
+    const retiredMove = useModelStore((s) => s.retiredMove);
+    const dismissRetiredMove = useModelStore((s) => s.dismissRetiredMove);
     const dismissRestoreNotice = useModelStore((s) => s.dismissRestoreNotice);
     const showNotificationPanel = useNotificationStore((s) => s.showPanel);
     const initialized = useChatStore((s) => s.systemStatus?.initialized === true);
@@ -420,7 +432,7 @@ function App() {
             slowCount.current = 0;
             slowSince.current = null;
             setBackendSlow(false);
-            setBackendError(`HTTP ${outcome.httpStatus}: ${outcome.message}`);
+            setBackendError(getT()('banner.httpError', { status: outcome.httpStatus, message: outcome.message }));
             useChatStore.getState().setBackendStalled(false);
             setBackendConnected(true);
             return;
@@ -451,7 +463,6 @@ function App() {
         setBackendSlow(false);
         setBackendError(null);
         useChatStore.getState().setBackendStalled(false);
-        setBackendConnected(true);
         // One slow health probe under load is not an outage.
         failCount.current = status.lemonade_running ? 0 : failCount.current + 1;
         const prev = useChatStore.getState().systemStatus;
@@ -460,19 +471,28 @@ function App() {
         } else {
             setSystemStatus({ ...prev, download_progress: status.download_progress });
         }
+        // After the status, or a waiting message would go to a backend that is still starting.
+        setBackendConnected(true);
     }, [setBackendConnected, setSystemStatus]);
     const applyStatusRef = useRef(applyStatus);
     applyStatusRef.current = applyStatus;
-    const [statusPoller] = useState(() => createStatusPoller((outcome) => applyStatusRef.current(outcome)));
+    const [statusPoller] = useState(() => createStatusPoller((outcome) => applyStatusOutcome(outcome, applyStatusRef.current)));
     const checkSystemStatus = statusPoller.check;
     refreshStatus.current = checkSystemStatus;
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
+    // A window loaded hidden still has to learn GAIA is up, or its queued messages wait until someone looks.
+    useEffect(() => { void checkSystemStatus(); }, [checkSystemStatus]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
-    useEffect(() => followBackendLifecycle(() => { void checkSystemStatus(); }), [checkSystemStatus]);
+    useEffect(() => followBackendLifecycle(() => {
+        void checkSystemStatus();
+        void useDeviceStore.getState().refreshIfUnknown();
+    }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
     const sessionFingerprint = useRef('');
+    /** The ids the server listed last time; a chat created here since is not yet among them. */
+    const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
         const load = (initial: boolean) =>
             api.listSessions()
@@ -480,9 +500,15 @@ function App() {
                     const list = data.sessions || [];
                     // Never wipe a populated list on a transient empty reply.
                     if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
+                    // The open chat was listed and is now gone: deleted elsewhere, and the event stream missed it.
+                    const openId = useChatStore.getState().currentSessionId;
+                    if (openId && listedIds.current.has(openId) && !list.some((s) => s.id === openId)) {
+                        useChatStore.getState().closeDeletedSession(openId);
+                    }
+                    listedIds.current = new Set(list.map((s) => s.id));
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
-                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
+                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
                         .join('\n');
                     if (fp === sessionFingerprint.current) return;
                     sessionFingerprint.current = fp;
@@ -566,6 +592,13 @@ function App() {
         };
     }, [setCurrentSession, setMessages]);
 
+    // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
+    useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+    // The first read can run before the backend answers; ask again once setup finds it.
+    useEffect(() => {
+        if (setup.state === 'ready') void useDeviceStore.getState().refreshIfUnknown();
+    }, [setup.state]);
+
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {
         let es: EventSource | null = null;
@@ -582,6 +615,11 @@ function App() {
                     data = JSON.parse(ev.data);
                 } catch (err) {
                     log.api.warn('Malformed session event', err);
+                    return;
+                }
+                if (handleDeviceEvent(data)) return;
+                if (data.type === 'session_deleted' && data.session_id) {
+                    useChatStore.getState().closeDeletedSession(data.session_id);
                     return;
                 }
                 if (data.type === 'set_active_session' && data.session_id
@@ -620,7 +658,8 @@ function App() {
     const startChat = useCallback(async (text: string) => {
         setCreateError(null);
         setHeldForAgent(false);
-        if (!(await ensureModel('chat'))) {
+        // While GAIA starts the message waits in the chat's queue, which checks the model when it sends.
+        if (!mayBeStarting(useChatStore.getState()) && !(await ensureModel('chat'))) {
             setDraftText(text);
             return false;
         }
@@ -628,7 +667,7 @@ function App() {
         let session;
         try {
             session = await api.createSession({
-                title: 'New chat',
+                title: NEW_CHAT_TITLE,
                 agent_type: FLAGSHIP_AGENT_ID,
                 document_ids: store.draftDocumentIds,
                 private: store.draftPrivate,
@@ -660,11 +699,11 @@ function App() {
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
-        let unset = 'permission mode';
+        let internetUnset = false;
         try {
             await api.setPermissionMode(session.id, store.draftPermissionMode);
             // Off before the first turn, so not even that one goes online.
-            unset = 'internet setting';
+            internetUnset = true;
             if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
@@ -679,10 +718,10 @@ function App() {
         setMessages([]);
         setDraftText('');
         if (modeError) {
-            setCreateError(
-                `The chat was created, but its ${unset} could not be set, so your message was not sent${
-                    session.private ? '' : " — it is in the chat's box"}: ${modeError instanceof Error ? modeError.message : modeError}`,
-            );
+            const key = internetUnset
+                ? (session.private ? 'newChat.internetFailed' : 'newChat.internetFailedKept')
+                : (session.private ? 'newChat.modeFailed' : 'newChat.modeFailedKept');
+            setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
         store.resetDraftPermissionMode();
@@ -751,7 +790,14 @@ function App() {
         useChatStore.getState().closeSettings();
         newChat();
     }, [newChat]);
-    useTrayBridge({ openChat: openChatFromTray, newChat: newChatFromTray, refreshStatus: () => void checkSystemStatus() });
+    // Settings would change what setup is choosing, so it waits with New chat.
+    const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
+    useTrayBridge({
+        openChat: openChatFromTray,
+        newChat: newChatFromTray,
+        refreshStatus: () => void checkSystemStatus(),
+        setupRunning: setupOnScreen,
+    });
 
     // The prompt waits in the box, so the user sees what goes to the model and sends it.
     // Written to the saved draft, which the new-chat box reads over a suggested prefill.
@@ -819,9 +865,12 @@ function App() {
                 if (e.key === '/') { e.preventDefault(); setShowShortcuts(false); }
                 return;
             }
-            if (e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
+            const key = e.key.toLowerCase();
+            // Mod+N only in the desktop app (browsers open a window), and only ⌘ on a Mac, where Ctrl+N moves the caret.
+            const modN = key === 'n' && !e.shiftKey && !e.altKey && isDesktopApp() && (isMacPlatform() ? e.metaKey : e.ctrlKey);
+            if ((e.shiftKey && key === 'o') || modN) { e.preventDefault(); newChat(); }
+            else if (!e.shiftKey && key === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
+            else if (!e.shiftKey && key === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
             else if (!e.shiftKey && e.key === ',') { e.preventDefault(); openSettings(); }
             else if (e.key === '/') { e.preventDefault(); setShowShortcuts((v) => !v); }
         };
@@ -883,7 +932,7 @@ function App() {
         } catch (err) {
             log.system.error('Could not start mobile access', err);
             setTunnelSetup(null);
-            setTunnelError(err instanceof Error ? err.message : 'Could not start mobile access');
+            setTunnelError(err instanceof Error ? err.message : getT()('mobile.startFailed'));
         } finally {
             announceMobileAccess(active);
         }
@@ -898,7 +947,7 @@ function App() {
             setShowMobileAccess(false);
         } catch (err) {
             log.system.error('Could not stop mobile access', err);
-            setTunnelError(err instanceof Error ? err.message : 'Could not stop mobile access');
+            setTunnelError(err instanceof Error ? err.message : getT()('mobile.stopFailed'));
         } finally {
             announceMobileAccess(active);
         }
@@ -908,6 +957,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
+    const damagedFile = useBackendStore((s) => s.lifecycle?.damagedFile ?? null);
     const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
@@ -916,7 +966,18 @@ function App() {
         initialized,
         mainUiShownRef.current,
     );
-    if (!showStartup && setup.state !== 'needed' && setup.state !== 'backendDown') mainUiShownRef.current = true;
+    const mainUiUp = !showStartup && setup.state !== 'needed' && setup.state !== 'backendDown';
+    if (mainUiUp) mainUiShownRef.current = true;
+    useEffect(() => { if (mainUiUp) void warmPages(); }, [mainUiUp]);
+
+    // Nothing answers until it is repaired, whatever else was on screen.
+    if (damagedFile) {
+        return (
+            <div className="app">
+                <DamagedFileScreen file={damagedFile} onOpen={() => void useBackendStore.getState().openAfterRepair()} />
+            </div>
+        );
+    }
 
     // Nothing works without the API token; the status poll clears this once the browser signs in.
     if (signInRequired) {
@@ -971,7 +1032,6 @@ function App() {
                     onClose={close}
                 />
                 <ModelNeededDialog />
-                <FeedbackDialog />
                 <UpdateIndicator />
             </div>
         );
@@ -1044,12 +1104,31 @@ function App() {
                 {restoreNotice?.ok && (
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
                 )}
-                {restoreNotice && !restoreNotice.ok && (
-                    <div className="app-notice is-warning" role="status">
-                        <span>{restoreFailedText(t, restoreNotice)}</span>
-                        <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
+                {retiredMove && (
+                    <div className="app-notice" role="status">
+                        <span>{t('model.retired.moved', { from: isolate(retiredMove.from, 'ltr'), to: isolate(retiredMove.to, 'ltr') })}</span>
+                        <button type="button" className="link-btn" onClick={() => { dismissRetiredMove(); openSettings('model'); }}>
                             {t('model.restore.pick')}
                         </button>
+                        <button type="button" className="app-notice-close" onClick={dismissRetiredMove} aria-label={t('banner.dismiss')}>
+                            <X size={14} />
+                        </button>
+                    </div>
+                )}
+                {restoreNotice && !restoreNotice.ok && (
+                    <div className="app-notice is-warning is-dismissible" role="status">
+                        <div className="app-notice-body">
+                            <span>{restoreNotice.lost ? lostModelText(t, restoreNotice.lost) : restoreFailedText(t, restoreNotice)}</span>
+                            <div className="app-notice-actions">
+                                {restoreNotice.lost ? (
+                                    <LostModelActions lost={restoreNotice.lost} className="link-btn" onUse={dismissRestoreNotice} onPick={() => openSettings('model')} />
+                                ) : (
+                                    <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
+                                        {t('model.restore.pick')}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
                         <button type="button" className="app-notice-close" onClick={dismissRestoreNotice} aria-label={t('banner.dismiss')}>
                             <X size={14} />
                         </button>
@@ -1070,9 +1149,9 @@ function App() {
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChatOrHold} /></Suspense>}
             {showNotificationPanel && (
-                <div className="notification-center-popover">
+                <NotificationPopover>
                     <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />
-                </div>
+                </NotificationPopover>
             )}
             {showMobileAccess && (
                 <Suspense fallback={null}>

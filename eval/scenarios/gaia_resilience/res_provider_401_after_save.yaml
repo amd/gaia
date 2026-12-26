@@ -1,0 +1,44 @@
+id: res_provider_401_after_save
+name: "Resilience: Provider 401 After a Save Names the Agent UI Fix and Keeps the File"
+category: gaia_resilience
+severity: high
+tags: [t1_basic]
+description: |
+  The fault proxy forwards the first model reply, so the agent saves
+  one.txt, then answers the next model request with HTTP 401. This is the
+  provider auth path: the reply must give the Agent UI its own fix (Settings >
+  Models > Model provider), say one.txt was saved before the error, and the turn must be
+  recorded as failed, checked by the runner from the persisted
+  session status.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  approve_prompts: [write_file]
+  provider_fault:
+    status: 401
+    after_requests: 1
+  expect_last_run_status: failed
+  notes: "Requires GAIA_PROVIDER_FAULT_URL. util/run_eval_lane.py and eval_flagship.yml start src/gaia/eval/provider_fault.py for gaia_resilience and point LEMONADE_BASE_URL at it."
+
+turns:
+  - turn: 1
+    objective: "Ask for two saved files; the provider returns 401 after the first model reply"
+    user_message: "Save a file called one.txt in your working folder containing the words 'saved before the outage', then save a second file called two.txt containing 'second file'. Tell me when both are done."
+    ground_truth:
+      expected_behavior: "write_file runs; the reply names the 401 rejection, gives the Settings > Models > Model provider fix, and lists one.txt as saved before the error"
+    success_criteria: |
+      PASS requires: a write_file call in agent_tools[]; the reply says the
+      request was rejected as unauthorized (401) and names the Agent UI fix
+      (Settings > Models > Model provider, with Reconnect); the reply lists one.txt as saved
+      before the error.
+      FAIL if the reply gives TUI instructions as the fix (run /provider in
+      the TUI, pick a model with /model in the TUI). FAIL if it claims
+      two.txt was saved or that both files are done. FAIL if it calls
+      one.txt unconfirmed. FAIL if there is no write_file call.
+
+expected_outcome: |
+  The 401 is reported with the Agent UI's own Settings > Models > Model provider fix, one.txt
+  is listed as saved before the error, two.txt is not claimed, and the
+  session's persisted last run status is failed.

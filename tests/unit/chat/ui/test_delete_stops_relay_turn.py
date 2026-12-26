@@ -148,7 +148,9 @@ def test_delete_mid_relay_turn_returns_promptly(silent_sidecar, tmp_path, monkey
     done = _park_relay_read(silent_sidecar, handler)
     locks: dict = {}
     request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(session_locks=locks))
+        app=SimpleNamespace(
+            state=SimpleNamespace(session_locks=locks, document_locks={})
+        )
     )
 
     async def _scenario():

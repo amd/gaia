@@ -7,9 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -192,6 +189,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"/models":       "/models",
 		"/gpu":          "/gpu",
 		"/full-access":  "/full-access",
+		"/workspace":    "/workspace",
 		"/cost":         "/cost",
 		"/context":      "/context",
 		"/slack":        "/slack",
@@ -214,7 +212,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		// Sub-forms document under their command: "/full-access
 		// on|confirm|off|always|never" and "/cost help" are not separate rows
 		// in the help panel.
-		for _, prefix := range []string{"/full-access", "/cost"} {
+		for _, prefix := range []string{"/full-access", "/workspace", "/cost"} {
 			if strings.HasPrefix(cmd, prefix) {
 				key = prefix
 			}
@@ -443,20 +441,4 @@ func TestChatHelpCommandsBlockEndsAtALabelledRow(t *testing.T) {
 		return
 	}
 	t.Fatalf("no Commands block found in chatHelpText")
-}
-
-// The help panel's first line names the address `gaia feedback --help` and the
-// Agent UI do, so it shows unscrolled; HELP_EMAIL in src/gaia/feedback.py sets it.
-func TestHelpTextNamesTheHelpEmail(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "src", "gaia", "feedback.py"))
-	if err != nil {
-		t.Fatalf("read src/gaia/feedback.py: %v", err)
-	}
-	m := regexp.MustCompile(`(?m)^HELP_EMAIL = "([^"]+)"`).FindSubmatch(src)
-	if m == nil {
-		t.Fatal("HELP_EMAIL not found in src/gaia/feedback.py")
-	}
-	if first := strings.SplitN(chatHelpText, "\n", 2)[0]; !strings.Contains(first, string(m[1])) {
-		t.Errorf("the help panel's first line should name %q; it is %q", string(m[1]), first)
-	}
 }

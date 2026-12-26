@@ -3,14 +3,33 @@
 
 """Pydantic models for GAIA Agent UI API."""
 
-from typing import Any, Dict, List, Literal, Optional
+import sys
+from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from gaia.browser.picked import MAX_ELEMENTS as _MAX_PAGE_ELEMENTS
 from gaia.browser.picked import PageElement
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.version import __version__ as _gaia_version
+
+from .devices import (
+    DevicePlatform,
+    DeviceStatus,
+    ListenerErrorCode,
+    PairFailureReason,
+)
+
+
+class WireModel(BaseModel):
+    """Base for a model that types a route's existing dict response.
+
+    An undeclared key is passed through, not dropped or refused, so a newer
+    sidecar or producer never turns a reply into a 500.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
 
 # ── System ──────────────────────────────────────────────────────────────────
 
@@ -24,6 +43,13 @@ def _lemonade_web_origin() -> str:
 
     parsed = urlparse(resolve_lemonade_base_url())
     return redact_url_userinfo(f"{parsed.scheme}://{parsed.netloc}")
+
+
+def _host_os() -> str:
+    """The system this backend runs on, as ``SystemStatus.host_os`` names it."""
+    if sys.platform == "win32":
+        return "windows"
+    return "macos" if sys.platform == "darwin" else "linux"
 
 
 class DownloadProgress(BaseModel):
@@ -86,6 +112,11 @@ class SystemStatus(BaseModel):
     # None for GAIA's own server, which GAIA starts by itself.
     start_instruction: Optional[str] = None
     start_command: Optional[str] = None
+    # Structured form of a start hint: a stable code plus its parts
+    # (address, commands, context size), so the UI words it in its own
+    # language. ``start_instruction`` remains the English fallback as sent.
+    start_hint_key: Optional[str] = None
+    start_hint_params: Dict[str, Union[str, int]] = Field(default_factory=dict)
     # Extended Lemonade info (settings modal)
     lemonade_version: Optional[str] = None
     model_size_gb: Optional[float] = None
@@ -94,6 +125,8 @@ class SystemStatus(BaseModel):
     model_labels: Optional[List[str]] = None
     gpu_name: Optional[str] = None
     gpu_vram_gb: Optional[float] = None
+    #: Every available GPU, the one ``gpu_name`` names first.
+    gpu_names: List[str] = Field(default_factory=list)
     # Last inference stats
     tokens_per_second: Optional[float] = None
     time_to_first_token: Optional[float] = None
@@ -138,6 +171,9 @@ class SystemStatus(BaseModel):
     probe_warnings: List[str] = Field(default_factory=list)
     # The folder that holds the chat database; None for an in-memory one.
     data_dir: Optional[str] = None
+    # The system this backend, and so every command it runs, is on. A factory
+    # keeps the exported schema the same on every platform.
+    host_os: Literal["windows", "macos", "linux"] = Field(default_factory=_host_os)
 
 
 class LoadedModelInfo(BaseModel):
@@ -152,6 +188,8 @@ class LoadedModelInfo(BaseModel):
     # requested | launch | lemonade_default; None for remote/NPU/unknown.
     backend_source: Optional[str] = None
     ctx_size: Optional[int] = None
+    # Tagged Experimental, with a warning that it may crash.
+    experimental: bool = False
 
 
 class BackendOption(BaseModel):
@@ -159,6 +197,8 @@ class BackendOption(BaseModel):
 
     name: str
     state: str  # installed | installable | update_required
+    # False for one GAIA hasn't tested, offered only with Experimental backends on.
+    tested: bool = True
 
 
 class ModelServerInfo(BaseModel):
@@ -182,6 +222,10 @@ class ModelServerInfo(BaseModel):
     available_backends: List[BackendOption] = Field(default_factory=list)
     # The saved choice; None means Auto (Lemonade decides).
     preferred_backend: Optional[str] = None
+    # False when the saved choice is a backend GAIA hasn't tested.
+    preferred_backend_tested: bool = True
+    # Offer backends GAIA hasn't tested, and their models.
+    experimental_backends: bool = False
     # Set when /system-info could not be read; backends then show as unknown.
     system_info_error: Optional[str] = None
 
@@ -238,24 +282,25 @@ class LogSourcesResponse(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    """What the Send feedback dialog sends; the backend adds system details."""
+    """What the Send feedback dialog holds; the backend adds the app details."""
 
     message: str = Field(..., max_length=20000)
     kind: Optional[Literal["bug", "idea", "comment"]] = None
     email: Optional[str] = Field(None, max_length=254)
-    #: The chat to include; only read when ``include_transcript`` is true.
+    #: The open chat, whose text goes only when ``include_transcript`` is true.
     session_id: Optional[str] = Field(None, max_length=100)
     include_transcript: bool = False
     #: The newest lines of GAIA's logs, redacted.
     include_logs: bool = False
     #: This PC's specs and GAIA's settings (config.json), redacted.
     include_system: bool = False
-    #: From a preview: send exactly the snapshot it showed, ignoring the other fields.
-    preview_token: Optional[str] = Field(None, max_length=64)
-    #: The error the user is reporting, as the chat showed it.
+    #: App details the user took out.
+    leave_out: List[Literal["app_version", "os", "model", "harness", "surface"]] = (
+        Field(default_factory=list)
+    )
+    #: The error the user is reporting, as the chat showed it; goes with the logs.
     error: Optional[str] = Field(None, max_length=4000)
-    locale: Optional[str] = Field(None, max_length=35)
-    surface: Literal["desktop", "browser", "mobile"] = "browser"
+    surface: Literal["desktop", "browser"] = "browser"
 
 
 class FeedbackPreview(BaseModel):
@@ -264,8 +309,20 @@ class FeedbackPreview(BaseModel):
     destination: str
     #: The submission as it would go: message, kind, email, meta, transcript, logs, system.
     payload: Dict[str, Any]
+    #: Every app detail there is, the ones left out included, so each can be added back.
+    details: Dict[str, str]
+    #: The setting that keeps feedback on this PC now, if any.
+    blocked: Optional[Literal["offline", "local_only", "internet_off"]] = None
     #: Sends this same snapshot; absent while the message is still empty.
     token: Optional[str] = None
+
+
+class FeedbackSend(BaseModel):
+    """Send the snapshot a preview showed."""
+
+    token: str = Field(..., min_length=1, max_length=64)
+    #: The open chat: nothing is sent while its Internet switch is off.
+    session_id: Optional[str] = Field(None, max_length=100)
 
 
 class FeedbackSent(BaseModel):
@@ -273,39 +330,16 @@ class FeedbackSent(BaseModel):
     duplicate: bool = False
 
 
-class FeedbackIdentityStatus(BaseModel):
-    """This install's random feedback ID, which groups its reports for the team."""
-
-    #: None until a report makes one, or after it was deleted.
-    id: Optional[str] = None
-    #: Reports deleted from amd-gaia.ai by this request, when it asked for that.
-    deleted: Optional[int] = None
-
-
-class FeedbackIdentityChange(BaseModel):
-    """New ID or Delete ID: optionally delete the reports sent under the old ID first."""
-
-    delete_reports: bool = False
-
-
-class FeedbackPromptStatus(BaseModel):
-    """Whether the Agent UI should ask for feedback now: once per version, after real use of it."""
-
-    due: bool
-    asked: bool
-    version: str
-    #: When GAIA first ran this version; its usage counts from here.
-    since: str
-    messages: int
-    days: int
-    min_messages: int
-    min_days: int
-
-
 class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 
     backend: str
+
+
+class ExperimentalBackendsRequest(BaseModel):
+    """Turn the Experimental backends switch on or off."""
+
+    enabled: bool
 
 
 # ── Tasks ──────────────────────────────────────────────────────────────────
@@ -319,6 +353,8 @@ class WarmUpStatus(BaseModel):
     prompt_tokens: Optional[int] = None
     cached_tokens: Optional[int] = None
     error: Optional[str] = None
+    # model_server_down when the model server stopped during the load
+    error_cause: Optional[str] = None
     model: Optional[str] = None  # what the warm-up loads, once resolved
     device: Optional[str] = None  # npu | gpu | cpu; None when unknown
 
@@ -400,6 +436,11 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DYNAMIC_TOOLS is set ⇒ the env wins ⇒ the UI toggle
     # reflects the effective value and disables (no silent no-op).
     dynamic_tools_locked: bool = False
+    # Summarize a chat's older turns instead of dropping them: the saved
+    # setting, or GAIA_HISTORY_COMPACTION when that is set.
+    history_compaction: bool = True
+    # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
+    history_compaction_locked: bool = False
     # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
     # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
     developer_mode: bool = False
@@ -428,7 +469,7 @@ class SettingsResponse(BaseModel):
     developer_coder_claude_code_installed: bool = False
     # The program that is the GAIA agent; ~/.gaia/config.json, shared with the terminal UI.
     # A plain string: a harness a newer GAIA saved still shows, so Settings can change it.
-    flagship_agent: str = "gaiapy"
+    flagship_agent: str = "gaiacpp"
     # False when gaiacpp is not installed on this PC, so it cannot be chosen.
     gaiacpp_available: bool = False
     # The shared policy file, not the Agent UI database. Local only clears
@@ -475,10 +516,10 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiapy (the Python agent) or "
-            "gaiacpp (the native C++ agent, beta). Applies from the next "
-            "message. Choosing gaiacpp where it is not installed is refused. "
-            "Omit the field to leave the choice unchanged."
+            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
+            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "from the next message. Choosing gaiacpp where it is not installed "
+            "is refused. Omit the field to leave the choice unchanged."
         ),
     )
     developer_mode: Optional[bool] = Field(
@@ -526,6 +567,15 @@ class SettingsUpdateRequest(BaseModel):
             "prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides "
             "this at runtime when set. Omit the field to leave the persisted "
             "value unchanged."
+        ),
+    )
+    history_compaction: Optional[bool] = Field(
+        None,
+        description=(
+            "Summarize a chat's older turns into one note once they outgrow the "
+            "model's context window, instead of dropping them. "
+            "GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to "
+            "leave the saved value unchanged."
         ),
     )
     network_policy: Optional[Literal["cloud_allowed", "local_ai_only"]] = Field(
@@ -625,6 +675,10 @@ class UpdateSessionRequest(BaseModel):
     # (a rename is explicit). The webui's client-side auto-title sends False
     # so the server-side LLM titler can still improve the title later.
     title_is_custom: Optional[bool] = None
+    # The user's own icon, or "auto" to let GAIA pick again; names and hues
+    # are in chat_icons.py. No icon_hue = the icon's own hue.
+    icon: Optional[str] = Field(None, max_length=32)
+    icon_hue: Optional[str] = Field(None, max_length=32)
     system_prompt: Optional[str] = None
     document_ids: Optional[List[str]] = None
     private: Optional[bool] = None
@@ -641,8 +695,15 @@ class SessionResponse(BaseModel):
     # True when the title was explicitly set (user rename / API caller) and
     # is therefore pinned against auto-retitling (#2165).
     title_is_custom: bool = False
+    # What the chat list draws beside the title, always resolved (chat_icons.py).
+    icon: str = "chat"
+    icon_hue: str = "neutral"
+    # True when the user picked it, so nothing automatic changes it.
+    icon_is_custom: bool = False
     created_at: str
     updated_at: str
+    # The chat model: what this chat is set to use, not what answered. The
+    # model that answered each turn is in usage_turns.model.
     model: str
     # The model a turn actually runs: custom override, agent preference, device.
     effective_model: Optional[str] = None
@@ -724,6 +785,9 @@ class ChatRequest(BaseModel):
     page_elements: Optional[List[PageElement]] = Field(
         None, max_length=_MAX_PAGE_ELEMENTS
     )
+    #: Id of the earlier question this message asks again. It and everything after
+    #: it are replaced once this one is answered, and kept if it never is.
+    replace_from: Optional[int] = None
 
 
 class SourceInfo(BaseModel):
@@ -804,11 +868,21 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # It ran without asking: "full_access" or "accept_edits" was on.
+    autoApproved: Optional[Literal["full_access", "accept_edits"]] = None
+    # A structured warning's locale key and params (#7116), so a reopened chat
+    # renders the saved warning in the reader's language, not its English label.
+    key: Optional[str] = None
+    params: Optional[Dict[str, str]] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
+    # An update_plan list: each stage's "pending", "in_progress" or "completed".
+    stageStatuses: Optional[List[Literal["pending", "in_progress", "completed"]]] = None
     narration: Optional[str] = None
+    # The narration is the model's own words for the step, shown untranslated.
+    modelTitle: Optional[bool] = None
     timestamp: int = 0
     commandOutput: Optional[CommandOutputResponse] = None
     fileList: Optional[FileListResponse] = None
@@ -947,6 +1021,16 @@ class TurnSummaryResponse(BaseModel):
     error: Optional[str] = None
 
 
+class AutomationOrigin(BaseModel):
+    """The automation a message came from, and when it was due (epoch seconds)."""
+
+    name: str
+    #: One of ``gaia.automations.store.KINDS``; "" for a notice from GAIA itself.
+    kind: str
+    due_at: float
+    late: bool
+
+
 class MessageResponse(BaseModel):
     """A single message."""
 
@@ -970,6 +1054,15 @@ class MessageResponse(BaseModel):
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
+    # Whether asking again could succeed, when the failure was classified; None is unknown.
+    retryable: Optional[bool] = None
+    # On a question asked again without getting an answer: the earlier question,
+    # still in the chat with its answer.
+    retry_of: Optional[int] = None
+    # This reply holds only the reason its question got no answer.
+    no_answer: bool = False
+    # Set when an automation delivered this message rather than a turn.
+    automation: Optional[AutomationOrigin] = None
 
 
 class MessageListResponse(BaseModel):
@@ -999,8 +1092,10 @@ class DocumentResponse(BaseModel):
     last_error: Optional[str] = None
     # Set with last_error when retrying can't help until the file is fixed:
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
-    # (nothing to index) or "unsupported_workbook" (.xls or password-protected).
-    # "model_server_down" / "model_server_busy": the file is fine; retry later.
+    # (nothing to index), "unsupported_workbook" (.xls or password-protected)
+    # or "workbook_too_large" (past the .xlsx size, row or cell caps).
+    # "model_server_down" / "model_server_busy" / "model_server_failed": the
+    # file is fine; retry later. "disk_full": free some space, then retry.
     error_kind: Optional[str] = None
 
 
@@ -1097,7 +1192,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``model_server_down`` or ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
+    # ``model_server_busy``, ``model_server_failed`` or ``disk_full``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 
@@ -1119,6 +1215,64 @@ class IndexFolderResponse(BaseModel):
     errors: List[str] = Field(default_factory=list)
     # One entry per ``errors`` entry, in the same order.
     failures: List[FolderFailure] = Field(default_factory=list)
+
+
+IndexJobFileState = Literal[
+    "queued", "extracting", "embedding", "done", "failed", "cancelled"
+]
+
+
+class IndexJobFile(BaseModel):
+    """One file of a folder indexing job, and how far it has got."""
+
+    # Shown to the user: the path relative to the folder.
+    file: str
+    state: IndexJobFileState
+    # The library row, once the file is indexed.
+    doc_id: Optional[str] = None
+    chunk_count: int = 0
+    # While embedding: chunks embedded so far, and how many there are.
+    chunks_done: Optional[int] = None
+    chunks_total: Optional[int] = None
+    # While extracting a PDF: pages read so far, and the page count.
+    pages_done: Optional[int] = None
+    pages_total: Optional[int] = None
+    # Why the file failed, in words, and the kind the UI translates.
+    error: Optional[str] = None
+    error_kind: Optional[str] = None
+
+
+class IndexFolderJobResponse(IndexFolderResponse):
+    """A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.
+
+    ``POST /api/documents/index-folder`` answers with it at once, while
+    ``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``
+    returns the same shape as the job goes on. ``documents`` lists the files
+    indexed so far, and the library lists them as soon as each finishes.
+    """
+
+    job_id: str
+    state: Literal["running", "done", "cancelled", "failed"]
+    # Why the job as a whole failed (``state`` is ``failed``); per-file
+    # failures are in ``errors``.
+    error: Optional[str] = None
+    folder: str
+    recursive: bool = True
+    files: List[IndexJobFile] = Field(default_factory=list)
+    total: int = 0
+
+
+class IndexJobListResponse(BaseModel):
+    """The folder jobs the server knows, running ones first."""
+
+    jobs: List[IndexFolderJobResponse] = Field(default_factory=list)
+
+
+class IndexJobCancelResponse(BaseModel):
+    """Confirmation that a folder job was told to stop; files already added stay."""
+
+    cancelled: bool
+    job_id: str
 
 
 # ── File Search & Preview ─────────────────────────────────────────────
@@ -1207,3 +1361,85 @@ class FileUploadResponse(BaseModel):
     size: int
     content_type: str
     is_image: bool
+
+
+# ── Paired devices ──────────────────────────────────────────────────────────
+
+
+class DevicePairingOffer(BaseModel):
+    """What the PC's pairing QR code carries, as compact JSON.
+
+    Everything a device needs to pair: where the PC listens, the certificate
+    to pin, and a single-use invitation that dies at ``exp``.
+    """
+
+    v: int = Field(description="Format version")
+    name: str = Field(description="The PC's name, to show on the device")
+    pc_id: str = Field(description="Stays the same for this PC, across resets")
+    origins: List[str] = Field(
+        description="``https://<home-network IPv4>:<port>`` for each address"
+    )
+    pin: str = Field(description="SHA-256 of the listener's certificate, in hex")
+    invite: str = Field(description="The single-use invitation")
+    exp: int = Field(description="When the invitation dies, in Unix seconds")
+
+
+class DevicePairRequest(BaseModel):
+    """A device redeeming the invitation it scanned."""
+
+    invitation: str = Field(min_length=1, max_length=64)
+    device_name: str = Field(min_length=1, max_length=256)
+    platform: DevicePlatform
+
+
+class DevicePairResponse(BaseModel):
+    """The device's token, returned once. The device waits for Allow on the PC."""
+
+    device_id: str
+    token: str
+    pc_name: str
+    pc_id: str
+    status: DeviceStatus
+    # When a device still pending stops working.
+    expires_at: str
+
+
+class PairedDevice(BaseModel):
+    """A paired device, as the PC lists it. Never carries a token or its hash."""
+
+    id: str
+    name: str
+    platform: DevicePlatform
+    status: DeviceStatus
+    created_at: str
+    last_seen_at: Optional[str] = None
+    # Set while pending: when it stops working unless allowed.
+    expires_at: Optional[str] = None
+
+
+class PairedDeviceList(BaseModel):
+    """Every paired device."""
+
+    devices: List[PairedDevice]
+
+
+class FailedRedemption(BaseModel):
+    """A pairing attempt that failed, and why; the device saw one refusal."""
+
+    at: str
+    address: str
+    reason: PairFailureReason
+
+
+class DeviceAccessStatus(BaseModel):
+    """What the PC shows about access from the home network. Carries no secret."""
+
+    listening: bool
+    port: int
+    error_code: Optional[ListenerErrorCode] = None
+    error_detail: Optional[str] = None
+    pairing_open: bool
+    pairing_expires_at: Optional[str] = None
+    idle_expiry_days: int
+    pending_expiry_minutes: int
+    failed_redemptions: List[FailedRedemption] = Field(default_factory=list)

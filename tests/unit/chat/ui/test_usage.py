@@ -22,7 +22,7 @@ pytestmark = pytest.mark.allow_network  # TestClient only; nothing leaves the ma
 def perf(
     *,
     local=True,
-    model="Qwen3.6-35B-A3B-GGUF",
+    model="Qwen4-35B-A3B-GGUF",
     rate=48.0,
     first=1.2,
     tokens_in=20000,
@@ -104,6 +104,18 @@ def test_a_measured_answer_is_logged_with_its_numbers(db, chat):
     assert row["load_seconds"] == 12.5 and row["prompt_tokens"] == 12000
 
 
+def test_the_model_that_answered_is_logged_and_the_chat_model_kept(db):
+    """#9856: sessions.model is the chat model; usage_turns.model is who answered."""
+    chat = db.create_session(title="t", model="Qwen3.6-35B-A3B-GGUF")["id"]
+    answer(db, chat, perf(local=False, model="fireworks.deepseek-v4p1-flash"))
+    answer(db, chat, perf(model="Gemma-4-E4B-it-GGUF"))
+
+    served = [row["model"] for row in db.usage_turns_since("2000-01-01")]
+    assert sorted(served) == ["Gemma-4-E4B-it-GGUF", "fireworks.deepseek-v4p1-flash"]
+    # Answering with another model never rewrites the model the chat is set to use.
+    assert db.get_session(chat)["model"] == "Qwen3.6-35B-A3B-GGUF"
+
+
 def test_an_answer_with_no_performance_record_is_not_logged(db, chat):
     db.add_message(chat, "assistant", "ok", inference_stats={"tokens_per_second": 9})
     db.add_message(chat, "user", "hi")
@@ -158,12 +170,12 @@ def test_a_rewritten_answer_replaces_its_row_rather_than_adding_one(db, chat):
 def test_a_kept_retry_replaces_the_answer_it_replaced(db, chat):
     msg = answer(db, chat, perf(model="glm-5p3-flash", local=False))
     assert db.replace_answer(
-        chat, msg, "kept", None, {"performance": perf(model="Qwen3.6-35B-A3B-GGUF")}
+        chat, msg, "kept", None, {"performance": perf(model="Qwen4-35B-A3B-GGUF")}
     )
     [row] = db.usage_turns_since("2000-01-01")
     assert (row["message_id"], row["model"], row["local"]) == (
         msg,
-        "Qwen3.6-35B-A3B-GGUF",
+        "Qwen4-35B-A3B-GGUF",
         1,
     )
 
@@ -323,6 +335,17 @@ def test_a_models_speed_is_weighted_by_the_tokens_it_wrote(db, chat):
     [model] = usage.usage_report(db, 7, now=NOW)["models"]
     # 1000 tokens over 18 s + 10 s, not the plain average of 30.
     assert model["tokens_per_second"] == pytest.approx(round(1000 / 28, 1))
+
+
+def test_answers_too_short_to_time_are_left_out_of_every_speed(db, chat):
+    at(db, chat, 0, perf(rate=50.0, out=900))
+    before = usage.usage_report(db, 7, now=NOW)
+    for _ in range(3):
+        at(db, chat, 0, perf(rate=1581.0, out=4))
+    after = usage.usage_report(db, 7, now=NOW)
+    assert after["models"][0]["answers"] == 4
+    assert after["models"][0]["tokens_per_second"] == 50.0
+    assert after["speed_by_day"] == before["speed_by_day"]
 
 
 def test_time_split_separates_loading_from_the_models_work(db, chat):

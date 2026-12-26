@@ -2,36 +2,59 @@
 // SPDX-License-Identifier: MIT
 
 import { create } from 'zustand';
+import { log } from '../utils/logger';
+import { readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 
 export type FeedbackKind = 'bug' | 'idea' | 'comment';
+export type FeedbackDetail = 'app_version' | 'os' | 'model' | 'harness' | 'surface';
 
 export interface FeedbackDraft {
     message: string;
     kind: FeedbackKind | null;
     email: string;
-    includeChat: boolean;
-    /** The chat the tick was given for: it never carries over to another chat. */
+    /** App details the user took out. */
+    leaveOut: FeedbackDetail[];
+    /** The chat to attach: tied to one chat, so it never carries over to another. */
     chatId: string | null;
-    includeLogs: boolean;
-    includeSystem: boolean;
+    logs: boolean;
+    system: boolean;
 }
 
-/** Nothing personal is attached until the user ticks it. */
-const EMPTY: FeedbackDraft = { message: '', kind: null, email: '', includeChat: false, chatId: null, includeLogs: false, includeSystem: false };
+/** Nothing personal is attached until the user adds it. */
+export const EMPTY_DRAFT: FeedbackDraft = { message: '', kind: null, email: '', leaveOut: [], chatId: null, logs: false, system: false };
+
+const DRAFT_KEY = 'feedback';
+const KINDS: readonly unknown[] = ['bug', 'idea', 'comment'];
+
+/** What was typed survives a restart; what was attached doesn't, so it is chosen afresh. */
+function savedDraft(): FeedbackDraft {
+    const raw = readSavedDraft(DRAFT_KEY);
+    if (!raw) return EMPTY_DRAFT;
+    try {
+        const { message, kind, email } = JSON.parse(raw) as Record<string, unknown>;
+        return {
+            ...EMPTY_DRAFT,
+            message: typeof message === 'string' ? message : '',
+            email: typeof email === 'string' ? email : '',
+            kind: KINDS.includes(kind) ? kind as FeedbackKind : null,
+        };
+    } catch (err) {
+        log.ui.warn('The saved feedback draft is not readable; starting an empty one', err);
+        return EMPTY_DRAFT;
+    }
+}
+
+function save({ message, kind, email }: FeedbackDraft): void {
+    writeSavedDraft(DRAFT_KEY, message || email ? JSON.stringify({ message, kind, email }) : '');
+}
 
 interface FeedbackState {
     open: boolean;
-    /** GAIA asked (once per version), rather than the user opening it. */
-    prompted: boolean;
-    /** The error being reported, as the chat showed it; goes with the logs when those are ticked. */
+    /** The error being reported, as the chat showed it; goes with the logs, only when those are added. */
     error: string | null;
-    /** Kept while the dialog is closed, so closing it by mistake loses nothing; cleared once sent. */
     draft: FeedbackDraft;
-    /** Open Send feedback; any surface can, optionally pre-picking the kind. */
-    show: (kind?: FeedbackKind) => void;
-    /** GAIA's own once-per-version ask. */
-    ask: () => void;
-    /** Report an error the user just saw: opens as a bug. The error itself goes only with the logs, when ticked. */
+    show: () => void;
+    /** Report an error the user just saw: opens as a bug, with nothing attached. */
     report: (error: string) => void;
     hide: () => void;
     edit: (change: Partial<FeedbackDraft>) => void;
@@ -40,13 +63,18 @@ interface FeedbackState {
 
 export const useFeedbackStore = create<FeedbackState>((set) => ({
     open: false,
-    prompted: false,
     error: null,
-    draft: EMPTY,
-    show: (kind) => set((s) => ({ open: true, prompted: false, error: null, draft: kind ? { ...s.draft, kind } : s.draft })),
-    ask: () => set({ open: true, prompted: true, error: null }),
-    report: (error) => set((s) => ({ open: true, prompted: false, error, draft: { ...s.draft, kind: 'bug' } })),
+    draft: savedDraft(),
+    show: () => set({ open: true, error: null }),
+    report: (error) => set((s) => ({ open: true, error, draft: { ...s.draft, kind: 'bug' } })),
     hide: () => set({ open: false }),
-    edit: (change) => set((s) => ({ draft: { ...s.draft, ...change } })),
-    clear: () => set({ draft: EMPTY, error: null }),
+    edit: (change) => set((s) => {
+        const draft = { ...s.draft, ...change };
+        save(draft);
+        return { draft };
+    }),
+    clear: () => {
+        save(EMPTY_DRAFT);
+        set({ draft: EMPTY_DRAFT, error: null });
+    },
 }));

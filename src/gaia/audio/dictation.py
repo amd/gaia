@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.audio.lemonade_tts import SPEECH_CHUNK_CHARS, _split_text
+from gaia.utils.markdown_text import strip_markdown_links
 
 AS_WRITTEN = "as_written"
 LISTENING = "listening"
@@ -347,12 +348,11 @@ def plain_blocks(text: str) -> List[Block]:
 _MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
 _MD_BULLET = re.compile(r"^\s*(?:[-*+•]|\d{1,3}[.)])\s+")
 _MD_RULE = re.compile(r"^\s*(?:[-*_]\s*){3,}$")
-_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MD_EMPHASIS = re.compile(r"(\*\*|__|\*|`|~~)(?=\S)(.{1,400}?)(?<=\S)\1")
 
 
 def _plain(markdown_line: str) -> str:
-    line = _MD_LINK.sub(r"\1", markdown_line)
+    line = strip_markdown_links(markdown_line)
     previous = None
     while previous != line:
         previous = line

@@ -148,24 +148,6 @@ func parseProfiles(raw json.RawMessage, path string) (map[string]string, error) 
 	return saved, nil
 }
 
-// sameModel tells whether two ids name one model: case and a `user.` prefix
-// don't matter, and Fireworks lists `fireworks.x` as
-// `fireworks.accounts/fireworks/models/x` too.
-func sameModel(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	return strings.EqualFold(modelKey(a), modelKey(b))
-}
-
-func modelKey(id string) string {
-	id = strings.TrimPrefix(strings.TrimSpace(id), "user.")
-	if provider, rest, ok := strings.Cut(id, "."); ok && lemonade.IsCloudID(id) {
-		return provider + "." + rest[strings.LastIndex(rest, "/")+1:]
-	}
-	return id
-}
-
 // recordPick notes in the config document that model now runs chat, as
 // run_modes.record_pick does: the mode follows the model, the mode being left
 // keeps the model it ran, and a mode on its default stores nothing. A
@@ -190,7 +172,7 @@ func recordPick(doc map[string]any, model string) error {
 		state.Saved = saved
 	}
 	set := func(mode, chat string) {
-		if sameModel(chat, state.DefaultChat(mode)) {
+		if lemonade.SameModelID(chat, state.DefaultChat(mode)) {
 			delete(state.Saved, mode)
 		} else {
 			state.Saved[mode] = chat

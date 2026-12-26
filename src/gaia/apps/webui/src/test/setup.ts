@@ -4,6 +4,7 @@
 import { afterEach, vi } from 'vitest';
 import { cleanup, configure } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+import { resetReadsForTests } from '../utils/keptReads';
 
 // jsdom ships no scrollIntoView, and any suite that renders a transcript calls
 // it. Defined here so a new suite inherits it instead of discovering the gap.
@@ -30,6 +31,24 @@ if (typeof HTMLCanvasElement !== 'undefined') {
     });
 }
 
+// jsdom has no Path2D or 2D canvas.
+if (typeof globalThis.Path2D === 'undefined') {
+    class Path2DStub {
+        addPath() {}
+        closePath() {}
+        moveTo() {}
+        lineTo() {}
+        bezierCurveTo() {}
+        quadraticCurveTo() {}
+        arc() {}
+        arcTo() {}
+        ellipse() {}
+        rect() {}
+        roundRect() {}
+    }
+    Object.defineProperty(globalThis, 'Path2D', { configurable: true, writable: true, value: Path2DStub });
+}
+
 // `waitFor` keeps its own clock, so vitest's testTimeout does not cover it.
 // One second is a scheduling accident away on a contended runner.
 configure({ asyncUtilTimeout: 10_000 });
@@ -48,3 +67,6 @@ afterEach(async () => {
         if (key.startsWith('gaia:draft:') || key === 'gaia:last-session') localStorage.removeItem(key);
     }
 });
+
+// Each test opens its pages with nothing read before.
+afterEach(resetReadsForTests);

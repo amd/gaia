@@ -38,8 +38,8 @@ describe('AgentChoice', () => {
         const cpp = await radio(/gaiacpp/);
         expect(py).toHaveAttribute('aria-checked', 'true');
         expect(cpp).toHaveAttribute('aria-checked', 'false');
-        expect(py).toHaveTextContent(/^Full-featuredgaiapy412 MBRecommended$/);
-        expect(cpp).toHaveTextContent(/^Fast and lightgaiacpp7 MBBeta$/);
+        expect(py).toHaveTextContent(/^Full-featuredgaiapy412 MB$/);
+        expect(cpp).toHaveTextContent(/^Fast and lightgaiacpp7 MBRecommended$/);
         // The friendly name leads; the id is the quiet second label docs and the CLI use.
         expect(cpp.querySelector('.agent-choice-what')?.firstElementChild).toHaveTextContent('Fast and light');
         expect(cpp.querySelector('.agent-choice-name')).toHaveTextContent('gaiacpp');
@@ -47,13 +47,32 @@ describe('AgentChoice', () => {
         const more = screen.getByRole('button', { name: 'Compare the two' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
         expect(screen.queryByText(/most tested/)).not.toBeVisible();
-        expect(screen.queryByText('You can switch later in Settings › Agent & model.')).not.toBeVisible();
+        expect(screen.queryByText('You can switch later in Settings › Models › Agent.')).not.toBeVisible();
 
         fireEvent.click(more);
         expect(more).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByText(/Full-featured \(gaiapy\) has every tool and feature, and is the most tested/)).toBeVisible();
         expect(screen.getByText(/Fast and light \(gaiacpp\) starts in a fraction of a second/)).toBeVisible();
-        expect(screen.getByText('You can switch later in Settings › Agent & model.')).toBeVisible();
+        expect(screen.getByText('You can switch later in Settings › Models › Agent.')).toBeVisible();
+    });
+
+    it('lists gaiacpp first as the recommended agent, never as Beta', async () => {
+        render(<AgentChoice />);
+        await radio(/gaiacpp/);
+        const rows = screen.getAllByRole('radio');
+        expect(rows.map((r) => r.querySelector('.agent-choice-name')?.textContent)).toEqual(['gaiacpp', 'gaiapy']);
+        expect(within(rows[0]).getByText('Recommended')).toHaveClass('setup-choice-tag');
+        expect(within(rows[1]).queryByText('Recommended')).not.toBeInTheDocument();
+        expect(screen.queryByText(/beta/i)).not.toBeInTheDocument();
+    });
+
+    it('recommends gaiapy where this release has no gaiacpp to offer', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp('no build for this PC'));
+        render(<AgentChoice />);
+        const cpp = await radio(/gaiacpp/);
+        expect(within(cpp).queryByText('Recommended')).not.toBeInTheDocument();
+        expect(within(cpp).getByText('Not installed')).toBeVisible();
+        expect(within(await radio(/gaiapy/)).getByText('Recommended')).toHaveClass('setup-choice-tag');
     });
 
     it('lists what changes on gaiacpp, not just "fewer features"', async () => {
@@ -62,10 +81,9 @@ describe('AgentChoice', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
-            "File changes it makes can't be undone from the chat.",
             'Document search matches words, not meaning.',
-            "It can't create images, transcribe audio or turn a document into speech.",
-            "The context meter doesn't show how full the conversation is.",
+            "It can't transcribe audio, turn a document into speech, make music or read your mail.",
+            'With a local model, the context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
         ]);
         expect(screen.queryByText(/fewer tools and features/)).not.toBeInTheDocument();
     });
@@ -82,11 +100,43 @@ describe('AgentChoice', () => {
         await waitFor(() => expect(py).toHaveAttribute('aria-checked', 'true'));
     });
 
+    it('says when the other agent is answering, and choosing the saved one again switches back', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiapy', running: 'gaiacpp' });
+        render(<AgentChoice inSettings />);
+        const py = await radio(/gaiapy/);
+        expect(py).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('status')).toHaveTextContent(
+            'gaiacpp is answering right now: a terminal session started it. Choose gaiapy again to switch back to it.');
+
+        fireEvent.click(py);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' }));
+        await waitFor(() => expect(screen.queryByText(/is answering right now/)).not.toBeInTheDocument());
+    });
+
+    it('says nothing about what runs when it is the saved agent, and re-picking it saves nothing', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiapy', running: 'gaiapy' });
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiapy/));
+        expect(screen.queryByText(/is answering right now/)).not.toBeInTheDocument();
+        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+    });
+
     it('shows no size it could not read', async () => {
         mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, programs: AGENT_PROGRAMS.programs.map((p) => ({ ...p, size_bytes: null })) });
         render(<AgentChoice />);
-        expect(await radio(/gaiapy/)).toHaveTextContent(/^Full-featuredgaiapyRecommended$/);
+        expect(await radio(/gaiacpp/)).toHaveTextContent(/^Fast and lightgaiacppRecommended$/);
+        expect(await radio(/gaiapy/)).toHaveTextContent(/^Full-featuredgaiapy$/);
         expect(document.querySelector('.agent-choice-size')).toBeNull();
+    });
+
+    it('tags a gaiacpp built from this checkout', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...AGENT_PROGRAMS,
+            programs: AGENT_PROGRAMS.programs.map((p) => (p.id === 'gaiacpp' ? { ...p, from_checkout: true } : p)),
+        });
+        render(<AgentChoice />);
+        expect(await radio(/gaiacpp/)).toHaveTextContent('Built from this checkout');
+        expect(await radio(/gaiapy/)).not.toHaveTextContent('Built from this checkout');
     });
 
     it('saves the agent picked', async () => {
@@ -131,6 +181,7 @@ describe('AgentChoice', () => {
 
     it.each([
         ['no_release', "this GAIA release doesn't include it", 'لا يتضمّنه'],
+        ['custom_build', 'this custom build of GAIA has none to download. Use Full-featured.', 'الإصدار المخصّص'],
         ['unreachable', 'Check your internet connection, or try again later', 'تحقّق من اتصالك بالإنترنت'],
         ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من نسخة'],
     ] as const)('says a reason the server names by code (%s) in the language in use', async (code, en, ar) => {
@@ -206,6 +257,7 @@ describe('AgentChoice', () => {
     it.each([
         ['agent_switch_chat_busy', 409, 'GAIA is answering in a chat', 'يجيب GAIA حاليًا في محادثة'],
         ['agent_switch_setup_busy', 409, 'GAIA is still setting up', 'ما زال GAIA يكمِل الإعداد'],
+        ['agent_switch_terminal_busy', 409, 'GAIA is answering in a terminal window', 'يجيب GAIA حاليًا في نافذة طرفية'],
         ['gaiacpp_not_installed', 422, 'Fast and light is not installed on this PC', 'غير مثبّت على هذا الجهاز'],
     ] as const)('translates structured switch error %s into Arabic without leaking raw English', async (code, status, en, ar) => {
         const raw = 'raw English from server';
@@ -409,7 +461,7 @@ describe('AgentChoice in setup: a pick is held for Continue', () => {
         expect(cpp).not.toHaveAttribute('aria-disabled');
         expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
         fireEvent.click(cpp);
-        expect(onPending).toHaveBeenCalledWith({ id: 'gaiacpp', download: true, current: 'gaiapy' });
+        expect(onPending).toHaveBeenCalledWith({ id: 'gaiacpp', download: true, current: 'gaiapy', sizeBytes: 6_800_000 });
         expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         rerender(<AgentChoice pending="gaiacpp" onPending={onPending} />);
@@ -422,7 +474,7 @@ describe('AgentChoice in setup: a pick is held for Continue', () => {
         const onPending = vi.fn();
         render(<AgentChoice onPending={onPending} />);
         fireEvent.click(await radio(/gaiacpp/));
-        expect(onPending).toHaveBeenLastCalledWith({ id: 'gaiacpp', download: false, current: 'gaiapy' });
+        expect(onPending).toHaveBeenLastCalledWith({ id: 'gaiacpp', download: false, current: 'gaiapy', sizeBytes: 6_800_000 });
         fireEvent.click(screen.getByRole('radio', { name: /gaiapy/ }));
         expect(onPending).toHaveBeenLastCalledWith(null);
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();

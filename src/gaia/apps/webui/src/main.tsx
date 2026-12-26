@@ -15,6 +15,7 @@ import { applyLocale } from './i18n/registry';
 import { registerServiceWorker } from './pwa/register';
 import './styles/index.css';
 import './styles/palettes.css';
+import './styles/status.css';
 import './styles/motion.css';
 
 // Always-allow tool grants are session-scoped; drop anything an older build
@@ -27,6 +28,7 @@ markTitleBar();
 const savedTheme = localStorage.getItem('gaia-chat-theme');
 applyTheme(resolveTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system'));
 // Then the saved palette, which reads the theme it is painted in.
+useChatStore.setState({ awaitingStatus: true });
 const ui = useChatStore.getState();
 applyPalette(ui.palette, ui.customColors, ui.theme);
 // And the language, so an RTL layout never paints left-to-right first.

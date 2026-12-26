@@ -12,9 +12,32 @@
 import { create } from 'zustand';
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { confirmTool } from '../services/api';
+import { markDelivery, type AutomationDelivery } from '../services/automationsApi';
+import { log } from '../utils/logger';
 import { useChatStore } from './chatStore';
-import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
-import { tEn, type Translate } from '../i18n/useT';
+import { offeredScope, requiresFreshConsent } from '../utils/permissionPrompts.core';
+import {
+  ALERT_SETTINGS_KEY,
+  DEFAULT_ALERT_SETTINGS,
+  parseAlertSettings,
+  type AlertEvent,
+  type AlertMode,
+  type AlertSettings,
+} from '../utils/alertSettings.core';
+
+export {
+  PATH_ACCESS_TOOL,
+  PROJECT_TRUST_TOOL,
+  alwaysCommandScopeRef,
+  alwaysScopeRef,
+  alwaysScopeText,
+  isPathAccessFollowUp,
+  pathAccessQuestion,
+  pathAccessTitle,
+  permissionPromptText,
+  repeatedAllowCount,
+  requiresFreshConsent,
+} from '../utils/permissionPrompts.core';
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -35,7 +58,7 @@ export function purgeLegacyAlwaysAllow(): void {
             console.warn(
                 '[notificationStore] Discarded a persisted "always allow" tool list from an ' +
                 'earlier version. Grants now cover one call in one chat and are listed in ' +
-                'Settings → Permissions.'
+                'Settings → Safety and privacy.'
             );
         }
     } catch (err) {
@@ -44,252 +67,9 @@ export function purgeLegacyAlwaysAllow(): void {
 }
 
 /** How the user answered a permission prompt. */
-export type PermissionDecision = 'allow' | 'always' | 'deny';
+/** `_everywhere` keeps the grant for every chat, across restarts; `_changes` is the wider grant a card also offers. */
+export type PermissionDecision = 'allow' | 'always' | 'always_everywhere' | 'always_changes' | 'always_changes_everywhere' | 'deny';
 
-/** These decisions apply to one displayed snapshot or code scope, never a tool name. */
-/** The prompt raised when a tool reaches outside the chat's files (security.py). */
-export const PATH_ACCESS_TOOL = 'allow_path_access';
-
-/** The prompt asking whether to read a folder's CLAUDE.md, AGENTS.md and skills. Answered per folder, never "always". */
-export const PROJECT_TRUST_TOOL = 'trust_project_folder';
-
-function pathAccessArgs(args: unknown): { target: string | null; kind: unknown; removed: boolean } {
-  const { path, kind, removed } = (args ?? {}) as { path?: unknown; kind?: unknown; removed?: unknown };
-  return { target: typeof path === 'string' && path.trim() ? path : null, kind, removed: removed === true };
-}
-
-/**
- * The question a path-access prompt asks. `kind` is the agent's: it omits it only
- * when nothing exists at the path yet, so a prompt that names no path at all
- * says nothing about whether it exists. `followUp` means it backs a call just allowed.
- */
-export function pathAccessQuestion(
-  args: unknown,
-  followUp = false,
-  t: Translate = tEn,
-  mark: (path: string) => string = (p) => p,
-): string {
-  const { target, kind, removed } = pathAccessArgs(args);
-  // The user took this file off the chat; say so, so an Allow is a choice to bring it back.
-  if (target && removed && !followUp) {
-    return t('prompt.path.askRemoved', { path: mark(target.split(/[\\/]/).pop() || target) });
-  }
-  const what = !target
-    ? ref('prompt.path.what.unknown')
-    : ref(kind === 'folder' ? 'prompt.path.what.folder' : kind === 'file' ? 'prompt.path.what.file' : 'prompt.path.what.new', {
-      path: mark(target),
-    });
-  return t(followUp ? 'prompt.path.askAlso' : 'prompt.path.ask', { what });
-}
-
-/** The path-access prompt's heading, in the user's terms rather than the tool's name. */
-export function pathAccessTitle(args: unknown, followUp = false, t: Translate = tEn): string {
-  const { kind } = pathAccessArgs(args);
-  const noun = kind === 'folder' ? 'folder' : kind === 'file' ? 'file' : 'location';
-  return t(`prompt.path.${followUp ? 'titleAlso' : 'title'}.${noun}`);
-}
-
-/**
- * A permission prompt's heading and question, worded from the call in the UI
- * language rather than from its stored English title and message.
- */
-/** Calls asked about in the user's words, not as "Allow running python?". */
-const PLAIN_TITLES: Record<string, MessageKey> = {
-  run_python: 'prompt.title.python',
-  execute_python_file: 'prompt.title.pythonFile',
-  run_shell_command: 'prompt.title.command',
-};
-
-export function permissionPromptText(
-  n: GaiaNotification,
-  t: Translate = tEn,
-  mark: (text: string) => string = (s) => s,
-): { heading: string; question: string } {
-  const args = n.toolArgs ?? {};
-  if (n.tool === PATH_ACCESS_TOOL) {
-    return {
-      heading: pathAccessTitle(args, n.pathFollowUp, t),
-      question: pathAccessQuestion(args, n.pathFollowUp, t, mark),
-    };
-  }
-  if (n.tool === PROJECT_TRUST_TOOL) {
-    return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
-  }
-  const plain = PLAIN_TITLES[n.tool ?? ''];
-  const actionKey = toolActionKey(n);
-  if (actionKey) {
-    if (actionKey.isAction) {
-      const tool = ref(actionKey.key);
-      return {
-        heading: plain ? t(plain) : t('prompt.title.tool', { tool }),
-        question: t('prompt.needsOk', { tool }),
-      };
-    }
-    const lowerActive = (say: Say) => {
-      const label = say(actionKey.key);
-      return label.charAt(0).toLowerCase() + label.slice(1);
-    };
-    return {
-      heading: plain ? t(plain) : t.compose((say) => say('prompt.title.tool', { tool: lowerActive(say) })),
-      question: t.compose((say) => say('prompt.needsOk', { tool: lowerActive(say) })),
-    };
-  }
-  const tool = mark(n.toolLabel ?? n.tool ?? '');
-  return {
-    heading: plain ? t(plain) : t(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool }),
-    question: t('prompt.needsOk', { tool }),
-  };
-}
-
-function toolActionKey(n: GaiaNotification): { key: MessageKey; isAction: boolean } | null {
-  if (!n.toolLabel || !n.tool) return null;
-  const actionKey = `tool.${n.tool}.action`;
-  if (isMessageKey(actionKey)) return { key: actionKey, isAction: true };
-  const activeKey = `tool.${n.tool}.active`;
-  if (isMessageKey(activeKey)) return { key: activeKey, isAction: false };
-  return null;
-}
-
-/** The call in the UI language ("writing file"), preferring infinitive `.action` over `.active`. */
-function toolAction(n: GaiaNotification, t: Translate): string | null {
-  const found = toolActionKey(n);
-  if (!found) return null;
-  const label = t.bare(found.key);
-  return found.isAction ? label : label.charAt(0).toLowerCase() + label.slice(1);
-}
-
-/** The scope of a folder grant shared by writes, edits and renames. */
-const FILE_CHANGE_SCOPE = 'changes to files in ';
-const BASH_EXACT_SCOPE = 'bash_execute:exact:';
-const BASH_CMD_SCOPE = 'bash_execute:cmd:';
-
-/**
- * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
- * so both the UI language and any bracketed English gloss translate without raw backticks.
- */
-export function alwaysCommandScopeRef(
-  alwaysScope: string | undefined,
-  formatCommand: (cmd: string) => string = (s) => s,
-): MessageRef | null {
-  if (alwaysScope?.startsWith(BASH_EXACT_SCOPE)) {
-    const command = alwaysScope.slice(BASH_EXACT_SCOPE.length);
-    if (command) return ref('prompt.always.command', { command: formatCommand(command) });
-  }
-  if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
-    const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
-    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
-  }
-  return null;
-}
-
-/**
- * Localized message ref for a translated "always allow" scope (`changes to files in ...`,
- * `<tool> on ...`, `bash_execute:exact:...`, `bash_execute:cmd:...`), so both the UI
- * language and any bracketed English gloss translate without leaking UI words into English.
- */
-export function alwaysScopeRef(
-  n: GaiaNotification,
-  formatName: (value: string) => string = (s) => s,
-): MessageRef | null {
-  const bashRef = alwaysCommandScopeRef(n.alwaysScope, formatName);
-  if (bashRef) return bashRef;
-  if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
-    return ref('prompt.always.changes', { folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
-  }
-  const found = toolActionKey(n);
-  const prefix = `${n.tool} `;
-  if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;
-  const rest = n.alwaysScope.slice(prefix.length);
-  if (rest.startsWith('on files in ')) {
-    return ref('prompt.always.folder', {
-      action: ref(found.key),
-      folder: formatName(rest.slice('on files in '.length)),
-    });
-  }
-  return ref('prompt.always.file', {
-    action: ref(found.key),
-    name: formatName(rest.startsWith('on ') ? rest.slice(3) : rest),
-  });
-}
-
-/**
- * What an "always allow" answer covers, in the UI language. The backend words
- * its scope in English (`write_file on notes.txt`, `changes to files in /x`,
- * `bash_execute:exact:...`, `bash_execute:cmd:...`); null when the scope isn't
- * one of those, and the caller keeps the backend's text.
- */
-export function alwaysScopeText(n: GaiaNotification, t: Translate): string | null {
-  const scopeRef = alwaysScopeRef(n);
-  if (scopeRef) return t.bare(scopeRef.ref, scopeRef.params);
-  const action = toolAction(n, t);
-  const prefix = `${n.tool} `;
-  if (!action || !n.alwaysScope?.startsWith(prefix)) return null;
-  const rest = n.alwaysScope.slice(prefix.length);
-  if (rest.startsWith('on files in ')) return t.bare('prompt.always.folder', { action, folder: rest.slice('on files in '.length) });
-  return t.bare('prompt.always.file', { action, name: rest.startsWith('on ') ? rest.slice(3) : rest });
-}
-
-/** `C:\A\b.txt` and `c:/a/b.txt/` compare equal. Picks card wording only; too loose for an access check. */
-function normalizePath(p: string): string {
-  return p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-/** The path a gated tool call acts on, if its arguments name one. */
-function toolTargetPath(args: Record<string, unknown> | undefined): string | null {
-  const value = ['file_path', 'path', 'directory', 'dir_path', 'destination']
-    .map((k) => args?.[k])
-    .find((v) => typeof v === 'string' && v.trim());
-  return typeof value === 'string' ? value : null;
-}
-
-/**
- * Whether a path-access request backs the call this chat just allowed — the same
- * path, or a folder holding it. Only then may the prompt read as a follow-up.
- */
-export function isPathAccessFollowUp(
-  notifications: GaiaNotification[],
-  sessionId: string,
-  args: unknown,
-): boolean {
-  const previous = notifications.find((n) => n.type === 'permission_request' && n.sessionId === sessionId);
-  if (!previous || previous.response !== 'allow' || previous.tool === PATH_ACCESS_TOOL) return false;
-  const acted = toolTargetPath(previous.toolArgs);
-  const { path } = (args ?? {}) as { path?: unknown };
-  if (!acted || typeof path !== 'string' || !path.trim()) return false;
-  const a = normalizePath(acted);
-  const p = normalizePath(path);
-  if (a === p || a.startsWith(`${p}/`)) return true;
-  // A relative argument resolves against a directory the prompt doesn't show.
-  const relative = !/^([a-z]:)?\//.test(a) && !a.startsWith('~');
-  return relative && p.endsWith(`/${a.replace(/^\.\//, '')}`);
-}
-
-export function requiresFreshConsent(tool: string | undefined): boolean {
-  return tool === 'share_engineering_context'
-    || tool === 'append_engineering_context'
-    || tool === 'approve_engineering_code'
-    || tool === PATH_ACCESS_TOOL
-    || tool === PROJECT_TRUST_TOOL;
-}
-
-/**
- * How many earlier prompts in this chat asked the same thing and were allowed:
- * same tool, same "always" scope, same risk. Only counts when "always" is on
- * offer, so the prompt can point at it instead of asking a tenth time.
- */
-export function repeatedAllowCount(notifications: GaiaNotification[], prompt: GaiaNotification): number {
-  if (!prompt.alwaysScope || !prompt.sessionId || requiresFreshConsent(prompt.tool)) return 0;
-  if (prompt.risk === 'destructive') return 0;
-  return notifications.filter((n) =>
-    n.id !== prompt.id
-    && n.type === 'permission_request'
-    && n.sessionId === prompt.sessionId
-    && n.response === 'allow'
-    && n.tool === prompt.tool
-    && n.alwaysScope === prompt.alwaysScope
-    && n.risk === prompt.risk
-  ).length;
-}
 
 // ── State Interface ──────────────────────────────────────────────────────
 
@@ -318,7 +98,30 @@ interface NotificationState {
 
   /** Drop chat `sessionId`'s unanswered prompts once its run has ended. */
   dismissSessionPrompts: (sessionId: string) => void;
+
+  /**
+   * Drop the prompts nobody can answer any more: raised before `askedAt`, when GAIA was asked
+   * which chats wait on the user, in a chat that no longer `waits`. A chat out of view has no
+   * stream to say its prompt timed out.
+   */
+  dropDeadPrompts: (waits: (sessionId: string) => boolean, askedAt: number) => void;
+
+  /** Match the automation entries to the server's list, which outlives a restart. */
+  syncAutomations: (rows: AutomationDelivery[]) => void;
 }
+
+/** Record on the server that the user read or dismissed *entries*; only automation entries live there. */
+function markOnServer(entries: GaiaNotification[], mark: 'read' | 'dismiss'): void {
+  for (const { automation } of entries) {
+    if (!automation) continue;
+    markDelivery(automation.id, mark)
+      .catch((err) => log.system.error(`Could not ${mark} the notification from "${automation.name}"; it comes back on the next check`, err));
+  }
+}
+
+/** A chat's permission prompt still waiting for an answer. */
+const isOpenPrompt = (n: GaiaNotification): boolean =>
+  n.type === 'permission_request' && !!n.sessionId && !n.response && !n.dismissed;
 
 // ── Store Implementation ─────────────────────────────────────────────────
 
@@ -342,26 +145,65 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       };
     }),
 
-  dismiss: (id) =>
+  dismiss: (id) => {
+    markOnServer(get().notifications.filter((n) => n.id === id), 'dismiss');
     set((state) => ({
       notifications: state.notifications.map((n) =>
         n.id === id ? { ...n, dismissed: true } : n
       ),
-    })),
+    }));
+  },
 
-  markRead: (id) =>
+  markRead: (id) => {
+    markOnServer(get().notifications.filter((n) => n.id === id && !n.read), 'read');
     set((state) => ({
       notifications: state.notifications.map((n) =>
         n.id === id ? { ...n, read: true } : n
       ),
-    })),
+    }));
+  },
 
-  markAllRead: () =>
+  markAllRead: () => {
+    markOnServer(get().notifications.filter((n) => !n.read && !n.dismissed), 'read');
     set((state) => ({
       notifications: state.notifications.map((n) => ({ ...n, read: true })),
-    })),
+    }));
+  },
 
-  clearAll: () => set({ notifications: [] }),
+  clearAll: () => {
+    markOnServer(get().notifications.filter((n) => !n.dismissed), 'dismiss');
+    set({ notifications: [] });
+  },
+
+  syncAutomations: (rows) =>
+    set((state) => {
+      const known = new Map(state.notifications.filter((n) => n.automation).map((n) => [n.id, n]));
+      const entries = rows.map((row): GaiaNotification => {
+        const id = `automation-${row.id}`;
+        const seen = known.get(id);
+        return {
+          id,
+          type: 'automation',
+          agentId: 'automations',
+          agentName: 'GAIA',
+          title: row.name,
+          message: row.text,
+          timestamp: row.delivered_at * 1000,
+          read: row.read || !!seen?.read,
+          dismissed: false,
+          priority: 'medium',
+          automation: row,
+        };
+      });
+      const same = entries.length === known.size
+        && entries.every((e) => { const k = known.get(e.id); return !!k && k.read === e.read && !k.dismissed; });
+      if (same) return state;
+      return {
+        notifications: [...entries, ...state.notifications.filter((n) => !n.automation)]
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, MAX_NOTIFICATIONS),
+      };
+    }),
 
   setShowPanel: (show) => set({ showPanel: show }),
 
@@ -376,14 +218,25 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       ),
     })),
 
+  dropDeadPrompts: (waits, askedAt) =>
+    set((state) => {
+      const isDead = (n: GaiaNotification) => isOpenPrompt(n) && n.timestamp < askedAt && !waits(n.sessionId!);
+      if (!state.notifications.some(isDead)) return state;
+      return { notifications: state.notifications.map((n) => (isDead(n) ? { ...n, dismissed: true } : n)) };
+    }),
+
   respondToPermission: async (id, decision) => {
     const notification = get().notifications.find((n) => n.id === id);
     if (!notification) throw new Error('That permission request is no longer pending.');
     const allow = decision !== 'deny';
-    const always = decision === 'always' && !requiresFreshConsent(notification.tool);
+    const always = decision.startsWith('always') && (!requiresFreshConsent(notification.tool) || !!offeredScope(notification));
+    const everywhere = always && decision.endsWith('_everywhere');
+    const changes = always && decision.startsWith('always_changes');
     const electronApi = window.gaiaAPI;
     if (notification.sessionId) {
-      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId });
+      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}), ...(changes ? { changes } : {}) });
+    } else if (everywhere) {
+      throw new Error("This prompt can't be allowed in every chat. Allow it for this chat or once.");
     } else if (electronApi?.notification?.respondPermission) {
       await electronApi.notification.respondPermission(id, allow ? 'allow' : 'deny', always);
     } else {
@@ -435,40 +288,19 @@ export const selectSessionPermissionPrompt = (sessionId: string) =>
 export const selectPromptingSessionIds = (state: NotificationState): string[] =>
   [...new Set(
     state.notifications
-      .filter((n) => n.type === 'permission_request' && n.sessionId && !n.response && !n.dismissed)
+      .filter(isOpenPrompt)
       .map((n) => n.sessionId as string)
   )].sort();
 
 // ── Chat alert settings (#5226) ──────────────────────────────────────────
 
-/** The chat events that can alert the user. */
-export type AlertEvent = 'needs_approval' | 'question' | 'finished';
-/** banner: OS notification plus badge; badge: counted on the tray/dock badge only. */
-export type AlertMode = 'banner' | 'badge' | 'off';
-
-export interface AlertSettings {
-  modes: Record<AlertEvent, AlertMode>;
-  /** A short chime with each alert. */
-  sound: boolean;
-  /** Flash the taskbar button when an alert fires and GAIA isn't focused. */
-  flash: boolean;
-  /** Hold off idle sleep while a chat turn runs (desktop app). */
-  keepAwake: boolean;
-  /** On battery, stop holding off sleep below this percent; 0 never stops. */
-  batteryFloor: number;
-}
-
-export const ALERT_SETTINGS_KEY = 'gaia_alert_settings';
-
-export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
-  modes: { needs_approval: 'banner', question: 'banner', finished: 'banner' },
-  sound: false,
-  flash: true,
-  keepAwake: true,
-  batteryFloor: 20,
-};
-
-const ALERT_MODES: readonly AlertMode[] = ['banner', 'badge', 'off'];
+export {
+  ALERT_SETTINGS_KEY,
+  DEFAULT_ALERT_SETTINGS,
+  type AlertEvent,
+  type AlertMode,
+  type AlertSettings,
+} from '../utils/alertSettings.core';
 
 /** Saved settings over the defaults; an unreadable or invalid value is reported and replaced. */
 export function loadAlertSettings(): AlertSettings {
@@ -479,30 +311,7 @@ export function loadAlertSettings(): AlertSettings {
     console.warn('[alerts] Notification settings unreadable (site data blocked); using defaults.', err);
     return DEFAULT_ALERT_SETTINGS;
   }
-  if (!raw) return DEFAULT_ALERT_SETTINGS;
-  let saved: Partial<AlertSettings>;
-  try {
-    saved = JSON.parse(raw);
-  } catch (err) {
-    console.warn('[alerts] Saved notification settings are corrupt; using defaults.', err);
-    return DEFAULT_ALERT_SETTINGS;
-  }
-  const modes = { ...DEFAULT_ALERT_SETTINGS.modes };
-  for (const event of Object.keys(modes) as AlertEvent[]) {
-    const m = saved.modes?.[event];
-    if (m !== undefined && ALERT_MODES.includes(m)) modes[event] = m;
-    else if (m !== undefined) console.warn(`[alerts] Ignored unknown mode ${String(m)} for ${event}.`);
-  }
-  const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
-  const floor = saved.batteryFloor;
-  return {
-    modes,
-    sound: bool(saved.sound, DEFAULT_ALERT_SETTINGS.sound),
-    flash: bool(saved.flash, DEFAULT_ALERT_SETTINGS.flash),
-    keepAwake: bool(saved.keepAwake, DEFAULT_ALERT_SETTINGS.keepAwake),
-    batteryFloor: typeof floor === 'number' && floor >= 0 && floor <= 100
-      ? floor : DEFAULT_ALERT_SETTINGS.batteryFloor,
-  };
+  return parseAlertSettings(raw);
 }
 
 interface AlertSettingsState extends AlertSettings {

@@ -15,8 +15,10 @@ Tiers:
       uninstaller; this command only owns the shared Python-side state.
     * ``--venv``          — Tier 2: remove ``~/.gaia/venv/``.
     * ``--purge``         — Tier 3: venv + chat data + documents + the embedded
-      Lemonade runtime + what GAIA learned and stored (memory, file and
-      scratchpad indexes, goals, sessions, ``config.json``, caches) + installed
+      Lemonade runtime + what GAIA learned and stored (memory, file, code and
+      scratchpad indexes, goals, sessions, chat summaries, transcripts,
+      screenshots, schedules, automations, paired devices, permissions,
+      ``config.json``, caches) + installed
       agents + electron config, logs and state files + the one-line
       installer's ``bin/`` + agent ``traces/`` + the daemon's ``host/`` state
       (custody store included; the daemon is stopped first). It also clears
@@ -26,8 +28,8 @@ Tiers:
       installer's ``# Added by GAIA installer`` shell rc lines, or its Windows
       user PATH entries. Always keeps ``~/.gaia/`` itself and the connector
       setup in it (``mcp_servers.json``, ``connectors/``, the MCP server
-      secrets that file references) plus the user's own ``skills/``; the
-      plan names everything it keeps.
+      secrets that file references) plus the user's own ``skills/``, eval
+      scenarios and agent export; the plan names everything it keeps.
 
 Opt-in extras (only valid alongside ``--purge``):
     * ``--purge-lemonade`` — best-effort removal of a system-wide Lemonade
@@ -45,13 +47,14 @@ Flags:
       ``--yes`` to avoid accidental user-data deletion from pipes / cron.
 
 Environment:
-    * ``GAIA_HOME``  — override the location of ``~/.gaia`` (useful for
-      multi-user installs or alternate data roots). Every tier that deletes
+    * ``GAIA_HOME``, else ``GAIA_CONFIG_DIR`` — override the location of
+      ``~/.gaia`` (see :func:`gaia.home.gaia_home`). Every tier that deletes
       into it first checks that it is not the user's home directory, a
-      directory containing it, or a drive root, and that it carries some sign
-      GAIA owns it — see :func:`_assert_purgeable_home`.
-    * ``HF_HOME``    — standard HuggingFace cache override, respected by
-      ``--purge-hf-cache``.
+      directory containing it, a drive root, or a folder every program shares
+      (``~/.config``), and that it carries some sign GAIA owns it —
+      see :func:`_assert_purgeable_home`.
+    * ``HF_HUB_CACHE`` / ``HF_HOME`` — standard HuggingFace cache overrides,
+      respected by ``--purge-hf-cache``.
 
 Exit codes:
     * 0  — success, dry-run, or no-op
@@ -87,6 +90,7 @@ from gaia.config import (
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
+from gaia.home import gaia_home as configured_gaia_home
 from gaia.installer._stdin import stdin_is_tty
 from gaia.log_rotation import log_family
 
@@ -111,17 +115,23 @@ EXIT_USAGE = 64
 # ---------------------------------------------------------------------------
 
 
+def _home_variable() -> Optional[str]:
+    """The environment variable that chose the GAIA home, if one did."""
+    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
+        if os.environ.get(name, "").strip():
+            return name
+    return None
+
+
 def _gaia_home(home: Optional[Path] = None) -> Path:
     """Return the GAIA home directory.
 
-    Resolution order:
-      1. ``$GAIA_HOME`` environment variable (expanded + resolved).
-      2. ``<home>/.gaia`` where ``home`` is the passed-in override or
-         ``Path.home()``.
+    :func:`gaia.home.gaia_home` when the environment chose one (resolved),
+    else ``<home>/.gaia`` where ``home`` is the passed-in override or
+    ``Path.home()``.
     """
-    env_override = os.environ.get("GAIA_HOME")
-    if env_override:
-        return Path(env_override).expanduser().resolve()
+    if _home_variable():
+        return configured_gaia_home().resolve()
     base = home if home is not None else Path.home()
     return base / ".gaia"
 
@@ -147,22 +157,22 @@ def _huggingface_cache_dir(home: Optional[Path] = None) -> Path:
 
     Many GAIA models (sentence-transformers, embedding models, etc.) are
     downloaded into the standard HuggingFace cache rather than Lemonade's
-    cache. The location follows the HF convention:
+    cache. The location follows ``huggingface_hub``'s own resolution, on
+    every OS (Windows included):
 
-      * ``HF_HOME/hub`` if ``HF_HOME`` is set
-      * Otherwise ``%LOCALAPPDATA%\\huggingface\\hub`` on Windows when set
-      * Otherwise ``~/.cache/huggingface/hub`` on POSIX and macOS
+      * ``HF_HUB_CACHE`` if set
+      * Otherwise ``HF_HOME/hub`` if ``HF_HOME`` is set
+      * Otherwise ``~/.cache/huggingface/hub``
 
     Restoring the cleanup capability that the legacy
     ``gaia uninstall --models`` flag provided before Phase D's refactor.
     """
+    hf_hub_cache = os.environ.get("HF_HUB_CACHE")
+    if hf_hub_cache:
+        return Path(hf_hub_cache)
     hf_home = os.environ.get("HF_HOME")
     if hf_home:
         return Path(hf_home) / "hub"
-    if sys.platform.startswith("win"):
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if local_app_data:
-            return Path(local_app_data) / "huggingface" / "hub"
     base = home if home is not None else Path.home()
     return base / ".cache" / "huggingface" / "hub"
 
@@ -179,13 +189,60 @@ _SQLITE_SIDECARS = ("", "-wal", "-shm", "-journal")
 _USER_DATA_NAMES = (
     *(
         f"{db}{suffix}"
-        for db in ("memory.db", "file_index.db", "scratchpad.db", "goals.db")
+        for db in (
+            "memory.db",
+            # What gaiacpp remembered before both agents shared memory.db.
+            "memory-cpp.db",
+            "file_index.db",
+            "scratchpad.db",
+            "goals.db",
+            "tavily_cache.db",
+        )
         for suffix in _SQLITE_SIDECARS
     ),
+    "memory_settings.json",
     "config.json",
-    "config.json.lock",
-    "config.json.lock.d",
     "sessions",
+    "history_summaries",
+    "transcripts",
+    "screenshots",
+    # Pictures pasted into the TUI.
+    "paste",
+    "failures",
+    "schedules.toml",
+    "automations",
+    "code_index",
+    "discord",
+    "slack",
+    "slack.pid",
+    "telegram.pid",
+    "engineering",
+    # Keys and tokens that let a phone or another app in.
+    "devices",
+    "agent-ui-token",
+    "agent-ui-mcp-token",
+    "tui-mcp-token",
+    # What the user allowed GAIA to do.
+    "always_allow.json",
+    "security",
+    "project_trust.json",
+    "policy.json",
+    "skill-preferences",
+    "skill-temp",
+    "gateway.json",
+    "gpu_memory.json",
+    "model-prices.json",
+    "agent-manifest.json",
+    # The speaker-labelling model; Lemonade's models are --purge-models.
+    "models",
+    "mcp",
+    "run",
+    "init.lock",
+    "setup-report.json",
+    "setup_state.json",
+    "whats_new.json",
+    # The agent browser's saved website sign-ins.
+    "browser",
     # Undo copies of files the agent changed — the user's own file contents.
     "snapshots",
     "agents",
@@ -197,7 +254,43 @@ _USER_DATA_NAMES = (
     "catalog-cache.json",
     "backend.pid",
     "backend-pids",
+    "crash-log.json",
+    "notifications.json",
+    "tray-config.json",
+    "update-config.json",
+    "update-attempt.json",
+    "last-working-version.json",
 )
+
+#: Entries GAIA writes that ``--purge`` keeps, and why.
+_KEPT_ON_PURPOSE = {
+    "mcp_servers.json": "connector setup",
+    "mcp.json": "connector setup",
+    "connectors": "connector setup",
+    "skills": "the user's own skills",
+    "eval": "eval scenarios and documents the user wrote",
+    "workspace-set-aside": "files taken out of the user's projects, maybe the only copy",
+    "export.zip": "a copy of their agents the user asked for",
+}
+
+# What GAIA leaves beside one of its files: locks, unread or damaged copies
+# set aside, and the bundles `gaia diagnostics` writes.
+_COMPANION_RE = re.compile(
+    r"(?:"
+    + "|".join(re.escape(name) for name in _USER_DATA_NAMES)
+    + r")(?:\.lock|\.lock\.d|\.daemon\.lock|\.unread|\.unreadable|\.damaged-.+)"
+    r"|(?:config|memory)\.damaged-.+"
+    r"|\.repair-.+"
+    r"|diagnostics-.+\.tgz"
+)
+
+
+def _companion_paths(gaia: Path) -> List[Path]:
+    """Entries of *gaia* matching :data:`_COMPANION_RE`."""
+    try:
+        return sorted(p for p in gaia.iterdir() if _COMPANION_RE.fullmatch(p.name))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
 
 
 def _purge_paths(home: Optional[Path] = None) -> List[Path]:
@@ -213,6 +306,7 @@ def _purge_paths(home: Optional[Path] = None) -> List[Path]:
         gaia / "documents",
         gaia / "lemonade",
         *(gaia / name for name in _USER_DATA_NAMES),
+        *_companion_paths(gaia),
         gaia / "electron-config.json",
         gaia / "gaia.log",
         *(p for p in log_family(gaia / "gaia.log") if p != gaia / "gaia.log"),
@@ -230,6 +324,46 @@ def _purge_paths(home: Optional[Path] = None) -> List[Path]:
         gaia / "traces",
         # Data the removed email agent left behind; nothing reads it any more.
         gaia / "email",
+    ]
+
+
+#: Names the desktop app's Electron data folder has gone by: the packaged
+#: app's product name, and the one a source checkout runs under.
+_DESKTOP_APP_DATA_NAMES = ("GAIA", "GAIA Agent UI")
+
+#: What the desktop app's browser pane keeps there: the site cookies, storage
+#: and sign-ins of its persistent session, and the recent-pages list.
+_DESKTOP_BROWSER_DATA = (
+    Path("Partitions") / "gaia-browser-pane",
+    Path("browser-pane-recent.json"),
+)
+
+
+def _desktop_app_data_dirs(home: Optional[Path] = None) -> List[Path]:
+    """Where Electron keeps the desktop app's data (``app.getPath("userData")``)."""
+    base = home if home is not None else Path.home()
+    if _is_windows():
+        appdata = os.environ.get("APPDATA") if home is None else None
+        root = Path(appdata) if appdata else base / "AppData" / "Roaming"
+    elif sys.platform == "darwin":
+        root = base / "Library" / "Application Support"
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME") if home is None else None
+        root = Path(xdg) if xdg else base / ".config"
+    return [root / name for name in _DESKTOP_APP_DATA_NAMES]
+
+
+def _desktop_browser_data(home: Optional[Path] = None) -> List[Path]:
+    """The browser pane's saved sessions and history that exist on disk.
+
+    The desktop uninstaller keeps the app's data folder, so these would
+    otherwise survive a purge with the user's website sign-ins in them.
+    """
+    return [
+        folder / item
+        for folder in _desktop_app_data_dirs(home)
+        for item in _DESKTOP_BROWSER_DATA
+        if _exists(folder / item)
     ]
 
 
@@ -660,6 +794,11 @@ def _safe_roots(home: Optional[Path] = None) -> List[Path]:
         _gaia_home(home),
         _lemonade_models_dir(home),
         _huggingface_cache_dir(home),
+        *(
+            folder / item
+            for folder in _desktop_app_data_dirs(home)
+            for item in _DESKTOP_BROWSER_DATA
+        ),
     ]
 
 
@@ -697,6 +836,22 @@ GAIA_HOME_MARKERS = (
 )
 
 
+def _shared_config_dirs(user_home: Path) -> List[Path]:
+    """Folders every program keeps its settings in, so never GAIA's to purge."""
+    dirs = [
+        user_home / ".config",
+        user_home / ".local" / "share",
+        user_home / "Library" / "Application Support",
+        user_home / "AppData" / "Roaming",
+        user_home / "AppData" / "Local",
+    ]
+    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"):
+        raw = os.environ.get(var)
+        if raw:
+            dirs.append(Path(raw))
+    return [d.resolve(strict=False) for d in dirs]
+
+
 def _assert_purgeable_home(
     home: Optional[Path] = None, *, tier: str = "--purge"
 ) -> Path:
@@ -709,7 +864,8 @@ def _assert_purgeable_home(
        user's home directory, or any ancestor of it. ``GAIA_HOME=$HOME`` turns
        the Tier-3 list into ``$HOME/venv`` + ``$HOME/documents``, and
        ``documents`` resolves case-insensitively onto the real ``Documents``
-       on Windows and APFS.
+       on Windows and APFS. Nor may it be a folder every program shares, such
+       as ``~/.config``, which ``GAIA_CONFIG_DIR`` can name.
     2. **Identity** — the directory must look like GAIA's, not like somebody's
        data folder. Both tiers are checked: ``--venv`` deletes
        ``$GAIA_HOME/venv``, so guarding only ``--purge`` would still eat a
@@ -719,15 +875,16 @@ def _assert_purgeable_home(
     actually ran.
 
     Raises:
-        UnsafeGaiaHomeError: with an actionable message naming ``GAIA_HOME``.
+        UnsafeGaiaHomeError: with an actionable message naming the variable.
     """
     gaia_home = _gaia_home(home)
     resolved = gaia_home.resolve(strict=False)
     user_home = (home if home is not None else Path.home()).resolve(strict=False)
 
+    variable = _home_variable()
     hint = (
-        f"GAIA_HOME is set to {os.environ['GAIA_HOME']!r}."
-        if os.environ.get("GAIA_HOME")
+        f"{variable} is set to {os.environ[variable]!r}."
+        if variable
         else "GAIA_HOME is not set, so this came from Path.home()."
     )
 
@@ -736,7 +893,7 @@ def _assert_purgeable_home(
     if reason == GAIA_HOME_IS_FS_ROOT:
         raise UnsafeGaiaHomeError(
             f"Refusing to uninstall: the GAIA home resolves to the filesystem "
-            f"root {resolved}. {hint} Point GAIA_HOME at a dedicated GAIA data "
+            f"root {resolved}. {hint} Point {variable or 'GAIA_HOME'} at a dedicated GAIA data "
             f"directory (the default is {user_home / '.gaia'})."
         )
 
@@ -745,8 +902,14 @@ def _assert_purgeable_home(
             f"Refusing to uninstall: the GAIA home resolves to {resolved}, "
             f"which is your home directory (or contains it). Purging it would "
             f"delete {resolved / 'documents'} — on Windows and macOS that is "
-            f"your real Documents folder. {hint} Point GAIA_HOME at a dedicated "
+            f"your real Documents folder. {hint} Point {variable or 'GAIA_HOME'} at a dedicated "
             f"GAIA data directory (the default is {user_home / '.gaia'})."
+        )
+
+    if resolved in _shared_config_dirs(user_home):
+        raise UnsafeGaiaHomeError(
+            f"Refusing to uninstall: {resolved} is a folder other programs keep "
+            f"their settings in too. {hint} Delete GAIA's own files in it by hand."
         )
 
     # A home that isn't there yet has nothing to delete, so an identity check on
@@ -860,10 +1023,20 @@ def build_plan(
             plan.notes.append(
                 f"GAIA's saved sign-ins and API keys ({CREDENTIAL_SERVICE}) are "
                 f"shared with {_installer_gaia_dir(home)}, so a purge of another "
-                "GAIA_HOME leaves them alone."
+                "GAIA home leaves them alone."
             )
+            default_home = _installer_gaia_dir(home)
+            if default_home.is_dir():
+                plan.notes.append(
+                    f"GAIA may also keep data in {default_home}: some parts of it, "
+                    f"such as the terminal app's chats, ignore {_home_variable()}. "
+                    "To purge that folder too, unset the variable and run this again."
+                )
         _plan_installer_leftovers(plan, home)
         _plan_desktop_shim(plan, home)
+        if plan.clear_credentials:
+            for path in _desktop_browser_data(home):
+                plan.tiered_paths.append(("--purge", path))
     elif venv:
         for path in _venv_paths(home):
             plan.tiered_paths.append(("--venv", path))
@@ -890,11 +1063,15 @@ def _plan_installer_leftovers(plan: UninstallPlan, home: Optional[Path]) -> None
         host_inside = False
     if host_inside:
         plan.tiered_paths.append(("--purge", host))
+        # Only here: a daemon this purge does not stop still holds its lock.
+        plan.tiered_paths.append(("--purge", _gaia_home(home) / "daemon.lock"))
         plan.stop_daemon = True
     elif host.exists():
         # Name a variable only when one is actually set: a symlinked host/ lands
         # here with neither exported.
-        set_vars = [v for v in ("GAIA_DAEMON_HOME", "GAIA_HOME") if os.environ.get(v)]
+        set_vars = [
+            v for v in ("GAIA_DAEMON_HOME", _home_variable()) if v and os.environ.get(v)
+        ]
         cause = f" ({set_vars[0]})" if set_vars else ""
         plan.notes.append(
             f"Daemon state at {host} is outside the GAIA home{cause}, "
@@ -976,7 +1153,8 @@ def _print_no_flags_help(printer: Callable[[str], None] = print) -> None:
         "Choose a tier:",
         "  gaia uninstall --venv            Remove ~/.gaia/venv/ (Tier 2)",
         "  gaia uninstall --purge           Remove venv + chats + documents +",
-        "                                   memory + sessions + undo snapshots +",
+        "                                   memory + sessions + transcripts +",
+        "                                   screenshots + undo snapshots +",
         "                                   config + agents + caches + embedded",
         "                                   Lemonade + logs + installer binaries +",
         "                                   daemon state + saved sign-ins and API",
@@ -1049,7 +1227,7 @@ def _print_plan(
         kept = _kept_entries(plan, gaia_home)
         if kept:
             _print(
-                "Kept (connector setup, your own skills, other tools' files):",
+                "Kept (connector setup, your own skills and files, other tools' files):",
                 printer=printer,
             )
             for path in kept:

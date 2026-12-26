@@ -27,14 +27,6 @@ from gaia.agents.tools.rag_tools import (
 _CHUNKS = ["Revenue grew 4% in Q3.", "Headcount was flat."]
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _RagHost(RAGToolsMixin):
     max_chunks = 5
     _turn_seq = 1

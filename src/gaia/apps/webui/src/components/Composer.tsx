@@ -2,18 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, FileAudio, FileText, FileVideo, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, FileAudio, FileText, FileVideo, Loader2, Paperclip, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
 import { useT } from '../i18n/useT';
 import { middleTruncate } from '../utils/format';
 import { isVideoFile } from '../utils/mediaFiles';
 import { isEditLastKey } from '../utils/editLast';
+import { MAX_MESSAGE_CHARS } from '../utils/messageLimits';
+import { AddMenu, type AddItem } from './AddMenu';
+import { useSmoothGrow } from '../hooks/useSmoothGrow';
 import { useSkillCommands } from '../hooks/useSkillCommands';
 import { SKILL_MENU_ID, SkillCommandMenu, skillOptionId } from './SkillCommandMenu';
 import { SkillTip, useCloseOnScroll, type TipAnchor } from './SkillMention';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { findSkillCommand, namesASkill } from '../utils/skillCommand';
+import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
 import './Composer.css';
 
@@ -36,43 +41,90 @@ interface ComposerProps {
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
     disabledReason?: string | null;
+    /** GAIA is starting: typing and sending work (the message waits), and only the plus menu is off. */
+    starting?: boolean;
     attachments: UseAttachments;
     placeholder?: string;
     autoFocus?: boolean;
     inputRef?: RefObject<HTMLTextAreaElement | null>;
-    /** Small inline controls on the left of the bottom row (permission mode). */
-    leftControls?: ReactNode;
-    /** Small inline controls before the send button (model). */
-    rightControls?: ReactNode;
+    /** A send is waiting on a check, so the message hasn't left the box yet. */
+    preparing?: boolean;
+    /** More rows for the plus menu, after its files and skills: what the screen can add, then what it can switch. */
+    addItems?: AddItem[];
+    addSwitches?: AddItem[];
+    /** What is on for this message or chat, beside the plus. */
+    chips?: ReactNode;
+    /** How GAIA answers, under the box: permission, model, size, context, cost. */
+    status?: ReactNode;
+    /** A box in the middle of the page: `around` holds what moves with it as it grows. */
+    centredIn?: RefObject<HTMLElement | null>;
     /** Up-arrow in an empty box: open the last sent message for editing. */
     onEditLast?: () => void;
 }
 
 const MAX_INPUT_HEIGHT = 240;
+/** `field-sizing: content` (Composer.css) grows the box; measuring by hand forces a layout of the whole page per key. */
+const sizesItself = () => typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
+const LARGE_PASTE_LINES = 30;
 
-/** The most a message may carry; the backend refuses more (`ChatRequest.message` in ui/models.py). */
-export const MAX_MESSAGE_CHARS = 100_000;
+interface LargePaste {
+    text: string;
+    start: number;
+    lines: number;
+}
+
+export { MAX_MESSAGE_CHARS };
 
 export function Composer({
-    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, attachments,
-    placeholder, autoFocus, inputRef, leftControls, rightControls, onEditLast,
+    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, attachments,
+    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
     const textareaRef = inputRef ?? ownRef;
     const fileRef = useRef<HTMLInputElement>(null);
+    const boxRef = useRef<HTMLDivElement>(null);
+    useSmoothGrow(boxRef, centredIn ? 0.5 : 1, centredIn);
+    const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
     const hasContent = value.trim().length > 0 || attachments.hasUploaded;
     // What is sent: the text plus a link for each attached file.
     const sentLength = attachments.compose(value.trim()).length;
     const tooLong = sentLength > MAX_MESSAGE_CHARS;
-    const chipsBlock = useElementChipsBlock(streaming);
+    const chipsBlock = useElementChipsBlock(streaming || starting);
     // A refused file would silently vanish on send, so it must be removed first.
     const refused = attachments.attachments.filter((a) => a.error);
     const refusedNames = refused.map((a) => a.name).join(', ');
-    const canSend = !disabled && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
+    const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
+    const offerPaste = largePaste !== null
+        && value.slice(largePaste.start, largePaste.start + largePaste.text.length) === largePaste.text;
 
-    const shownPlaceholder = disabledReason || placeholder || t('composer.placeholder');
+    const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        if (attachments.handlePaste(e)) { setLargePaste(null); return; }
+        // The textarea normalizes pasted Windows line endings to LF.
+        const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+        const lines = text ? text.split('\n').length : 0;
+        // Let the browser paste normally; the user can choose to turn it into a file.
+        setLargePaste(lines >= LARGE_PASTE_LINES
+            ? { text, start: e.currentTarget.selectionStart, lines }
+            : null);
+    };
+
+    const attachPaste = () => {
+        if (!largePaste || !offerPaste) return;
+        const { text, start, lines } = largePaste;
+        attachments.addFiles([new File([text], `pasted-text-${lines}-lines.txt`, { type: 'text/plain' })]);
+        let before = value.slice(0, start);
+        let after = value.slice(start + text.length);
+        // Drop the line break that set the paste apart, so no blank line is left behind.
+        if (after.startsWith('\n') && (before === '' || before.endsWith('\n'))) after = after.slice(1);
+        else if (after === '' && before.endsWith('\n')) before = before.slice(0, -1);
+        onChange(before + after);
+        setLargePaste(null);
+        textareaRef.current?.focus();
+    };
+
+    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || placeholder || t('composer.placeholder');
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
@@ -89,10 +141,23 @@ export function Composer({
         textareaRef.current?.focus();
     }, [onChange, textareaRef, value, skillMenu.word]);
 
-    // The skill that runs on send, marked in the text like Claude Code marks it.
-    const skills = useInstalledSkills(namesASkill(value));
-    const command = useMemo(() => (skills ? findSkillCommand(value, skills) : null), [value, skills]);
-    const commandSkill = command ? skills?.get(command.name) : undefined;
+    const openSkills = useCallback(() => {
+        const at = textareaRef.current?.selectionStart ?? value.length;
+        const slash = at === 0 || /\s/.test(value[at - 1]) ? '/' : ' /';
+        placeCaret.current = at + slash.length;
+        onChange(value.slice(0, at) + slash + value.slice(at));
+    }, [onChange, textareaRef, value]);
+    const focusBox = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
+
+    // The skill or built-in command that runs on send, marked in the text.
+    const hasSlash = namesASkill(value);
+    const skills = useInstalledSkills(hasSlash);
+    const allCommands = useMemo(
+        () => (hasSlash ? mergeWithBuiltinCommands(skills, !!browserPaneApi(), (key) => t(key)) : null),
+        [hasSlash, skills, t],
+    );
+    const command = useMemo(() => (allCommands ? findSkillCommand(value, allCommands) : null), [value, allCommands]);
+    const commandSkill = command ? allCommands?.get(command.name) : undefined;
     const mirrorRef = useRef<HTMLDivElement>(null);
     const [tipAt, setTipAt] = useState<TipAnchor | null>(null);
     const hideTip = useCallback(() => setTipAt(null), []);
@@ -112,7 +177,7 @@ export function Composer({
     // wraps it, so re-measure on placeholder and width changes too.
     useLayoutEffect(() => {
         const el = textareaRef.current;
-        if (!el) return;
+        if (!el || sizesItself()) return;
         const fit = () => {
             el.style.height = 'auto';
             el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
@@ -188,8 +253,23 @@ export function Composer({
         attachments.addFiles(Array.from(e.dataTransfer.files));
     }, [attachments]);
 
+    const attach: AddItem = {
+        key: 'files', Icon: Paperclip, label: t('composer.attach'), note: t('composer.attachNote'), leaves: true,
+        onPick: () => fileRef.current?.click(),
+    };
+    const useSkill: AddItem = {
+        key: 'skill', Icon: BookOpen, label: t('composer.useSkill'), note: t('composer.useSkillNote'), onPick: openSkills,
+    };
+    // One button in one place: it sends, queues, answers or stops, and its word says which.
+    const queues = streaming && queueWhileStreaming && hasContent;
+    const stopWord = stopping ? t('composer.stopping') : t('composer.stop');
+    // The second click of a double-click on Send lands on what is Stop by then.
+    const stop = (e: React.MouseEvent) => { if (e.detail <= 1) onStop?.(); };
+
     return (
+        <div className="composer-stack">
         <div
+            ref={boxRef}
             className={`composer${disabled ? ' composer-disabled' : ''}`}
             onDrop={handleDrop}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
@@ -227,6 +307,13 @@ export function Composer({
                     })}
                 </ul>
             )}
+            {offerPaste && (
+                <div className="composer-paste-offer">
+                    <span>{t('composer.pasteLines', { n: largePaste.lines })}</span>
+                    <button type="button" onClick={attachPaste}>{t('composer.pasteAttach')}</button>
+                    <button type="button" onClick={() => setLargePaste(null)}>{t('composer.pasteKeep')}</button>
+                </div>
+            )}
             <SkillCommandMenu menu={skillMenu} onPick={pickSkill} />
             <div className="composer-field">
                 {command && (
@@ -248,7 +335,7 @@ export function Composer({
                     onMouseMove={command ? hoverWord : undefined}
                     onMouseLeave={hideTip}
                     onKeyDown={handleKeyDown}
-                    onPaste={(e) => { attachments.handlePaste(e); }}
+                    onPaste={handlePaste}
                     placeholder={shownPlaceholder}
                     rows={1}
                     disabled={disabled}
@@ -275,32 +362,39 @@ export function Composer({
             )}
             <div className="composer-row">
                 <div className="composer-row-left">
-                    <button
-                        type="button"
-                        className="composer-icon-btn"
-                        onClick={() => fileRef.current?.click()}
-                        disabled={disabled}
-                        aria-label={t('composer.attach')}
-                        title={t('composer.attach')}
-                    >
-                        <Plus size={16} />
-                    </button>
+                    <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting} disabledReason={disabledReason ?? t('composer.starting')} onPicked={focusBox} />
                     <input
                         ref={fileRef}
                         type="file"
                         multiple
                         hidden
+                        aria-label={t('composer.attach')}
                         onChange={(e) => {
                             if (e.target.files) attachments.addFiles(Array.from(e.target.files));
                             e.target.value = '';
+                            focusBox();
                         }}
                     />
-                    {leftControls}
+                    {chips}
                 </div>
                 <div className="composer-row-right">
-                    {rightControls}
-                    {streaming && queueWhileStreaming && hasContent && (
+                    {queues && (
                         <button
+                            type="button"
+                            className="composer-stop-too"
+                            onClick={stop}
+                            disabled={stopping}
+                            aria-label={t('composer.stop')}
+                            title={stopping ? t('composer.stopping') : t.hint(t('composer.stop'), 'Esc')}
+                        >
+                            <Square size={10} fill="currentColor" aria-hidden="true" />
+                            <span>{stopWord}</span>
+                        </button>
+                    )}
+                    {/* Same key in every state: the button stays put, and keeps its focus. */}
+                    {queues ? (
+                        <button
+                            key="main"
                             type="button"
                             className="composer-send"
                             onClick={onSubmit}
@@ -308,34 +402,41 @@ export function Composer({
                             aria-label={answering ? t('composer.sendAnswer') : t('composer.queue')}
                             title={answering ? t('composer.sendAnswerTitle') : (chipsBlock ?? t('composer.queueTitle'))}
                         >
-                            <ArrowUp size={16} />
+                            <ArrowUp size={16} aria-hidden="true" />
+                            <span className="composer-send-word">{answering ? t('composer.answerWord') : t('composer.queueWord')}</span>
                         </button>
-                    )}
-                    {streaming ? (
+                    ) : streaming ? (
                         <button
+                            key="main"
                             type="button"
                             className="composer-send is-stop"
-                            onClick={onStop}
+                            onClick={stop}
                             disabled={stopping}
                             aria-label={t('composer.stop')}
                             title={stopping ? t('composer.stopping') : t.hint(t('composer.stop'), 'Esc')}
                         >
-                            <Square size={12} fill="currentColor" />
+                            <Square size={11} fill="currentColor" aria-hidden="true" />
+                            <span className="composer-send-word">{stopWord}</span>
                         </button>
                     ) : (
                         <button
+                            key="main"
                             type="button"
                             className="composer-send"
                             onClick={onSubmit}
                             disabled={!canSend}
+                            aria-busy={preparing || undefined}
                             aria-label={t('composer.send')}
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >
-                            <ArrowUp size={16} />
+                            {preparing ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
+                            <span className="composer-send-word">{preparing ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
                 </div>
             </div>
+        </div>
+        {status && <div className="composer-status">{status}</div>}
         </div>
     );
 }

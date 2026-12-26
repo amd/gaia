@@ -93,7 +93,7 @@ func (l Ladder) agentCommand(verb, fallback string) string {
 func unregisteredAgentRemedy(agentID string) Remedy {
 	return Remedy{
 		Action: fmt.Sprintf("Install it with `%s` if you have not, then restart the background "+
-			"service — it reads its agent list only when it starts.", catalog.InstallCommand(agentID)),
+			"service — it reads its agent list only when it starts.", catalog.InstallCommand),
 		Command: "gaia daemon restart",
 		Where:   daemonLog(),
 	}
@@ -392,7 +392,7 @@ func detailSuffix(body string) string {
 	if body == "" {
 		return ""
 	}
-	// Rune-wise: these bodies carry `Settings → Connections` and em dashes, and a
+	// Rune-wise: these bodies carry `Settings → Connectors` and em dashes, and a
 	// byte cut through one of those renders as mojibake.
 	return "It said: " + clip(body, 240)
 }

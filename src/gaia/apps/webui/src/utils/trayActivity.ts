@@ -31,6 +31,7 @@ export interface TrayActivityInput {
     liveStatus: string | null;
     livePhase: string | null;
     notifications: GaiaNotification[];
+    setupRunning: boolean;
 }
 
 function ref(id: string, byId: Map<string, Session>): TrayChatRef {
@@ -89,5 +90,6 @@ export function buildTrayActivity(input: TrayActivityInput): TrayActivity {
         running: runningIds.map((id) => ref(id, byId)),
         needsYou,
         recent,
+        setupRunning: input.setupRunning,
     };
 }

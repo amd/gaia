@@ -176,6 +176,11 @@ class ExternalMCPService:
         return []
 
 
+#: Pinned so ``npx`` never fetches and runs a newer release unreviewed. 1.0.33 is
+#: the last release with the ``get-library-docs`` tool this service calls.
+CONTEXT7_PACKAGE = "@upstash/context7-mcp@1.0.33"
+
+
 class Context7Service(ExternalMCPService):
     """Context7 documentation search service with caching and rate protection.
 
@@ -196,7 +201,7 @@ class Context7Service(ExternalMCPService):
         api_key = api_key or os.getenv("CONTEXT7_API_KEY")
         env = {"CONTEXT7_API_KEY": api_key} if api_key else {}
 
-        super().__init__(command=["npx", "-y", "@upstash/context7-mcp"], env=env)
+        super().__init__(command=["npx", "-y", CONTEXT7_PACKAGE], env=env)
 
         # Use persistent cache instead of session cache
         from gaia.mcp.context7_cache import Context7Cache, Context7RateLimiter
@@ -244,30 +249,30 @@ class Context7Service(ExternalMCPService):
 
         return cls._is_available
 
-    def _get_resolved_library_id(self, library: str) -> Optional[str]:
+    def _get_resolved_library_id(self, library: str) -> tuple[Optional[str], str]:
         """Resolve a library name to Context7-compatible ID with persistent caching.
 
         Args:
             library: Library name (e.g., "nextjs") or full ID (e.g., "/vercel/next.js")
 
         Returns:
-            Resolved library ID or None if resolution failed
+            Resolved ID and an empty message, or None and the failure reason
         """
         # Already a full ID (has /org/project format)
         if library.count("/") >= 2:
-            return library if library.startswith("/") else f"/{library}"
+            return (library if library.startswith("/") else f"/{library}"), ""
 
         # Check persistent cache first
         cached = self._cache.get_library_id(library)
         if cached is not None:
             logger.debug(f"Cache hit for library ID: {library} -> {cached}")
-            return cached
+            return cached, ""
 
         # Rate limit check before API call
         can_proceed, reason = self._rate_limiter.acquire()
         if not can_proceed:
             logger.warning(f"Context7 rate limited: {reason}")
-            return None
+            return None, reason
 
         # Resolve via API
         logger.info(f"Resolving library ID for '{library}' via Context7 API")
@@ -276,15 +281,12 @@ class Context7Service(ExternalMCPService):
         # Record success/failure for circuit breaker
         if resolved_id:
             self._rate_limiter.record_success()
+            self._cache.set_library_id(library, resolved_id)
             logger.info(f"Resolved '{library}' to '{resolved_id}'")
-        else:
-            self._rate_limiter.record_failure()
-            logger.warning(f"Could not resolve library ID for '{library}'")
+            return resolved_id, ""
 
-        # Cache result (even None to avoid repeated failures)
-        self._cache.set_library_id(library, resolved_id)
-
-        return resolved_id
+        self._rate_limiter.record_failure()
+        return None, "No matching library ID was returned."
 
     def search_documentation(
         self, query: str, library: Optional[str] = None
@@ -293,11 +295,18 @@ class Context7Service(ExternalMCPService):
 
         Args:
             query: Search query (e.g., "how to use useState")
-            library: Optional library name to search in (e.g., "react")
+            library: Required library name or Context7 ID (e.g., "react")
 
         Returns:
             Documentation search results with code examples and references
         """
+        if not library or not library.strip():
+            return {
+                "success": False,
+                "error": "Provide a library name or Context7 library ID.",
+                "documentation": "",
+            }
+
         # Check availability first (cached after first check)
         if not self.check_availability():
             return {
@@ -307,18 +316,18 @@ class Context7Service(ExternalMCPService):
                 "unavailable": True,  # Signal to LLM to use embedded patterns
             }
 
-        # Resolve library ID first
-        resolved_id = None
-        if library:
-            resolved_id = self._get_resolved_library_id(library)
-            if not resolved_id:
-                logger.warning(f"Could not resolve library '{library}'")
+        # get-library-docs requires an ID, even when a topic is supplied.
+        resolved_id, reason = self._get_resolved_library_id(library.strip())
+        if not resolved_id:
+            return {
+                "success": False,
+                "error": f"Could not resolve Context7 library '{library}'. {reason}",
+                "documentation": "",
+            }
 
-        # Check documentation cache
-        cache_key_lib = resolved_id or "global"
-        cached_docs = self._cache.get_documentation(cache_key_lib, query)
+        cached_docs = self._cache.get_documentation(resolved_id, query)
         if cached_docs:
-            logger.info(f"Cache hit for documentation: {cache_key_lib}:{query[:30]}...")
+            logger.info(f"Cache hit for documentation: {resolved_id}:{query[:30]}...")
             return {
                 "success": True,
                 "documentation": cached_docs,
@@ -336,9 +345,7 @@ class Context7Service(ExternalMCPService):
             }
 
         # Make API call
-        arguments = {"topic": query}
-        if resolved_id:
-            arguments["context7CompatibleLibraryID"] = resolved_id
+        arguments = {"topic": query, "context7CompatibleLibraryID": resolved_id}
 
         result = self.call_tool("get-library-docs", arguments)
 
@@ -359,7 +366,7 @@ class Context7Service(ExternalMCPService):
         self._rate_limiter.record_success()
         content = result.get("content")
         docs = content[0].get("text", "") if content and len(content) > 0 else ""
-        self._cache.set_documentation(cache_key_lib, query, docs)
+        self._cache.set_documentation(resolved_id, query, docs)
 
         return {
             "success": True,

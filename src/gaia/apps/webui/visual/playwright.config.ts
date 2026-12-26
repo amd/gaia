@@ -22,7 +22,8 @@
 
 import { defineConfig } from '@playwright/test';
 
-const PORT = 5315;
+// Another checkout may be running the same suite on this machine: give each its own port.
+const PORT = Number(process.env.GAIA_VISUAL_PORT ?? 5315);
 const executablePath = process.env.GAIA_VISUAL_CHROMIUM || undefined;
 
 export default defineConfig({
@@ -31,6 +32,9 @@ export default defineConfig({
     outputDir: 'test-results',
     snapshotPathTemplate: '{testDir}/__screenshots__/{arg}-{projectName}-{platform}{ext}',
     fullyParallel: true,
+    // A loaded CI runner can spend most of a minute just opening the app;
+    // the assertions themselves are unchanged and still fail if nothing renders.
+    timeout: 90_000,
     reporter: [['list']],
     expect: {
         toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 50 },

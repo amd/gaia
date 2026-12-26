@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { useState } from 'react';
-import { Check, ChevronRight, Circle, HelpCircle, Loader2, Minus, X } from 'lucide-react';
+import { ChevronRight, Minus } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { PreflightReport, SetupPlan, SetupRunStatus } from '../../types';
-import { formatSize, formatWholeGb, ltrIn, totalMemory } from './format';
+import { StatusRing } from '../StatusRing';
+import { formatMemorySize, formatWholeGb, ltrIn, totalMemory } from './format';
+import { gpuNames } from '../../utils/modelLabels';
 
 /** `question`: waiting on the user, not on work. `unchecked`: needs a model server that isn't answering. */
 type RowState = 'done' | 'active' | 'waiting' | 'failed' | 'question' | 'unchecked';
@@ -17,13 +19,11 @@ interface Row {
     state: RowState;
 }
 
+const RING = { done: 'ready', active: 'working', failed: 'failed', question: 'needs', waiting: 'idle' } as const;
+
 function RowIcon({ state }: { state: RowState }) {
-    if (state === 'done') return <Check size={13} aria-hidden="true" />;
-    if (state === 'active') return <Loader2 size={13} className="spin" aria-hidden="true" />;
-    if (state === 'failed') return <X size={13} aria-hidden="true" />;
-    if (state === 'question') return <HelpCircle size={13} aria-hidden="true" />;
-    if (state === 'unchecked') return <Minus size={13} aria-hidden="true" />;
-    return <Circle size={13} aria-hidden="true" />;
+    if (state === 'unchecked') return <Minus size={18} aria-hidden="true" />;
+    return <StatusRing status={RING[state]} size={18} />;
 }
 
 interface Props {
@@ -54,11 +54,11 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
         : serverFailed || (serverUp && hardware?.lemonade_error) ? 'unchecked'
             : awaitingChoice ? 'waiting'
                 : 'active';
-    const device = [hardware?.gpu_name, hardware?.npu_detected ? t('setup.checks.npu') : null].filter(Boolean).join(' · ');
+    const device = [...gpuNames(hardware), hardware?.npu_detected ? t('setup.checks.npu') : null].filter(Boolean).join(' · ');
     // The setup choice is made from this value. Do not show the OS-visible RAM
     // here: an iGPU carve-out can make it look lower than the next screen.
     const modelMemory = hardwareError ? null
-        : plan?.capacity_gb != null ? formatSize(plan.capacity_gb)
+        : plan?.capacity_gb != null ? formatMemorySize(plan.capacity_gb)
             // Like the next screen: the OS figure when the server couldn't size memory.
             : serverUp ? totalMemory(plan?.system?.physical_memory, hardware?.ram_gb)
                 : null;
@@ -127,7 +127,7 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
             <section className="setup-card setup-checks-done" aria-label={t('setup.check.title')}>
                 <p className="setup-result is-done" role="status">
                     <button type="button" className="setup-checks-toggle" aria-expanded={open} aria-controls="setup-check-rows" onClick={() => setOpen((o) => !o)}>
-                        <Check size={13} aria-hidden="true" />
+                        <StatusRing status="ready" size={18} />
                         <span className="setup-result-label">{t('setup.checks.allPassed', { n: String(rows.length) })}</span>
                         <ChevronRight size={13} className={open ? 'is-open' : ''} aria-hidden="true" />
                     </button>
@@ -137,7 +137,7 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
         );
     }
     return (
-        <section className="setup-card" aria-label={t('setup.check.title')}>
+        <section className="setup-card is-plain" aria-label={t('setup.check.title')}>
             <div className="setup-bar-head">
                 {/* A count that stops moving reads like a hang; say who it waits on. */}
                 {awaitingChoice

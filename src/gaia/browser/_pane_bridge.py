@@ -189,6 +189,12 @@ _STEP_SUMMARIES = {
         "hidden, disabled, or not the right kind of element). Call browser_snapshot() "
         "and try again, or ask the user to do this step."
     ),
+    "window_hidden": (
+        "Nothing was clicked or typed: the GAIA window is hidden or still in the tray, "
+        "so the page never gets the input. Stop here, tell the user this step is not "
+        "done, and ask them to open the GAIA window. Don't try again until they say it "
+        "is open."
+    ),
     "dialog_open": "Nothing was done: the page is showing a box. Answer it with browser-pane/browser_dialog first.",
     "dev_server_failed": "The dev server did not start. Its report and last log lines follow.",
     "port_in_use": "The dev server's port is already taken.",
@@ -224,6 +230,7 @@ ERROR_CODES = frozenset(
         "user_active",
         "private_tab",
         "not_actionable",
+        "window_hidden",
         "dialog_open",
         "dev_server_failed",
         "port_in_use",

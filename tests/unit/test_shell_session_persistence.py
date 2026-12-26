@@ -143,3 +143,12 @@ class TestOnlyACdThatRanMovesTheSession:
 
         # The cd ran; the command after it failing does not undo it.
         assert os.path.realpath(state()["cwd"]) == os.path.realpath(str(sub))
+
+
+def test_reset_is_not_described_as_a_cleanup():
+    """ "clean it up" with no referent matched the old "clean slate" wording (#5025)."""
+    _tools(_Host())
+    description = get_tool_metadata("reset_shell_session")["description"]
+    assert "clean slate" not in description
+    assert "cleans up no files" in description
+    assert "ask the user first" in description

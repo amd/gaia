@@ -47,6 +47,7 @@ class _FakeHandler:
         self.active_relay_response = None
         self.done_calls = 0
         self.relay_question = None
+        self.relay_confirmation = None
         self.step_away_result = False
         self.retake_result = True
 
@@ -56,8 +57,11 @@ class _FakeHandler:
     def set_relay_question(self, request_id):
         self.relay_question = request_id
 
-    def set_relay_confirmation(self, *_args):
-        pass
+    def set_relay_confirmation(self, confirm_id, *_args):
+        self.relay_confirmation = confirm_id
+
+    def relay_confirmation_pending(self, confirm_id=None):
+        return confirm_id == self.relay_confirmation
 
     def record_tool_started(self, tool_name):
         self.turn_ledger.tool_started(tool_name)
@@ -285,6 +289,28 @@ class TestCanonicalEventShapes:
         relay.relay_query(handler, proxy, query="q", context=[])
         assert handler.events[0] == {"type": "status", "message": "Thinking..."}
 
+    def test_turns_leaving_the_models_view_are_relayed_as_history_cut(self):
+        handler = _FakeHandler()
+        notice = "Summarized 3 earlier turns so this conversation can keep going."
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "status",
+                    "message": notice,
+                    "history_cut": {"turns": 3, "tokens": 5200},
+                },
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[0] == {
+            "type": "status",
+            "status": "history_cut",
+            "message": notice,
+            "turns": 3,
+            "tokens": 5200,
+        }
+
     def test_token_with_truthy_delta_emits_chunk(self):
         handler = _FakeHandler()
         proxy = _ScriptedProxy(
@@ -394,6 +420,51 @@ class TestCanonicalEventShapes:
         assert result_event["summary"]
         assert result_event["summary"] != "Done"
         assert "render" not in result_event
+
+    def test_tool_result_carries_the_calls_measured_time(self, monkeypatch):
+        from gaia.ui import sse_handler
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        # The call starts at 100 s; every later reading is 2.5 s on.
+        ticks = [100.0, 102.5]
+        monkeypatch.setattr(
+            sse_handler.time,
+            "monotonic",
+            lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0],
+        )
+        handler = SSEOutputHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {"type": "tool_call", "tool": "pre_scan_inbox", "args": {}},
+                {"type": "tool_result", "tool": "pre_scan_inbox", "data": {"k": 1}},
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        events = []
+        while not handler.event_queue.empty():
+            events.append(handler.event_queue.get_nowait())
+        results = [e for e in events if e and e.get("type") == "tool_result"]
+        assert len(results) == 1
+        assert results[0]["latency_ms"] == 2500.0
+
+    def test_a_result_with_no_call_before_it_gets_no_made_up_time(self):
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        handler = SSEOutputHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {"type": "tool_result", "tool": "pre_scan_inbox", "data": {"k": 1}},
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        events = []
+        while not handler.event_queue.empty():
+            events.append(handler.event_queue.get_nowait())
+        results = [e for e in events if e and e.get("type") == "tool_result"]
+        assert len(results) == 1
+        assert "latency_ms" not in results[0]
 
     def test_tool_result_with_render_key_passthrough(self):
         handler = _FakeHandler()
@@ -798,6 +869,30 @@ class TestSidecarHTTPErrorDetail:
         agent_errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert agent_errors[0]["content"] == relay.ENGINE_START_FAILED_MESSAGE
         assert "lemond" not in agent_errors[0]["content"]
+
+    def test_a_provider_key_error_names_the_app_screen_not_the_tui(self):
+        """The sidecar's TUI remedy for a 401/403 reads as the Agent UI's own (#10185)."""
+        from gaia.llm.surface_hints import (
+            AGENT_UI_PROVIDER_AUTH_HINT,
+            TUI_PROVIDER_AUTH_HINT,
+        )
+
+        handler = _FakeHandler()
+        detail = (
+            "The cloud provider rejected the request (HTTP 401). "
+            f"{TUI_PROVIDER_AUTH_HINT}"
+        )
+        proxy = _ScriptedProxy(
+            lambda: _RaisingIterator(
+                SidecarHTTPError(502, detail, path="/v1/gaia/query")
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        agent_errors = [e for e in handler.events if e["type"] == "agent_error"]
+        content = agent_errors[0]["content"]
+        assert AGENT_UI_PROVIDER_AUTH_HINT in content
+        assert "/provider" not in content
+        assert "TUI" not in content
 
     def test_a_detail_that_already_says_to_resend_gains_no_hint(self):
         self._assert_left_alone(

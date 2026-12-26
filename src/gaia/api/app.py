@@ -21,13 +21,15 @@ from pathlib import Path
 from gaia.api.flagship import api_unavailable_reason
 from gaia.api.local_http import assert_bind_is_authenticated
 from gaia.api.sse_handler import warn_if_unconfirmed_tools_allowed
+from gaia.ports import API_SERVER_PORT
+from gaia.utils.process_tree import taskkill_exe
 
 logger = logging.getLogger(__name__)
 
 
 def start_server(
     host: str = "localhost",
-    port: int = 8080,
+    port: int = API_SERVER_PORT,
     background: bool = False,
     debug: bool = False,
     show_prompts: bool = False,
@@ -126,7 +128,7 @@ def start_server(
         )
 
 
-def check_status(host: str = "localhost", port: int = 8080) -> None:
+def check_status(host: str = "localhost", port: int = API_SERVER_PORT) -> None:
     """
     Check whether the GAIA API server is running by querying its /health endpoint.
 
@@ -142,6 +144,7 @@ def check_status(host: str = "localhost", port: int = 8080) -> None:
 
     url = f"http://{host}:{port}/health"
     try:
+        # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http -- loopback health check only
         response = requests.get(url, timeout=5)
     except requests.exceptions.Timeout:
         print(f"❌ API server at http://{host}:{port} did not respond within 5s")
@@ -178,7 +181,7 @@ def check_status(host: str = "localhost", port: int = 8080) -> None:
     sys.exit(1)
 
 
-def stop_server(port: int = 8080) -> None:
+def stop_server(port: int = API_SERVER_PORT) -> None:
     """
     Stop the API server by finding and killing processes on the port.
 
@@ -231,7 +234,7 @@ def stop_server(port: int = 8080) -> None:
         try:
             if sys.platform.startswith("win"):
                 subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)],
+                    [taskkill_exe(), "/F", "/PID", str(pid)],
                     capture_output=True,
                     timeout=5,
                     check=False,
@@ -267,7 +270,10 @@ def main() -> None:
         "--host", default="localhost", help="Host to bind to (default: localhost)"
     )
     start_parser.add_argument(
-        "--port", type=int, default=8080, help="Port to bind to (default: 8080)"
+        "--port",
+        type=int,
+        default=API_SERVER_PORT,
+        help=f"Port to bind to (default: {API_SERVER_PORT})",
     )
     start_parser.add_argument(
         "--background", action="store_true", help="Run in background"
@@ -294,13 +300,19 @@ def main() -> None:
         "--host", default="localhost", help="Host to check (default: localhost)"
     )
     status_parser.add_argument(
-        "--port", type=int, default=8080, help="Port to check (default: 8080)"
+        "--port",
+        type=int,
+        default=API_SERVER_PORT,
+        help=f"Port to check (default: {API_SERVER_PORT})",
     )
 
     # Stop command
     stop_parser = subparsers.add_parser("stop", help="Stop server")
     stop_parser.add_argument(
-        "--port", type=int, default=8080, help="Port number (default: 8080)"
+        "--port",
+        type=int,
+        default=API_SERVER_PORT,
+        help=f"Port number (default: {API_SERVER_PORT})",
     )
 
     args = parser.parse_args()
@@ -321,7 +333,7 @@ def main() -> None:
     elif args.command == "status":
         check_status(args.host, args.port)
     elif args.command == "stop":
-        stop_server(getattr(args, "port", 8080))
+        stop_server(getattr(args, "port", API_SERVER_PORT))
     else:
         parser.print_help()
 

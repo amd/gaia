@@ -119,7 +119,7 @@ body:
       label: Consumer-critical?
       description: Check if this blocks the v0.20.0 consumer launch
       options:
-        - label: This issue is on the consumer-critical path (adds `consumer-critical` label)
+        - label: This issue is on the consumer-critical path (triage adds the `consumer` label)
           required: false
 
   - type: textarea
@@ -147,6 +147,6 @@ body:
       value: |
         ## Before submitting
 
-        **For agent assignment:** if this issue carries `consumer-critical`, it must also have the `spec-ready` label before being assigned to a coding agent. See AGENTS.md for the spec depth required (use #887/#888/#890 as templates).
+        **For agent assignment:** if this issue carries `consumer`, it must also have the `spec-ready` label before being assigned to a coding agent. See AGENTS.md for the spec depth required (use #887/#888/#890 as templates).
 
         **Add the appropriate labels** that this template suggested in the dropdowns. The labels aren't auto-applied from the dropdown values — please add them manually after submitting.

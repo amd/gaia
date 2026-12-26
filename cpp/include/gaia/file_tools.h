@@ -7,8 +7,10 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 #include "gaia/export.h"
@@ -22,11 +24,36 @@ namespace gaia {
 enum class TextKind { Utf8, Utf16, LegacyEncoding, Binary };
 GAIA_API TextKind textKind(const std::string& head);
 
-/// textKind(head) == TextKind::Binary.
-GAIA_API bool looksBinary(const std::string& head);
+/// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
+GAIA_API std::string utf16ToUtf8(const std::string& raw);
+
+/// Text as file_read shows it: UTF-16 and Western Windows-1252 decoded to UTF-8, anything else as is.
+GAIA_API std::string decodeLegacyText(const std::string& raw);
+
+/// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are. Returns how many.
+GAIA_API size_t repairLegacyBytes(std::string& text);
+
+/// Where one file_search call looks. A full-path pattern names its own place and overrides
+/// `path`: the folders before its first wildcard are walked, and a full path to one file with
+/// no wildcard is that file, checked without a walk. The permission gate judges `target`.
+struct FileSearchScope {
+    std::string target;           ///< The folder walked, or the one file checked.
+    std::string pattern;          ///< The glob matched under `target` (empty for one file).
+    bool absolutePattern = false; ///< The pattern was a full path, so `path` was not used.
+    bool singleFile = false;      ///< `target` is one file named without wildcards.
+    std::string error;            ///< Set when the pattern names a folder rather than files.
+};
+GAIA_API FileSearchScope fileSearchScope(const std::string& path, std::string pattern);
 
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
+
+/// The folders of a PATH value, in order. Windows drops an empty entry and the quotes around one;
+/// elsewhere an empty entry is the working folder.
+GAIA_API std::vector<std::string> searchPathFolders(const std::string& pathList);
+
+/// The extensions Windows runs a program by, as PATHEXT lists them (";"-separated).
+GAIA_API std::string programExtensions();
 
 /// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
 /// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
@@ -38,6 +65,19 @@ GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::st
 /// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
 /// grants and for accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
+
+/// Why the agent may never write `path`, or "" when it may: a file that runs on its own later
+/// (a shell or PowerShell profile, .gitconfig, crontab, anything in a .git folder, an autostart,
+/// systemd user, LaunchAgents or Startup folder), anything in GAIA's home (~/.gaia, GAIA_HOME,
+/// GAIA_CONFIG_DIR) outside its documents, chat, screenshots and eval folders, gaiacpp's settings
+/// file, or a system folder on the Python agent's list (Windows, Program Files, /etc, /usr/bin,
+/// ~/.ssh and the like). Judged as written and once links are resolved. No approval or Full
+/// access lifts it.
+GAIA_API std::string protectedWriteReason(const std::string& path);
+
+/// The folder of GAIA's own or of the system that `path` lies in, links followed: the folder
+/// part of the write guard above. "" when it is in neither.
+GAIA_API std::string protectedFolderOf(const std::string& path);
 
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
@@ -88,10 +128,6 @@ public:
     /// recordRead() but named for the call site so intent stays readable.
     void recordWrite(const std::string& path, const std::string& contents);
 
-    /// Hash the file on disk (streamed, so a huge file costs bounded memory)
-    /// and record it. Returns the hash, or "" when the file is unreadable.
-    std::string recordFromDisk(const std::string& path);
-
     /// Record an already-computed hash. Use this when the caller hashed the
     /// same bytes it acted on — re-reading the file to hash it would open a
     /// window in which the anchor describes a version nobody saw.
@@ -136,6 +172,26 @@ private:
     static Impl& impl();
 };
 
+/// Lets a long tool give back the process's working folder once it no longer reads it. A host that
+/// runs tools under one working-folder lock (the multi-chat sidecar) keeps one alive for the call;
+/// file_search calls release() once its paths are absolute, so other chats go on while it walks.
+/// Scopes nest: an empty one keeps a tool run inside another tool from giving back the outer lock.
+class GAIA_API WorkingFolderHandoff {
+public:
+    explicit WorkingFolderHandoff(std::function<void()> release);
+    ~WorkingFolderHandoff();
+
+    /// Runs the release of the scope alive on this thread, at most once. Nothing when there is none.
+    static void release();
+
+    WorkingFolderHandoff(const WorkingFolderHandoff&) = delete;
+    WorkingFolderHandoff& operator=(const WorkingFolderHandoff&) = delete;
+
+private:
+    std::function<void()> release_;
+    std::function<void()>* previous_;
+};
+
 /// Pre-built file I/O tool callbacks for agents.
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///
@@ -171,9 +227,11 @@ public:
     static ToolInfo fileRead();
 
     /// file_write: Write content to a file (creates parent dirs).
-    /// Args: {"path": string, "content": string}
+    /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
     /// Returns: {"success": true, "path": string, "bytes_written": int,
-    ///           "content_hash": string}
+    ///           "content_hash": string, "line_break_added"?: true}
+    /// An append adds the content byte for byte; with new_line it first adds
+    /// the line break the file lacks (see breakBeforeAppend).
     /// Rejected with {"error": ..., "stale": true} when the file changed
     /// since it was read.
     /// On error: {"error": string}
@@ -196,15 +254,26 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int}
+    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
+    ///           "incomplete"?: true, "note"?: string}
     /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
     /// counted in ignored_skipped, so a thin result set is explained rather
     /// than mysterious.
+    /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
+    /// matches found so far come back with "incomplete" and a note saying which ended it.
+    /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
     /// On error: {"error": string}
-    static ToolInfo fileSearch();
+    static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
+
+    /// How long one file_search may walk before it returns what it found.
+    static constexpr std::chrono::milliseconds kFileSearchTimeLimit{60000};
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
+
+    /// The grants over an offerableFolder(): new files put in it, and reading the files in it.
+    static constexpr const char* kNewFilesFamily = "new_files";
+    static constexpr const char* kFileReadsFamily = "file_reads";
 
     /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
     /// folder the file sits directly in, or "" when no folder grant is safe (a
@@ -212,12 +281,34 @@ public:
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
 
+    /// Whether a write to `path` may share a card with others: false for one that needs its own
+    /// question (a hidden or .git part, a folder on PATH, a program, a credential file, a link).
+    static bool sharesCard(const std::string& path);
+
+    /// The folder one answer about files may cover for `path`, as changeScope() writes it, or ""
+    /// where that would be too broad or too private: changeScope()'s places, a drive root, home,
+    /// Documents, Desktop or Downloads themselves, system, program, app-data and credential folders.
+    static std::string offerableFolder(const std::string& path);
+
+    /// The line break a new_line append puts before `content` on a file holding
+    /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text
+    /// and neither it ends nor `content` starts with a line break; "" otherwise.
+    static std::string breakBeforeAppend(const std::string& existing, const std::string& content);
+
+    /// Where an append of `content` to `path` lands, for the approval card.
+    struct AppendLanding {
+        bool fileHasText = false;  ///< the file exists, can be read, and isn't empty
+        std::string lastLine;      ///< its last line, without the line break
+        bool newLine = false;      ///< the content starts on a line of its own
+    };
+    static AppendLanding appendLanding(const std::string& path, const std::string& content, bool newLine);
+
 private:
     // Implementation callbacks
     static json doFileRead(const json& args);
     static json doFileWrite(const json& args);
     static json doFileEdit(const json& args);
-    static json doFileSearch(const json& args);
+    static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
 };
 
 } // namespace gaia

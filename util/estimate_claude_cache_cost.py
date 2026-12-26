@@ -3,7 +3,7 @@
 
 """Break down what recorded Claude runs spent, and estimate two savings.
 
-Reads ``gaia -p --output-format json --verbose`` records (the last JSON line of
+Reads ``gaiapy -p --output-format json --verbose`` records (the last JSON line of
 each file) and prices every model call from the per-step usage the agent
 records. Reports where the money went:
 
@@ -118,10 +118,10 @@ def load_record(path: Path) -> Dict[str, Any]:
     if saw_record:
         raise ValueError(
             f"{path} has no 'conversation': record it with "
-            "`gaia -p --output-format json --verbose`."
+            "`gaiapy -p --output-format json --verbose`."
         )
     raise ValueError(
-        f"{path} holds no JSON record from `gaia -p --output-format json`."
+        f"{path} holds no JSON record from `gaiapy -p --output-format json`."
     )
 
 

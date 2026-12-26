@@ -7,6 +7,8 @@
 
 #ifndef _WIN32
 
+#include "support/wait_until.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -38,26 +40,30 @@ fs::path freshDir(const std::string& tag) {
 }
 
 std::optional<pid_t> readPid(const fs::path& file) {
-    for (int i = 0; i < 200; ++i) {
-        std::ifstream in(file);
-        long pid = 0;
-        if (in >> pid && pid > 1) return static_cast<pid_t>(pid);
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return std::nullopt;
+    std::optional<pid_t> found;
+    (void)testsupport::waitUntil(
+        [&] {
+            std::ifstream in(file);
+            long pid = 0;
+            if (in >> pid && pid > 1) found = static_cast<pid_t>(pid);
+            return found.has_value();
+        },
+        "a pid in " + file.string());
+    return found;
 }
 
 // Every pid in a file of one pid per line, once `count` are there.
 std::vector<pid_t> readPids(const fs::path& file, size_t count) {
     std::vector<pid_t> pids;
-    for (int i = 0; i < 500; ++i) {
-        pids.clear();
-        std::ifstream in(file);
-        long pid = 0;
-        while (in >> pid) pids.push_back(static_cast<pid_t>(pid));
-        if (pids.size() >= count) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    (void)testsupport::waitUntil(
+        [&] {
+            pids.clear();
+            std::ifstream in(file);
+            long pid = 0;
+            while (in >> pid) pids.push_back(static_cast<pid_t>(pid));
+            return pids.size() >= count;
+        },
+        std::to_string(count) + " pids in " + file.string());
     return pids;
 }
 
@@ -71,14 +77,19 @@ bool running(pid_t pid) {
     return close == std::string::npos || close + 2 >= line.size() || line[close + 2] != 'Z';
 }
 
-bool anyRunningAfter(const std::vector<pid_t>& pids, int waitMs) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
-    bool any = false;
-    for (pid_t p : pids) {
-        if (running(p)) any = true;
-        ::kill(p, SIGKILL);
-    }
-    return any;
+// Waits for every pid to stop, then kills any survivor; true if one outlived the wait.
+bool anyStillRunning(const std::vector<pid_t>& pids) {
+    // Well under the 30 s the test programs sleep, so a survivor can't pass by exiting on its own.
+    const bool allStopped = static_cast<bool>(testsupport::waitUntil(
+        [&] {
+            for (pid_t p : pids) {
+                if (running(p)) return false;
+            }
+            return true;
+        },
+        "every program the command started to stop", std::chrono::seconds(10)));
+    for (pid_t p : pids) ::kill(p, SIGKILL);
+    return !allStopped;
 }
 
 bool hasSetsid() { return std::system("command -v setsid >/dev/null 2>&1") == 0; }
@@ -90,7 +101,7 @@ bool stillRunningAfterTimeLimit(const std::string& launcher, const fs::path& pid
     const auto pid = readPid(pidFile);
     EXPECT_TRUE(pid.has_value()) << "the inner program never started";
     if (!pid) return false;
-    return anyRunningAfter({*pid}, 300);
+    return anyStillRunning({*pid});
 }
 
 #ifdef __linux__
@@ -127,7 +138,7 @@ TEST(PosixProcessCleanup, AProgramWhoseParentAlreadyExitedStillStopsAtTheTimeLim
     EXPECT_TRUE(r.timedOut);
     const auto pid = readPid(pidFile);
     ASSERT_TRUE(pid.has_value());
-    EXPECT_FALSE(anyRunningAfter({*pid}, 300));
+    EXPECT_FALSE(anyStillRunning({*pid}));
     fs::remove_all(dir);
 }
 
@@ -142,7 +153,7 @@ TEST(PosixProcessCleanup, AProgramThatIgnoresTerminationStillStops) {
     EXPECT_TRUE(r.timedOut);
     const auto pid = readPid(pidFile);
     ASSERT_TRUE(pid.has_value());
-    EXPECT_FALSE(anyRunningAfter({*pid}, 300));
+    EXPECT_FALSE(anyStillRunning({*pid}));
     fs::remove_all(dir);
 }
 
@@ -160,7 +171,7 @@ TEST(PosixProcessCleanup, FiftyProgramsInSessionsOfTheirOwnWithChildrenAllStop) 
     EXPECT_TRUE(r.timedOut);
     const auto found = readPids(pids, 100);
     EXPECT_EQ(found.size(), 100u) << "not every program started before the limit";
-    EXPECT_FALSE(anyRunningAfter(found, 300));
+    EXPECT_FALSE(anyStillRunning(found));
     fs::remove_all(dir);
 }
 
@@ -184,7 +195,7 @@ TEST(PosixProcessCleanup, StopEndsAProgramInItsOwnSession) {
     EXPECT_TRUE(r.cancelled);
     const auto pid = readPid(pidFile);
     ASSERT_TRUE(pid.has_value());
-    EXPECT_FALSE(anyRunningAfter({*pid}, 300));
+    EXPECT_FALSE(anyStillRunning({*pid}));
     fs::remove_all(dir);
 }
 
@@ -232,7 +243,7 @@ TEST(PosixProcessCleanup, ClosingAnMcpServerEndsWhatItStartedInItsOwnSession) {
     }
     const auto pid = readPid(pidFile);
     ASSERT_TRUE(pid.has_value());
-    EXPECT_FALSE(anyRunningAfter({*pid}, 300));
+    EXPECT_FALSE(anyStillRunning({*pid}));
     fs::remove_all(dir);
 }
 

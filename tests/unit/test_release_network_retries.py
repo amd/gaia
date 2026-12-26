@@ -228,9 +228,9 @@ def _bash() -> str | None:
 @pytest.mark.parametrize("fails, code, warnings", [(0, 0, 0), (2, 0, 2), (3, 1, 2)])
 def test_the_npm_ci_retry_is_bounded_and_fails_loudly(fails, code, warnings):
     loop = _retry_loop()
-    assert "npx -y npm@11 ci && break" in loop
+    assert "npx -y npm@11.21.3 ci && break" in loop
     fake = f'{{ n=$((n + 1)); [ "$n" -gt {fails} ]; }}'
-    loop = loop.replace("npx -y npm@11 ci", fake)
+    loop = loop.replace("npx -y npm@11.21.3 ci", fake)
     script = "n=0\ntrap 'echo \"calls=$n\"' EXIT\n" + loop.replace(
         "sleep $((attempt * 30))", ":"
     )

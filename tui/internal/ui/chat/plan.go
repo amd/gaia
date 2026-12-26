@@ -49,6 +49,9 @@ type livePlan struct {
 	done    int
 	// tools is each step's tool, to recognise the result that finishes it.
 	tools []string
+	// states is each stage's "done", "running" or "pending" when the list came
+	// from update_plan, which says so itself; nil for the agent's step plan.
+	states []string
 }
 
 // active reports whether there is a plan worth drawing: one step is a single
@@ -58,7 +61,14 @@ func (p livePlan) active() bool { return len(p.labels) > 1 }
 // planFromWire turns the agent's steps into checklist lines.
 func planFromWire(steps []event.PlanStep, current int) livePlan {
 	p := livePlan{current: current}
-	for _, s := range steps {
+	for i, s := range steps {
+		// Posting the stages is not a step the user waits on.
+		if s.Tool == planTool {
+			if i < current {
+				p.current--
+			}
+			continue
+		}
 		label := cleanDescription(s.Description)
 		if label == "" && s.Tool != "" {
 			label = describeCall(s.Tool, s.Args, "").Derived
@@ -92,6 +102,10 @@ func legacyPlanSteps(e event.PlanEvent) []event.PlanStep {
 // updatePlan takes the agent's latest plan: a new list replaces the old one,
 // the same list only moves its current step.
 func (m *ChatModel) updatePlan(next livePlan) {
+	// The agent's own stage list outranks the step plan it runs them by.
+	if m.plan.states != nil {
+		return
+	}
 	if sameSteps(m.plan.labels, next.labels) {
 		m.plan.current = next.current
 		m.plan.done = max(m.plan.done, next.current)
@@ -117,7 +131,7 @@ func sameSteps(a, b []string) bool {
 // rule the agent advances by. A failure leaves it running: the agent retries.
 func (m *ChatModel) planToolFinished(tool string, success bool) {
 	p := &m.plan
-	if !success || !p.active() || p.current < 0 || p.current >= len(p.tools) || p.done > p.current {
+	if !success || p.states != nil || !p.active() || p.current < 0 || p.current >= len(p.tools) || p.done > p.current {
 		return
 	}
 	if want := p.tools[p.current]; want != "" && want != tool {
@@ -128,6 +142,9 @@ func (m *ChatModel) planToolFinished(tool string, success bool) {
 
 // planState is "done", "running" or "pending" for step i.
 func (p livePlan) planState(i int) string {
+	if p.states != nil {
+		return p.states[i]
+	}
 	switch {
 	case i < p.done:
 		return "done"
@@ -176,4 +193,51 @@ func planRow(state, label string, width int) string {
 		return "    " + style.Render(glyph) + " " + planPendingStyle.Render(label)
 	}
 	return "    " + style.Render(glyph) + " " + style.Render(label)
+}
+
+// planTool is the agent's stage list: 2 to 5 stages it ticks off as it works.
+// Its call is the checklist, never a step row of its own.
+const planTool = "update_plan"
+
+var stageStates = map[string]string{"completed": "done", "in_progress": "running", "pending": "pending"}
+
+// stagesFromArgs reads update_plan's {"items": [{"content", "status"}]}. A list
+// the tool would refuse returns false: the model is told and sends it again.
+func stagesFromArgs(args json.RawMessage) (livePlan, bool) {
+	var in struct {
+		Items []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || len(in.Items) == 0 {
+		return livePlan{}, false
+	}
+	p := livePlan{current: -1}
+	for i, it := range in.Items {
+		label, state := cleanDescription(it.Content), stageStates[it.Status]
+		if label == "" || state == "" {
+			return livePlan{}, false
+		}
+		p.labels = append(p.labels, label)
+		p.states = append(p.states, state)
+		switch {
+		case state == "done":
+			p.done++
+		case state == "running" && p.current < 0:
+			p.current = i
+		}
+	}
+	if p.current < 0 {
+		// Between stages: the window keeps the next one in view.
+		p.current = min(p.done, len(p.labels)-1)
+	}
+	return p, true
+}
+
+// showStages puts update_plan's list up as the checklist.
+func (m *ChatModel) showStages(args json.RawMessage) {
+	if p, ok := stagesFromArgs(args); ok {
+		m.plan = p
+	}
 }

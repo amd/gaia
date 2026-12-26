@@ -15,7 +15,8 @@ into a private dialect of the contract.
 Scope note: the surfaces here are ``/init`` (readiness preflight), ``/query``,
 ``/query/{run_id}/cancel``, ``/query/{run_id}/respond``,
 ``/query/{run_id}/followup``, ``/query/{run_id}/tool_decision`` (contract >=
-2.14), ``/sessions/{session_id}/bypass``, ``/sessions/{session_id}/internet``
+2.14), ``/sessions/{session_id}/bypass``, ``/sessions/{session_id}/workspace``
+(contract >= 2.35), ``/sessions/{session_id}/internet``
 (contract >= 2.23), ``/sessions/{session_id}/grants`` (contract >= 2.26),
 ``/sessions/{session_id}/tools`` (contract >= 2.27) and
 ``DELETE /sessions/{session_id}`` (contract >= 2.30).
@@ -55,11 +56,12 @@ from gaiapy.entry import main as _entry_main
 from gaiapy.memory_dump import build_memory_dump
 from gaiapy.session import validate_session_id
 from gaiapy.session_registry import (
-    AGENT_BUILD_LOCK,
     PROVIDER_CLAUDE,
     PROVIDER_LOCAL,
     SessionCapacityError,
+    build_session_agent,
     close_agent,
+    mcp_idle_seconds,
     pop_skill_reload_warning,
 )
 from gaiapy.session_registry import registry as session_registry
@@ -125,7 +127,12 @@ AGENT_ID = "gaia"
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
 #: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
-API_VERSION = "2.33"
+#: 2.34 added ``/query``'s ``turns_complete``: ``turns`` is the whole chat, so
+#: the agent may summarize its older turns (``history_compaction``).
+#: 2.35 added ``/sessions/{id}/workspace`` and ``/query``'s
+#: ``workspace_folders``: a chat's folders without asking, shell commands in
+#: the OS sandbox.
+API_VERSION = "2.35"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -326,6 +333,33 @@ class QueryRequest(_Strict):
         ),
     )
 
+    workspace_folders: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "The chat's workspace (contract >= 2.35). Folders turn workspace "
+            "access on for them before this turn runs: file edits there, and "
+            "shell commands that start there, run without asking, the commands "
+            "inside the OS sandbox that lets them write only those folders. An "
+            "empty list turns it off. Needs session_id; a retained session "
+            "keeps the last value, and /sessions/{id}/workspace reaches a turn "
+            "already running. Omit it to leave the session as it is."
+        ),
+    )
+
+    @field_validator("workspace_folders")
+    @classmethod
+    def _workspace_folders_absolute(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        relative = [p for p in v if not p or not Path(p).is_absolute()]
+        if relative:
+            raise ValueError(
+                f"workspace_folders must be absolute paths; got {relative!r}. "
+                "The agent's working directory is not the caller's, so a "
+                "relative path would name a different folder."
+            )
+        return list(dict.fromkeys(v))
+
     changes_turn_id: Optional[str] = Field(
         default=None,
         pattern=file_snapshots.TURN_ID_PATTERN,
@@ -364,6 +398,17 @@ class QueryRequest(_Strict):
         ),
     )
 
+    turns_complete: bool = Field(
+        default=False,
+        description=(
+            "`turns` is the whole chat, its first turn first, not a window of "
+            "it (contract >= 2.34). With chat summaries on (the default), the "
+            "agent then summarizes older turns that no longer fit instead of "
+            "dropping them, and keeps that summary for later turns. "
+            "Needs `turns` and `session_id`, else 422."
+        ),
+    )
+
     @field_validator("turns")
     @classmethod
     def _turn_roles_known(
@@ -392,6 +437,16 @@ class QueryRequest(_Strict):
             "lines. Without it, reasoning folds into `status` lines as before."
         ),
     )
+
+    @model_validator(mode="after")
+    def _complete_turns_need_turns_and_a_session(self) -> "QueryRequest":
+        if self.turns_complete and (self.turns is None or not self.session_id):
+            raise ValueError(
+                "turns_complete needs turns and session_id: the agent keeps a "
+                "chat's summary under its session id, and summarizes only a chat "
+                "it was sent whole"
+            )
+        return self
 
     @model_validator(mode="after")
     def _changes_need_a_session(self) -> "QueryRequest":
@@ -482,6 +537,15 @@ class QueryRequest(_Strict):
         if not all(names):
             raise ValueError("disallowed_tools entries must be non-empty tool globs.")
         return list(dict.fromkeys(names))
+
+    @model_validator(mode="after")
+    def _workspace_needs_a_session(self) -> "QueryRequest":
+        if self.workspace_folders is not None and not self.session_id:
+            raise ValueError(
+                "workspace_folders applies to a chat, so it needs session_id. A "
+                "one-shot run's permissions are skip_permissions and full_access."
+            )
+        return self
 
     @model_validator(mode="after")
     def _run_scoped_fields_are_one_shot(self) -> "QueryRequest":
@@ -634,6 +698,29 @@ class BypassRequest(_Strict):
 class BypassResponse(_Strict):
     session_id: str
     enabled: bool
+
+
+class WorkspaceRequest(_Strict):
+    """Body of ``POST /v1/gaia/sessions/{session_id}/workspace``."""
+
+    enabled: bool
+    folders: List[str] = Field(
+        default_factory=list,
+        description="The chat's folders, absolute; required to turn it on.",
+    )
+
+
+class WorkspaceResponse(_Strict):
+    session_id: str
+    enabled: bool
+    folders: List[str]
+    commands_ask: Optional[str] = Field(
+        default=None,
+        description=(
+            "Why shell commands still ask on this PC (unsupported_os, "
+            "not_installed, blocked); null when they run in the sandbox."
+        ),
+    )
 
 
 class InternetRequest(_Strict):
@@ -814,6 +901,11 @@ class _RunRegistry:
     def get(self, run_id: str) -> Optional[_QueryRun]:
         with self._lock:
             return self._runs.get(run_id)
+
+    def count(self) -> int:
+        """Runs in flight, a turn waiting on an approval included."""
+        with self._lock:
+            return len(self._runs)
 
     def cancel(self, run_id: str) -> bool:
         """Stop a live run, or remember the cancel for one about to register.
@@ -1456,11 +1548,10 @@ def build_query_agent(**config_kwargs: Any):
     """Construct the flagship agent for one run.
 
     A seam, so tests can inject a scripted agent without a model server.
+    Patching ``session_registry.build_session_agent`` does not reach it: the
+    name below is this module's own import.
     """
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-
-    with AGENT_BUILD_LOCK:
-        return GaiaAgent(config=GaiaAgentConfig(silent_mode=True, **config_kwargs))
+    return build_session_agent(**config_kwargs)
 
 
 def _probe_lemonade() -> Dict[str, Any]:
@@ -1492,11 +1583,16 @@ def _probe_lemonade() -> Dict[str, Any]:
         "present": False,
         "ctx_size": None,
         "model_id": model_id,
+        "list_error": None,
     }
     try:
         r = requests.get(f"{base}/models", timeout=5, headers=headers)
-        r.raise_for_status()
+        # Any answer means the server is up; only a failed connection is "unreachable".
         out["reachable"] = True
+        if not r.ok:
+            out["list_error"] = r.status_code
+            logger.warning("Lemonade %s/models answered HTTP %s", base, r.status_code)
+            return out
         data = r.json().get("data") or []
         for entry in data:
             if _model_ids_match(entry.get("id"), model_id) or model_id in str(
@@ -1569,8 +1665,21 @@ async def init() -> Dict[str, Any]:
         else None
     )
 
+    list_error = probe.get("list_error")
     hint: Optional[str] = None
-    if not probe["reachable"]:
+    if list_error is not None:
+        hint = (
+            f"Lemonade Server at {probe['base_url']} is running but answered "
+            f"HTTP {list_error} for its model list. "
+        )
+        if list_error in (401, 403):
+            hint += (
+                "It needs an API key: set LEMONADE_API_KEY to the key it was "
+                "started with, then re-check."
+            )
+        else:
+            hint += "Make sure it is healthy, then re-check."
+    elif not probe["reachable"]:
         # Off the event loop: start_advice() resolves the host's install, which
         # touches the filesystem.
         advice = await asyncio.to_thread(start_advice)
@@ -1600,7 +1709,12 @@ async def init() -> Dict[str, Any]:
             else pull.instruction
         )
 
-    ready = bool(probe["reachable"] and probe["present"] and compatible is not False)
+    ready = bool(
+        probe["reachable"]
+        and list_error is None
+        and probe["present"]
+        and compatible is not False
+    )
     body = {
         "ready": ready,
         "lemonade": {
@@ -1855,16 +1969,52 @@ def _as_model_turns(
 
 
 def _history_from_turns(
-    agent: Any, turns: List[List[Dict[str, Any]]], query: str, handler: Any
-) -> List[Dict[str, Any]]:
-    """The newest whole *turns* that fit *agent*'s window, as its model reads them."""
-    from gaia.agents.base.history import history_budget, select_history
+    agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    query: str,
+    handler: Any,
+    complete: bool = False,
+) -> List[List[Dict[str, Any]]]:
+    """The newest whole *turns* that fit *agent*'s window, as its model reads them.
 
-    return select_history(
-        _as_model_turns(agent, turns),
-        history_budget(agent, query),
-        lambda cut: handler._emit({"type": "status", "message": cut.notice}),
+    When *complete* (the caller sent the whole chat), older turns are
+    summarized instead of dropped if chat compaction is on.
+    """
+    from gaia.agents.base.history import fit_agent_turns, history_budget
+    from gaia.agents.base.history_compaction import pin_turns
+
+    model_turns = _as_model_turns(agent, turns)
+    budget = history_budget(agent, query)
+
+    def notify(cut: Any) -> None:
+        handler._emit({"type": "status", "message": cut.notice})
+
+    if not complete:
+        return pin_turns(agent, model_turns, budget, notify)
+    # This run's Stop, set on the agent just before: it ends a summary call.
+    return fit_agent_turns(
+        agent, model_turns, budget, notify, cancel=getattr(agent, "_cancel_event", None)
     )
+
+
+def _prepare_next_summary(
+    agent: Any,
+    received_turns: List[List[Dict[str, Any]]],
+    result: Optional[Dict[str, Any]],
+) -> None:
+    """Start folding older turns now if the next turn would come close to the budget.
+
+    Runs in the background, so the user's next message finds the summary ready
+    instead of waiting for it.
+    """
+    from gaia.agents.base.history import history_budget
+    from gaia.agents.base.history_compaction import precompact
+
+    recorded = result.get("model_messages") if isinstance(result, dict) else None
+    if not recorded:
+        return
+    turns = list(received_turns) + _as_model_turns(agent, [recorded])
+    precompact(agent, turns, history_budget(agent, ""))
 
 
 async def _with_turn_record(
@@ -1977,13 +2127,14 @@ _QUERY_SSE_RESPONSES = {
         "description": (
             "Server-Sent Events stream (text/event-stream). Each `data:` line is "
             "one canonical event discriminated on `type`: status {message, "
-            "level?, phase?, queue?, retracts_answer?} | token {delta} | "
+            "level?, phase?, queue?, retracts_answer?, key?, params?} | token {delta} | "
             "reasoning {delta, retracts_answer?} | "
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
             "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
-            "prompt_context?} | needs_input {run_id, request_id, question, "
+            "prompt_context?, rerun_question?, needs_person?} | "
+            "needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "
@@ -1993,7 +2144,10 @@ _QUERY_SSE_RESPONSES = {
             "at 64,000 characters (`args_truncated: true` when one was cut); "
             "what the agent adds to its prompt is in `prompt_context` "
             "{working_directory?, risk_note?, file_path?, script?}, never in "
-            "`args`. The "
+            '`args`. A warning status (`level: "warning"`) may carry '
+            "`key` (a locale message key) and string-valued `params` so a "
+            "client renders it in its own language, falling back to "
+            "`message` for an unknown key. The "
             "stream ends "
             "with exactly one `final` or `error`. `:`-prefixed heartbeat "
             "comments carry no payload."
@@ -2167,6 +2321,11 @@ async def query(request: QueryRequest):
                 if validator is not None:
                     for path in request.allowed_paths:
                         validator.add_allowed_path(path)
+            if request.workspace_folders is not None:
+                # Before attach, so this turn's first gated tool already runs
+                # under it — there is no window where the chat says workspace
+                # and the agent still asks.
+                _apply_workspace_folders(session, request.workspace_folders)
             # Hand this turn's handler the session's accumulated permission
             # state — bypass, and every "always" the user has granted. Built
             # fresh per turn, so without this both reset at every turn boundary
@@ -2292,11 +2451,17 @@ async def query(request: QueryRequest):
     def _process() -> None:
         if request.documents is not None:
             _index_attached_documents(agent, request.documents, handler, run)
+        # Names the chat whose older turns a stored summary may stand in for.
+        agent._history_scope = (
+            f"session:{request.session_id}" if request.session_id else None
+        )
+        view_turns = None
         if request.turns is not None and hasattr(agent, "conversation_history"):
             # Sizing them can ask the model server for its window: never on the loop.
-            agent.conversation_history = _history_from_turns(
-                agent, request.turns, request.query, handler
+            view_turns = _history_from_turns(
+                agent, request.turns, request.query, handler, request.turns_complete
             )
+            agent.conversation_history = [m for turn in view_turns for m in turn]
         elif request.context and hasattr(agent, "conversation_history"):
             # The caller sized this without our prompt and tools; re-fit it.
             agent.conversation_history = fit_pushed_history(
@@ -2306,10 +2471,17 @@ async def query(request: QueryRequest):
                 lambda cut: handler.print_warning(cut.notice),
             )
         pushed = list(getattr(agent, "conversation_history", None) or [])
-        received_turns = (
+        whole_chat = (
             _as_model_turns(agent, request.turns)
             if request.turns is not None and hasattr(agent, "conversation_history")
             else None
+        )
+        # With older turns summarized, the meter measures the view the model gets.
+        received_turns = (
+            view_turns
+            if view_turns is not None
+            and getattr(agent, "_history_summary_state", None) is not None
+            else whole_chat
         )
         # The withheld tools only imply these rules, so the model is told them, as in gaia -p.
         turn_query = (
@@ -2331,6 +2503,8 @@ async def query(request: QueryRequest):
                 )
             else:
                 run.result = agent.process_query(turn_query)
+            if whole_chat is not None and request.turns_complete:
+                _prepare_next_summary(agent, whole_chat, run.result)
             if getattr(handler, "staged_model_messages", None) is None:
                 # No record was sealed at the answer, so this is the only chance.
                 try:
@@ -2755,7 +2929,7 @@ async def tool_decision(run_id: str, body: ToolDecisionRequest):
     return ToolDecisionResponse(run_id=run_id, decision=body.decision, delivered=True)
 
 
-def _require_authenticated_caller() -> None:
+def _require_authenticated_caller(what: str = "Full access") -> None:
     """Refuse a permission override from a caller this server can't identify."""
     auth = caller_auth.get_config()
     if auth is not None and not auth.token:
@@ -2764,7 +2938,7 @@ def _require_authenticated_caller() -> None:
         raise HTTPException(
             status_code=403,
             detail=(
-                "Full access needs caller authentication, and this sidecar was "
+                f"{what} needs caller authentication, and this sidecar was "
                 "started without a token. Start it through the GAIA daemon or "
                 f"the Agent UI, or set {caller_auth.TOKEN_FILE_ENV_VAR} (or "
                 f"{caller_auth.TOKEN_ENV_VAR}) before starting it."
@@ -2802,6 +2976,89 @@ async def set_bypass(session_id: str, body: BypassRequest):
         )
     session.permissions.set_full_access(body.enabled)
     return BypassResponse(session_id=session_id, enabled=body.enabled)
+
+
+def _workspace_folders(folders: List[str]) -> List[str]:
+    """*folders* resolved, when each is a folder workspace access may cover."""
+    from gaia.agents.base.write_safety import is_too_broad_folder
+
+    if not folders:
+        raise HTTPException(
+            status_code=422,
+            detail="Workspace access needs the chat's folders: folders is empty.",
+        )
+    resolved = []
+    for folder in folders:
+        if not os.path.isabs(folder) or not os.path.isdir(folder):
+            raise HTTPException(
+                status_code=422,
+                detail=f"{folder!r} is not an absolute path to a folder on this PC.",
+            )
+        if is_too_broad_folder(folder):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{folder} is a home folder or a drive root, which holds "
+                    "everything you own; workspace access can't cover it."
+                ),
+            )
+        resolved.append(os.path.realpath(folder))
+    return resolved
+
+
+def _apply_workspace_folders(session: Any, folders: List[str]) -> List[str]:
+    """Put *session* in workspace access over *folders*, or out of it when empty.
+
+    Turning it on needs the caller who may grant access, as for bypass; turning
+    it off never does.
+    """
+    resolved: List[str] = []
+    if folders:
+        _require_authenticated_caller("Workspace access")
+        resolved = _workspace_folders(folders)
+    session.permissions.set_workspace_access(
+        bool(resolved), tuple(resolved) if resolved else None
+    )
+    return resolved
+
+
+@router.post("/sessions/{session_id}/workspace", response_model=WorkspaceResponse)
+async def set_workspace(session_id: str, body: WorkspaceRequest):
+    """Turn workspace access on or off for a session.
+
+    On, file edits in *folders* run unasked, and so do shell commands that start
+    there, inside the OS sandbox that lets them write only those folders.
+    Everything else asks. Like bypass, it outlives the turn and takes effect on
+    the very next gated tool; only an existing session is accepted.
+    """
+    from gaia.agents.base import workspace_sandbox
+
+    _require_valid_session_id(session_id)
+    if body.enabled:
+        # Checked before the session lookup, so a bad request says what is
+        # wrong with it rather than that the session is unknown.
+        _require_authenticated_caller("Workspace access")
+        _workspace_folders(body.folders)
+    session = session_registry.get(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No session {session_id!r} exists. Send a query on that "
+                "session first, or carry the folders on /query's "
+                "workspace_folders; workspace access applies to a conversation, "
+                "not to the server."
+            ),
+        )
+    folders = _apply_workspace_folders(
+        session, list(body.folders) if body.enabled else []
+    )
+    return WorkspaceResponse(
+        session_id=session_id,
+        enabled=body.enabled,
+        folders=folders,
+        commands_ask=workspace_sandbox.unavailable_code() if body.enabled else None,
+    )
 
 
 @router.post("/sessions/{session_id}/internet", response_model=InternetResponse)
@@ -2886,6 +3143,7 @@ async def delete_session(session_id: str) -> SessionDeletedResponse:
     if not await asyncio.to_thread(session_registry.delete, session_id):
         # delete() is False for both; only a session still present is busy.
         if session_registry.get(session_id) is None:
+            await asyncio.to_thread(_forget_chat_summaries, session_id)
             raise HTTPException(
                 status_code=404,
                 detail=f"No session {session_id!r} exists; it may have ended already.",
@@ -2897,7 +3155,18 @@ async def delete_session(session_id: str) -> SessionDeletedResponse:
                 "delete the session again."
             ),
         )
+    await asyncio.to_thread(_forget_chat_summaries, session_id)
     return SessionDeletedResponse(session_id=session_id, deleted=True)
+
+
+def _forget_chat_summaries(session_id: str) -> None:
+    """Delete the summaries of an ended chat's older turns, which quote it."""
+    from gaia.agents.base.history_compaction import forget_chat
+
+    try:
+        forget_chat(f"session:{session_id}")
+    except OSError as exc:
+        logger.error("Could not delete the chat summary of %s: %s", session_id, exc)
 
 
 @router.delete("/sessions/{session_id}/grants", response_model=GrantsResponse)
@@ -2980,9 +3249,17 @@ def build_app() -> FastAPI:
         task = asyncio.create_task(asyncio.to_thread(_warmup_blocking))
         # Held so it is not garbage-collected while in flight.
         _app.state.warmup_task = task
+        stop_sweep = threading.Event()
+        threading.Thread(
+            target=session_registry.sweep_until,
+            args=(stop_sweep, mcp_idle_seconds()),
+            name="idle-chats",
+            daemon=True,
+        ).start()
         try:
             yield
         finally:
+            stop_sweep.set()
             task.cancel()
 
     app = FastAPI(
@@ -2997,8 +3274,13 @@ def build_app() -> FastAPI:
     app.add_middleware(caller_auth.HostOriginMiddleware)
 
     @app.get("/health", include_in_schema=True)
-    async def health() -> Dict[str, str]:
-        return {"status": "ok", "service": f"gaia-agent-{AGENT_ID}"}
+    async def health() -> Dict[str, Any]:
+        # active_runs lets the daemon refuse to restart this agent mid-answer.
+        return {
+            "status": "ok",
+            "service": f"gaia-agent-{AGENT_ID}",
+            "active_runs": _registry.count(),
+        }
 
     @app.get("/version", include_in_schema=True)
     async def version() -> Dict[str, str]:
@@ -3211,8 +3493,23 @@ def _add_serve_args(parser) -> None:
         action="store_true",
         help="Serve the HTTP sidecar (implied by --host/--port).",
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host.")
+    parser.add_argument(
+        "--host", default=DEFAULT_HOST, help="Bind host (loopback only)."
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port.")
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Whether binding *host* keeps the sidecar on this machine."""
+    import ipaddress
+
+    host = (host or "").strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def serve_http(argv: List[str]) -> int:
@@ -3227,6 +3524,14 @@ def serve_http(argv: List[str]) -> int:
     )
     _add_serve_args(parser)
     args = parser.parse_args(argv)
+    if not _is_loopback_host(args.host):
+        print(
+            f"gaia-agent: refusing --host {args.host!r}: the sidecar only binds "
+            "loopback (127.0.0.1, ::1 or localhost). Reach it from another "
+            "device through the GAIA daemon or Agent UI instead.",
+            file=sys.stderr,
+        )
+        return 2
 
     # The warm-up swallows agent-build errors, so a stale GAIA_SKILL_SET or a
     # bad GAIA_ALLOWED_PATHS would otherwise leave a healthy-looking sidecar.

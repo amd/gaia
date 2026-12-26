@@ -18,6 +18,7 @@ from gaia.installer.init_command import (
 from gaia.llm import lemonade_client as lc
 from gaia.llm.model_fit import (
     NPU_RAM,
+    MachineCapacity,
     ModelFitError,
     capacity_from_system_info,
     npu_capacity,
@@ -99,6 +100,13 @@ class TestRegistry:
         assert lc.NPU_MODEL_LADDER == (lc.NPU_DEFAULT_MODEL_NAME,)
         assert lc.LARGE_DEFAULT_MODEL_NAME not in lc.NPU_TWINS
 
+    def test_qwen4_on_the_npu_is_an_untested_option_never_the_pick(self):
+        assert lc.NPU_OPTIONAL_CHAT_MODELS == (lc.NPU_LARGE_MODEL_NAME,)
+        assert lc.NPU_OFFERED_MODELS[0] == lc.NPU_DEFAULT_MODEL_NAME
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.VERIFIED_MODELS
+        mr = lc.find_model_requirement(lc.NPU_LARGE_MODEL_NAME)
+        assert mr.vision and mr.tool_calling and lc.runs_on_npu(mr.model_id)
+
 
 _FLM_MODELS = sorted(
     mr.model_id for mr in lc.MODELS.values() if lc.runs_on_npu(mr.model_id)
@@ -167,18 +175,130 @@ class TestNpuCapacity:
 
 
 class TestOffered:
-    def test_big_pc_is_offered_gemma(self):
+    def test_big_pc_is_offered_gemma_and_qwen4_once_lemonade_lists_it(self):
         cap = capacity_from_system_info(STRIX_HALO_128)
-        assert lc.npu_chat_models_that_fit(cap) == list(lc.NPU_MODEL_LADDER)
-        assert set(lc.NPU_MODEL_LADDER) <= set(lc.optional_chat_models_that_fit(cap))
+        listed = ["Gemma-4-E4B-it-GGUF", lc.NPU_LARGE_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, listed, experimental=True) == list(
+            lc.NPU_OFFERED_MODELS
+        )
+        assert set(lc.NPU_OFFERED_MODELS) <= set(
+            lc.optional_chat_models_that_fit(cap, listed, experimental=True)
+        )
+
+    def test_qwen4_npu_needs_experimental_backends_on(self):
+        """Unproven, so with the switch off only the user's own pick keeps it."""
+        cap = capacity_from_system_info(STRIX_HALO_128)
+        listed = [lc.NPU_LARGE_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, listed, experimental=False) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.optional_chat_models_that_fit(
+            cap, listed, experimental=False
+        )
+        kept = ["user." + lc.NPU_LARGE_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(
+            cap, listed, experimental=False, keep=kept
+        ) == list(lc.NPU_OFFERED_MODELS)
+        # Keeping it never lets in one this Lemonade cannot pull.
+        assert lc.npu_chat_models_that_fit(cap, [], experimental=False, keep=kept) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
+
+    def test_qwen4_npu_is_tagged_untested_backend(self):
+        from gaia.llm.backend_support import npu_build_untested, recipe_untested
+
+        assert npu_build_untested(lc.NPU_LARGE_MODEL_NAME)
+        assert recipe_untested({"id": lc.NPU_LARGE_MODEL_NAME, "recipe": "flm"})
+        assert not npu_build_untested(lc.NPU_DEFAULT_MODEL_NAME)
+        assert not recipe_untested({"id": lc.NPU_DEFAULT_MODEL_NAME, "recipe": "flm"})
+
+    @pytest.mark.parametrize("listed", [None, [], ["gemma4-it-e4b-FLM"]])
+    def test_a_lemonade_that_lists_no_qwen4_npu_is_offered_gemma_only(self, listed):
+        """Lemonade before 2026.51.5 cannot pull it; Gemma's download is what
+        installs the NPU backend, so Gemma needs no listing."""
+        cap = capacity_from_system_info(STRIX_HALO_128)
+        assert lc.npu_chat_models_that_fit(cap, listed, experimental=True) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.optional_chat_models_that_fit(
+            cap, listed, experimental=True
+        )
+
+    def test_16gb_laptop_is_not_offered_qwen4_even_when_listed(self):
+        cap = capacity_from_system_info(RYZEN_AI_16)
+        assert lc.npu_chat_models_that_fit(
+            cap, [lc.NPU_LARGE_MODEL_NAME], experimental=True
+        ) == [lc.NPU_DEFAULT_MODEL_NAME]
+
+    @pytest.mark.parametrize("npu_gb", [32.0, 48.0])
+    def test_qwen4_npu_needs_a_64gb_pc(self, npu_gb):
+        """FastFlowLM's requirement: 25 GB loaded plus a 22 GB table read from disk."""
+        cap = MachineCapacity(16.0, "AMD iGPU", 500.0, npu_memory_gb=npu_gb)
+        assert lc.npu_chat_models_that_fit(
+            cap, [lc.NPU_LARGE_MODEL_NAME], experimental=True
+        ) == [lc.NPU_DEFAULT_MODEL_NAME]
+
+    def test_gaia_init_refuses_a_saved_qwen4_npu_where_the_pickers_hide_it(
+        self, monkeypatch
+    ):
+        """Lemonade lists the 25 GB it loads; init must judge the 45 GB too."""
+        from unittest.mock import MagicMock
+
+        from gaia.installer.init_command import _refuse_if_it_does_not_fit
+        from gaia.llm.model_fit import ModelFitError
+
+        client = MagicMock()
+        client.list_models.return_value = {
+            "data": [{"id": lc.NPU_LARGE_MODEL_NAME, "size": 25.0}]
+        }
+        client.get_system_info.return_value = {
+            **STRIX_HALO_128,
+            "Physical Memory": "48.00 GB",
+        }
+        monkeypatch.setattr("gaia.llm.model_fit.npu_not_ready_reason", lambda c: None)
+        with pytest.raises(ModelFitError, match="needs ~50 GB"):
+            _refuse_if_it_does_not_fit(client, lc.NPU_LARGE_MODEL_NAME)
+
+    def test_every_download_figure_for_qwen4_npu_is_45_not_lemonades_25(self):
+        from unittest.mock import patch
+
+        assert lc.listed_download_gb(lc.NPU_LARGE_MODEL_NAME, 25.0) == 45.0
+        assert lc.listed_download_gb(lc.NPU_DEFAULT_MODEL_NAME, 8.5) == 8.5
+        assert lc.listed_download_gb("Some-Unknown-GGUF", None) is None
+        client = lc.LemonadeClient(verbose=False)
+        listed = {"data": [{"id": lc.NPU_LARGE_MODEL_NAME, "size": 25.0}]}
+        with patch.object(client, "list_models", return_value=listed):
+            assert client.get_model_info(lc.NPU_LARGE_MODEL_NAME)["size_gb"] == 45.0
+
+    def test_qwen4_npu_loads_against_the_25gb_it_holds_in_ram(self):
+        """Half the download is read from disk, so a busy 64 GB PC still loads it."""
+        mr = lc.find_model_requirement(lc.NPU_LARGE_MODEL_NAME)
+        assert (mr.size_gb, mr.loaded_gb) == (45.0, 25.0)
+        assert lc._footprint_gb(mr, 65536) < 30
+        gemma = lc.find_model_requirement(lc.NPU_DEFAULT_MODEL_NAME)
+        assert gemma.loaded_gb == gemma.size_gb
+
+    def test_the_memory_panel_shows_what_qwen4_npu_holds_not_its_download(self):
+        from gaia.ui.routers import providers
+
+        view = providers._memory_view(STRIX_HALO_128, lc.NPU_LARGE_MODEL_NAME, 65536)
+        assert 25 < view["model_gb"] < 32
+
+    def test_qwen4_npu_needs_disk_for_its_45gb_download(self):
+        cap = MachineCapacity(16.0, "AMD iGPU", 30.0, npu_memory_gb=62.4)
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.npu_chat_models_that_fit(
+            cap, [lc.NPU_LARGE_MODEL_NAME], experimental=True
+        )
 
     def test_16gb_laptop_is_offered_gemma_only(self):
         cap = capacity_from_system_info(RYZEN_AI_16)
-        assert lc.npu_chat_models_that_fit(cap) == [lc.NPU_DEFAULT_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, experimental=False) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
 
     def test_pc_without_npu_is_offered_neither(self):
         cap = capacity_from_system_info(NO_NPU)
-        assert lc.npu_chat_models_that_fit(cap) == []
+        assert lc.npu_chat_models_that_fit(cap, experimental=True) == []
 
 
 class TestNpuProfilePick:
@@ -255,7 +375,15 @@ class TestTuiAgrees:
             )
         )
         npu = {m["id"]: m for m in doc["models"] if m.get("device") == "npu"}
-        assert set(npu) == set(lc.NPU_MODEL_LADDER)
+        assert set(npu) == set(lc.NPU_OFFERED_MODELS)
+        # The TUI hides the same models until Lemonade lists them.
+        assert {i for i, e in npu.items() if e.get("listed_only")} == set(
+            lc.NPU_OPTIONAL_CHAT_MODELS
+        )
+        # ...and offers them, tagged Untested backend, only with the switch on.
+        assert {i for i, e in npu.items() if e.get("untested")} == set(
+            lc.NPU_OPTIONAL_CHAT_MODELS
+        )
         for model_id, entry in npu.items():
             mr = lc.find_model_requirement(model_id)
             assert entry["size_gb"] == mr.size_gb
@@ -339,7 +467,9 @@ class TestGpuStaysTheDefault:
         self._record("npu", None, last="claude-sonnet-5")
         assert self.cfg.last_model == "claude-sonnet-5"
 
-    def test_an_unverified_npu_setup_records_nothing(self):
+    def test_an_unverified_npu_setup_still_records_its_downloaded_model(self):
+        # Setup saves default_device=npu either way; without the NPU model,
+        # chat would fall back to a GPU Gemma this PC never downloaded.
         from gaia.installer.init_command import ChatModelChoice, InitCommand
 
         cmd = InitCommand(profile="npu", yes=True)
@@ -351,19 +481,44 @@ class TestGpuStaysTheDefault:
         cfg = GaiaConfig()
         cfg.last_model = lc.DEFAULT_MODEL_NAME
         cmd._record_chat_choice(cfg)
-        assert (cfg.default_model, cfg.last_model) == (None, lc.DEFAULT_MODEL_NAME)
+        npu = lc.NPU_DEFAULT_MODEL_NAME
+        assert (cfg.default_model, cfg.last_model) == (npu, npu)
+
+    def test_an_npu_setup_whose_model_never_downloaded_records_nothing(self):
+        from gaia.installer.init_command import ChatModelChoice, InitCommand
+
+        cmd = InitCommand(profile="npu", yes=True)
+        cmd._chat_choice = ChatModelChoice(
+            model_id=lc.NPU_DEFAULT_MODEL_NAME, user_set=False, skipped=[]
+        )
+        cmd._chat_model_ready = False
+        cmd._setup_verified = False
+        cfg = GaiaConfig()
+        cmd._record_chat_choice(cfg)
+        assert cfg.default_model is None
+
+    def test_an_unverified_plain_setup_on_an_npu_pc_records_nothing(self):
+        from gaia.installer.init_command import ChatModelChoice, InitCommand
+
+        cmd = InitCommand(profile="gaia", yes=True)
+        cmd._chat_choice = ChatModelChoice(
+            model_id=lc.NPU_DEFAULT_MODEL_NAME, user_set=False, skipped=[]
+        )
+        cmd._chat_model_ready = True
+        cmd._setup_verified = False
+        cfg = GaiaConfig()
+        cmd._record_chat_choice(cfg)
+        assert cfg.default_model is None
 
     def test_profile_npu_replaces_a_gpu_default(self):
-        assert self._record("npu", "Qwen3.6-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
+        assert self._record("npu", "Qwen4-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
 
     def test_profile_npu_leaves_a_cloud_default(self):
         assert self._record("npu", "claude-sonnet-5") == "claude-sonnet-5"
 
     def test_plain_init_never_replaces_a_users_model(self):
         assert (
-            self._record(
-                "gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen3.6-35B-A3B-GGUF"
-            )
+            self._record("gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen4-35B-A3B-GGUF")
             == lc.NPU_DEFAULT_MODEL_NAME
         )
 

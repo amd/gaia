@@ -62,6 +62,12 @@ if sys.platform == "win32":
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
+#: Waits of 0.5, 1, 2, 4, 8 and 16 s between tries, 31.5 s in all.
+UNLINK_ATTEMPTS = 7
+ERROR_ACCESS_DENIED = 5
+ERROR_SHARING_VIOLATION = 32
+#: Windows refuses to delete an exe that just exited with either error for a while.
+UNLINK_RETRIED = (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION)
 
 #: One MCP ``initialize`` request; a stdio server answers it, then exits at EOF.
 MCP_INITIALIZE = json.dumps(
@@ -153,11 +159,7 @@ NEVER_STARTED = {
 
 #: Commands that fail the walk today, each with its issue. Strict: once one
 #: starts cleanly the walk fails until its line is deleted.
-KNOWN_BROKEN = {
-    "youtube": "amd/gaia#7337",
-    "perf-vis": "amd/gaia#7337",
-    "agent init": "amd/gaia#7337",
-}
+KNOWN_BROKEN: dict = {}
 
 #: Output that means a command could not load its own code. A frozen app has no
 #: pip, so a remedy that names it is as dead as the import.
@@ -259,6 +261,27 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def unlink_when_released(path: Path) -> None:
+    """Delete *path*; a virus scan can hold an exe open just after it has run."""
+    for attempt in range(1, UNLINK_ATTEMPTS + 1):
+        try:
+            path.unlink()
+            return
+        except PermissionError as e:
+            if (
+                getattr(e, "winerror", None) not in UNLINK_RETRIED
+                or attempt == UNLINK_ATTEMPTS
+            ):
+                raise
+            wait = 0.5 * 2 ** (attempt - 1)
+            print(
+                f"      {path} is in use (try {attempt} of {UNLINK_ATTEMPTS}); "
+                f"trying again in {wait:g}s",
+                flush=True,
+            )
+            time.sleep(wait)
 
 
 def throwaway_env(home: Path) -> dict:
@@ -459,7 +482,7 @@ class Smoke:
                 check=False,
             )
         finally:
-            mcp.unlink()
+            unlink_when_released(mcp)
         self.check(
             "runs as gaia-mcp under that name",
             result.returncode == 0 and "MCP Bridge" in result.stdout,

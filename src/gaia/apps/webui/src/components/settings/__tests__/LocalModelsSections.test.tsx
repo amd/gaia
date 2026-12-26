@@ -84,7 +84,7 @@ describe('Settings > Models on this PC', () => {
         fireEvent.click(row('gpt-oss 20B'));
         fireEvent.click(screen.getByRole('button', { name: 'Apply: download 12.1 GB' }));
         const sheet = await screen.findByRole('alertdialog', { name: 'gpt-oss 20B may not fit this PC. Download it anyway?' });
-        expect(sheet).toHaveTextContent('Needs about 70.0 GB; this PC has 16.0 GB.');
+        expect(sheet).toHaveTextContent('Needs about 65.2 GB; this PC has 14.9 GB.');
         expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
     });
 
@@ -130,7 +130,7 @@ describe('Settings > Models on this PC', () => {
         }));
         render(<LocalModelsSections />);
         const section = await screen.findByRole('region', { name: 'GPU memory' });
-        expect(within(section).getByText(/Restart your PC to use 64\.0 GB\./)).toBeInTheDocument();
+        expect(within(section).getByText(/Restart your PC to use 59\.6 GB\./)).toBeInTheDocument();
         expect(within(section).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
     });
 
@@ -192,7 +192,7 @@ describe('downloads outside setup', () => {
 });
 
 describe('the download chip in the app chrome', () => {
-    it('shows progress while a download runs and opens Settings > Model', async () => {
+    it('shows progress while a download runs and opens Settings > Models > Model provider', async () => {
         mocked.getSetupStatus.mockResolvedValue(runStatus([
             progress({ id: EMBED.id, roles: ['embedding'], state: 'ready', bytes_done: 1e9, bytes_total: 1e9 }),
             progress({ id: QWEN.id, state: 'downloading', bytes_done: 1e9, bytes_total: 3e9 }),

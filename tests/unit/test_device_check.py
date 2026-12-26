@@ -28,6 +28,27 @@ class TestGetProcessorName:
         assert isinstance(name, str)
         assert len(name) > 0
 
+    def test_windows_reads_the_registry_name_without_its_padding(self):
+        registry = MagicMock()
+        registry.QueryValueEx.return_value = ("AMD Ryzen AI 9 HX 370      ", 1)
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(sys.modules, {"winreg": registry}),
+        ):
+            assert get_processor_name() == "AMD Ryzen AI 9 HX 370"
+        registry.QueryValueEx.assert_called_once_with(
+            registry.OpenKey.return_value.__enter__.return_value, "ProcessorNameString"
+        )
+
+    def test_windows_registry_failure_yields_no_name(self):
+        registry = MagicMock()
+        registry.OpenKey.side_effect = OSError("denied")
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(sys.modules, {"winreg": registry}),
+        ):
+            assert get_processor_name() == ""
+
     def test_macos_reads_the_cpu_brand_string(self):
         with (
             patch.object(sys, "platform", "darwin"),

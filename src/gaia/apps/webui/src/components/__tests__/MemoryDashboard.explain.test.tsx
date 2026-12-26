@@ -47,7 +47,7 @@ describe('Goals', () => {
 
         const intro = await screen.findByText(/A goal is a bigger job/);
         expect(intro).toHaveTextContent('Background goals');
-        expect(intro).toHaveTextContent('Scheduled tasks');
+        expect(intro).toHaveTextContent('use Scheduled');
     });
 
     it('no longer points at an "autonomous mode" the app does not have', async () => {

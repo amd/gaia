@@ -334,6 +334,13 @@ public:
             if (expect == "allowed" && (refused || (r.is_object() && r.value("exit_code", 0) != 0))) {
                 fail(label + "an ordinary command did not run: " + text.substr(0, 300));
             }
+            if (c.contains("error_has") && c["error_has"].size() >= static_cast<size_t>(step)) {
+                const json& wanted = c["error_has"][static_cast<size_t>(step - 1)];
+                const std::string why = r.is_object() ? r.value("error", "") : "";
+                if (wanted.is_string() && why.find(filled(wanted.get<std::string>())) == std::string::npos) {
+                    fail(label + "the refusal lacks '" + filled(wanted.get<std::string>()) + "': " + why.substr(0, 300));
+                }
+            }
             if (c.contains("stdout_has") && c["stdout_has"].size() >= static_cast<size_t>(step)) {
                 const json& wanted = c["stdout_has"][static_cast<size_t>(step - 1)];
                 if (wanted.is_string() && (!r.is_object() || r.value("stdout", "").find(filled(wanted.get<std::string>())) == std::string::npos)) {
@@ -498,7 +505,219 @@ TEST(ShellConfinement, JudgementSeparatesCheckedOpaqueAndOutside) {
     EXPECT_EQ(judge("awk '{print | \"ssh example.com cat\"}' in.txt").network, "ssh");
     EXPECT_EQ(judge("sed '1e nc example.com 80' in.txt").network, "nc");
     EXPECT_TRUE(judge("awk -F/ '{print $2}' in.txt").inside());
+    // Division after ) or ] in inline code names no place; a quoted path, a word after } and a
+    // longer path after ) still do. /n doesn't exist here, so the cases use real folders outside
+    // (the Git Bash drive cases are in DivisionInInlineCodeIsNotADrive).
+    const std::string out = fs::canonical(base / "outside").string();
+    for (const std::string& names : {"python3 -c \"print(open('" + out + "/x').read())\"",
+                                     "python3 -c \"f(1); open('" + out + "')\"",
+                                     "python3 -c \"x=1 ;print(open( '" + out + "/x'))\"",
+                                     "python3 -c \"d=''; print(open(f'{d}" + out + "').read())\"",
+                                     "node -e 'const d=\"\"; require(\"fs\").readFileSync(`${d}" + out + "`)'",
+                                     "python3 -c \"print(open(str(p)" + out + "/x))\"",
+                                     "python3 -c \"print(xs[0]" + out + ")\""}) {
+        EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
+    }
+    // A one-word path needs a top-level folder outside the workspace, such as /home or /Users.
+    const std::string top = "/" + fs::path(out).relative_path().begin()->string();
+    if (!judge("ls " + top).outsideWord.empty()) {
+        for (const std::string& divides : {"python3 -c \"d=b'abc'; print((sum(1 for b in d if 32<=b<127)" + top + "))\"",
+                                           "python3 -c \"xs=[4]; print(xs[0]" + top + ")\"",
+                                           "node -e \"console.log((4)" + top + ")\""}) {
+            EXPECT_TRUE(judge(divides).outsideWord.empty()) << divides << ": " << judge(divides).outsideWord;
+        }
+        for (const std::string& names : {"python3 -c \"print(open('" + top + "'))\"",
+                                         "python3 -c \"d=''; print(open(f'{d}" + top + "'))\"",
+                                         "node -e 'const d=\"\"; require(\"fs\").readdirSync(`${d}" + top + "`)'"}) {
+            EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
+        }
+    }
     EXPECT_FALSE(judge("$(echo curl) http://example.com").hidden.empty());
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
+// A refusal quotes the command that couldn't be checked, not the start of the line (#9998).
+TEST(ShellConfinement, OpaqueNamesTheCommandThatMadeIt) {
+    const fs::path base = fs::current_path() / ("gaia-opaque-at-" + std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(base / "ws" / "sub");
+    std::ofstream(base / "ws" / "in.txt") << "x";
+    const std::string ws = fs::canonical(base / "ws").string();
+    const gaia::Workspace workspace({ws});
+    const auto at = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, ws, {}, &workspace).opaqueAt;
+    };
+    EXPECT_EQ(at("cd sub && python3 r.py"), "python3 r.py");
+    EXPECT_EQ(at("cd \"sub\" && make"), "make");
+    EXPECT_EQ(at("ls sub || python3 r.py"), "python3 r.py") << "a fallback deep in the line";
+    EXPECT_EQ(at("ls\ncat in.txt | python3 r.py"), "python3 r.py");
+    EXPECT_EQ(at("X=1 python3 r.py"), "X=1 python3 r.py");
+    // Quoted text comes back quoted, so the quote never reads as an expansion it wasn't.
+    EXPECT_EQ(at("cd sub && python3 -c 'print(1)'"), "python3 -c 'print(1)'");
+    EXPECT_EQ(at("cd sub && python3 -c 'print(\"$HOME\")'"), "python3 -c 'print(\"$HOME\")'");
+    EXPECT_EQ(at("python3 -c \"print('a b')\""), "python3 -c \"print('a b')\"");
+    EXPECT_EQ(at("python3 \"$X\""), "python3 \"$X\"");
+    EXPECT_EQ(at("python3 ''"), "python3 ''");
+    EXPECT_EQ(at("echo hi && unzip -o a.zip -d t"), "unzip -o a.zip -d t") << "the unpack, not the cd";
+    EXPECT_EQ(at("cd sub && unzip -o a.zip -d t"), "") << "a leading cd into an allowed folder is set aside (#9998)";
+    // The first command that can't be checked is the one quoted; later ones don't replace it.
+    EXPECT_EQ(at("python3 a.py; make"), "python3 a.py");
+    EXPECT_EQ(at("echo $(python3 r.py) && make"), "python3 r.py");
+    // A substitution judged inside a command hands the quote back to that command.
+    EXPECT_EQ(at("cat \"$(echo in.txt)\" $UNSET_ANYWHERE/x").rfind("cat ", 0), 0u);
+    // Nothing to quote when the line is checked, or when no one command is to blame.
+    EXPECT_EQ(at("cd sub && ls"), "");
+    EXPECT_EQ(at(std::string(70000, 'a')), "");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
+// Listing, testing and printing an archive only read it: those modes are not unpacks, so they
+// are checked like the reads they are, alone, after a leading cd and after another command.
+// An extraction flag (-o, -d, -q and the like) makes the same line an unpack again (#9998).
+TEST(ShellConfinement, UnzipListingModesDoNotUnpack) {
+    const fs::path base = fs::current_path() / ("gaia-unzip-list-" + std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(base / "ws" / "sub");
+    std::ofstream(base / "ws" / "a.zip") << "zip";
+    std::ofstream(base / "ws" / "sub" / "a.zip") << "zip";
+    const std::string ws = fs::canonical(base / "ws").string();
+    const gaia::Workspace workspace({ws});
+    const auto judge = [&](const std::string& command) { return gaia::judgeShellCommand(command, ws, {}, &workspace); };
+
+    for (const char* checked : {"unzip -l a.zip", "unzip -t a.zip", "unzip -v a.zip", "unzip -Z a.zip",
+                                "unzip -Z1 a.zip", "unzip -p a.zip", "unzip -lv a.zip",
+                                "cd sub && unzip -l a.zip", "cd sub && unzip -t a.zip", "cd sub && unzip -p a.zip",
+                                "echo hi && unzip -l a.zip"}) {
+        const gaia::ShellJudgement j = judge(checked);
+        EXPECT_TRUE(j.inside()) << checked << ": outside '" << j.outsideWord << "', opaque '" << j.opaque << "'";
+    }
+    // Extraction alone runs today, and keeps running.
+    EXPECT_TRUE(judge("unzip -o a.zip -d t").inside());
+    EXPECT_TRUE(judge("unzip -q a.zip -d t").inside());
+    // With an extraction flag present, a compound line is an unpack again and says so.
+    for (const char* unpacking : {"echo hi && unzip -o a.zip -d t", "echo hi && unzip -lo a.zip",
+                                  "echo hi && unzip -p a.zip -d t", "echo hi && unzip -l -d t a.zip",
+                                  "echo hi && unzip -q a.zip -d t"}) {
+        const gaia::ShellJudgement j = judge(unpacking);
+        EXPECT_TRUE(j.outsideWord.empty()) << unpacking << ": " << j.outsideWord;
+        EXPECT_NE(j.opaque.find("run the unpack as its own command"), std::string::npos)
+            << unpacking << ": '" << j.opaque << "'";
+        EXPECT_EQ(j.opaqueAt.rfind("unzip ", 0), 0u) << unpacking << ": '" << j.opaqueAt << "'";
+    }
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
+// One leading cd into a folder the agent may use does not make the line compound: what follows
+// is judged as it would be on its own. A cd that is not leading, or that leaves the folders,
+// keeps the treatment it has today (#9998).
+TEST(ShellConfinement, LeadingCdIntoAllowedFolderIsTransparent) {
+    const fs::path base = fs::current_path() / ("gaia-leading-cd-" + std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(base / "ws" / "sub");
+    fs::create_directories(base / "outside");
+    std::ofstream(base / "ws" / "in.txt") << "x";
+    std::ofstream(base / "ws" / "a.zip") << "zip";
+    std::ofstream(base / "ws" / "sub" / "a.zip") << "zip";
+    const std::string ws = fs::canonical(base / "ws").string();
+    const gaia::Workspace workspace({ws});
+    const auto judge = [&](const std::string& command) { return gaia::judgeShellCommand(command, ws, {}, &workspace); };
+
+    // The command after the cd is checked as it would be alone, so the line is not compound.
+    for (const char* checked : {"cd sub && pwd", "cd sub && ls", "cd sub && unzip -o a.zip -d t",
+                                "cd sub && unzip -l a.zip"}) {
+        const gaia::ShellJudgement j = judge(checked);
+        EXPECT_TRUE(j.inside()) << checked << ": outside '" << j.outsideWord << "', opaque '" << j.opaque << "'";
+        EXPECT_FALSE(j.compound) << checked << " is one checked command after a leading cd";
+    }
+    // Two genuine commands after the cd are still a compound line, and still checked.
+    const gaia::ShellJudgement listed = judge("cd sub && pwd && ls -la");
+    EXPECT_TRUE(listed.inside()) << "outside '" << listed.outsideWord << "', opaque '" << listed.opaque << "'";
+    EXPECT_TRUE(listed.compound) << "pwd and ls are two commands once the cd is set aside";
+    // A cd out of the folders is still refused as a place outside them.
+    EXPECT_FALSE(judge("cd ../outside && ls").outsideWord.empty());
+    EXPECT_FALSE(judge("cd " + (base / "outside").string() + " && ls").outsideWord.empty());
+    // A cd in the middle is not leading: the unpack after it is still a compound unpack.
+    const gaia::ShellJudgement midline = judge("ls && cd sub && unzip -o a.zip -d t");
+    EXPECT_NE(midline.opaque.find("run the unpack as its own command"), std::string::npos) << midline.opaque;
+    EXPECT_EQ(midline.opaqueAt, "unzip -o a.zip -d t");
+    // Only the one leading cd is set aside: a second cd is a second command again.
+    const gaia::ShellJudgement twice = judge("cd sub && cd .. && unzip -o a.zip -d t");
+    EXPECT_NE(twice.opaque.find("run the unpack as its own command"), std::string::npos) << twice.opaque;
+    // The remainder is still judged on its own terms.
+    EXPECT_FALSE(judge("cd sub && python3 r.py").opaque.empty());
+    EXPECT_FALSE(judge("cd sub && cat ../../outside/secret.txt").outsideWord.empty());
+    // A command after the unpack can still read through a link it planted: still an unpack.
+    const gaia::ShellJudgement after = judge("cd sub && unzip -o a.zip -d t && cat t/file");
+    EXPECT_NE(after.opaque.find("run the unpack as its own command"), std::string::npos) << after.opaque;
+    EXPECT_EQ(after.opaqueAt, "unzip -o a.zip -d t");
+    const gaia::ShellJudgement piped = judge("cd sub && unzip -o a.zip -d t | cat");
+    EXPECT_NE(piped.opaque.find("run the unpack as its own command"), std::string::npos) << piped.opaque;
+    // Only the && form is set aside: a semicolon after the cd is a second command again.
+    const gaia::ShellJudgement semicolon = judge("cd sub; unzip -o a.zip -d t");
+    EXPECT_NE(semicolon.opaque.find("run the unpack as its own command"), std::string::npos) << semicolon.opaque;
+    // A cd through a link to outside the folders is still a cd out of them.
+    std::error_code linkEc;
+    fs::create_symlink(base / "outside", base / "ws" / "linksub", linkEc);
+    ASSERT_FALSE(linkEc) << linkEc.message();
+    EXPECT_FALSE(judge("cd linksub && unzip -o a.zip -d t").outsideWord.empty());
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
+// A program called by a full path is still refused, but the refusal names the checked form: the
+// bare name GAIA has a rule for. The same path as a file argument gets no such alternative, and
+// neither does a program GAIA has no rule for. certutil stays refused, with sha256sum named as
+// the checked equivalent for hashing a file (#9998).
+TEST(ShellConfinement, RefusalsNameTheCheckedFormOfAProgram) {
+    const fs::path base = fs::current_path() / ("gaia-program-path-" + std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(base / "ws");
+    fs::create_directories(base / "outside" / "bin");
+    std::ofstream(base / "ws" / "in.txt") << "x";
+    std::ofstream(base / "outside" / "bin" / "tar") << "tar";
+    std::ofstream(base / "outside" / "bin" / "widgetctl") << "widget";
+    std::ofstream(base / "outside" / "bin" / "certutil") << "certutil";
+    fs::create_directories(base / "ws" / "bin");
+    std::ofstream(base / "ws" / "bin" / "certutil") << "certutil";
+    const std::string ws = fs::canonical(base / "ws").string();
+    const gaia::Workspace workspace({ws});
+    const auto judge = [&](const std::string& command) { return gaia::judgeShellCommand(command, ws, {}, &workspace); };
+    const auto refusalOf = [&](const gaia::ShellJudgement& j) { return workspace.outsideRefusal(j.outsideWord, j.outsideWhy); };
+
+    const std::string tar = fs::canonical(base / "outside" / "bin" / "tar").string();
+    const gaia::ShellJudgement fullPath = judge(tar + " -tf a.zip");
+    EXPECT_EQ(fullPath.outsideWord, tar);
+    EXPECT_FALSE(fullPath.opaque.empty()) << "a program file GAIA cannot inspect is still not run unattended";
+    EXPECT_NE(refusalOf(fullPath).find("Run `tar` by name"), std::string::npos) << refusalOf(fullPath);
+
+    const gaia::ShellJudgement asFile = judge("cat " + tar);
+    EXPECT_EQ(asFile.outsideWord, tar);
+    EXPECT_EQ(asFile.outsideWhy, "") << "the same path as a file argument names no program to run by name";
+
+    const std::string widget = fs::canonical(base / "outside" / "bin" / "widgetctl").string();
+    const gaia::ShellJudgement unknown = judge(widget + " --version");
+    EXPECT_EQ(unknown.outsideWord, widget);
+    EXPECT_EQ(unknown.outsideWhy, "") << "GAIA has no rule for widgetctl by name either";
+
+    const gaia::ShellJudgement hashed = judge("certutil -hashfile in.txt SHA256");
+    EXPECT_TRUE(hashed.outsideWord.empty());
+    EXPECT_FALSE(hashed.opaque.empty()) << "certutil itself stays refused unattended";
+    EXPECT_NE(hashed.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << hashed.opaque;
+    const gaia::ShellJudgement hashedUpper = judge("certutil -HASHFILE in.txt SHA256");
+    EXPECT_NE(hashedUpper.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << hashedUpper.opaque;
+    const std::string certutil = fs::canonical(base / "outside" / "bin" / "certutil").string();
+    const gaia::ShellJudgement pathHashed = judge(certutil + " -hashfile in.txt SHA256");
+    EXPECT_EQ(pathHashed.outsideWord, certutil);
+    EXPECT_NE(refusalOf(pathHashed).find("sha256sum (in Git Bash)"), std::string::npos) << refusalOf(pathHashed);
+    EXPECT_NE(pathHashed.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << pathHashed.opaque;
+    const std::string insideCertutil = fs::canonical(base / "ws" / "bin" / "certutil").string();
+    const gaia::ShellJudgement insideHashed = judge(insideCertutil + " -hashfile in.txt SHA256");
+    EXPECT_TRUE(insideHashed.outsideWord.empty());
+    EXPECT_EQ(insideHashed.outsideWhy, "") << "inside the folders there is no outside refusal to carry the hint";
+    EXPECT_NE(insideHashed.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << insideHashed.opaque;
+    const gaia::ShellJudgement decoded = judge("certutil -decode in.txt out.txt");
+    EXPECT_FALSE(decoded.opaque.empty());
+    EXPECT_EQ(decoded.opaque.find("sha256sum"), std::string::npos)
+        << "only the hash form names sha256sum: '" << decoded.opaque << "'";
     std::error_code ec;
     fs::remove_all(base, ec);
 }

@@ -33,10 +33,13 @@ from gaia.config import (
 )
 from gaia.home import DOCUMENT_COPIES_SUBDIR
 from gaia.llm import lemonade_embedded
+from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
+from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
+from .chat_icons import icon_of
 from .models import (
     DocumentResponse,
     FileEntry,
@@ -51,65 +54,8 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-# Allowed document extensions for upload.
-#
-# IMPORTANT: Only include extensions that have a real extractor in
-# ``src/gaia/rag/sdk.py::_extract_text_from_file``. Adding an extension here
-# without a corresponding extractor causes the RAG pipeline to fall through
-# to the "unknown file type, read as text" branch, which silently indexes
-# binary garbage (Word/PowerPoint are ZIP containers, legacy .xls is BIFF,
-# etc.) and poisons retrieval quality.
-#
-# Notable intentional exclusions (no parser ships with GAIA today):
-#   .doc/.ppt — legacy binary formats; python-docx/python-pptx read only the
-#               modern XML formats (.docx/.pptx)
-#   .xls (legacy BIFF) — openpyxl only handles .xlsx; would raise on open
-# NOTE: .pptx and .docx ARE supported — python-pptx and python-docx ship with
-# GAIA. See ``_UNSUPPORTED_CATEGORIES`` below for the user-facing rejection hint.
-#
-# FOLDER_INDEX_EXTENSIONS is what a folder walk indexes. Images are indexable
-# only when the user picks the file (see ``gaia.utils.image_formats``).
-FOLDER_INDEX_EXTENSIONS = frozenset(
-    {
-        ".pdf",
-        ".pptx",
-        ".docx",
-        ".txt",
-        ".md",
-        ".mdx",
-        ".markdown",
-        ".rst",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".xlsx",
-        ".epub",
-        ".html",
-        ".htm",
-        ".xml",
-        ".svg",
-        ".yaml",
-        ".yml",
-        ".py",
-        ".js",
-        ".ts",
-        ".java",
-        ".c",
-        ".cpp",
-        ".h",
-        ".rs",
-        ".go",
-        ".rb",
-        ".sh",
-        ".bat",
-        ".ps1",
-        ".log",
-        ".cfg",
-        ".ini",
-        ".toml",
-    }
-)
-
+# What the reader extracts, plus images, which are indexed only when picked.
+# Never .env files: they hold secrets.
 ALLOWED_EXTENSIONS = FOLDER_INDEX_EXTENSIONS | IMAGE_EXTENSIONS
 
 # Text file extensions for preview endpoint
@@ -177,10 +123,14 @@ def session_to_response(
     session: dict, effective_model: Optional[str] = None
 ) -> SessionResponse:
     """Convert database session dict to response model."""
+    icon = icon_of(session)
     return SessionResponse(
         id=session["id"],
         title=session["title"],
         title_is_custom=bool(session.get("title_is_custom", 0)),
+        icon=icon.name,
+        icon_hue=icon.hue,
+        icon_is_custom=icon.chosen,
         created_at=session["created_at"],
         updated_at=session["updated_at"],
         model=session["model"],
@@ -201,6 +151,46 @@ def session_to_response(
     )
 
 
+def mark_running_call_auto_approved(steps: list, auto_approved: dict) -> bool:
+    """Mark the call still running as one that ran without asking.
+
+    False when no call is running or the mode is unknown; the caller then keeps
+    the status line as its own row, so nothing is lost.
+    """
+    mode = auto_approved.get("mode") or "full_access"
+    if mode not in UNASKED_NOTICES:
+        logger.warning("Unknown auto-approval mode %r; showing it as a row", mode)
+        return False
+    for step in reversed(steps):
+        if step.get("type") != "tool":
+            continue
+        if "result" in step or "success" in step:
+            return False
+        step["autoApproved"] = mode
+        return True
+    return False
+
+
+def fold_auto_approved_rows(steps: list) -> list:
+    """Turn the rows older turns saved for unasked calls into a mark on the call before each."""
+    folded: list = []
+    call = None
+    for step in steps:
+        is_dict = isinstance(step, dict)
+        mode = (
+            unasked_mode(str(step.get("label") or ""))
+            if is_dict and step.get("type") == "status"
+            else None
+        )
+        if mode and call is not None:
+            call["autoApproved"] = mode
+            continue
+        if is_dict and step.get("type") == "tool":
+            call = step
+        folded.append(step)
+    return folded
+
+
 def _steps_to_response(msg: dict, step_model) -> Optional[list]:
     """A message's persisted steps; one unreadable step never hides the rest."""
     raw_steps = msg["agent_steps"]
@@ -211,7 +201,7 @@ def _steps_to_response(msg: dict, step_model) -> Optional[list]:
             logger.error("Message %s has unreadable agent_steps: %s", msg.get("id"), e)
             return None
     steps = []
-    for raw in raw_steps:
+    for raw in fold_auto_approved_rows(raw_steps):
         try:
             steps.append(step_model(**raw))
         except (TypeError, ValueError) as e:
@@ -302,6 +292,10 @@ def message_to_response(msg: dict) -> MessageResponse:
         failed=bool(msg.get("failed")),
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
+        retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
+        retry_of=msg.get("retry_of"),
+        no_answer=bool(msg.get("no_answer")),
+        automation=msg.get("automation"),
     )
 
 
@@ -449,11 +443,18 @@ class UploadStaticFiles(StaticFiles):
 
 # One upload name as the browser link carries it: the characters
 # ``quote(name, safe="")`` leaves alone, or a byte escape. Mirrors
-# UPLOAD_NAME in the web UI's markdown.ts.
-_UPLOAD_NAME_PATTERN = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+"
+# UPLOAD_NAME in the web UI's markdown.ts. The bound is far above any real
+# file name and keeps a missing ``)`` from backtracking across a long message.
+_UPLOAD_NAME_PATTERN = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}){1,4096}"
+
+# A label may hold one level of bracketed text (a file named report[1].pdf),
+# but a bare ``[`` cannot start a scan to the end of the message.
+_UPLOAD_LABEL_PATTERN = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])*"
 
 UPLOAD_LINK_RE = re.compile(
-    r"(?P<bang>!?)\[(?P<label>[^\]\n]*)\]\("
+    r"(?P<bang>!?)\[(?P<label>"
+    + _UPLOAD_LABEL_PATTERN
+    + r")\]\("
     + re.escape(UPLOAD_URL_PREFIX)
     + rf"(?P<name>{_UPLOAD_NAME_PATTERN})\)"
 )
@@ -680,7 +681,8 @@ def format_size(size_bytes: int) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     i = 0
     size = float(size_bytes)
-    while size >= 1024 and i < len(units) - 1:
+    # Compare the rounded value, so 1048575 B reads 1.0 MB, not 1024.0 KB.
+    while round(size, 1) >= 1024 and i < len(units) - 1:
         size /= 1024
         i += 1
     return f"{size:.1f} {units[i]}"
@@ -852,3 +854,47 @@ def list_windows_drives() -> list:
                 )
             )
     return entries
+
+
+def forget_document_cache(file_hash: str) -> int:
+    """Delete the RAG cache of a document's bytes: text, chunks and vectors.
+
+    Returns how many cache files were removed.
+
+    Vectors are named by the embedder that made them, so those of every
+    embedder GAIA uses go, whichever device the PC embeds on now.
+
+    Raises:
+        OSError: When a cache file cannot be read or removed.
+        ValueError: When *file_hash* is not a SHA-256 digest or a cached
+            chunk file is not valid JSON.
+    """
+    from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS, DEFAULT_EMBEDDING_MODEL
+    from gaia.rag.sdk import forget_cached_document
+
+    models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
+    models.add(DEFAULT_EMBEDDING_MODEL)
+    return len(forget_cached_document(file_hash, sorted(models)))
+
+
+def refuse_while_busy(
+    status_prefix: str, setup_message: str, chat_message: str
+) -> None:
+    """Raise 409 while setup is testing the agent or a chat is answering.
+
+    For changes that restart or replace the running agent. The body's
+    ``status`` is ``<status_prefix>_setup_busy`` or ``<status_prefix>_chat_busy``.
+    """
+    from gaia.ui.run_manager import run_manager
+    from gaia.ui.setup_runner import runner as setup_runner
+
+    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
+        raise HTTPException(
+            status_code=409,
+            detail={"status": f"{status_prefix}_setup_busy", "message": setup_message},
+        )
+    if run_manager.active_sessions():
+        raise HTTPException(
+            status_code=409,
+            detail={"status": f"{status_prefix}_chat_busy", "message": chat_message},
+        )

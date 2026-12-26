@@ -39,6 +39,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFile, execFileSync } = require("child_process");
+const { taskkillExe } = require("./process-tree.cjs");
 
 const OPEN = "terminal:open";
 const WRITE = "terminal:write";
@@ -88,7 +89,14 @@ const KILL_GRACE_MS = 2000;
  */
 function killProcessTree(pid, platform = process.platform, then = () => {}) {
   if (platform === "win32") {
-    const taskkill = path.join(process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows", "System32", "taskkill.exe");
+    let taskkill;
+    try {
+      taskkill = taskkillExe();
+    } catch (error) {
+      console.error(`[terminal] Could not end process tree ${pid}: ${error.message}`);
+      then();
+      return;
+    }
     // /T follows parent links, so the command itself must still be alive: `then` closes it after.
     execFile(taskkill, ["/T", "/F", "/PID", String(pid)], { windowsHide: true }, (error) => {
       // 128: already gone.

@@ -40,17 +40,21 @@ from typing import (
     List,
     Literal,
     MutableMapping,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
     Tuple,
     Union,
+    get_args,
 )
+from urllib.parse import urlsplit
 
-from gaia.agents.base import prefix_log, turn_metrics
+from gaia.agents.base import egress, prefix_log, turn_metrics
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
     SHELL_TOOLS,
@@ -76,8 +80,6 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.context_eviction import (
     DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
     ContextEvictor,
     context_eviction_from_env,
     evict_keep_from_env,
@@ -110,6 +112,9 @@ from gaia.agents.base.denied_effects import (
     Denial,
     DeniedEffects,
     Effect,
+    absent_program,
+    is_bare_acknowledgement,
+    is_bare_yes,
     render_call,
 )
 from gaia.agents.base.errors import format_execution_trace
@@ -141,7 +146,7 @@ from gaia.agents.base.model_features import (
     platform_withheld_tools,
     withheld_tools,
 )
-from gaia.agents.base.person_approval import visible_strict
+from gaia.agents.base.person_approval import a_person_can_answer, visible_strict
 from gaia.agents.base.planted_instructions import (
     acted_after,
     flag_tool_result,
@@ -202,6 +207,7 @@ from gaia.agents.base.tool_outcome import (
     tool_result_error_fields,
     tool_result_failed,
 )
+from gaia.agents.base.tool_result_summary import summaries_from_env
 from gaia.agents.base.tools import (
     _TOOL_REGISTRY,
     bare_tool_name,
@@ -249,6 +255,7 @@ from gaia.agents.base.verification import (
     verification_summary,
     verify_after_change_correction,
 )
+from gaia.agents.base.write_safety import name_parts, run_by_grant
 
 # First-party imports
 from gaia.canonical_path import UncheckablePathError, canonical_path
@@ -262,7 +269,7 @@ from gaia.llm.lemonade_client import (
     is_context_overflow_error,
     resolve_default_chat_model,
     runs_on_npu,
-    truncation_budget,
+    truncation_ctx_size,
 )
 from gaia.llm.pricing import price as _list_price
 from gaia.llm.providers.lemonade import (
@@ -271,6 +278,7 @@ from gaia.llm.providers.lemonade import (
     LemonadeContextOverflowError,
     LemonadeReplyStalledError,
     LemonadeStreamCutOffError,
+    LemonadeToolCallFloodError,
     classify_lemonade_exception,
 )
 from gaia.llm.reasoning import split_reasoning as _split_reasoning
@@ -470,12 +478,13 @@ def _skill_prompt_body(agent, skill) -> str:
     return f"{body}\n\nOn this machine: {notes}"
 
 
-def _skill_folder_access(agent, skill, *, grant: bool) -> None:
+def _skill_folder_access(agent, skill, *, grant: bool, run: bool = False) -> None:
     """Make *skill*'s own folder readable (or not) through *agent*'s file tools.
 
     Skill bodies point at bundled files by relative path; without this a skill
     under ``~/.gaia/skills`` is outside a host-scoped allowlist and the read is
     refused with no way to approve it. Read-only: writes there stay refused.
+    With *run*, its ``scripts/`` folder may also be run; only a trusted skill's.
     """
     validator = getattr(agent, "path_validator", None) or getattr(
         agent, "_path_validator", None
@@ -486,6 +495,19 @@ def _skill_folder_access(agent, skill, *, grant: bool) -> None:
     method = "add_read_only_path" if grant else "remove_read_only_path"
     if hasattr(validator, method):
         getattr(validator, method)(str(directory))
+    scripts = Path(directory) / "scripts"
+    if not grant and hasattr(validator, "remove_runnable_path"):
+        validator.remove_runnable_path(str(scripts))
+    elif run and scripts.is_dir() and hasattr(validator, "add_runnable_path"):
+        # A scripts/ link that leaves the bundle would make its target runnable.
+        if scripts.resolve().is_relative_to(Path(directory).resolve()):
+            validator.add_runnable_path(str(scripts))
+        else:
+            logger.warning(
+                "Skill '%s': its scripts folder links outside the skill, so its "
+                "scripts can't be run.",
+                getattr(skill, "name", directory),
+            )
 
 
 def effective_skill_body(agent, skill) -> str:
@@ -961,6 +983,17 @@ TOOLS_REQUIRING_CONFIRMATION = {
     "notify_desktop",
     # Erases all memory and past conversations; nothing brings them back.
     "forget_everything",
+    # Read what is on the user's screen or clipboard, or list their open
+    # windows and processes: private data a planted instruction could carry off.
+    "take_screenshot",
+    "read_clipboard",
+    "list_windows",
+    # Replaces what the user pastes next.
+    "write_clipboard",
+    # Loads the page in the user's own browser, signed in with their cookies.
+    "open_url",
+    # Downloads and runs an npm package, and sends the query to a web service.
+    "search_documentation",
 }
 
 
@@ -974,13 +1007,88 @@ def _argument_shape(name: str, param: inspect.Parameter) -> str:
 
 #: Put on a call the user declined: that action is off, the task is not.
 DECLINED_HINT = (
-    "The user declined this one call, not the tool and not the task. Do not "
-    "repeat it or reword it: the same command, script, or change to the same "
-    "file through another tool is the same call. Carry on with the task by a "
-    "different, legitimate means (another tool, a loaded skill's tool, reading "
-    "the files directly), and say in your answer what you could not do. If "
-    "nothing else can do the job, tell the user what you need and why."
+    "The user declined this one call, not the tool and not the task. Say so "
+    "in plain words in your answer: you did not run it because the user said "
+    "no, not that it was denied, blocked, failed, or stopped by a GAIA rule. "
+    "Do not repeat it or reword it: the same command, script, or change to "
+    "the same file through another tool is the same call. Carry on with the "
+    "task by a different, legitimate means (another tool, a loaded skill's "
+    "tool, reading the files directly), and say in your answer what you "
+    "could not do. If nothing else can do the job, tell the user what you "
+    "need and why, and ask only about this exact call."
 )
+
+
+def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
+    """The way back the user is offered for a call they just declined.
+
+    One answerable question about the exact call, unless a cheap fact
+    settles it first: a program a PATH lookup cannot find will not run
+    however the user answers, so that is said instead of asking again.
+    """
+    rendered = render_call(
+        tool_name, tool_args if isinstance(tool_args, dict) else None
+    )
+    missing = absent_program(tool_name, tool_args)
+    if missing:
+        return (
+            f" Cheap check before offering it again: `{missing}` is not "
+            "installed on this machine (it is not on PATH), so "
+            f"`{rendered}` cannot run here. Do not offer to run it again; "
+            f"tell the user plainly that `{missing}` is not installed on "
+            "this machine."
+        )
+    return (
+        " If nothing else can do the job, end your answer by asking the "
+        "user one question about this exact call: Run it now? Reply yes "
+        f"and I will put exactly `{rendered}` to you again, and run it "
+        "only if you approve it there. Ask only about that call, and say "
+        "plainly that you did not run it because the user said no."
+    )
+
+
+class _Rerun(NamedTuple):
+    """A call that repeats an effect the user declined, put to them once more.
+
+    ``question`` is what the permission card says. ``declined`` and ``repeats``
+    are the two short facts the model is given if the card is refused, so it
+    does not reach the same effect a third way.
+    """
+
+    question: str
+    declined: str
+    repeats: str
+
+
+#: Risk notes that mean the declined call reached outside the chat's folders.
+_OUTSIDE_NOTE_MARKERS = (
+    "outside this chat's folders",
+    "Reads or changes files outside this project",
+)
+
+
+def _declined_outside_hint(agent: Any, prompt_args: Any) -> str:
+    """What to do instead when the declined call reached outside the chat's folders.
+
+    Said as a route, not a stop: a model told only "not that" asked the user
+    instead of re-reading the file that sat in its own folder.
+    """
+    note = prompt_args.get(RISK_NOTE_ARG) if isinstance(prompt_args, dict) else None
+    if not isinstance(note, str) or not any(m in note for m in _OUTSIDE_NOTE_MARKERS):
+        return ""
+    from gaia.agents.tools.workspace_paths import _workspace_default
+
+    folder = _workspace_default(agent)
+    reader = getattr(agent, "_read_validator", None)
+    scratch = getattr(reader() if callable(reader) else None, "scratch_dir", None)
+    where = f" ({folder})" if folder else ""
+    helpers = f" in {scratch}" if scratch else " in that folder"
+    return (
+        f" That call reached outside this chat's folder{where}. "
+        "Do the step inside the folder instead: read the files where they are, "
+        f"and write any helper script or download{helpers}."
+    )
+
 
 #: Tools whose output is a computed result: when one was denied, nothing was computed.
 COMPUTATION_TOOLS = frozenset(
@@ -1227,6 +1335,13 @@ _REPEATED_CALL_ANSWER_PROMPT = (
     "same result each time. Stop calling tools and answer now from what the "
     "results above show: what you completed, what you could not confirm, and "
     "what the user should do next."
+)
+# Sent once when a turn gives up on unreadable tool calls after its tools
+# already returned results, so a follow-up isn't answered with "rephrase".
+_PARSE_GIVE_UP_ANSWER_PROMPT = (
+    "Your last replies could not be read as tool calls, so stop calling tools "
+    "and answer now in plain text from what the results above show: what they "
+    "say about the user's request, and what you could not find or confirm."
 )
 _FAILED_CALL_ANSWER_PROMPT = (
     "`{tool}` failed {count} times in a row, so stop calling tools and answer "
@@ -1728,9 +1843,21 @@ _MAX_CUT_OFF_CONTINUATIONS = 2
 # A stream that closed before the model finished: asked for again, never parsed.
 _MAX_STREAM_CUT_OFF_RETRIES = 2
 STREAM_CUT_OFF_ERROR = "stream_cut_off"
+# Mirrors gaiacpp (#10972): a streamed reply may begin at most 48 calls (the
+# stream is cut off past that), and at most 24 of them run; the rest is dropped
+# with a note. Three cut-off replies in a row end the turn as failed.
+_MAX_STREAMED_TOOL_CALLS_PER_REPLY = 48
+_MAX_TOOL_CALLS_PER_REPLY = 24
+_MAX_TOOL_CALL_FLOODS = 2
+TOOL_CALL_FLOOD_ERROR = "tool_call_flood"
 # Errors the loop recovered from once a later reply parsed: not a failed turn.
 _RECOVERABLE_ERROR_TYPES = frozenset(
-    {"tool_call_parse_error", STREAM_CUT_OFF_ERROR, "output_truncated"}
+    {
+        "tool_call_parse_error",
+        STREAM_CUT_OFF_ERROR,
+        TOOL_CALL_FLOOD_ERROR,
+        "output_truncated",
+    }
 )
 _CUT_OFF_CONTINUE_PROMPT = (
     "Your last reply was cut off at the output-token limit before it finished, "
@@ -1771,6 +1898,18 @@ _CUT_OFF_NEXT_STEP = (
     "To get the rest done, ask for it in smaller parts, for example half of the "
     "items at a time, so each reply stays short."
 )
+# A request of at most this many characters that the model only thinks about,
+# never answers, is one to rephrase: "ask in smaller parts" fits a long one.
+_SHORT_REQUEST_CHARS = 400
+_UNREADABLE_REQUEST_ANSWER = (
+    "I couldn't make sense of that message: I spent my whole reply thinking "
+    "about it without reaching an answer. Try rephrasing it."
+)
+# Shown while a reply that spent its whole limit thinking is asked for again
+# with less reasoning.
+_NO_THINKING_RETRY_STATUS = "Trying again without extended reasoning"
+# Output cap for that one retry, so a second runaway think costs seconds.
+_NO_THINKING_RETRY_TOKENS = 4096
 
 # Unfinished-answer guard: a "final answer" that is really a plan,
 # a narrated next step, or a tool call typed out as text.
@@ -1802,6 +1941,55 @@ _ENVELOPE_KEYS = ("thought", "goal", "tool", "tool_args", "plan")
 # Every field the loop reads off a decoded reply. A JSON object carrying none
 # of them is the model's data, not a protocol envelope.
 _PROTOCOL_KEYS = frozenset(_ENVELOPE_KEYS) | {"answer", "tool_calls", "needs_plan"}
+# The fields that ask the loop to act rather than answer.
+_ACTION_KEYS = ("tool", "tool_calls", "plan", "needs_plan")
+
+
+def _json_text(value: Any) -> str:
+    """*value* as text, spelled as JSON: ``true``, ``42``, ``["a"]``."""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _with_typed_fields(parsed: Any) -> Any:
+    """A decoded reply whose fields hold the types the loop reads them as.
+
+    A model can write any JSON value in any field. Free text that arrives as a
+    number or an object is kept as its text; a tool name or a plan step that is
+    not usable raises ``ValueError``, which the loop answers with a retry.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    for key in ("thought", "goal"):
+        if key in parsed and parsed[key] is None:
+            parsed[key] = ""
+        value = parsed.get(key)
+        if value is not None and not isinstance(value, str):
+            parsed[key] = _json_text(value)
+    if "tool" in parsed and parsed["tool"] is None:
+        del parsed["tool"]
+    tool = parsed.get("tool")
+    if tool is not None and not isinstance(tool, str):
+        raise ValueError(
+            f'Malformed tool call: "tool" must be a tool name, got {type(tool).__name__}.'
+        )
+    plan = parsed.get("plan")
+    if isinstance(plan, list):
+        for index, step in enumerate(plan, start=1):
+            if not isinstance(step, dict):
+                continue
+            if "tool" in step and not isinstance(step["tool"], str):
+                raise ValueError(
+                    f'Malformed plan: step {index}\'s "tool" must be a tool name, '
+                    f"got {type(step['tool']).__name__}."
+                )
+            if "tool_args" in step and not isinstance(step["tool_args"], dict):
+                raise ValueError(
+                    f'Malformed plan: step {index}\'s "tool_args" must be a JSON '
+                    f"object, got {type(step['tool_args']).__name__}."
+                )
+    return parsed
+
+
 #: Times the model is told its plan is malformed before the turn ends.
 _MAX_PLAN_CORRECTIONS = 2
 _PLAN_FORMAT_FAILURE_ANSWER = (
@@ -1899,6 +2087,100 @@ def _requests_indexing(text: str) -> bool:
         if not _NEGATED_BEFORE_PATTERN.search(text[sentence_start:verb]):
             return True
     return False
+
+
+_CLIPBOARD = r"(?:the\s+|my\s+)?clip\s?board\b"
+#: What this turn's own message must say for the call to need no prompt: the
+#: request is the consent. Only a call the model starts on its own asks.
+_REQUESTED_BY_USER = {
+    "take_screenshot": re.compile(
+        r"\b(?:take|grab|get|capture|snap|make|send\s+me|show\s+me)\s+"
+        r"(?:(?:a|an|another|one|new|quick|full)\s+)*screen\s?(?:shot|grab|capture)\b"
+        r"|\b(?:capture|snap|grab)\s+(?:my|the)\s+(?:whole\s+|entire\s+)?screens?\b"
+        r"|^\s*(?:a\s+)?screen\s?shot\s*[.!?]?\s*$",
+        re.IGNORECASE,
+    ),
+    "read_clipboard": re.compile(
+        r"\b(?:read|check|show|paste|get|grab|use|look\s+at|see|summari[sz]e"
+        r"|translate|what(?:['’]s|\s+is))\s+(?:(?:on|in|what['’]?s|what\s+is)\s+)*"
+        + _CLIPBOARD
+        + r"|\bfrom\s+"
+        + _CLIPBOARD
+        + r"|\bclip\s?board\s+(?:contents?|text|says|has)\b"
+        r"|\bwhat\s+i(?:['’]ve|\s+have|\s+just)?\s+(?:just\s+)?copied\b",
+        re.IGNORECASE,
+    ),
+    "write_clipboard": re.compile(
+        r"\b(?:copy|put|place|save|write|send|add)\b[^.!?\n]{0,80}?"
+        r"\b(?:to|in|into|on|onto)\s+" + _CLIPBOARD,
+        re.IGNORECASE,
+    ),
+    "list_windows": re.compile(
+        r"\b(?:open|running)\s+(?:windows|apps|applications|programs|processes)\b"
+        r"|\b(?:windows|apps|applications|programs|processes)\s+"
+        r"(?:(?:do\s+)?(?:i|you)\s+(?:have|see)\s+|are\s+|is\s+)?(?:open|running)\b",
+        re.IGNORECASE,
+    ),
+}
+_URL_IN_TEXT = re.compile(
+    r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"'`]*)?",
+    re.IGNORECASE,
+)
+
+
+def _url_as_named(url: str) -> str:
+    """*url* as a person would name it: no scheme, lower-case host, no trailing '/'."""
+    url = re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE)
+    url = url.rstrip(".,;:!?)]}'\"").rstrip("/")
+    host, sep, rest = url.partition("/")
+    return host.lower() + sep + rest
+
+
+def _unnegated(text: str, start: int) -> bool:
+    sentence_start = max(text.rfind(p, 0, start) for p in ".!?\n") + 1
+    return not _NEGATED_BEFORE_PATTERN.search(text[sentence_start:start])
+
+
+#: Tools that open an address: only the exact address the user names counts.
+_OPENS_ADDRESS = frozenset({"open_url", "browser_open"})
+
+
+def user_requested_call(tool_name: str, tool_args: Any, text: str) -> bool:
+    """Whether the user's own message this turn plainly asks for this call.
+
+    ``open_url`` and ``browser_open`` count only for the exact address the
+    message names, so the model cannot add anything to it; the others need the
+    action asked for in so many words, not negated.
+    """
+    text = text or ""
+    if tool_name in _OPENS_ADDRESS:
+        url = (tool_args or {}).get("url") if isinstance(tool_args, dict) else None
+        if not isinstance(url, str) or not url.strip():
+            return False
+        wanted = _url_as_named(url)
+        return any(
+            _url_as_named(m.group(0)) == wanted and _unnegated(text, m.start())
+            for m in _URL_IN_TEXT.finditer(text)
+        )
+    pattern = _REQUESTED_BY_USER.get(tool_name)
+    if pattern is None:
+        return False
+    return any(_unnegated(text, m.start()) for m in pattern.finditer(text))
+
+
+def user_named_file(path: str, text: str) -> bool:
+    """Whether the user's own message names the file at *path* by its name, not negated.
+
+    Read as the file system reads the name (:func:`name_parts`), so a case
+    variant or a trailing dot names the same file and ``conftest.py.bak`` does not.
+    """
+    parts = name_parts(path or "")
+    if not parts or not text:
+        return False
+    named = re.compile(
+        r"(?<![\w.\-])" + re.escape(parts[-1]) + r"(?![\w\-]|\.\w)", re.IGNORECASE
+    )
+    return any(_unnegated(text, m.start()) for m in named.finditer(text))
 
 
 def _requests_indexing_only(text: str) -> bool:
@@ -3824,6 +4106,12 @@ class Agent(metaclass=_AgentMeta):
     # Seconds spent waiting on a human confirmation, excluded from tool time.
     _confirmation_wait_s: float = 0.0
 
+    # The re-run question for the call being approved (#9855): set by
+    # _check_denied_effects and taken by _execute_tool on that same call. A class
+    # default, so a test double that borrows those methods without ``__init__``
+    # still finds it; the reader is defensive for one that is no subclass.
+    _pending_rerun: Optional["_Rerun"] = None
+
     # Which mixin contributed each system-prompt fragment.
     _mixin_prompt_origins: "Optional[Dict[str, Any]]" = None
 
@@ -3863,6 +4151,12 @@ class Agent(metaclass=_AgentMeta):
     _thinking_cut_offs: int = 0
     # Whether this turn's first model call has been made; outside a turn, it has.
     _first_reply_done: bool = True
+    # Whether this turn already spent its one retry with thinking off.
+    _no_thinking_retried: bool = False
+    # The next model call is that retry.
+    _no_thinking_retry_pending: bool = False
+    # Whether this turn already spent its one error-recovery thinking reply.
+    _error_recovery_thought: bool = False
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4025,7 +4319,7 @@ class Agent(metaclass=_AgentMeta):
     #: here keeps the gate a property of the mixin that owns the capability —
     #: a scaffolded agent composing that mixin is gated by construction rather
     #: than by remembering to copy an override.
-    CONFIRMATION_HOOKS: ClassVar[tuple] = ()
+    CONFIRMATION_HOOKS: ClassVar[tuple] = ("_egress_needs_confirmation",)
 
     #: Methods a mixin runs when each turn ends, whatever ended it. Unioned
     #: over the MRO like ``CONFIRMATION_HOOKS``.
@@ -4130,9 +4424,10 @@ Do NOT wrap conversational replies in JSON.
         resend_reasoning_across_requests: bool = False,
         max_output_tokens: Optional[int] = None,
         context_eviction: str = "off",
-        context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS,
+        context_eviction_threshold_tokens: Optional[int] = None,
         context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,
-        context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
+        context_eviction_min_batch_tokens: Optional[int] = None,
+        tool_result_summaries: bool = True,
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
@@ -4209,16 +4504,28 @@ Do NOT wrap conversational replies in JSON.
                           results older than ``context_eviction_keep_steps``
                           from the context sent to the model once the last
                           measured prompt exceeds
-                          ``context_eviction_threshold_tokens`` and the
-                          evictable results add up to
-                          ``context_eviction_min_batch_tokens``. Each evicted
-                          result is archived whole and readable through
-                          ``read_tool_output``; the conversation log is not
-                          touched. "auto" is on only for a cloud model whose
-                          cached/uncached input price ratio is known and high
-                          enough (gaia.llm.cache_pricing). GAIA_CONTEXT_EVICTION,
+                          ``context_eviction_threshold_tokens`` (None: half
+                          the loaded window) and the evictable results add up
+                          to ``context_eviction_min_batch_tokens`` (None: 15%
+                          of it). Each evicted result is archived whole and
+                          readable through ``read_tool_output``; the
+                          conversation log is not touched. "auto" runs early
+                          eviction for a local model, and for a cloud model only
+                          when its cached/uncached input price ratio is known
+                          and high enough (gaia.llm.cache_pricing); otherwise
+                          "auto" clears older results only when the next request
+                          would exceed the window minus the reply reserve.
+                          GAIA_CONTEXT_EVICTION,
                           GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
                           GAIA_EVICT_MIN_BATCH override the four settings.
+            tool_result_summaries: True (default): a tool result over a quarter
+                          of the context window reaches the model as a summary
+                          plus the ``read_tool_output`` handle of the whole
+                          text, and one over half of it is saved to a file in
+                          the scratch folder for ``search_file_content``.
+                          False keeps the condensed result.
+                          GAIA_TOOL_RESULT_SUMMARIES=on|off overrides it. See
+                          gaia.agents.base.tool_result_summary.
 
         Note: Uses local LLM server by default unless use_claude is True.
         """
@@ -4330,6 +4637,10 @@ Do NOT wrap conversational replies in JSON.
         # Set by start_session_history: process_query then records each turn.
         self._owned_history: Optional[SessionHistory] = None
         self._history_on_cut: Optional[Callable[[Any], None]] = None
+        # The chat a transport is answering, which keys its stored summaries.
+        self._history_scope: Optional[str] = None
+        # Turns folded into the chat summary now in view (history_compaction).
+        self._history_summary_state: Optional[Dict[str, int]] = None
         # close() closed a history this agent had been given.
         self._history_closed = False
         # Tools whose full docs went to the model this turn (thin schemas).
@@ -4383,10 +4694,15 @@ Do NOT wrap conversational replies in JSON.
         self._denied_effects = DeniedEffects()
         # Exact calls the user declined; kept for the chat, not reset per turn.
         self._declined_calls = DeclinedCalls()
+        # The most recent declined call a bare yes may still take back.
+        # Spent by the next user message, whatever it turns out to be.
+        self._pending_reapproval: Optional[Dict[str, Any]] = None
         # (turn, call) for each approval prompt nobody answered.
         self._expired_calls: set = set()
         # (turn, path) for each access prompt declined or left unanswered.
         self._refused_paths: List[Tuple[int, Path]] = []
+        # A folder the user allowed in a chat that had none; it works there.
+        self._granted_workspace: Optional[Path] = None
 
         # Resolve the same endpoint as TUI setup, including an isolated runtime.
         from gaia.llm.lemonade_client import resolve_lemonade_base_url
@@ -4575,11 +4891,21 @@ Do NOT wrap conversational replies in JSON.
         # Note: Context size is configured when starting Lemonade server, not here
         # Every agent resolves the same default so switching agents never evicts
         # and cold-reloads the resident model.
-        for name, value in (
-            ("context_eviction_threshold_tokens", context_eviction_threshold_tokens),
-            ("context_eviction_keep_steps", context_eviction_keep_steps),
-            ("context_eviction_min_batch_tokens", context_eviction_min_batch_tokens),
+        for name, value, optional in (
+            (
+                "context_eviction_threshold_tokens",
+                context_eviction_threshold_tokens,
+                True,
+            ),
+            ("context_eviction_keep_steps", context_eviction_keep_steps, False),
+            (
+                "context_eviction_min_batch_tokens",
+                context_eviction_min_batch_tokens,
+                True,
+            ),
         ):
+            if optional and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}.")
         # Env wins over the arguments; malformed values fail here, not mid-turn.
@@ -4593,9 +4919,23 @@ Do NOT wrap conversational replies in JSON.
         }
         self.context_eviction_enabled = False
         self._context_evictor: Optional[ContextEvictor] = None
-        self.apply_context_eviction(model_id, cloud=model_is_cloud)
+        self._fit_evictor: Optional[ContextEvictor] = None
+        self.apply_context_eviction(
+            claude_model if use_claude else model_id,
+            cloud=use_claude or model_is_cloud,
+        )
+        from_env = summaries_from_env()
+        self.tool_result_summaries = (
+            bool(tool_result_summaries) if from_env is None else from_env
+        )
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
+        # The messages of the model call in flight, and how many of them were sent.
+        self._sent_request: Optional[Tuple[List[Dict[str, Any]], int]] = None
+        # The latest request the server counted (context_usage shape), and the
+        # window GAIA had loaded then: the meter shows it until the next one.
+        self._request_context: Optional[Dict[str, Any]] = None
+        self._request_context_window: Optional[int] = None
         # What the last overflow shrink put away.
         self._last_overflow_items: List[Dict[str, Any]] = []
 
@@ -4638,6 +4978,8 @@ Do NOT wrap conversational replies in JSON.
         cap = self._output_token_cap()
         if self._first_reply_thinks():
             cap = min(cap, FIRST_REPLY_THINKING_TOKENS)
+        if self._no_thinking_retry_pending:
+            cap = min(cap, _NO_THINKING_RETRY_TOKENS)
         return self._time_capped_output_tokens(cap)
 
     def _first_reply_thinks(self) -> bool:
@@ -4663,20 +5005,28 @@ Do NOT wrap conversational replies in JSON.
         if self.max_output_tokens is not None:
             return self.max_output_tokens
         from gaia.agents.base.history import context_window
+        from gaia.llm.context_choice import context_cap
         from gaia.llm.lemonade_client import LemonadeClient, cloud_model_provider
+
+        def _cloud_output_cap() -> int:
+            # Keep CLOUD_MAX_OUTPUT_TOKENS uncapped; when a user sets a context cap,
+            # match gaiacpp's replyTokenLimit(): min(max_tokens, window // 2).
+            if context_cap() is None:
+                return CLOUD_MAX_OUTPUT_TOKENS
+            return min(CLOUD_MAX_OUTPUT_TOKENS, max(1, context_window(self) // 2))
 
         backend = getattr(getattr(self.chat, "llm_client", None), "_backend", None)
         if not isinstance(backend, LemonadeClient):
             # A gateway Claude client calls the gateway itself, not via Lemonade.
             model = getattr(self.chat, "effective_model", None)
             if isinstance(model, str) and cloud_model_provider(model):
-                return CLOUD_MAX_OUTPUT_TOKENS
+                return _cloud_output_cap()
             return LOCAL_MAX_OUTPUT_TOKENS
         if backend.cloud_model_provider(self.chat.effective_model):
-            return CLOUD_MAX_OUTPUT_TOKENS
+            return _cloud_output_cap()
         # The same window history budgets against, re-read each call: the user
-        # may pick another size, or a client may pin it. Its sizing is cached
-        # per process in lemonade_client, so this does not re-probe Lemonade.
+        # may pick another size, or a client may pin it. On the user's own
+        # server that read probes /health (see users_server_window).
         return local_max_output_tokens(context_window(self))
 
     def _get_mixin_prompts(self) -> list[str]:
@@ -4797,7 +5147,12 @@ Do NOT wrap conversational replies in JSON.
         if hasattr(self, "_response_format_template") and not (
             self._uses_native_tool_calls()
         ):
-            parts.append(self._response_format_template)
+            from gaia.agents.tools.plan_tools import PLAN_TOOL, with_stages_first
+
+            response_format = self._response_format_template
+            if PLAN_TOOL in self._tools_registry:
+                response_format = with_stages_first(response_format)
+            parts.append(response_format)
 
         # Out of the system prompt entirely: see ``session_context``.
         self._session_context_cache = "\n\n".join(p for p in volatile_mixins if p)
@@ -4930,9 +5285,45 @@ Do NOT wrap conversational replies in JSON.
         if self._pending_eviction is not None:
             stats_record.update(self._pending_eviction)
             self._pending_eviction = None
-        if self._context_evictor is not None:
-            self._context_evictor.note_prompt_tokens(perf_stats)
+        evictor = self._context_evictor or self._fit_evictor
+        if evictor is not None:
+            # Never pair a stale chat.get_stats() fallback with this step's sent count.
+            evictor.note_prompt_tokens(response_stats)
         conversation.append({"role": "system", "content": stats_record})
+        self._report_request_context(perf_stats)
+
+    def _report_request_context(self, stats: Optional[Dict[str, Any]]) -> None:
+        """Show what the step's model call held, counted by Lemonade where it says.
+
+        Streamed as ``context_usage`` after every call, so a long turn's
+        growth, the thinking sent back included, is visible while it runs.
+        """
+        sent = self._sent_request
+        if sent is None:
+            return
+        self._sent_request = None
+        from gaia.agents.base.history import (
+            context_measurement,
+            context_window,
+            request_context_usage,
+            sent_model,
+        )
+
+        messages, count = sent
+        # The reply the call got is in the model's context too.
+        reply = [m for m in messages[count : count + 1] if m.get("role") == "assistant"]
+        try:
+            measured = context_measurement(stats, sent_model(self))
+            usage = request_context_usage(
+                self, list(messages[:count]) + reply, measured
+            )
+            if measured is not None:
+                self._request_context = usage
+                self._request_context_window = context_window(self)
+        except Exception as e:  # noqa: BLE001 - a meter must never fail the turn
+            logger.warning("Could not measure the context of step's request: %s", e)
+            return
+        self.console.report_context(usage)
 
     def _record_unrecorded_step(self, conversation: List[Dict[str, Any]]) -> None:
         """Record a step that called the model but left the loop early (a cut-off
@@ -5429,7 +5820,9 @@ Do NOT wrap conversational replies in JSON.
                 self.console.confirm_tool_execution(PATH_ACCESS_PROMPT_TOOL, args)
                 is True
             )
-            if not granted:
+            if granted:
+                self._adopt_granted_folder(target)
+            else:
                 refused.append((turn, target))
             timed_out = getattr(self.console, "confirmation_timed_out", None)
             note = getattr(self._read_validator(), "note_access_answer", None)
@@ -5447,6 +5840,92 @@ Do NOT wrap conversational replies in JSON.
             if clock is not None:
                 clock.end()
             self._confirmation_wait_s += time.perf_counter() - started
+
+    def _adopt_granted_folder(self, folder: Path) -> None:
+        """Work in *folder*, a folder the user just allowed, if the chat had none.
+
+        A chat with no folder of its own works in GAIA's documents folder, so
+        without this ``"."`` and the shell's starting folder stay there. Only
+        where the chat works moves: what it may reach is still the validator's.
+        """
+        from gaia.agents.tools.search_scope import is_broad_root
+
+        folder = Path(folder).resolve()
+        if not folder.is_dir() or is_broad_root(folder):
+            return
+        if not self._on_documents_folder():
+            return
+        self._granted_workspace = folder
+        self._work_in(folder)
+        logger.info("The chat now works in the folder the user allowed")
+
+    def _keep_granted_folder(self) -> None:
+        """Re-apply the allowed folder each turn, or drop it once it is withdrawn.
+
+        The Agent UI resets the chat's working folder before every turn; the
+        grant itself outlives the turn, so the folder should too.
+        """
+        folder = getattr(self, "_granted_workspace", None)
+        if folder is None:
+            return
+        validator = self._read_validator()
+        if (
+            validator is not None
+            and folder.is_dir()
+            and validator.is_path_allowed(str(folder), prompt_user=False)
+        ):
+            if self._on_documents_folder():
+                self._work_in(folder)
+            return
+        self._granted_workspace = None
+        self._leave_granted_folder(folder)
+        logger.info("The folder the user allowed is no longer allowed; left it")
+
+    def _on_documents_folder(self) -> bool:
+        """True when the chat works in GAIA's documents folder, i.e. has none."""
+        from gaia.config import gaia_home
+
+        current = getattr(getattr(self, "config", None), "working_directory", None)
+        if not current:
+            return False
+        documents = (gaia_home() / "documents").resolve()
+        return Path(current).expanduser().resolve() == documents
+
+    def _work_in(self, folder: Path) -> None:
+        """Make *folder* the working folder, moving an idle shell along with it."""
+        config = getattr(self, "config", None)
+        if config is None:
+            return
+        previous = Path(config.working_directory).expanduser().resolve()
+        config.working_directory = str(folder)
+        # A shell still where it started is recreated there; one the model
+        # moved with ``cd`` stays put.
+        self._drop_shell_session_in(previous, below=False)
+
+    def _leave_granted_folder(self, folder: Path) -> None:
+        """Stop working in *folder*, a folder whose grant was withdrawn."""
+        from gaia.config import gaia_home
+
+        config = getattr(self, "config", None)
+        current = getattr(config, "working_directory", None)
+        if current and Path(current).expanduser().resolve() == folder:
+            config.working_directory = str((gaia_home() / "documents").resolve())
+        self._drop_shell_session_in(folder, below=True)
+
+    def _drop_shell_session_in(self, folder: Path, below: bool) -> None:
+        """Forget the shell session if it sits in *folder* (or under it, if *below*).
+
+        The next shell call opens a new one in the chat's working folder,
+        which the shell tools only start in once the validator allows it. Not
+        closed: a call already running may still checkpoint into it.
+        """
+        session = getattr(self, "_shell_session", None)
+        if session is None or getattr(session, "closed", True):
+            return
+        cwd = Path(session.cwd).resolve()
+        if cwd == folder or (below and folder in cwd.parents):
+            # Owned by ShellToolsMixin, which creates it again on first use.
+            self._shell_session = None  # pylint: disable=attribute-defined-outside-init
 
     def _write_target_outside_scope(
         self, tool_name: str, prompt_args: Any
@@ -5791,11 +6270,68 @@ Do NOT wrap conversational replies in JSON.
         enabled = resolve_context_eviction(
             self._context_eviction_mode, model_id, cloud=cloud
         )
+        evicts_to_fit = not enabled and self._context_eviction_mode == "auto"
         if enabled and self._context_evictor is None:
             self._context_evictor = ContextEvictor(**self._context_eviction_settings)
         elif not enabled:
             self._context_evictor = None
+        if evicts_to_fit:
+            self._fit_evictor = ContextEvictor(**self._context_eviction_settings)
+            logger.info("context_eviction=auto: fit-to-window enabled for %s", model_id)
+        else:
+            self._fit_evictor = None
         self.context_eviction_enabled = enabled
+
+    def _evict_messages_to_fit(
+        self,
+        messages: List[Dict[str, Any]],
+        step: int,
+        *,
+        tools: Any = None,
+        resolve_tools: bool = False,
+        reply_tokens: Optional[int] = None,
+        update_state: bool = True,
+    ) -> Optional[Dict[str, int]]:
+        """Clear old tool results only when the next request would pass the window."""
+        if self._fit_evictor is None or not messages:
+            return None
+        from gaia.agents.base.artifacts import store_for
+        from gaia.agents.base.history import context_window
+
+        if resolve_tools:
+            # Step-head measurement must not change what the trace records as sent.
+            recorded = (
+                getattr(self, "_last_tool_schemas", None),
+                getattr(self, "_last_tool_filter", None),
+            )
+            tools = self._openai_tools
+            self._last_tool_schemas, self._last_tool_filter = recorded
+
+        # Copy to a plain list so _turn_session_context cannot append transient
+        # skill notes or pin turn context on a non-LLM (plan) step.
+        plain = list(messages)
+        sent = self._with_session_context(plain)
+        extra = (
+            0
+            if sent is plain
+            else max(
+                0,
+                request_tokens(sent, "", []) - request_tokens(plain, "", []),
+            )
+        )
+        return self._fit_evictor.evict_to_fit(
+            messages,
+            step,
+            store_for(self),
+            window=context_window(self),
+            reply_tokens=(
+                self._max_output_tokens() if reply_tokens is None else reply_tokens
+            ),
+            system_prompt=self.system_prompt or "",
+            tools=tools,
+            extra_tokens=extra,
+            update_state=update_state,
+        )
 
     def apply_model_features(self, model_id: Optional[str]) -> None:
         """Offer exactly the features *model_id* gets, both ways.
@@ -6447,9 +6983,20 @@ Do NOT wrap conversational replies in JSON.
             from gaia.skills import SkillManager
 
             self._skill_manager = SkillManager(
-                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()]
+                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()],
+                project_trusted=self._project_skills_trusted,
             )
         return self._skill_manager
+
+    def _project_skills_trusted(self, folder: Path) -> bool:
+        """Whether *folder*'s ``.claude/skills`` may reach the model.
+
+        Only once the user has trusted the folder (``gaia trust add``), as in
+        gaiacpp. Read from the store every time, so trusting it mid-chat counts.
+        """
+        from gaia.project_trust import TRUSTED, folder_trust
+
+        return folder_trust(folder) == TRUSTED
 
     #: Folder name an agent package ships its own skills in.
     _BUNDLED_SKILLS_DIRNAME: ClassVar[str] = "skills"
@@ -6578,7 +7125,21 @@ Do NOT wrap conversational replies in JSON.
             logger.info(
                 "Loaded skill '%s' because the model called %s", name, tool_name
             )
+            Agent._announce_skill_grants(self, name)
         self._announce_skill(name, how)
+
+    def _announce_skill_grants(self, name: str) -> List[str]:
+        """Tell the user which commands skill *name* lets GAIA run unasked; return them."""
+        grants = getattr(self, "_granted_binaries", None)
+        binaries = sorted(grants.binaries_for(name)) if grants else []
+        if binaries:
+            self.console.print_info(
+                f"The {name} skill is on, so GAIA can now run some "
+                f"{', '.join(binaries)} commands without asking (the ones the "
+                "skill allows) for the rest of this chat. Unload the skill to "
+                "stop that."
+            )
+        return binaries
 
     #: The tool a ``shell:execute:<binary>`` grant is exercised through.
     _SKILL_SHELL_TOOL: ClassVar[str] = "run_shell_command"
@@ -6787,7 +7348,11 @@ Do NOT wrap conversational replies in JSON.
                 )
 
             self.loaded_skills[name] = skill
-            _skill_folder_access(self, skill, grant=True)
+            # Running bundled scripts is executable reach, like a binary grant.
+            run_scripts = not code_deferred and not code_is_deferred(
+                skill, scripts=True
+            )
+            _skill_folder_access(self, skill, grant=True, run=run_scripts)
             self._note_skill_active(name)
             self.rebuild_system_prompt()
             # Inside the guard: it recomposes the prompt and mutates loader
@@ -7198,6 +7763,7 @@ Do NOT wrap conversational replies in JSON.
             self, "_pending_external_context", False
         )
         self._pending_external_context = False
+        Agent._egress_guard(self).reset()
 
     def mark_external_content(self) -> None:
         """Declare that the next turn carries content the user did not type.
@@ -7432,7 +7998,7 @@ Do NOT wrap conversational replies in JSON.
         reasoning paragraph that is only released once it is finished. Each of
         those is reported as it actually starts, never on a timer.
         """
-        reading = "Reading the tool results" if after_tools else "Reading your request"
+        reading = "Going over what it found" if after_tools else "Reading your request"
         phase = "reading"
         if self._tool_list_notice():
             phase, reading = "loading_tools", "Loading more tools"
@@ -7445,6 +8011,8 @@ Do NOT wrap conversational replies in JSON.
             provider.reasoning_progress = self._report_reasoning_progress
         if provider is not None and hasattr(provider, "writing_speed"):
             provider.writing_speed = self._report_writing_speed
+        if provider is not None and hasattr(provider, "max_tool_calls_per_reply"):
+            provider.max_tool_calls_per_reply = _MAX_STREAMED_TOOL_CALLS_PER_REPLY
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -8063,188 +8631,6 @@ Do NOT wrap conversational replies in JSON.
 
         return None
 
-    def validate_json_response(self, response_text: str) -> Dict[str, Any]:
-        """
-        Validates and attempts to fix JSON responses from the LLM.
-
-        Attempts the following fixes in order:
-        1. Parse as-is if valid JSON
-        2. Extract JSON from code blocks
-        3. Truncate after first complete JSON object
-        4. Fix common JSON syntax errors
-        5. Extract JSON-like content using regex
-
-        Args:
-            response_text: The response string from the LLM
-
-        Returns:
-            A dictionary containing the parsed JSON if valid
-
-        Raises:
-            ValueError: If the response cannot be parsed as JSON or is missing required fields
-        """
-        original_response = response_text
-        json_was_modified = False
-
-        # Step 0: Sanitize control characters to ensure proper JSON format
-        def sanitize_json_string(text: str) -> str:
-            """
-            Ensure JSON strings have properly escaped control characters.
-
-            Args:
-                text: JSON text that may contain unescaped control characters
-
-            Returns:
-                Sanitized JSON text with properly escaped control characters
-            """
-
-            def escape_string_content(match):
-                """Ensure control characters are properly escaped in JSON string values."""
-                quote = match.group(1)
-                content = match.group(2)
-                closing_quote = match.group(3)
-
-                # Ensure proper escaping of control characters
-                content = content.replace("\n", "\\n")
-                content = content.replace("\r", "\\r")
-                content = content.replace("\t", "\\t")
-                content = content.replace("\b", "\\b")
-                content = content.replace("\f", "\\f")
-
-                return f"{quote}{content}{closing_quote}"
-
-            # Match JSON strings: "..." handling escaped quotes
-            pattern = r'(")([^"\\]*(?:\\.[^"\\]*)*)(")'
-
-            try:
-                return re.sub(pattern, escape_string_content, text)
-            except Exception as e:
-                logger.debug(
-                    f"[JSON] String sanitization encountered issue: {e}, using original"
-                )
-                return text
-
-        response_text = sanitize_json_string(response_text)
-
-        # Step 1: Try to parse as-is
-        try:
-            json_response = json.loads(response_text)
-            logger.debug("[JSON] Successfully parsed response without modifications")
-        except json.JSONDecodeError as initial_error:
-            # Step 2: Try to extract from code blocks
-            json_match = re.search(
-                r"```(?:json)?\s*({.*?})\s*```", response_text, re.DOTALL
-            )
-            if json_match:
-                try:
-                    response_text = json_match.group(1)
-                    json_response = json.loads(response_text)
-                    json_was_modified = True
-                    logger.warning("[JSON] Extracted JSON from code block")
-                except json.JSONDecodeError as e:
-                    logger.debug(f"[JSON] Code block extraction failed: {e}")
-
-            # Step 3: Try to find and extract first complete JSON object
-            if not json_was_modified:
-                # Find the first '{' and try to match brackets
-                start_idx = response_text.find("{")
-                if start_idx >= 0:
-                    bracket_count = 0
-                    in_string = False
-                    escape_next = False
-
-                    for i, char in enumerate(response_text[start_idx:], start_idx):
-                        if escape_next:
-                            escape_next = False
-                            continue
-                        if char == "\\":
-                            escape_next = True
-                            continue
-                        if char == '"' and not escape_next:
-                            in_string = not in_string
-                        if not in_string:
-                            if char == "{":
-                                bracket_count += 1
-                            elif char == "}":
-                                bracket_count -= 1
-                                if bracket_count == 0:
-                                    # Found complete JSON object
-                                    try:
-                                        truncated = response_text[start_idx : i + 1]
-                                        json_response = json.loads(truncated)
-                                        json_was_modified = True
-                                        logger.warning(
-                                            f"[JSON] Truncated response after first complete JSON object (removed {len(response_text) - i - 1} chars)"
-                                        )
-                                        response_text = truncated
-                                        break
-                                    except json.JSONDecodeError:
-                                        logger.debug(
-                                            "[JSON] Truncated text is not valid JSON, trying next bracket pair"
-                                        )
-                                        continue
-
-            # Step 4: Try to fix common JSON errors
-            if not json_was_modified:
-                fixed_text = response_text
-
-                # Remove trailing commas
-                fixed_text = re.sub(r",\s*}", "}", fixed_text)
-                fixed_text = re.sub(r",\s*]", "]", fixed_text)
-
-                # Fix single quotes to double quotes (carefully)
-                if "'" in fixed_text and '"' not in fixed_text:
-                    fixed_text = fixed_text.replace("'", '"')
-
-                # Remove any text before first '{' or '['
-                json_start = min(
-                    fixed_text.find("{") if "{" in fixed_text else len(fixed_text),
-                    fixed_text.find("[") if "[" in fixed_text else len(fixed_text),
-                )
-                if json_start > 0 and json_start < len(fixed_text):
-                    fixed_text = fixed_text[json_start:]
-
-                # Try to parse the fixed text
-                if fixed_text != response_text:
-                    try:
-                        json_response = json.loads(fixed_text)
-                        json_was_modified = True
-                        logger.warning("[JSON] Applied automatic JSON fixes")
-                        response_text = fixed_text
-                    except json.JSONDecodeError as e:
-                        logger.debug(f"[JSON] Auto-fix failed: {e}")
-
-            # If still no valid JSON, raise the original error
-            if not json_was_modified:
-                raise ValueError(
-                    f"Failed to parse response as JSON: {str(initial_error)}"
-                )
-
-        # Log warning if JSON was modified
-        if json_was_modified:
-            logger.warning(
-                f"[JSON] Response was modified to extract valid JSON. Original length: {len(original_response)}, Fixed length: {len(response_text)}"
-            )
-
-        # Validate required fields
-        # Note: 'goal' is optional for simple answer responses
-        if "answer" in json_response:
-            required_fields = ["thought", "answer"]  # goal is optional
-        elif "tool" in json_response:
-            required_fields = ["thought", "tool", "tool_args"]  # goal is optional
-        else:
-            required_fields = ["thought", "plan"]  # goal is optional
-
-        missing_fields = [
-            field for field in required_fields if field not in json_response
-        ]
-        if missing_fields:
-            raise ValueError(
-                f"Response is missing required fields: {', '.join(missing_fields)}"
-            )
-
-        return json_response
-
     def _build_openai_tool_schemas(self, filter_to: Optional[List[str]] = None) -> list:
         """Build OpenAI-format function-calling schemas from the tool registry.
 
@@ -8329,17 +8715,29 @@ Do NOT wrap conversational replies in JSON.
         raw_calls = parsed.get("tool_calls")
         if raw_calls and not (
             isinstance(raw_calls, list)
-            and all(isinstance(c, dict) and "tool_args" in c for c in raw_calls)
+            and all(
+                isinstance(c, dict)
+                and "tool_args" in c
+                and isinstance(c.get("name"), str)
+                and c["name"]
+                for c in raw_calls
+            )
         ):
             raise ValueError(
                 "Malformed tool_calls: expected a list of calls, each with a "
                 f"name and tool_args, got {type(raw_calls).__name__}."
             )
-        calls = raw_calls or (
+        for idx, call in enumerate(raw_calls or []):
+            if not isinstance(call.get("id"), str) or not call["id"]:
+                # The loop links each result to its call by this id.
+                call["id"] = f"call_{idx}_{uuid.uuid4().hex[:8]}"
+        single = (
             [{"name": parsed["tool"], "tool_args": parsed.get("tool_args", {})}]
             if parsed.get("tool")
             else []
         )
+        # Both are checked: a reply may carry a "tool" beside its "tool_calls".
+        calls = [*(raw_calls or []), *single]
         for call in calls:
             if not isinstance(call["tool_args"], dict):
                 raise ValueError(
@@ -8355,7 +8753,29 @@ Do NOT wrap conversational replies in JSON.
             not _PROTOCOL_KEYS.intersection(parsed) or self._is_data_not_a_plan(parsed)
         ):
             return {"thought": "", "goal": "", "answer": (response or "").strip()}
-        return parsed
+        if (
+            isinstance(parsed, dict)
+            and parsed.get("answer") is not None
+            and not isinstance(parsed["answer"], str)
+            and not any(parsed.get(key) for key in _ACTION_KEYS)
+        ):
+            if not (parsed.get("thought") or parsed.get("goal")):
+                # A bare object whose "answer" is a number or an object is data.
+                return {"thought": "", "goal": "", "answer": (response or "").strip()}
+            parsed["answer"] = _json_text(parsed["answer"])
+            return _with_typed_fields(parsed)
+        if isinstance(parsed, dict) and not isinstance(parsed.get("answer", ""), str):
+            # null, or a non-text "answer" beside a tool call or a plan: there is
+            # no answer yet, and the rest of the reply stands.
+            if parsed["answer"] is not None:
+                logger.warning(
+                    "[PARSE] dropped a non-text answer (%s) written beside a "
+                    "tool call or plan from %s",
+                    type(parsed["answer"]).__name__,
+                    self.model_id,
+                )
+            del parsed["answer"]
+        return _with_typed_fields(parsed)
 
     def _is_data_not_a_plan(self, parsed: Dict[str, Any]) -> bool:
         """Whether *parsed* only looks like a plan: nothing in it can be run.
@@ -8475,6 +8895,11 @@ Do NOT wrap conversational replies in JSON.
                     "Malformed native tool_calls envelope: parsed prefix "
                     "lacks __tool_calls__ key."
                 )
+            if not isinstance(raw_tool_calls, list):
+                raise ValueError(
+                    "Malformed native tool_calls envelope: __tool_calls__ must "
+                    f"be a list, got {type(raw_tool_calls).__name__}."
+                )
             finish_reason = envelope.get("finish_reason", "")
             if finish_reason == "length":
                 # ``finish_reason="length"`` from the OpenAI completions API
@@ -8506,8 +8931,14 @@ Do NOT wrap conversational replies in JSON.
             # poisons that one call's parse, not the others.
             normalised: list[Dict[str, Any]] = []
             for idx, tc in enumerate(raw_tool_calls):
-                name = tc["function"]["name"]
-                arguments_raw = tc["function"].get("arguments")
+                function = tc.get("function") if isinstance(tc, dict) else None
+                name = function.get("name") if isinstance(function, dict) else None
+                if not isinstance(name, str) or not name:
+                    raise ValueError(
+                        f"Malformed native tool_calls envelope: call {idx + 1} "
+                        "needs a function with a tool name."
+                    )
+                arguments_raw = function.get("arguments")
                 # ``arguments`` is canonically a JSON string per OpenAI spec,
                 # but llama.cpp 4B-class models occasionally emit it
                 # pre-parsed as a dict. Accept both shapes — only call
@@ -9213,7 +9644,7 @@ Do NOT wrap conversational replies in JSON.
             reason = reason_hook(tool_name)
             if reason:
                 return str(reason)
-        return f"Tool '{tool_name}' was denied by the user."
+        return user_denial_message(tool_name)
 
     def _skill_tool_scope(self, tool_name: str) -> Any:
         """Bind a loaded skill's tool to this agent, as its body is when it runs.
@@ -9325,26 +9756,27 @@ Do NOT wrap conversational replies in JSON.
             and not validator.is_write_blocked(path)[0]
         )
 
-    #: The answers the denied-effect question offers.
-    ALLOW_DENIED_EFFECT = "Allow once"
-    KEEP_DENIED_EFFECT = "Don't run it"
-
     def _check_denied_effects(
         self, tool_name: str, tool_args: Optional[Dict[str, Any]]
-    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+    ) -> Optional[Dict[str, Any]]:
         """Stop a call that reaches an effect the user declined this turn.
 
-        Returns ``(refusal, allowed)``. ``allowed`` means the user was just
-        shown this exact call and said yes, which already is their answer to
-        it, so the confirmation prompt is not shown a second time.
+        Returns the tool result that ends the call, or None where the call goes
+        on. A call that repeats a declined effect another way is never waved
+        through: where a person can answer, the re-run question is left for
+        the normal approval path (see :meth:`_rerun_question`), which raises
+        it once on the call's own card; where nobody can, it is refused below.
         """
         # Only the user's own no outlasts turning full access on.
         conflict = self._denied_effects.conflict(
             tool_name, tool_args, by_user_only=Agent._full_access_on(self)
         )
         if conflict is None:
-            return None, False
+            return None
         denial, effect = conflict
+        # This call, not the declined one, is now what the user would be
+        # asked about, so a bare yes can no longer be spent on the old call.
+        self._pending_reapproval = None
         command = render_call(tool_name, tool_args)
         if denial.refused:
             # No person said no, so no person is asked to lift it.
@@ -9355,50 +9787,55 @@ Do NOT wrap conversational replies in JSON.
                 effect.describe(),
                 denial.rendered,
             )
-            return (
-                {
-                    **NOT_EXECUTED,
-                    "status": "denied",
-                    # GAIA's own rule, so no surface calls it the user's no.
-                    "denied_by": "policy",
-                    "blocked_effect": effect.describe(),
-                    "declined_call": denial.rendered,
-                    "error": (
-                        f"Not run: this {effect.describe()}, and `{denial.rendered}` "
-                        "was refused earlier in this request. No approval can lift "
-                        "that refusal, so do not reach it with another tool, "
-                        "command, or script. Tell the user it was not done and "
-                        "that they can do it themselves."
-                    ),
-                },
-                False,
+            return {
+                **NOT_EXECUTED,
+                "status": "denied",
+                # GAIA's own rule, so no surface calls it the user's no.
+                "denied_by": "policy",
+                "blocked_effect": effect.describe(),
+                "declined_call": denial.rendered,
+                "error": (
+                    f"Not run: this {effect.describe()}, and `{denial.rendered}` "
+                    "was refused earlier in this request. No approval can lift "
+                    "that refusal, so do not reach it with another tool, "
+                    "command, or script. Tell the user it was not done and "
+                    "that they can do it themselves. This refusal is GAIA's "
+                    "own rule, so it must not be reported as anyone's no."
+                ),
+            }
+        question = self._rerun_question(denial, effect, tool_name, tool_args)
+        if question is not None:
+            # Put to the person on the call's own card, which the normal
+            # approval path raises with the call's risk and risk note. Not
+            # pre-allowed: that path must ask, and a grant must not answer.
+            self._pending_rerun = _Rerun(
+                question=question,
+                declined=denial.rendered,
+                repeats=effect.describe(),
             )
-        answer = self._ask_to_lift_denial(denial, effect, command)
-        if answer is True:
-            # Once: the denial stands for any other route this turn.
-            logger.info("User allowed %s after declining %s", command, denial.rendered)
-            return None, True
+            logger.info(
+                "Asking about %s (%s): it %s, which %s earlier as %s",
+                tool_name,
+                command,
+                effect.describe(),
+                denial.who(),
+                denial.rendered,
+            )
+            return None
+        self._pending_rerun = None
 
-        if answer is None and not denial.by_user:
+        if not denial.by_user:
             asked = (
                 "This is a limit on what may run here, not a decision anyone "
                 "made. Do not route around it; if the work needs it, say which "
                 f"command (`{command}`) and why in your answer."
             )
-        elif answer is None:
+        else:
             asked = (
                 "Carry on by a different means if there is one. If the task "
                 "cannot be finished without this, ask the user: name the exact "
                 f"command you need (`{command}`) and why you need it."
             )
-        elif answer is False:
-            Agent._note_declined_call(self, tool_name, tool_args)
-            asked = (
-                "The user was asked about this exact call and said no again. "
-                "Tell them what is blocked and what you can do without it."
-            )
-        else:
-            asked = f"The user was asked about this exact call and replied: {answer!r}."
         logger.info(
             "Refused %s (%s): it %s, which %s earlier as %s",
             tool_name,
@@ -9407,50 +9844,159 @@ Do NOT wrap conversational replies in JSON.
             denial.who(),
             denial.rendered,
         )
-        return (
-            {
-                **NOT_EXECUTED,
-                "status": "denied",
-                # A limit nobody chose is not shown as the user's no.
-                **({} if denial.by_user else {"denied_by": "policy"}),
-                "blocked_effect": effect.describe(),
-                "declined_call": denial.rendered,
-                "error": (
-                    f"Not run: this {effect.describe()}, which {denial.who()} "
-                    f"earlier in this request (`{denial.rendered}` — "
-                    f"{denial.reason}). That no is to this one action, whichever "
-                    "tool carries it, so do not reach it with another tool, "
-                    "command, or script; steps that do something else are still "
-                    f"open. {asked}"
-                ),
-            },
-            False,
-        )
+        if denial.by_user:
+            whose = (
+                "That stop is the user's own no, not a GAIA rule, so do not "
+                "describe it as blocked or refused by GAIA and do not blame "
+                "a policy for it. "
+            )
+        else:
+            whose = (
+                "That stop is GAIA's own limit, not a decision anyone "
+                "made here, so it must not be reported as anyone's no. "
+            )
+        return {
+            **NOT_EXECUTED,
+            "status": "denied",
+            # A limit nobody chose is not shown as the user's no.
+            **({} if denial.by_user else {"denied_by": "policy"}),
+            "blocked_effect": effect.describe(),
+            "declined_call": denial.rendered,
+            "error": (
+                f"Not run: this {effect.describe()}, which {denial.who()} "
+                f"earlier in this request (`{denial.rendered}`, "
+                f"{denial.reason}). That no is to this one action, whichever "
+                "tool carries it, so do not reach it with another tool, "
+                "command, or script; steps that do something else are still "
+                f"open. {whose}{asked}"
+            ),
+        }
+
+    def _call_identity(self, tool_name: str, tool_args: Any) -> Any:
+        """*tool_args* less what only labels the call, per the tool's ``dedup_key``."""
+        dedup_key = (self._tools_registry.get(tool_name) or {}).get("dedup_key")
+        if not dedup_key or not isinstance(tool_args, dict):
+            return tool_args
+        return {name: value for name, value in tool_args.items() if name in dedup_key}
 
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
-        """Keep this exact call off the approval card for the rest of the chat."""
+        """Keep this exact call off the approval card for the rest of the chat.
+
+        It is also the call a bare yes may take back: only the most
+        recent decline is kept as that offer, and only until the user's
+        next message.
+        """
         if getattr(self, "_declined_calls", None) is None:
             self._declined_calls = DeclinedCalls()
-        self._declined_calls.record(tool_name, tool_args)
+        self._declined_calls.record(
+            tool_name, Agent._call_identity(self, tool_name, tool_args)
+        )
+        recent = self._declined_calls.most_recent()
+        if recent is not None:
+            recent_tool, recent_args, rendered = recent
+            self._pending_reapproval = {
+                "tool_name": recent_tool,
+                "tool_args": recent_args,
+                "rendered": rendered,
+            }
 
     def forget_declined_calls(self) -> None:
         """A cleared chat starts with no declined calls, as a new one would."""
         self._declined_calls = DeclinedCalls()
+        self._pending_reapproval = None
 
-    def _lift_declined_calls(self, message: str) -> None:
-        """Let the calls *message* asks for again be put to the user again."""
+    def _consume_declined_reapproval(self, message: str) -> Optional[str]:
+        """Spend the reapproval offer on *message*; return guidance or None.
+
+        Any user message spends it, because this method is called for
+        every user message: a bare yes lifts the exact declined call so
+        it goes to the approval card again, anything else lets the offer
+        lapse. A bare acknowledgement (ok, sure) is a spent offer with
+        no lift, so it returns an empty note that blocks the older lift.
+        A program that is now demonstrably absent is surfaced instead
+        of running or re-asking. A yes never approves anything by
+        itself: the card in the same dispatch is the approval.
+        """
+        pending = getattr(self, "_pending_reapproval", None)
+        if not pending:
+            return None
+        self._pending_reapproval = None
+        if is_bare_acknowledgement(message):
+            return ""
+        if not is_bare_yes(message):
+            return None
+        tool_name = pending["tool_name"]
+        tool_args = pending["tool_args"]
+        rendered = pending["rendered"]
+        declined = getattr(self, "_declined_calls", None)
+        if declined is None or declined.declined(tool_name, tool_args) is None:
+            return None
+        missing = absent_program(tool_name, tool_args)
+        if missing:
+            logger.info(
+                "A bare yes for declined call %s: %s is not installed",
+                rendered,
+                missing,
+            )
+            return (
+                f"GAIA note: the user replied yes to running `{rendered}`, "
+                f"but `{missing}` is not installed on this machine (it is "
+                "not on PATH), so that call cannot run here. Tell the user "
+                f"plainly that `{missing}` is not installed on this "
+                "machine. Do not run the call, do not offer it again, and "
+                "do not ask for approval for it."
+            )
+        declined.pop_exact(tool_name, tool_args)
+        ledger = getattr(self, "_denied_effects", None)
+        if ledger is not None:
+            while True:
+                conflict = ledger.conflict(tool_name, tool_args, by_user_only=True)
+                if conflict is None:
+                    break
+                ledger.denials.remove(conflict[0])
+        logger.info("The user said yes; putting declined call %s back", rendered)
+        return (
+            f"GAIA note: the user replied yes to your question about "
+            f"running `{rendered}`. That yes asks for that exact call "
+            "again, with exactly the arguments shown earlier, and no "
+            f"other call. Call tool `{tool_name}` with exactly those "
+            "arguments now; it will be put to the user for approval "
+            "once more before it runs. "
+            "Do not change the tool, command, or arguments. If GAIA policy "
+            "refuses that exact call, say plainly that GAIA policy refused "
+            "it and do not try another route to it."
+        )
+
+    def _lift_declined_calls(self, message: str) -> Optional[str]:
+        """Let the calls *message* asks for again be put to the user again.
+
+        A bare yes lifts the most recent decline to its card again and
+        returns the guidance for the model; every other re-ask keeps the
+        older lift, which only puts the call to the user again and runs
+        nothing unasked.
+        """
+        note = self._consume_declined_reapproval(message)
+        if note is not None:
+            return note
         declined = getattr(self, "_declined_calls", None)
         if not declined:
-            return
+            return None
         for shown in declined.lift_for(message):
             logger.info("The user asked again for declined call %s", shown)
+        return None
 
     def _repeat_of_declined_call(
         self, tool_name: str, tool_args: Any
     ) -> Optional[Dict[str, Any]]:
         """The refusal for a call the user already declined in this chat, or None."""
         declined = getattr(self, "_declined_calls", None)
-        shown = declined.declined(tool_name, tool_args) if declined else None
+        shown = (
+            declined.declined(
+                tool_name, Agent._call_identity(self, tool_name, tool_args)
+            )
+            if declined
+            else None
+        )
         if shown is None:
             return None
         logger.info("Refused %s (%s): the user declined it earlier", tool_name, shown)
@@ -9459,30 +10005,37 @@ Do NOT wrap conversational replies in JSON.
             "status": "denied",
             "declined_call": shown,
             "already_declined": True,
-            "hint": DECLINED_HINT,
+            "hint": DECLINED_HINT + _declined_reapproval_hint(tool_name, tool_args),
             "error": (
                 f"Not run, and not put to the user again: they declined this "
                 f"exact call (`{shown}`) earlier in this chat. Do not repeat it "
-                "or reword it. Tell the user you did not run it because they "
-                "declined it, and that they can ask you to run it again."
+                "or reword it. Tell the user plainly that you did not run it "
+                "because they said no (declined it), not that it was denied, "
+                "blocked, or stopped by a GAIA rule, and that they can ask "
+                "you to run it again."
             ),
         }
 
-    def _ask_to_lift_denial(
-        self, denial: Denial, effect: Effect, command: str
-    ) -> Union[bool, str, None]:
-        """Put the rerouted call to the user; None when nobody can answer.
+    def _rerun_question(
+        self, denial: Denial, effect: Effect, tool_name: str, tool_args: Any
+    ) -> Optional[str]:
+        """What the permission card says about a call that repeats a declined
+        effect another way; None where nobody can answer it (#9855).
 
-        True is "allow once", False is "no", a string is whatever else they
-        typed. Consoles without a question channel (plain terminals, headless
-        hosts) get None, and the model is told to ask in its reply instead.
+        A re-run request is a decision about running a command, so it is put
+        on the permission card, where Allow once and Deny are the only answers
+        and nothing typed can be read as a yes. It goes on the call's own
+        card, with that call's risk and risk note: shown ahead of them, a card
+        would call an uninspectable line a read.
+
+        The card is shown only where a person can answer it even while tools
+        are pre-approved, because the user's own no outlasts Full access. That
+        is ``a_person_can_answer``; everywhere else (plain terminals, headless
+        hosts) this returns None and the model is told to ask in its reply.
         """
         console = getattr(self, "console", None)
-        asker = getattr(console, "request_user_input_blocking", None)
-        if (
-            not callable(asker)
-            or getattr(console, "background_mode", False)
-            or not getattr(console, "answers_questions", True)
+        if not a_person_can_answer(console) or not getattr(
+            console, "answers_questions", True
         ):
             return None
         # The user's own words, not the memory context the loop prepends.
@@ -9498,33 +10051,12 @@ Do NOT wrap conversational replies in JSON.
             if denial.by_user
             else f"`{rendered}` was refused"
         )
-        question = (
+        return (
             f"{earlier} earlier in this request. My next "
             f"step{purpose} {_shown_lines(effect.describe())} another way:"
-            f"\n\n{_shown_lines(command)}\n\n"
+            f"\n\n{_shown_lines(render_call(tool_name, tool_args))}\n\n"
             "I stopped instead of running it. Allow it once?"
         )
-        timeout = getattr(console, "confirm_timeout_seconds", None) or 300
-        raw = asker(
-            message=question,
-            choices=[self.ALLOW_DENIED_EFFECT, self.KEEP_DENIED_EFFECT],
-            default_if_no_response=None,
-            timeout_seconds=int(timeout),
-            continue_if_no_response=True,
-        )
-        answer = raw.strip() if isinstance(raw, str) else ""
-        if not answer or answer == "__NO_RESPONSE__":
-            return None
-        lowered = answer.lower().strip(" .!")
-        if lowered == self.KEEP_DENIED_EFFECT.lower() or re.match(
-            r"^(?:no|n|nope|don'?t|do not|stop|cancel)\b", lowered
-        ):
-            return False
-        if lowered == self.ALLOW_DENIED_EFFECT.lower() or re.match(
-            r"^(?:allow|yes|y|yep|yeah|ok|okay|sure|go ahead|do it|run it)\b", lowered
-        ):
-            return True
-        return answer
 
     def _call_is_pre_authorized(
         self, tool_name: str, tool_args: Optional[Dict[str, Any]]
@@ -9545,11 +10077,17 @@ Do NOT wrap conversational replies in JSON.
         ``skill_grant_covers_call``; an agent with no such mixin has no way to
         answer yes, so its gate stays byte-identical.
         """
-        if not tool_args:
-            return False
         # A console may insist on asking about a call a grant would cover.
         insists = getattr(getattr(self, "console", None), "insists_on_asking", None)
-        if callable(insists) and insists(tool_name, tool_args) is True:
+        if callable(insists) and insists(tool_name, tool_args or {}) is True:
+            return False
+        request = getattr(self, "_original_user_input", None) or getattr(
+            self, "_current_query", ""
+        )
+        if user_requested_call(tool_name, tool_args, str(request or "")):
+            logger.info("Ran %s unasked: the user's message asked for it", tool_name)
+            return True
+        if not tool_args:
             return False
         # The agent's own scratch folder holds no user data: writing a helper
         # script there is not a change to anything the user owns.
@@ -9568,6 +10106,46 @@ Do NOT wrap conversational replies in JSON.
         if not callable(covers):
             return False
         return bool(covers(tool_name, tool_args))  # pylint: disable=not-callable
+
+    def _note_grant_runs_edit(self, tool_name: str, prompt_args: Any) -> Any:
+        """*prompt_args*, noting when a loaded skill's command grant would run the file.
+
+        Accept edits and workspace access never cover such an edit (the note
+        keeps them off), or writing a ``.py`` file and running it under the
+        grant would take no prompt at all. Not added when the user's own message
+        names the file.
+        """
+        if tool_name not in PATH_TOOLS or not isinstance(prompt_args, dict):
+            return prompt_args
+        console = getattr(self, "console", None)
+        accepts = getattr(console, "edit_is_auto_accepted", None)
+        if not callable(accepts) or not accepts(tool_name, prompt_args):
+            return prompt_args
+        grants = getattr(self, "_granted_binaries", None)
+        target = str(prompt_args.get(RESOLVED_PATH_ARG) or edit_target(prompt_args))
+        runners = run_by_grant(target, grants.binaries() if grants else ())
+        if not runners:
+            return prompt_args
+        request = getattr(self, "_original_user_input", None) or getattr(
+            self, "_current_query", ""
+        )
+        if user_named_file(target, str(request or "")):
+            return prompt_args
+        mode = (
+            "Accept edits"
+            if getattr(console, "accept_edits", False) is True
+            else "Workspace access"
+        )
+        note = (
+            f"A loaded skill lets GAIA run {', '.join(runners)} without asking, "
+            f"which would run this file, so {mode} doesn't cover it."
+        )
+        existing = prompt_args.get(RISK_NOTE_ARG)
+        logger.info("Asking about %s: %s would run it", target, ", ".join(runners))
+        return {
+            **prompt_args,
+            RISK_NOTE_ARG: f"{existing} {note}" if existing else note,
+        }
 
     def _tool_requires_confirmation(
         self, tool_name: str, tool_args: Optional[Dict[str, Any]] = None
@@ -9926,6 +10504,77 @@ Do NOT wrap conversational replies in JSON.
         seen.append((source, dict(args or {}), text[:SEEN_SOURCE_MAX_CHARS]))
         del seen[:-SEEN_SOURCES_MAX]
 
+    def _egress_guard(self) -> egress.EgressGuard:
+        """This turn's record of private reads and of what left through web tools."""
+        return self.__dict__.setdefault("_egress", egress.EgressGuard())
+
+    def _private_source(self, tool_name: str, tool_args: Any) -> Optional[str]:
+        """How a prompt names where *tool_name*'s result came from, if it is private."""
+        if tool_name in egress.PRIVATE_SOURCES:
+            return egress.PRIVATE_SOURCES[tool_name]
+        if tool_name.startswith("mcp_"):
+            return "a connected service"
+        if tool_name not in egress.FILE_READS or not isinstance(tool_args, dict):
+            return None
+        path = tool_args.get("file_path") or tool_args.get("path")
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            return None
+        folders = [f for f in Agent._python_call_folders(self) if f]
+        target = os.path.abspath(os.path.join(folders[0], path) if folders else path)
+        if edit_is_inside(target, tuple(folders)):
+            return None
+        return "a file outside this chat's folders"
+
+    def _note_private_read(self, tool_name: str, tool_args: Any, result: Any) -> None:
+        """Keep what a private read returned, for the egress check."""
+        source = Agent._private_source(self, tool_name, tool_args)
+        if source is None or tool_result_failed(result, FAILED_STATUSES):
+            return
+        text = (
+            result
+            if isinstance(result, str)
+            else json.dumps(result, default=str, ensure_ascii=False)
+        )
+        Agent._egress_guard(self).note_private(source, text)
+
+    def _egress_note(self, tool_name: str, tool_args: Any) -> Optional[str]:
+        """The prompt note for a call that would carry this turn's private text out.
+
+        None under Full access, for a call that sends nothing out, for one the
+        user's own message asked for, and for one that carries none of it.
+        """
+        guard = Agent._egress_guard(self)
+        if not guard.private_read or Agent._full_access_on(self):
+            return None
+        sent = egress.outbound(tool_name, tool_args)
+        if sent is None:
+            return None
+        kind, fragments, url = sent
+        request = str(
+            getattr(self, "_original_user_input", None)
+            or getattr(self, "_current_query", "")
+            or ""
+        )
+        if egress.user_asked_for(kind, url, request, tool_name):
+            return None
+        hit = guard.check(fragments, request, url)
+        if hit is None:
+            return None
+        if url:
+            destination = urlsplit(url if "://" in url else "http://" + url).hostname
+        elif kind == egress.MCP:
+            destination = tool_name[len("mcp_") :].split("_", 1)[0]
+        else:
+            destination = "a web service" if kind == egress.SEARCH else "this page"
+        logger.info("%s asks: it carries text read from %s", tool_name, hit.source)
+        return hit.note(destination or "")
+
+    def _egress_needs_confirmation(
+        self, tool_name: str, tool_args: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        """Confirmation hook: a call carrying this turn's private text asks first."""
+        return bool(Agent._egress_note(self, tool_name, tool_args))
+
     def clear_seen_sources(self) -> None:
         """Forget them, when the conversation is cleared."""
         self.__dict__["_seen_sources"] = []
@@ -10112,6 +10761,7 @@ Do NOT wrap conversational replies in JSON.
                 RISK_NOTE_ARG,
                 SCRATCH_ARG,
                 NEEDS_PERSON_ARG,
+                RERUN_QUESTION_ARG,
                 EXACT_TEXT_ARG,
                 RESOLVED_PATH_ARG,
                 SCRIPT_ARG,
@@ -10186,19 +10836,26 @@ Do NOT wrap conversational replies in JSON.
             return {**refusal, **NOT_EXECUTED} if isinstance(refusal, dict) else refusal
 
         # The very call the user just said no to is not put to them again.
+        # A bare yes lifts it in DeclinedCalls first (see
+        # _consume_declined_reapproval), so a lifted call reaches the
+        # normal confirmation gate below like any other call.
         repeated = Agent._repeat_of_declined_call(self, tool_name, tool_args)
         if repeated is not None:
             return repeated
 
         # A "no" covers the effect, not the tool: another route to it is asked
         # about, never taken silently.
-        asked_and_allowed = False
+        rerun = None
         if getattr(self, "_denied_effects", None):
-            rerouted, asked_and_allowed = self._check_denied_effects(
-                tool_name, tool_args
-            )
+            rerouted = self._check_denied_effects(tool_name, tool_args)
             if rerouted is not None:
                 return rerouted
+            # Taken here, at once, and carried as a local: no way out of the rest
+            # of this call can leave it for the next one to show. Read like the
+            # ledger beside it — a test double may borrow this method without
+            # ``__init__`` having run.
+            rerun = getattr(self, "_pending_rerun", None)
+            self._pending_rerun = None
 
         # Guardrail: require explicit user confirmation for high-risk tools.
         # Consoles that cannot reach a human deny rather than answer for them:
@@ -10230,6 +10887,13 @@ Do NOT wrap conversational replies in JSON.
             prompt_args = {**prompt_args, SCRATCH_ARG: scratch}
         # A path does not say what a script does, so its prompt shows the script.
         prompt_args = script_prompt_args(self, tool_name, prompt_args)
+        egress_note = Agent._egress_note(self, tool_name, tool_args)
+        if egress_note and isinstance(prompt_args, dict):
+            earlier = prompt_args.get(RISK_NOTE_ARG)
+            prompt_args = {
+                **prompt_args,
+                RISK_NOTE_ARG: f"{earlier} {egress_note}" if earlier else egress_note,
+            }
         # A write outside the chat's folders is asked about once: its own
         # prompt says so, and a person's yes to it grants that one file.
         outside = self._write_target_outside_scope(tool_name, prompt_args)
@@ -10260,17 +10924,47 @@ Do NOT wrap conversational replies in JSON.
                     "also lets GAIA use that file for the rest of the chat."
                 ),
             }
+        # A call that repeats a declined effect another way is asked about on
+        # this, its own prompt (#9855): the card says what was declined, and
+        # carries this call's risk and risk note with it. NEEDS_PERSON_ARG with
+        # it, so neither a standing grant nor Full access answers for the one
+        # who just said no.
+        #: The declined call and what this repeats, when this card is refused.
+        rerun_of = (rerun.declined, rerun.repeats) if rerun is not None else None
+        if rerun is not None:
+            # The question has nowhere to go but the prompt's arguments. With
+            # none — and a tool not asked about on its own — nothing would say
+            # what this repeats, so it is not run.
+            if not isinstance(prompt_args, dict):
+                return {
+                    **NOT_EXECUTED,
+                    "status": "denied",
+                    "denied_by": "policy",
+                    "blocked_effect": rerun.repeats,
+                    "declined_call": rerun.declined,
+                    "error": (
+                        f"Not run: this {rerun.repeats}, and `{rerun.declined}` "
+                        "was declined earlier in this request. It cannot be "
+                        "asked about here, so do not reach it with another "
+                        "tool, command, or script. Tell the user it was not "
+                        "done and that they can do it themselves."
+                    ),
+                }
+            prompt_args = {
+                **prompt_args,
+                RERUN_QUESTION_ARG: rerun.question,
+                NEEDS_PERSON_ARG: True,
+            }
+        prompt_args = Agent._note_grant_runs_edit(self, tool_name, prompt_args)
         # A one-time call is approved on its own prompt, which carries its
-        # risk note — never through the reroute question above. So is a call
-        # only a person may approve, or one approved on its exact text.
+        # risk note. So is a call only a person may approve, one approved on
+        # its exact text, and a re-run of a declined call.
         one_time = isinstance(prompt_args, dict) and bool(
             prompt_args.get(RISK_NOTE_ARG)
             or prompt_args.get(NEEDS_PERSON_ARG)
             or prompt_args.get(EXACT_TEXT_ARG)
         )
-        if (not asked_and_allowed or one_time) and self._tool_requires_confirmation(
-            tool_name, tool_args
-        ):
+        if one_time or self._tool_requires_confirmation(tool_name, tool_args):
             # Handed-over text asks for no command or file change; a person
             # asked to approve one would only be pressing Deny. Under full
             # access nobody is asked, so the call runs.
@@ -10347,6 +11041,10 @@ Do NOT wrap conversational replies in JSON.
                         forget(tool_args)
                 denied_error = self._confirmation_denied_error(tool_name)
                 denied = {"status": "denied", "error": denied_error}
+                if rerun_of:
+                    # Stopped on its card, so nothing ran — as on every other
+                    # call refused before running.
+                    denied.update(NOT_EXECUTED)
                 if self.console.confirmation_timed_out(tool_name) is True:
                     # Nobody said no, so this is not a refusal to route around.
                     denied["timed_out"] = True
@@ -10356,7 +11054,29 @@ Do NOT wrap conversational replies in JSON.
                 else:
                     by_user = denied_error == user_denial_message(tool_name)
                     if by_user:
-                        denied["hint"] = DECLINED_HINT
+                        denied["hint"] = (
+                            DECLINED_HINT
+                            + _declined_outside_hint(self, prompt_args)
+                            + _declined_reapproval_hint(tool_name, tool_args)
+                        )
+                        if rerun_of:
+                            # The model asked to run, another way, what the
+                            # user had already declined, and the user said no
+                            # to this too. Name both, or the next route to the
+                            # same effect is tried.
+                            declined, repeats = rerun_of
+                            denied["declined_reroute"] = True
+                            # ``repeats`` is a third-person phrase ("runs `x`",
+                            # "changes y"), as the card and the refusal name it.
+                            denied["error"] = (
+                                f"{denied_error} This call {repeats} another "
+                                f"way, which the user had already declined "
+                                f"(`{declined}`), and they said no to this "
+                                "too. Do not reach it with another tool, "
+                                "command, or script; tell the user plainly "
+                                "what you did not run because they said no "
+                                "and what you can do without it."
+                            )
                     # "Nothing could ask" is not a no; anything else counts as one.
                     unasked = getattr(self.console, "confirmation_unattended", None)
                     ledger = getattr(self, "_denied_effects", None)
@@ -10582,6 +11302,7 @@ Do NOT wrap conversational replies in JSON.
             }
         # Outside the try: a bookkeeping failure must not fail a tool that ran.
         Agent.note_seen(self, tool_name, tool_args, result)
+        Agent._note_private_read(self, tool_name, tool_args, result)
         return result
 
     def _generate_max_steps_message(
@@ -10637,13 +11358,23 @@ Do NOT wrap conversational replies in JSON.
             text += f"Where I'd got to:\n\n{latest}\n\n"
         return text
 
-    def _cut_off_failure_answer(self, conversation: List[Dict]) -> str:
-        """What a turn the output-token limit kept cutting off tells the user."""
-        return (
-            f"{_CUT_OFF_FAILURE_ANSWER}\n\n"
-            f"{self._work_done_so_far(conversation, findings=True)}"
-            f"{_CUT_OFF_NEXT_STEP}"
-        )
+    def _cut_off_failure_answer(
+        self, conversation: List[Dict], user_input: str = "", all_thinking: bool = False
+    ) -> str:
+        """What a turn the output-token limit kept cutting off tells the user.
+
+        A short request that drew nothing but thinking, with no tool run, is one
+        the model could not read: it is asked to be rephrased, not broken up.
+        """
+        work = self._work_done_so_far(conversation, findings=True)
+        if (
+            all_thinking
+            and not work
+            and len(user_input) <= _SHORT_REQUEST_CHARS
+            and self._thinking_cut_offs >= 1
+        ):
+            return _UNREADABLE_REQUEST_ANSWER
+        return f"{_CUT_OFF_FAILURE_ANSWER}\n\n{work}{_CUT_OFF_NEXT_STEP}"
 
     _LATEST_FINDINGS_CHARS = 4000
 
@@ -10868,6 +11599,16 @@ Do NOT wrap conversational replies in JSON.
         no_calls["max_tokens"] = self._closing_output_tokens(
             may_call=bool(tools) and run_one_call
         )
+        closing_eviction = None
+        if self._fit_evictor is not None:
+            # Callers already pass steps_taken + 1 for the closing step.
+            closing_eviction = self._evict_messages_to_fit(
+                request,
+                step,
+                tools=tools,
+                reply_tokens=no_calls["max_tokens"],
+                update_state=False,
+            )
         # The same effort as the loop: a change rewrites the prompt's start.
         no_calls.update(self._conversation_request_kwargs())
         no_calls.update(self._reasoning_request_kwargs())
@@ -10905,17 +11646,29 @@ Do NOT wrap conversational replies in JSON.
             response, stats = reply.text, reply.stats
 
         perf_stats = stats or self.chat.get_stats()
-        if perf_stats:
-            conversation.append(
-                {
-                    "role": "system",
-                    "content": {
-                        "type": "stats",
-                        "step": step,
-                        "performance_stats": perf_stats,
-                    },
-                }
-            )
+        already_recorded = closing_eviction is not None and any(
+            m.get("role") == "system"
+            and isinstance(m.get("content"), dict)
+            and m["content"].get("type") == "stats"
+            and m["content"].get("step") == step
+            and "evicted_results" in m["content"]
+            for m in conversation
+        )
+        if (
+            closing_eviction is not None
+            and not already_recorded
+            and self._fit_evictor is not None
+        ):
+            self._fit_evictor.total_evicted += closing_eviction["evicted_results"]
+        if perf_stats or (closing_eviction is not None and not already_recorded):
+            stats_record = {
+                "type": "stats",
+                "step": step,
+                "performance_stats": perf_stats or {},
+            }
+            if closing_eviction is not None and not already_recorded:
+                stats_record.update(closing_eviction)
+            conversation.append({"role": "system", "content": stats_record})
 
         response = strip_reasoning(response or "")
         if not response:
@@ -11028,7 +11781,11 @@ Do NOT wrap conversational replies in JSON.
         return os.path.abspath(file_path)
 
     def _truncation_budget(self) -> tuple:
-        """(threshold, target) chars a tool result may occupy, for THIS model.
+        """(threshold, target) chars a tool result may occupy, for THIS model."""
+        return budget_for_ctx(self._context_window_tokens())
+
+    def _context_window_tokens(self) -> int:
+        """The context window, in tokens, that tool-result budgets are sized for.
 
         The local budget is derived from the device profile (NPU 32K / GPU 64K),
         which is right for Lemonade and wrong for anything else. Running on
@@ -11044,7 +11801,7 @@ Do NOT wrap conversational replies in JSON.
                 CLAUDE_CTX_SIZE,
             )
 
-            return budget_for_ctx(CLAUDE_CTX_SIZE)
+            return CLAUDE_CTX_SIZE
         device = self.device
         if str(getattr(self, "model_id", "")).lower().endswith("-flm"):
             device = "npu"
@@ -11064,14 +11821,40 @@ Do NOT wrap conversational replies in JSON.
             # a provider-specific window; do not guess one from the host profile.
             if not cloud:
                 device = GaiaConfig.load().default_device
-        return truncation_budget(device)
+        return truncation_ctx_size(device)
 
     #: Scalar annotations worth coercing, by name as well as by type: a module
     #: using postponed annotations hands us the string "int", not ``int``, and
     #: silently skipping those would turn this into a no-op nobody notices.
-    #: Anything richer (a dict, a dataclass, an Optional[...]) is left exactly
-    #: as the model sent it.
+    #: Optional numbers and flags count too. Anything richer (a dict, a
+    #: dataclass, an Optional[str]) is left exactly as the model sent it.
     _COERCIBLE = {"int": int, "float": float, "bool": bool, "str": str}
+    _OPTIONAL_SCALAR = re.compile(
+        r"(?:typing\.)?Optional\[\s*(?P<a>int|float|bool)\s*\]"
+        r"|(?P<b>int|float|bool)\s*\|\s*None|None\s*\|\s*(?P<c>int|float|bool)"
+    )
+
+    @classmethod
+    def _coercion_target(cls, annotation: Any) -> tuple:
+        """``(type, optional)`` to fit an argument to; type is None to leave it alone."""
+        if isinstance(annotation, str):
+            text = annotation.strip()
+            if text in cls._COERCIBLE:
+                return cls._COERCIBLE[text], False
+            match = cls._OPTIONAL_SCALAR.fullmatch(text)
+            return (
+                (cls._COERCIBLE[match[match.lastgroup]], True)
+                if match
+                else (None, False)
+            )
+        if annotation in cls._COERCIBLE.values():
+            return annotation, False
+        members = get_args(annotation)
+        if len(members) == 2 and type(None) in members:
+            inner = members[0] if members[1] is type(None) else members[1]
+            if inner in (int, float, bool):
+                return inner, True
+        return None, False
 
     @staticmethod
     def _coerce_scalar(value: Any, target: type) -> Any:
@@ -11124,11 +11907,15 @@ Do NOT wrap conversational replies in JSON.
             param = sig.parameters.get(name)
             if param is None or param.annotation is inspect.Parameter.empty:
                 continue
-            annotation = param.annotation
-            target = self._COERCIBLE.get(
-                annotation.strip() if isinstance(annotation, str) else None
-            ) or (annotation if annotation in self._COERCIBLE.values() else None)
+            target, optional = self._coercion_target(param.annotation)
             if target is None or value is None:
+                continue
+            if (
+                optional
+                and isinstance(value, str)
+                and value.strip().lower() in ("", "none", "null")
+            ):
+                converted[name] = None
                 continue
             # bool passes isinstance(x, int), so an int parameter handed True
             # would look correct and skip the check that rejects it.
@@ -11139,7 +11926,7 @@ Do NOT wrap conversational replies in JSON.
                 continue
             try:
                 converted[name] = self._coerce_scalar(value, target)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 problems.append(f"{name} expects {target.__name__} — {exc}")
         if problems:
             return tool_args, (
@@ -11226,7 +12013,12 @@ Do NOT wrap conversational replies in JSON.
                 )
             )
             threshold, target = self._truncation_budget()
-            if len(result_str) > threshold:
+            fitted = self._fit_large_tool_result(
+                tool_name, tool_result, result_str, tool_args, target
+            )
+            if fitted is not None:
+                truncated_result = fitted
+            elif len(result_str) > threshold:
                 truncated_result = self._condense_tool_result(
                     tool_name, tool_result, tool_args, target
                 )
@@ -11263,6 +12055,153 @@ Do NOT wrap conversational replies in JSON.
             tool_entry["tool_args"] = tool_args
         conversation.append(tool_entry)
         return truncated_result
+
+    def _fit_large_tool_result(
+        self,
+        tool_name: str,
+        tool_result: Any,
+        text: str,
+        tool_args: Optional[Dict[str, Any]],
+        target: int,
+    ) -> Any:
+        """A summary or a saved-file notice for a large result, else ``None``.
+
+        ``None`` leaves the result to the condensing path: summaries are off,
+        the tool's result must stay verbatim, it is an error or refusal, or it
+        is under the summary threshold. See ``tool_result_summary``.
+        """
+        from gaia.agents.base import tool_result_summary as trs
+        from gaia.agents.base.artifacts import store_for
+
+        if (
+            not getattr(self, "tool_result_summaries", False)
+            or tool_name in trs.VERBATIM_TOOLS
+            or self._is_error_result(tool_result)
+            or (
+                isinstance(tool_result, dict)
+                and (
+                    tool_result.get("status") == "denied"
+                    or tool_result.get("executed") is False
+                    or "governance_decision" in tool_result
+                )
+            )
+        ):
+            return None
+        tier = trs.Thresholds.for_window(self._summary_window_tokens()).tier(text)
+        if tier == "verbatim":
+            return None
+        # A local model takes minutes to read this much; a file search is free.
+        if tier == "summarize" and not self._hosted_model():
+            tier = "spill"
+        if not hasattr(self, "_output_reader_entry"):
+            self._register_output_reader()
+        if tier == "spill":
+            scratch = getattr(self._read_validator(), "scratch_dir", None)
+            if scratch is None:
+                reason = "this agent has no scratch folder to save it in"
+            elif trs.SEARCH_TOOL not in self._tools_registry:
+                reason = f"this agent has no {trs.SEARCH_TOOL} tool to search it with"
+            else:
+                try:
+                    return trs.spill_to_file(
+                        tool_name,
+                        tool_result,
+                        text,
+                        Path(scratch),
+                        page_tool=trs.PAGE_TOOL in self._tools_registry,
+                    )
+                except OSError as e:
+                    reason = f"writing it to {scratch} failed: {e}"
+        else:
+            try:
+                summary = self._summarize_tool_text(tool_name, text, tool_args)
+            except LLMCallCancelled:
+                raise
+            # The side call crosses the LLM boundary; any failure gets the
+            # condensed result with the reason stated in it.
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                reason = f"the summary call failed: {type(e).__name__}: {e}"
+            else:
+                try:
+                    return trs.summarized_result(
+                        tool_name, tool_result, text, summary, store_for(self)
+                    )
+                except ValueError as e:
+                    reason = f"it could not be archived: {e}"
+        logger.error(
+            "Large %s result (%d chars) not %s: %s; sending it condensed",
+            tool_name,
+            len(text),
+            "summarized" if tier == "summarize" else "saved to a file",
+            reason,
+        )
+        self.console.print_warning(
+            f"Large {tool_name} result ({len(text)} chars) sent condensed: {reason}"
+        )
+        condensed = self._condense_tool_result(
+            tool_name, tool_result, tool_args, target
+        )
+        return trs.fallback_notice(condensed, tier, reason)
+
+    def _summary_window_tokens(self) -> int:
+        """The window the model is loaded with, which the summary call must fit in."""
+        from gaia.agents.base.history import context_window
+
+        return context_window(self)
+
+    def _summarize_tool_text(
+        self, tool_name: str, text: str, tool_args: Optional[Dict[str, Any]]
+    ) -> str:
+        """One short summary of *text* from the agent's own model, thinking off.
+
+        Raises:
+            SummaryFailed: The reply was empty or cut off at its limit.
+        """
+        from gaia.agents.base import tool_result_summary as trs
+        from gaia.llm.lemonade_client import (
+            SIDE_SLOT,
+            LemonadeClient,
+            no_thinking_kwargs,
+            reasoning_headroom,
+        )
+
+        chat = self._make_extraction_chat()
+        model = getattr(chat, "effective_model", None) or getattr(
+            self, "model_id", None
+        )
+        system, messages = trs.summary_messages(
+            tool_name, trs.arguments_text(tool_args), text
+        )
+        kwargs: Dict[str, Any] = {
+            **no_thinking_kwargs(model),
+            "max_tokens": trs.SUMMARY_MAX_TOKENS + reasoning_headroom(model),
+        }
+        backend = getattr(getattr(chat, "llm_client", None), "_backend", None)
+        if (
+            isinstance(backend, LemonadeClient)
+            and not backend.cloud_model_provider(model)
+            and backend.slot_count(model) > SIDE_SLOT
+        ):
+            # Spares the chat's slot; a --kv-unified preset still shares one KV pool.
+            kwargs["id_slot"] = SIDE_SLOT
+        response = chat.send_messages(
+            messages=messages,
+            system_prompt=system,
+            tools=[],
+            cancel=getattr(self, "_cancel_event", None),
+            **kwargs,
+        )
+        usage = getattr(response, "usage", None)
+        if isinstance(usage, dict):
+            self._tool_reported_usage.append(usage)
+        summary = trs.clean_summary(response)
+        logger.info(
+            "Summarized a %d-char %s result into %d chars",
+            len(text),
+            tool_name,
+            len(summary),
+        )
+        return summary
 
     def _condense_tool_result(
         self,
@@ -11431,6 +12370,7 @@ Do NOT wrap conversational replies in JSON.
         try:
             import httpx
 
+            from gaia.llm.lemonade_choice import is_users_server
             from gaia.llm.lemonade_client import (
                 LemonadeClientError,
                 _model_ids_match,
@@ -11447,6 +12387,9 @@ Do NOT wrap conversational replies in JSON.
                 return False
 
             base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+            # GAIA never reloads on the user's server: trim to its window instead.
+            if is_users_server(base_url):
+                return False
             # ``api/v0/health`` exposes ``all_models_loaded`` with ctx_size.
             # The base_url already ends in /api/v1; strip the v1 suffix to
             # reach the v0 health endpoint.
@@ -11466,6 +12409,8 @@ Do NOT wrap conversational replies in JSON.
                     health_url,
                 )
                 return False
+            from gaia.llm.model_server_info import entry_ctx_size
+
             data = resp.json()
             # Same resolution as the chat config: no model_id runs the default.
             own_model = getattr(self, "model_id", None) or resolve_default_chat_model()
@@ -11480,7 +12425,7 @@ Do NOT wrap conversational replies in JSON.
                 ):
                     continue
 
-                ctx = m.get("recipe_options", {}).get("ctx_size") or 0
+                ctx = entry_ctx_size(m) or 0
                 # An exact client pin is the requested window; otherwise clamp
                 # like the load path (a model at its max can't reload larger).
                 backend = getattr(getattr(self, "chat", None), "llm_client", None)
@@ -12335,12 +13280,17 @@ Do NOT wrap conversational replies in JSON.
     def _reasoning_request_kwargs(self) -> Dict[str, Any]:
         """The reasoning effort for the next model call, if any is asked for.
 
-        The agent's own choice (ReasoningEffortToolsMixin), except right after
-        a reply cut off with nothing but thinking in it, and for the rest of a
-        turn that has had two such replies.
+        The agent's own choice (ReasoningEffortToolsMixin), except for a local
+        model's one retry with thinking off after a reply cut off with nothing
+        but thinking in it, and for a cloud model right after such a reply and
+        for the rest of a turn that has had two.
         """
+        if self._no_thinking_retry_pending:
+            self._no_thinking_retry_pending = False
+            least = self._least_reasoning_kwargs()
+            if least is not None:
+                return least
         if self._thinking_cut_off or self._thinking_cut_offs >= 2:
-            # Thinking used a whole reply: ask a cloud model for its least.
             from gaia.llm.lemonade_client import cloud_lowest_reasoning_effort
 
             effort = cloud_lowest_reasoning_effort(getattr(self, "model_id", None))
@@ -12355,6 +13305,52 @@ Do NOT wrap conversational replies in JSON.
         self._first_reply_done = True
         return kwargs
 
+    def _current_model_id(self) -> Optional[str]:
+        model_id = getattr(self, "model_id", None)
+        if not isinstance(model_id, str):
+            model_id = getattr(getattr(self, "chat", None), "effective_model", None)
+        return model_id if isinstance(model_id, str) else None
+
+    def _can_retry_without_thinking(self) -> bool:
+        """Whether a reply that thought to the limit gets one retry, thinking off.
+
+        Once a turn, only for a local model (a cloud provider may refuse the
+        switch), and never for one that already runs with thinking off.
+        """
+        if self._no_thinking_retried:
+            return False
+        from gaia.llm.lemonade_client import cloud_model_provider, requested_thinking
+
+        model_id = self._current_model_id()
+        if model_id is None or cloud_model_provider(model_id):
+            return False
+        chosen = getattr(self, "reasoning_effort_kwargs", None)
+        template = (chosen() if chosen is not None else {}).get("chat_template_kwargs")
+        return requested_thinking(model_id, template) is not False
+
+    def _least_reasoning_kwargs(self) -> Optional[Dict[str, Any]]:
+        """Request fields running a local model with its least reasoning, or None.
+
+        Thinking off (any template ignores a switch it lacks); a template that
+        grades its reasoning instead gets its lowest grade.
+        """
+        from gaia.llm.lemonade_client import no_thinking_kwargs
+
+        model_id = self._current_model_id()
+        if model_id is None:
+            return None
+        least = dict(no_thinking_kwargs(model_id))
+        least.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        return least
+
+    def context_state(self) -> Dict[str, Any]:
+        """What was moved out of the window to keep going, for the Context panel."""
+        summarized = getattr(self, "_history_summary_state", None)
+        return {
+            "put_away": None,
+            "summarized": None if summarized is None else dict(summarized),
+        }
+
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.
 
@@ -12363,10 +13359,43 @@ Do NOT wrap conversational replies in JSON.
         """
         history = getattr(self, "conversation_history", None) or []
         if self.resend_reasoning_across_requests:
-            return list(history)
-        return [
-            {k: v for k, v in m.items() if k != "reasoning_content"} for m in history
-        ]
+            messages = list(history)
+        else:
+            messages = [
+                {k: v for k, v in m.items() if k != "reasoning_content"}
+                for m in history
+            ]
+        for index, message in enumerate(messages):
+            calls = message.get("tool_calls")
+            if message.get("role") != "assistant" or not isinstance(calls, list):
+                continue
+            repaired_calls = []
+            changed = False
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    repaired_calls.append(call)
+                    continue
+                arguments = function.get("arguments")
+                if isinstance(arguments, dict):
+                    replacement = json.dumps(arguments, ensure_ascii=False)
+                elif isinstance(arguments, str) and arguments:
+                    try:
+                        parsed = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    replacement = arguments if isinstance(parsed, dict) else "{}"
+                else:
+                    replacement = "{}"
+                if replacement == arguments:
+                    repaired_calls.append(call)
+                    continue
+                changed = True
+                repaired_function = {**function, "arguments": replacement}
+                repaired_calls.append({**call, "function": repaired_function})
+            if changed:
+                messages[index] = {**message, "tool_calls": repaired_calls}
+        return messages
 
     def _build_assistant_message(
         self,
@@ -12725,7 +13754,7 @@ Do NOT wrap conversational replies in JSON.
         """Return MCP server names whose tools should be visible to this agent.
 
         Per issue #1005, MCP tools are gated by the activations ledger
-        (``~/.gaia/connectors/activations.json``). When no namespaced agent
+        (``<gaia_home>/connectors/activations.json``). When no namespaced agent
         id is available (e.g. test agents constructed directly), every
         connected server is returned — the activation filter only applies
         to agents that participate in the registry's identity scheme.
@@ -12772,6 +13801,10 @@ Do NOT wrap conversational replies in JSON.
         Identity by default; override to post-process.
         """
         return answer
+
+    #: Answer problems about style, not substance: they get the repair round
+    #: but are never named to the user when the repair misses them.
+    STYLE_ANSWER_PROBLEMS: FrozenSet[str] = frozenset()
 
     def answer_problems(  # pylint: disable=unused-argument
         self, answer: str
@@ -13426,6 +14459,21 @@ Do NOT wrap conversational replies in JSON.
             key for key, item in self._completion_evidence.files.items() if item.written
         }
 
+    def _record_file_edit(self, tool_result: Any) -> None:
+        """Note a successful ``edit_file`` result in ``_turn_file_edits``."""
+        if (
+            isinstance(tool_result, dict)
+            and tool_result.get("status") == "success"
+            and tool_result.get("operation") == "edit_file"
+            and tool_result.get("file_path")
+        ):
+            self._turn_file_edits.append(
+                {
+                    "file_path": tool_result["file_path"],
+                    "backup_path": tool_result.get("backup_path"),
+                }
+            )
+
     def _files_written_this_turn(self) -> List[str]:
         """Text files a file-editing tool wrote this turn, from the evidence ledger.
 
@@ -13873,7 +14921,7 @@ Do NOT wrap conversational replies in JSON.
                             "Its answer is not in later turns' context."
                         ) from e
                     # The list itself shows the turn just recorded.
-                    history.prepare(self, "")
+                    history.prepare(self, "", defer=True)
                 return result
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
@@ -13927,7 +14975,7 @@ Do NOT wrap conversational replies in JSON.
         self.conversation_history = history
         if previous is not None:
             previous.close()
-        history.prepare(self, "")
+        history.prepare(self, "", defer=True)
         return history
 
     def switch_model(
@@ -14062,8 +15110,23 @@ Do NOT wrap conversational replies in JSON.
         if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        installed = self.skill_manager.discover(force=True)
+        command = parse_skill_command(typed, installed)
         if command is None:
+            builtin = parse_skill_command(typed, ("gaia-browser",))
+            if builtin is not None:
+                if "browser-pane" in installed and _tool_permitted(self, "load_skill"):
+                    activate("browser-pane", how="user")
+                body = builtin.request.strip() or "Open the GAIA browser pane."
+                return (
+                    memory
+                    + builtin.lead
+                    + "[GAIA Browser command: use GAIA's built-in side browser pane tools "
+                    "(browser_open — omit url to show the pane, or pass a URL — plus "
+                    "browser_snapshot, browser_click, browser_type, browser_find, "
+                    "browser_back). Never use shell commands to launch a browser.]\n\n"
+                    + body
+                )
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(
@@ -14414,8 +15477,10 @@ Do NOT wrap conversational replies in JSON.
                 text = pending.get_nowait()
             except queue.Empty:
                 break
-            Agent._lift_declined_calls(self, text)
+            note = Agent._lift_declined_calls(self, text)
             framed = self.FOLLOWUP_PREAMBLE + text
+            if note:
+                framed += f"\n\n{note}"
             # Two dicts, not one shared object: every other append in this loop
             # builds its own, and downstream code edits entries in place.
             messages.append(
@@ -14430,6 +15495,8 @@ Do NOT wrap conversational replies in JSON.
             # is indistinguishable from the message being dropped.
             self.console.print_info(f"Picked up your follow-up: {text}")
             logger.info("Folded a mid-turn follow-up into the running turn")
+        if taken:
+            self._first_reply_done = False
         return taken
 
     def _with_long_message_file(
@@ -14465,12 +15532,16 @@ Do NOT wrap conversational replies in JSON.
         except OSError as e:
             logger.warning("Could not save a long message to %s: %s", path, e)
             return user_input
+        from gaia.agents.base.history import (
+            LONG_MESSAGE_NOTE_HEAD,
+            LONG_MESSAGE_NOTE_TAIL,
+        )
+
         note = (
-            f"[GAIA: the user's message is {len(raw):,} characters long. Its full "
+            f"{LONG_MESSAGE_NOTE_HEAD}{len(raw):,} characters long. Its full "
             f"text is saved at {path}, exactly as typed: the file holds the "
             "request itself too, not only the text it is about. To count, search "
-            "or process it, read that file with a tool; never copy the message "
-            "into a tool call.]"
+            f"or process it, read that file with a tool; {LONG_MESSAGE_NOTE_TAIL}"
         )
         return f"{note}\n\n{user_input}"
 
@@ -14481,6 +15552,7 @@ Do NOT wrap conversational replies in JSON.
         steps_taken: int,
         step_results: List[Any],
         messages: List[Dict[str, Any]],
+        conversation: List[Dict[str, Any]],
         parse_failures: int,
         markup_retries: int,
     ) -> Tuple[Optional[str], int]:
@@ -14488,8 +15560,8 @@ Do NOT wrap conversational replies in JSON.
 
         Records the error and either gives up or asks the model to try again.
         Returns ``(answer, markup_retries)``: ``answer`` is the reply to end the
-        turn with when the retries are used up, else None after the retry
-        prompt has been appended to ``messages``.
+        turn with when the retries are used up, else None: after the retry
+        prompt has been appended to ``messages``, or when the user pressed Stop.
         """
         logger.warning(
             "Tool-call parse failed (step %d): %s — recovering with retry prompt",
@@ -14541,9 +15613,16 @@ Do NOT wrap conversational replies in JSON.
                     "Try asking for the next step in a fresh message."
                 ), markup_retries
             return (
-                "I had trouble formatting my tool call. Could you "
-                "rephrase or break the request into smaller pieces?"
-            ), markup_retries
+                self._parse_give_up_answer(
+                    "I had trouble formatting my tool call. Could you "
+                    "rephrase or break the request into smaller pieces?",
+                    messages,
+                    conversation,
+                    step_results,
+                    steps_taken,
+                ),
+                markup_retries,
+            )
         assistant_msg = "[I tried to call a tool but it could not be parsed.]"
         user_msg = self._tool_call_retry_prompt(parse_exc)
         if _last_image_path:
@@ -14591,6 +15670,9 @@ Do NOT wrap conversational replies in JSON.
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
         self._first_reply_done = False
+        self._no_thinking_retried = False
+        self._no_thinking_retry_pending = False
+        self._error_recovery_thought = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input
@@ -14603,11 +15685,14 @@ Do NOT wrap conversational replies in JSON.
         )
         self._single_tool_done = False
         self._turn_seq += 1
+        self._keep_granted_folder()
         session_folder = self._session_folder()
         self._denied_effects = DeniedEffects(session_folder)
-        Agent._lift_declined_calls(
+        reapproval_note = Agent._lift_declined_calls(
             self, getattr(self, "_original_user_input", None) or user_input
         )
+        if reapproval_note:
+            user_input = f"{user_input}\n\n{reapproval_note}"
         self._begin_turn_provenance()
         self._turn_unasked_removals = []
         # Cleared per turn: a trace must never report the previous turn's
@@ -14753,6 +15838,7 @@ Do NOT wrap conversational replies in JSON.
         corrected_test_claims: set = set()
         cut_off_continuations = 0
         stream_cut_offs = 0
+        tool_call_floods = 0
         completion_corrections = 0
         answer_repaired = False
         # Whether this turn already ran the calls required_calls() named.
@@ -14865,8 +15951,9 @@ Do NOT wrap conversational replies in JSON.
             # The turn ended because a model call failed (any cause).
             "failed": False,
         }
-        if self._context_evictor is not None:
-            self._context_evictor.begin_turn()
+        evictor = self._context_evictor or self._fit_evictor
+        if evictor is not None:
+            evictor.begin_turn()
         self._pending_eviction = None
 
         # Add user query to the conversation history
@@ -14960,14 +16047,24 @@ Do NOT wrap conversational replies in JSON.
             self._open_step_stats = None
             self._step_stats_recorded = False
             logger.debug(f"Step {steps_taken}/{steps_limit}")
-            if self._context_evictor is not None:
+            if self._context_evictor is not None or self._fit_evictor is not None:
                 from gaia.agents.base.artifacts import store_for
 
                 # Only the sent list changes; ``conversation`` keeps every result.
+                from gaia.agents.base.history import context_window
+
                 with turn_metrics.span("context_evict"):
-                    self._pending_eviction = self._context_evictor.evict(
-                        messages, steps_taken, store_for(self)
-                    )
+                    if self._context_evictor is not None:
+                        self._pending_eviction = self._context_evictor.evict(
+                            messages,
+                            steps_taken,
+                            store_for(self),
+                            window=context_window(self),
+                        )
+                    else:
+                        self._pending_eviction = self._evict_messages_to_fit(
+                            messages, steps_taken, resolve_tools=True
+                        )
             if self._turn_recorder is not None and self.chat is not None:
                 self.chat.turn_step = steps_taken
 
@@ -15083,18 +16180,7 @@ Do NOT wrap conversational replies in JSON.
 
                     # Store full result for parameter substitution in subsequent plan steps
                     step_results.append(tool_result)
-                    if (
-                        isinstance(tool_result, dict)
-                        and tool_result.get("status") == "success"
-                        and tool_result.get("operation") == "edit_file"
-                        and tool_result.get("file_path")
-                    ):
-                        self._turn_file_edits.append(
-                            {
-                                "file_path": tool_result["file_path"],
-                                "backup_path": tool_result.get("backup_path"),
-                            }
-                        )
+                    self._record_file_edit(tool_result)
 
                     # Share tool output with subsequent LLM calls
                     messages.append(
@@ -15271,6 +16357,9 @@ Do NOT wrap conversational replies in JSON.
                     self.console.print_state_info(
                         "ERROR RECOVERY: Handling previous error"
                     )
+                    if not self._error_recovery_thought:
+                        self._error_recovery_thought = True
+                        self._first_reply_done = False
 
                     # Truncate previous outputs if too large to avoid overwhelming the LLM.
                     # Prose call site: spliced into the recovery prompt below,
@@ -15390,16 +16479,30 @@ Do NOT wrap conversational replies in JSON.
                 _retried_after_trim_stream = False
                 _model_step_retries = 0
                 full_response = ""
-                self._announce_model_call(after_tools=bool(tool_call_history))
+                # Steps run from a plan never enter the loop window, so ask the turn's record.
+                self._announce_model_call(
+                    after_tools=bool(tool_call_history or self._turn_tool_executions)
+                )
                 while True:
                     try:
                         self._before_model_call(messages)
                         self._log_prefix_sent()
+                        self._sent_request = (messages, len(messages))
+                        sent_messages = self._with_session_context(messages)
+                        send_tools = self._openai_tools
+                        if self._fit_evictor is not None:
+                            self._fit_evictor.note_sent_request_tokens(
+                                request_tokens(
+                                    sent_messages,
+                                    self.system_prompt or "",
+                                    send_tools,
+                                )
+                            )
                         model_calls += 1
                         response_stream = self.chat.send_messages_stream(
-                            messages=self._with_session_context(messages),
+                            messages=sent_messages,
                             system_prompt=self.system_prompt,
-                            tools=self._openai_tools,
+                            tools=send_tools,
                             max_tokens=self._max_output_tokens(),
                             **self._conversation_request_kwargs(),
                             **self._reasoning_request_kwargs(),
@@ -15475,9 +16578,10 @@ Do NOT wrap conversational replies in JSON.
                                 final_answer = self._model_call_failed_answer(
                                     e, e.user_message, steps_taken, conversation
                                 )
-                                loop_break_answer_unprinted = True
                             else:
+                                self._turn_model_retries["failed"] = True
                                 final_answer = e.user_message
+                            loop_break_answer_unprinted = True
                             break
                         logger.warning(
                             "[WORKFLOW] Reply stream ended before the model "
@@ -15487,6 +16591,59 @@ Do NOT wrap conversational replies in JSON.
                         )
                         if full_response:
                             self._restart_answer()
+                        continue
+                    except LemonadeToolCallFloodError as e:
+                        # A looping model began more calls than one reply may
+                        # carry: nothing from it ran. Ask again, told the cap,
+                        # as gaiacpp does; three in a row end the turn.
+                        self.console.print_streaming_text("", end_of_stream=True)
+                        tool_call_floods += 1
+                        self.error_history.append(
+                            {
+                                "step": steps_taken,
+                                "error": str(e),
+                                "type": TOOL_CALL_FLOOD_ERROR,
+                            }
+                        )
+                        if tool_call_floods > _MAX_TOOL_CALL_FLOODS:
+                            logger.warning(
+                                "[WORKFLOW] Reply began too many tool calls %d "
+                                "times in a row this turn; stopping (step %d/%d)",
+                                tool_call_floods,
+                                steps_taken,
+                                steps_limit,
+                            )
+                            self._turn_model_retries["failed"] = True
+                            final_answer = (
+                                "Unable to complete task: three replies in a row "
+                                f"each began more than {e.limit} tool calls, so "
+                                "the model is repeating itself. Ask for a smaller "
+                                "step."
+                            )
+                            loop_break_answer_unprinted = True
+                            break
+                        logger.warning(
+                            "[WORKFLOW] Reply began more than %d tool calls; "
+                            "requesting it again (%d/%d)",
+                            e.limit,
+                            tool_call_floods,
+                            _MAX_TOOL_CALL_FLOODS,
+                        )
+                        if full_response:
+                            self._restart_answer()
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "[Your reply was cut off after it began more "
+                                    f"than {e.limit} tool calls, and none of them "
+                                    "ran. Send at most "
+                                    f"{_MAX_TOOL_CALLS_PER_REPLY} tool calls in one "
+                                    "reply, each with complete arguments, and wait "
+                                    "for their results before sending more.]"
+                                ),
+                            }
+                        )
                         continue
                     except ConnectionError as e:
                         # A transient endpoint failure the client already
@@ -15662,11 +16819,22 @@ Do NOT wrap conversational replies in JSON.
                     try:
                         self._before_model_call(messages)
                         self._log_prefix_sent()
+                        self._sent_request = (messages, len(messages))
+                        sent_messages = self._with_session_context(messages)
+                        send_tools = self._openai_tools
+                        if self._fit_evictor is not None:
+                            self._fit_evictor.note_sent_request_tokens(
+                                request_tokens(
+                                    sent_messages,
+                                    self.system_prompt or "",
+                                    send_tools,
+                                )
+                            )
                         model_calls += 1
                         chat_response = self.chat.send_messages(
-                            messages=self._with_session_context(messages),
+                            messages=sent_messages,
                             system_prompt=self.system_prompt,
-                            tools=self._openai_tools,
+                            tools=send_tools,
                             max_tokens=self._max_output_tokens(),
                             **self._conversation_request_kwargs(),
                             **self._reasoning_request_kwargs(),
@@ -15868,7 +17036,11 @@ Do NOT wrap conversational replies in JSON.
                     )
                     self._turn_model_retries["failed"] = True
                     self._turn_stop_hint = STOP_OUTPUT_CAP
-                    final_answer = self._cut_off_failure_answer(conversation)
+                    final_answer = self._cut_off_failure_answer(
+                        conversation,
+                        user_input,
+                        _was_all_thinking(response, reasoning, response_stats),
+                    )
                     # Printed like the other give-ups, so it carries the turn's
                     # token counts and the UI can price it.
                     loop_break_answer_unprinted = True
@@ -15886,6 +17058,10 @@ Do NOT wrap conversational replies in JSON.
                     response, reasoning, response_stats
                 )
                 self._thinking_cut_offs += self._thinking_cut_off
+                if self._thinking_cut_off and self._can_retry_without_thinking():
+                    self._no_thinking_retried = True
+                    self._no_thinking_retry_pending = True
+                    self.console.print_info(_NO_THINKING_RETRY_STATUS)
                 messages.append(
                     {
                         "role": "user",
@@ -15911,7 +17087,24 @@ Do NOT wrap conversational replies in JSON.
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0
+                tool_call_floods = 0
                 self._mark_errors_recovered()
+                # One reply runs at most _MAX_TOOL_CALLS_PER_REPLY calls, capped here,
+                # before the assistant turn is recorded, so every recorded call has
+                # a matching result, as when gaiacpp resizes before emitting its turn.
+                over_cap_note = ""
+                if (
+                    parsed.get("tool_calls")
+                    and len(parsed["tool_calls"]) > _MAX_TOOL_CALLS_PER_REPLY
+                ):
+                    over_cap_note = (
+                        f"[Only the first {_MAX_TOOL_CALLS_PER_REPLY} of your "
+                        f"{len(parsed['tool_calls'])} tool calls ran. Send the rest "
+                        "in later replies.]"
+                    )
+                    parsed["tool_calls"] = parsed["tool_calls"][
+                        :_MAX_TOOL_CALLS_PER_REPLY
+                    ]
             except ValueError as parse_exc:
                 error_count += 1
                 parse_failures += 1
@@ -15920,11 +17113,16 @@ Do NOT wrap conversational replies in JSON.
                     steps_taken=steps_taken,
                     step_results=step_results,
                     messages=messages,
+                    conversation=conversation,
                     parse_failures=parse_failures,
                     markup_retries=markup_retries,
                 )
                 if given_up is not None:
                     final_answer = given_up
+                    loop_break_answer_unprinted = True
+                    break
+                if self._console_cancelled():
+                    cancelled_by_console = True
                     break
                 steps_taken += 1
                 continue
@@ -15940,6 +17138,10 @@ Do NOT wrap conversational replies in JSON.
             # shape for native tool_calls, raw text otherwise — see
             # ``_build_assistant_message`` for the why).
             messages.append(self._build_assistant_message(response, parsed, reasoning))
+            # The call is over: show what it held now, before its tools run,
+            # not once the step is recorded after them.
+            if response_stats:
+                self._report_request_context(response_stats)
             if "answer" not in parsed:
                 answer_beside_tool_calls = _answer_beside_tool_calls(
                     parsed.get("content") if parsed.get("tool_calls") else None,
@@ -16006,13 +17208,27 @@ Do NOT wrap conversational replies in JSON.
                     plan_reasoning = None
                     # Add plan request to messages
                     messages.append({"role": "user", "content": plan_prompt})
+                    plan_tools = self._openai_tools
+                    if self._fit_evictor is not None:
+                        plan_eviction = self._evict_messages_to_fit(
+                            messages, steps_taken, tools=plan_tools
+                        )
+                        if plan_eviction is not None:
+                            self._pending_eviction = plan_eviction
+                    plan_messages = self._with_session_context(messages)
+                    if self._fit_evictor is not None:
+                        self._fit_evictor.note_sent_request_tokens(
+                            request_tokens(
+                                plan_messages, self.system_prompt or "", plan_tools
+                            )
+                        )
 
                     # Use AgentSDK for streaming plan response
                     model_calls += 1
                     stream_gen = self.chat.send_messages_stream(
-                        messages=self._with_session_context(messages),
+                        messages=plan_messages,
                         system_prompt=self.system_prompt,
-                        tools=self._openai_tools,
+                        tools=plan_tools,
                         max_tokens=self._max_output_tokens(),
                         **self._conversation_request_kwargs(),
                         **self._reasoning_request_kwargs(),
@@ -16053,13 +17269,27 @@ Do NOT wrap conversational replies in JSON.
 
                     # Add plan request to messages
                     messages.append({"role": "user", "content": plan_prompt})
+                    plan_tools = self._openai_tools
+                    if self._fit_evictor is not None:
+                        plan_eviction = self._evict_messages_to_fit(
+                            messages, steps_taken, tools=plan_tools
+                        )
+                        if plan_eviction is not None:
+                            self._pending_eviction = plan_eviction
+                    plan_messages = self._with_session_context(messages)
+                    if self._fit_evictor is not None:
+                        self._fit_evictor.note_sent_request_tokens(
+                            request_tokens(
+                                plan_messages, self.system_prompt or "", plan_tools
+                            )
+                        )
 
                     # Use AgentSDK for non-streaming plan response
                     model_calls += 1
                     chat_response = self.chat.send_messages(
-                        messages=self._with_session_context(messages),
+                        messages=plan_messages,
                         system_prompt=self.system_prompt,
-                        tools=self._openai_tools,
+                        tools=plan_tools,
                         max_tokens=self._max_output_tokens(),
                         **self._conversation_request_kwargs(),
                         **self._reasoning_request_kwargs(),
@@ -16093,10 +17323,16 @@ Do NOT wrap conversational replies in JSON.
                     error_count += 1
                     parse_failures += 1
                     if parse_failures >= 3:
-                        final_answer = (
+                        final_answer = self._parse_give_up_answer(
                             "I had trouble formatting my plan. Could you "
-                            "rephrase or break the request into smaller pieces?"
+                            "rephrase or break the request into smaller pieces?",
+                            messages,
+                            conversation,
+                            step_results,
+                            steps_taken,
                         )
+                        cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     messages.append(
                         {
@@ -16185,7 +17421,15 @@ Do NOT wrap conversational replies in JSON.
                     )
                     plan_corrections += 1
                     if plan_corrections > _MAX_PLAN_CORRECTIONS:
-                        final_answer = _PLAN_FORMAT_FAILURE_ANSWER
+                        final_answer = self._parse_give_up_answer(
+                            _PLAN_FORMAT_FAILURE_ANSWER,
+                            messages,
+                            conversation,
+                            step_results,
+                            steps_taken,
+                        )
+                        cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16228,7 +17472,15 @@ Do NOT wrap conversational replies in JSON.
                     logger.error(f"Invalid plan steps found: {invalid_steps}")
                     plan_corrections += 1
                     if plan_corrections > _MAX_PLAN_CORRECTIONS:
-                        final_answer = _PLAN_FORMAT_FAILURE_ANSWER
+                        final_answer = self._parse_give_up_answer(
+                            _PLAN_FORMAT_FAILURE_ANSWER,
+                            messages,
+                            conversation,
+                            step_results,
+                            steps_taken,
+                        )
+                        cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16450,6 +17702,7 @@ Do NOT wrap conversational replies in JSON.
                             "result": truncated_result,
                         }
                     )
+                    self._record_file_edit(tool_result)
 
                     # Append the tool result message with the *real*
                     # tool_call_id from the originating call so the next
@@ -16512,6 +17765,8 @@ Do NOT wrap conversational replies in JSON.
                 # tool results to immediately follow the assistant tool-call
                 # turn. Dedup guidance belongs after the complete result group.
                 messages.extend(post_tool_messages)
+                if over_cap_note:
+                    messages.append({"role": "user", "content": over_cap_note})
 
                 if fanout_repeat_break:
                     break  # break outer while
@@ -16655,18 +17910,7 @@ Do NOT wrap conversational replies in JSON.
                 # canonical ``image_path`` — without this append, the
                 # legacy single-tool path leaves them empty-handed.
                 step_results.append(tool_result)
-                if (
-                    isinstance(tool_result, dict)
-                    and tool_result.get("status") == "success"
-                    and tool_result.get("operation") == "edit_file"
-                    and tool_result.get("file_path")
-                ):
-                    self._turn_file_edits.append(
-                        {
-                            "file_path": tool_result["file_path"],
-                            "backup_path": tool_result.get("backup_path"),
-                        }
-                    )
+                self._record_file_edit(tool_result)
 
                 # Result-based dedup: if this tool (query family) returns the same result
                 # it returned in a prior call, inject a correction so the agent stops looping.
@@ -17701,7 +18945,10 @@ Do NOT wrap conversational replies in JSON.
                             conversation.append({"role": "user", "content": ran})
                         continue
                     completion_gaps.extend(
-                        p for p in answer_issues if p not in completion_gaps
+                        p
+                        for p in answer_issues
+                        if p not in completion_gaps
+                        and p not in self.STYLE_ANSWER_PROBLEMS
                     )
                 # Validate after subclass rewriting, before console/SSE emission.
                 final_test_claim = (
@@ -17780,6 +19027,7 @@ Do NOT wrap conversational replies in JSON.
                     cached_tokens=_sum_cached_tokens(conversation),
                     ttft_seconds=_query_ttft_seconds(conversation),
                     tok_per_s=_query_tok_per_s(conversation),
+                    steps_taken=steps_taken,
                 )
                 break
 
@@ -17952,6 +19200,8 @@ Do NOT wrap conversational replies in JSON.
                         conversation, tool_steps, steps_limit, findings=True
                     ).rstrip()
                 final_answer += f"\n\n{self._closing_failure_note(e, 'The summary of what I found')}"
+                # Nothing has printed it, and a terminal chat shows only what is printed.
+                loop_break_answer_unprinted = True
             else:
                 if cap_answer is None:
                     cancelled_by_console = True
@@ -17982,11 +19232,28 @@ Do NOT wrap conversational replies in JSON.
                         cached_tokens=_sum_cached_tokens(conversation),
                         ttft_seconds=_query_ttft_seconds(conversation),
                         tok_per_s=_query_tok_per_s(conversation),
+                        steps_taken=steps_taken,
                     )
 
         # Closes the last step, filling its stats record before anyone reads
         # it. After the step-cap call above, so that call's time is counted.
         timing_summary = step_timer.finish()
+
+        # The time limit, not the user, stopped this reply: report the limit,
+        # as the step-boundary stop does, instead of an empty "cancelled" turn.
+        if cancelled_by_console and self._time_limit_passed():
+            cancelled_by_console = False
+            time_limit_reached = True
+            self._turn_stop_hint = STOP_CANCELLED
+            cancel_event = getattr(self, "_cancel_event", None)
+            final_answer = getattr(cancel_event, "message", None) or (
+                "The request was stopped at its time limit before it finished."
+            )
+            latest = self._latest_findings(conversation)
+            if latest:
+                final_answer += f"\n\nWhat I had found so far:\n{latest}"
+            # Nothing has printed it, and the console is how callers receive it.
+            loop_break_answer_unprinted = True
 
         # Cancelled mid-generation via the Agent UI Stop: end the turn
         # with empty text so it doesn't rehydrate as a completed answer and the
@@ -18059,6 +19326,7 @@ Do NOT wrap conversational replies in JSON.
                 cached_tokens=_sum_cached_tokens(conversation),
                 ttft_seconds=_query_ttft_seconds(conversation),
                 tok_per_s=_query_tok_per_s(conversation),
+                steps_taken=steps_taken,
             )
 
         # Print completion message
@@ -18629,6 +19897,39 @@ Do NOT wrap conversational replies in JSON.
                 steps_taken,
             )
         return answer, steps_taken
+
+    def _parse_give_up_answer(
+        self,
+        canned: str,
+        messages: List[Dict[str, Any]],
+        conversation: List[Dict[str, Any]],
+        step_results: List[Any],
+        steps_taken: int,
+    ) -> Optional[str]:
+        """The reply for a turn that gave up on unreadable tool calls.
+
+        With a tool result already in hand the model answers from it, so a
+        document follow-up whose passages were found isn't thrown away for
+        "please rephrase". With none, or when that answer fails, *canned*
+        says what went wrong. ``None`` when the user pressed Stop meanwhile.
+        """
+        if all(
+            r is None or tool_result_failed(r, FAILED_STATUSES) for r in step_results
+        ):
+            return canned
+        self.execution_state = self.STATE_COMPLETION
+        try:
+            answer = self._closing_answer(
+                messages,
+                conversation,
+                self._with_unwritten_note(_PARSE_GIVE_UP_ANSWER_PROMPT),
+                steps_taken + 1,
+            )
+        except Exception as e:  # noqa: BLE001 - the reason goes in the answer
+            logger.warning("Could not answer after unreadable tool calls: %s", e)
+            note = self._closing_failure_note(e, "An answer from what I found")
+            return f"{canned}\n\n{note}"
+        return answer
 
     def _closing_failure_note(self, exc: BaseException, subject: str) -> str:
         """Why *subject* couldn't be written, in words the user can act on.

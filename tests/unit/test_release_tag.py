@@ -293,7 +293,7 @@ def test_publish_stamps_only_release_candidates(publish):
     }
     jobs = {job_id for job_id, steps in stamped.items() if steps}
     # Every job that builds or publishes a versioned artifact.
-    assert jobs == {"build-pypi", "build-npm", "publish-npm"}
+    assert jobs == {"build-pypi", "build-npm", "publish-npm", "publish-npm-rc"}
     for job_id in jobs:
         assert stamped[job_id][0]["if"] == IS_RC, job_id
 
@@ -330,25 +330,36 @@ def test_a_new_tag_never_cancels_a_release_in_flight():
 
 
 def test_only_a_final_waits_for_a_reviewer(publish):
-    env = publish["approve-publish"]["environment"]
-    assert env == (
-        "${{ needs.validate.outputs.is_rc == 'true' && 'publish-rc' || 'publish' }}"
-    )
-    # The OIDC trusted publishers are bound to these environment names.
-    assert publish["publish-pypi"]["environment"]["name"] == "pypi"
-    assert publish["publish-npm"]["environment"]["name"] == "npm"
+    assert publish["approve-publish"]["environment"] == "publish"
+    assert NOT_RC in publish["approve-publish"]["if"]
+    assert publish["approve-publish-rc"]["environment"] == "publish-rc"
+    assert IS_RC in publish["approve-publish-rc"]["if"]
+    # The OIDC trusted publishers are bound to these environment names, not to
+    # a job, so the RC's own publish jobs use the same ones.
+    for job in ("publish-pypi", "publish-pypi-rc"):
+        assert publish[job]["environment"]["name"] == "pypi"
+    for job in ("publish-npm", "publish-npm-rc"):
+        assert publish[job]["environment"]["name"] == "npm"
 
 
-def test_a_superseded_rc_stops_after_approval_before_any_publish(publish):
-    steps = publish["approve-publish"]["steps"]
-    (check,) = _steps(publish["approve-publish"], "newer tag of this release")
+def test_an_rc_publishes_with_the_finals_own_steps(publish):
+    for job in ("publish-pypi", "publish-npm", "post-publish-smoke"):
+        assert publish[f"{job}-rc"]["steps"] == publish[job]["steps"], job
+
+
+@pytest.mark.parametrize("approve", ["approve-publish", "approve-publish-rc"])
+def test_a_superseded_rc_stops_after_approval_before_any_publish(publish, approve):
+    steps = publish[approve]["steps"]
+    (check,) = _steps(publish[approve], "newer tag of this release")
     assert "release_tag.py superseded" in check["run"]
     assert "ls-remote" in check["run"]
     assert "continue-on-error" not in check
-    # Every publish job sits behind approve-publish.
-    assert publish["publish-pypi"]["needs"] == "approve-publish"
-    assert "approve-publish" in publish["publish-npm"]["needs"]
     assert steps.index(check) == len(steps) - 1
+    # Every publish job sits behind its approval.
+    suffix = "-rc" if approve.endswith("-rc") else ""
+    needs = publish[f"publish-pypi{suffix}"]["needs"]
+    assert approve in ([needs] if isinstance(needs, str) else needs)
+    assert approve in publish[f"publish-npm{suffix}"]["needs"]
 
 
 def test_a_final_publishes_only_if_the_tagged_commit_passed_ci(publish):
@@ -358,11 +369,9 @@ def test_a_final_publishes_only_if_the_tagged_commit_passed_ci(publish):
     assert "check_release_ci.py" in gate["steps"][-1]["run"]
     approve = publish["approve-publish"]
     assert "ci-green" in approve["needs"]
-    # The only carve-out is an RC, which tests never hold.
-    assert (
-        "(needs.validate.outputs.is_rc == 'true' || "
-        "needs.ci-green.result == 'success')"
-    ) in approve["if"]
+    assert "needs.ci-green.result == 'success'" in approve["if"]
+    # An RC, which tests never hold, publishes through approve-publish-rc.
+    assert "ci-green" not in publish["approve-publish-rc"]["needs"]
 
 
 def test_an_rc_skips_only_the_installer_job_that_tests_the_source(publish):
@@ -426,7 +435,29 @@ def test_every_tag_builds_the_windows_setup_for_its_own_release(publish):
     assert setup["with"]["agent_ui_artifact"] == "windows-installer"
     assert "agent_ui_release" not in setup["with"]
     assert "agent_ui_publish_run_sha" not in setup["with"]
-    assert "build-desktop-installers" in setup["needs"]
+    # Its Windows build alone, not the whole desktop workflow.
+    assert setup["with"]["agent_ui_after_job"] == "Build windows installer"
+    # And the core this run froze once and real-engine checked.
+    assert setup["with"]["core_artifact"] == "gaia-core-win32-x64"
+    assert "needs.core-check.result == 'success'" in setup["if"]
+    core, check = publish["core"], publish["core-check"]
+    for job in (core, check):
+        assert job["uses"] == "./.github/workflows/build_core.yml"
+        assert "artifact_prefix" not in job["with"]
+        assert job["with"]["tag"] == "${{ needs.validate.outputs.tag_name }}"
+        assert IS_RC not in job.get("if", "") and "environment" not in job
+    frozen = core["with"]["platforms"].split()
+    assert check["with"]["platforms"] == core["with"]["platforms"]
+    # The desktop three, the terminal two, and Linux Arm for install.sh.
+    assert sorted(frozen) == ["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"]
+    assert set(tui["with"]["platforms"].split()) <= set(frozen)
+    for packer in (publish["build-desktop-installers"], tui):
+        assert packer["with"]["core_from_run"] is True
+        assert not packer["with"].get("artifact_prefix")
+        assert "core-check" in packer["needs"]
+        assert "needs.core-check.result == 'success'" in packer["if"]
+    # The Intel Mac package keeps its own freeze, in the call nothing waits for.
+    assert "core_from_run" not in publish["tui-installers-intel"]["with"]
     for job in (tui, setup):
         assert job["with"]["version"] == "${{ needs.validate.outputs.npm_version }}"
 

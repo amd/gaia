@@ -41,6 +41,13 @@ from gaia.llm.lemonade_client import (  # noqa: E402
 
 from .skills_helpers import isolated_manager, write_skill_dir  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _jump_mode(monkeypatch):
+    """These pin the jump loader: one move to the whole registry, primed ahead."""
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
+
+
 _DIM = 768
 
 
@@ -694,7 +701,8 @@ def test_a_thousand_tools_over_two_hundred_turns_stay_flat():
         offered = loader.select("good morning friend", registry)
         timings.append(time.perf_counter() - started)
         assert offered == core
-    assert sum(timings[-20:]) < 3 * sum(timings[:20]) + 0.05
+    # Best times: one busy moment on a shared machine must not look like growth.
+    assert min(timings[-20:]) < 3 * min(timings[:20]) + 0.0025
 
 
 def test_racing_jumps_settle_on_one_reason():

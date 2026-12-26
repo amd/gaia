@@ -124,6 +124,8 @@ def test_lists_the_skills_the_chat_has_loaded_and_how(client):
     skills = [
         {"name": "gaia-voice", "how": "always"},
         {"name": "analyze-recording", "how": "auto"},
+        {"name": "summarize", "how": "user"},
+        {"name": "coding", "how": "model"},
     ]
     _cache(sid, agent_type, _REGISTRY, skills)
 

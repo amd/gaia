@@ -2,27 +2,30 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Feather, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, Feather, Loader2, Sparkles } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import type { MessageKey, Param } from '../i18n/registry';
+import { ref, type MessageKey, type Param } from '../i18n/registry';
 import * as api from '../services/api';
 import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
+import { useModelStore } from '../stores/modelStore';
 import type { FlagshipAgent } from '../types';
 import { Popover } from './Popover';
 import { busyChats, saveErrorParam, type BusyChat } from './setup/AgentChoice';
 import { BusyChatLinks } from './BusyChatLinks';
 
 const AGENTS: { id: FlagshipAgent; label: MessageKey; note: MessageKey }[] = [
-    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
     { id: 'gaiacpp', label: 'setup.agent.gaiacpp', note: 'agentMenu.gaiacppNote' },
+    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
 ];
 
-/** Says so while the Fast and light agent answers, with a menu to switch back; the default agent shows nothing. */
+/** GAIA's size: which agent answers and how much of it runs, with a menu to change either. */
 export function AgentChip() {
     const t = useT();
     const current = useActiveAgentStore((s) => s.current);
     const refresh = useActiveAgentStore((s) => s.refresh);
+    const mode = useActiveAgentStore((s) => s.mode);
+    const refreshMode = useActiveAgentStore((s) => s.refreshMode);
     const setCurrent = useActiveAgentStore((s) => s.setCurrent);
     const settingsOpen = useChatStore((s) => s.settingsSection !== null);
     const openSettings = useChatStore((s) => s.openSettings);
@@ -37,6 +40,15 @@ export function AgentChip() {
     useEffect(() => {
         if (!settingsOpen) void refresh();
     }, [settingsOpen, refresh]);
+    // HarnessNotice reads it as the app starts. Settings changes it, and so does a new chat model while GAIA picks it.
+    const model = useModelStore((s) => s.active?.model);
+    const seen = useRef({ settingsOpen, model });
+    useEffect(() => {
+        const was = seen.current;
+        seen.current = { settingsOpen, model };
+        if (settingsOpen) return;
+        if (was.settingsOpen || (was.model && model && was.model !== model)) void refreshMode();
+    }, [settingsOpen, model, refreshMode]);
 
     const choose = async (id: FlagshipAgent) => {
         if (id === current) return setOpen(false);
@@ -56,7 +68,12 @@ export function AgentChip() {
         }
     };
 
-    if (current !== 'gaiacpp') return null;
+    const agent = AGENTS.find((a) => a.id === current);
+    // Not read yet, or a name a newer GAIA wrote.
+    if (!agent) return null;
+    const fast = agent.id === 'gaiacpp';
+    const Icon = fast ? Feather : Sparkles;
+    const modeName = mode && t(`features.mode.${mode}.name`);
     return (
         <div className="composer-chip-wrap">
             <button
@@ -66,10 +83,15 @@ export function AgentChip() {
                 onClick={() => setOpen((v) => !v)}
                 aria-haspopup="dialog"
                 aria-expanded={open}
-                title={t('composer.agentFastTitle')}
+                title={[
+                    t(fast ? 'composer.agentFastTitle' : 'composer.agentFullTitle'),
+                    mode && t('agentMenu.features', { mode: ref(`features.mode.${mode}.name`) }),
+                ].filter(Boolean).join('\n')}
             >
-                <Feather size={13} aria-hidden="true" />
-                <span className="composer-chip-label" dir="auto">{t('composer.agentFast')}</span>
+                <Icon size={13} aria-hidden="true" />
+                <span className="composer-chip-label" dir="auto">{t(agent.label)}</span>
+                {/* The title carries it for a screen reader. */}
+                {modeName && <span className="composer-chip-detail" aria-hidden="true">{modeName}</span>}
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('agentMenu.label')} align="end" className="agent-menu">
@@ -101,10 +123,23 @@ export function AgentChip() {
                     ))}
                 </div>
                 <div className="popover-divider" />
+                {mode && (
+                    <button
+                        type="button"
+                        className="popover-item"
+                        onClick={() => { setOpen(false); openSettings('features'); }}
+                    >
+                        <span className="popover-item-check" />
+                        <span className="popover-item-body">
+                            <span className="popover-item-title">{t('agentMenu.features', { mode: ref(`features.mode.${mode}.name`) })}</span>
+                            <span className="popover-item-note">{t('agentMenu.featuresNote')}</span>
+                        </span>
+                    </button>
+                )}
                 <button
                     type="button"
                     className="popover-item"
-                    onClick={() => { setOpen(false); openSettings('model'); }}
+                    onClick={() => { setOpen(false); openSettings('agent'); }}
                 >
                     <span className="popover-item-check" />
                     <span className="popover-item-body"><span className="popover-item-title">{t('agentMenu.settings')}</span></span>

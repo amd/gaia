@@ -365,12 +365,3 @@ export function sendToGaia(key: string) {
     }
     store().sendToComposer(resultFile(result), result.exitCode !== null && result.exitCode !== 0);
 }
-
-/** Test seam: forget every screen without touching a shell. */
-export function resetTerminalSessionsForTests() {
-    for (const s of sessions.values()) s.term.dispose();
-    sessions.clear();
-    unsubscribe.forEach((off) => off());
-    unsubscribe = [];
-    nextKey = 1;
-}

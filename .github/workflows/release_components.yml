@@ -196,13 +196,12 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
@@ -272,17 +271,17 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
+          # --ignore-scripts: wrangler deploys without them, and the next step holds the deploy token.
           for attempt in 1 2 3; do
-            npx -y npm@11 ci && break
+            npx -y npm@11.21.3 ci --ignore-scripts && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))
@@ -462,7 +461,7 @@ jobs:
       # publish_to_r2.py names the missing credentials if one ever grows past it.
       - name: Install publisher deps
         if: needs.version.outputs.dry_run == 'false'
-        run: python -m pip install --upgrade requests pyyaml
+        run: python -m pip install --require-hashes -r util/requirements-release-tools.txt
 
       - name: Publish to the Agent Hub (POST /publish)
         if: needs.version.outputs.dry_run == 'false'
@@ -525,7 +524,8 @@ jobs:
       && needs.version.result == 'success'
       && (needs.tui.outputs.installers_ok == 'true' || needs.windows-setup.outputs.ok == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The installers are about 1.6 GB together.
+    timeout-minutes: 90
     permissions:
       contents: write
       actions: write
@@ -577,6 +577,11 @@ jobs:
             echo "::error::installer/tui/artifacts.py named no installers to attach. Nothing was attached."
             exit 1
           fi
+          # The one-line installers are release assets now: the updater checks
+          # them against this checksum file before running them, so they must be
+          # published here, checksummed, with the packages they fetch.
+          cp installer/scripts/install.sh installer/scripts/install.ps1 dist/
+          printf '%s\n' dist/install.sh dist/install.ps1 >> files.txt
           mapfile -t files < files.txt
           (cd dist && sha256sum "${files[@]#dist/}") > dist/gaia-installers-SHA256SUMS.txt
           cat dist/gaia-installers-SHA256SUMS.txt

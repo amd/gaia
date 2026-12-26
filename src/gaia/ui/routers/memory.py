@@ -15,14 +15,15 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
-# Category sets come from the data layer. The dashboard may write the
-# chat-turn categories plus `profile`; `system` and `permission` are never typed
-# or approved in the UI. Only the eval-only admin seed takes the full set.
 from gaia.agents.base.inferred_insights import (
     DEFAULT_CONFIDENCE,
     normalize_confidence,
     parse_inferred_insights,
 )
+
+# Category sets come from the data layer. The dashboard may write the
+# chat-turn categories plus `profile`; `system` and `permission` are never typed
+# or approved in the UI. Only the eval-only admin seed takes the full set.
 from gaia.agents.base.memory_store import (
     USER_REVIEWED_CATEGORIES as _DASHBOARD_CATEGORIES,
 )
@@ -33,10 +34,18 @@ from gaia.agents.base.memory_store import (
     check_memory_content,
     is_about_user,
 )
+from gaia.llm.local_model import (
+    LocalModelError,
+    LocalModelNotDownloadedError,
+    LocalModelUncheckedError,
+    local_chat_model,
+)
 from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..models import WireModel
+from ..security import refuse_on_device_listener
 from ..security import require_ui_header as _require_ui_header
 
 logger = logging.getLogger(__name__)
@@ -222,6 +231,275 @@ class KnowledgeUpdate(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Response models
+# ---------------------------------------------------------------------------
+
+
+class MemoryEmbeddingCoverage(WireModel):
+    """Share of active knowledge rows that have an embedding."""
+
+    total_items: int
+    with_embedding: int
+    without_embedding: int
+    coverage_pct: float
+
+
+class MemoryKnowledgeStats(WireModel):
+    """Knowledge-table aggregates for the dashboard header."""
+
+    total: int
+    total_retrievals: int
+    by_category: Dict[str, int]
+    by_context: Dict[str, int]
+    sensitive_count: int
+    entity_count: int
+    avg_confidence: float
+    oldest: Optional[str]
+    newest: Optional[str]
+
+
+class MemoryConversationStats(WireModel):
+    """Conversation-table aggregates."""
+
+    total_turns: int
+    total_sessions: int
+    first_session: Optional[str]
+    last_session: Optional[str]
+
+
+class MemoryToolStats(WireModel):
+    """Tool-history aggregates."""
+
+    total_calls: int
+    unique_tools: int
+    overall_success_rate: float
+    total_errors: int
+    denied_calls: int
+
+
+class MemoryTemporalStats(WireModel):
+    """Counts of time-sensitive knowledge rows."""
+
+    upcoming_count: int
+    overdue_count: int
+
+
+class MemoryProcedureStats(WireModel):
+    """Procedural-memory aggregates."""
+
+    total: int
+    active: int
+    last_recalled: Optional[str]
+
+
+class MemoryStatsResponse(WireModel):
+    """Memory dashboard header stats."""
+
+    knowledge: MemoryKnowledgeStats
+    conversations: MemoryConversationStats
+    tools: MemoryToolStats
+    temporal: MemoryTemporalStats
+    procedures: MemoryProcedureStats
+    db_size_bytes: int
+    embedding: Optional[MemoryEmbeddingCoverage]
+    embedding_error: Optional[str] = None
+
+
+class MemoryActivityDay(WireModel):
+    """One day of the activity chart."""
+
+    date: str
+    conversations: int
+    tool_calls: int
+    knowledge_added: int
+    errors: int
+
+
+class MemoryKnowledgeItem(WireModel):
+    """One knowledge row (the embedding BLOB is never sent)."""
+
+    id: str
+    category: str
+    content: str
+    domain: Optional[str]
+    source: str
+    confidence: float
+    metadata: Any  # free-form per-row JSON, None when absent or corrupt
+    use_count: int
+    context: str
+    sensitive: bool
+    entity: Optional[str]
+    created_at: str
+    updated_at: str
+    last_used: Optional[str]
+    due_at: Optional[str]
+    reminded_at: Optional[str]
+    superseded_by: Optional[str]
+
+
+class MemoryKnowledgePage(WireModel):
+    """A page of knowledge rows."""
+
+    items: List[MemoryKnowledgeItem]
+    total: int
+    offset: int
+    limit: int
+
+
+class MemoryKnowledgeWriteResponse(WireModel):
+    """Result of creating, editing or deleting a knowledge row."""
+
+    status: Literal["created", "updated", "deleted"]
+    knowledge_id: str
+    embedded: Optional[bool] = None
+    embed_error: Optional[str] = None
+    knowledge_ids: Optional[List[str]] = None
+
+
+class MemoryEntity(WireModel):
+    """An entity with how many rows mention it."""
+
+    entity: str
+    count: int
+    last_updated: str
+
+
+class MemoryToolSummary(WireModel):
+    """Per-tool performance stats."""
+
+    tool_name: str
+    total_calls: int
+    success_count: int
+    failure_count: int
+    denied_count: int
+    success_rate: float
+    avg_duration_ms: Optional[int]
+    last_used: str
+    last_error: Optional[str]
+
+
+class MemorySession(WireModel):
+    """A conversation session summary."""
+
+    session_id: str
+    turn_count: int
+    started_at: str
+    last_activity: str
+    first_message: str
+
+
+class MemoryConversationTurn(WireModel):
+    """One stored conversation turn."""
+
+    id: int
+    session_id: str
+    role: str
+    content: str
+    context: Optional[str]
+    timestamp: str
+
+
+class MemoryConsolidateResponse(WireModel):
+    """Counts from a consolidation run."""
+
+    consolidated: int
+    windows: int
+    extracted_items: int
+
+
+class MemoryRebuildEmbeddingsResponse(WireModel):
+    """Counts from an embedding backfill."""
+
+    backfilled: int
+    total_without: int
+
+
+class MemoryReconcileResponse(WireModel):
+    """Counts from a reconciliation run."""
+
+    pairs_checked: int
+    reinforced: int
+    contradicted: int
+    weakened: int
+    neutral: int
+
+
+class MemoryRebuildFtsResponse(WireModel):
+    """Result of an FTS rebuild."""
+
+    status: Literal["rebuilt"]
+
+
+class MemoryClearCounts(WireModel):
+    """Rows deleted per table."""
+
+    knowledge: int
+    tool_history: int
+    conversations: int
+
+
+class MemoryPruneResponse(WireModel):
+    """Rows pruned per table, and conversation turns kept for pending summaries."""
+
+    tool_history_deleted: int
+    conversations_deleted: int
+    knowledge_deleted: int
+    conversations_retained: int
+
+
+class MemorySystemContextRefresh(WireModel):
+    """Result of a system-context refresh; ``error`` only when discovery failed."""
+
+    stored: int
+    skipped: Optional[bool] = None
+    reason: Optional[str] = None
+    error: Optional[str] = None
+
+
+class MemoryReinitializeResponse(WireModel):
+    """Result of wiping memory and re-running discovery."""
+
+    cleared: MemoryClearCounts
+    system_context: MemorySystemContextRefresh
+
+
+class MemoryHealthResponse(WireModel):
+    """The damaged memory file, or nulls when it is sound."""
+
+    damaged: bool
+    path: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class MemoryRepairResponse(WireModel):
+    """Where the damaged file is kept, and how many memories came back."""
+
+    kept_at: str
+    memories: int
+
+
+class MemoryCommitResponse(WireModel):
+    """How many approved items were stored."""
+
+    stored: int
+
+
+class MemorySettingsResponse(WireModel):
+    """Memory feature settings."""
+
+    memory_enabled: bool
+    mcp_memory_enabled: bool
+    system_discovery_consent: bool
+
+
+class MemorySettingsUpdateResponse(MemorySettingsResponse):
+    """Settings after an update, plus the consent-triggered refresh outcome."""
+
+    system_context_refresh: Optional[MemorySystemContextRefresh] = None
+    system_context_error: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
 # MemoryStore access
 # ---------------------------------------------------------------------------
 
@@ -309,11 +587,78 @@ def memory_store_info() -> Dict:
 
 
 # ---------------------------------------------------------------------------
+# A damaged memory file
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/api/memory/health",
+    # The answer names a path on this PC.
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryHealthResponse,
+)
+def memory_health() -> Dict:
+    """Whether the memory file is damaged, so no retry can load it."""
+    from gaia.home_repair import find_damaged_memory
+
+    damaged = find_damaged_memory(read_rows=False)
+    if damaged is None:
+        return {"damaged": False}
+    return {"damaged": True, "path": str(damaged.path), "reason": damaged.reason}
+
+
+@router.post(
+    "/api/memory/repair",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=MemoryRepairResponse,
+)
+def repair_damaged_memory() -> Dict:
+    """Set a damaged memory file aside and keep the memories it still holds.
+
+    Stops the agent first: it has the file open, and would go on writing to the
+    one set aside. The next message starts it again.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.home_repair import RepairError, repair_memory
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    from .._chat_helpers import active_turns_in_flight, evict_all_session_agents
+
+    if active_turns_in_flight():
+        raise HTTPException(
+            409, "A reply is running. Repair the memory once it finishes."
+        )
+    evict_all_session_agents()
+    close_store()
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        result = repair_memory()
+    except (SidecarError, RepairError) as exc:
+        logger.error("[memory router] memory repair failed: %s", exc)
+        raise HTTPException(503, str(exc)) from exc
+    finally:
+        # A page that loaded meanwhile may have opened the file set aside.
+        close_store()
+    if result.kept_at is None:
+        raise HTTPException(409, "GAIA's memory file isn't damaged. Reload the page.")
+    logger.warning("Repaired memory; the damaged file is kept at %s", result.kept_at)
+    return {
+        "kept_at": str(result.kept_at),
+        "memories": result.recovered.get("knowledge", 0),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Dashboard
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/stats")
+@router.get(
+    "/api/memory/stats",
+    response_model=MemoryStatsResponse,
+    response_model_exclude_unset=True,
+)
 def memory_stats() -> Dict:
     """Aggregate stats for dashboard header cards.
 
@@ -336,7 +681,11 @@ def memory_stats() -> Dict:
     return stats
 
 
-@router.get("/api/memory/activity")
+@router.get(
+    "/api/memory/activity",
+    response_model=List[MemoryActivityDay],
+    response_model_exclude_unset=True,
+)
 def memory_activity(days: int = Query(30, ge=1, le=365)) -> List[Dict]:
     """Daily activity timeline for the activity chart."""
     return _get_store().get_activity_timeline(days=days)
@@ -347,7 +696,11 @@ def memory_activity(days: int = Query(30, ge=1, le=365)) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/knowledge")
+@router.get(
+    "/api/memory/knowledge",
+    response_model=MemoryKnowledgePage,
+    response_model_exclude_unset=True,
+)
 def list_knowledge(
     category: Optional[List[str]] = Query(None),
     context: Optional[str] = None,
@@ -482,8 +835,19 @@ def _embed_row(store, knowledge_id: str) -> Dict[str, Any]:
     return {"embedded": True}
 
 
-@router.post("/api/memory/knowledge")
-def create_knowledge(body: KnowledgeCreate) -> Dict:
+def _hide_titles_if_private(store: Any, knowledge_id: str, db: ChatDatabase) -> None:
+    """Rename chats GAIA named after *knowledge_id* once it is sensitive."""
+    item = store.get_item(knowledge_id)
+    if item is not None and item.get("sensitive"):
+        db.hide_private_titles(store.private_fact_matcher())
+
+
+@router.post(
+    "/api/memory/knowledge",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def create_knowledge(body: KnowledgeCreate, db: ChatDatabase = Depends(get_db)) -> Dict:
     """Create a knowledge entry from the dashboard and embed it."""
     store = _get_store()
     try:
@@ -501,6 +865,7 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
         )
     except MemoryContentError as exc:
         raise HTTPException(422, str(exc)) from exc
+    _hide_titles_if_private(store, knowledge_id, db)
     return {
         "status": "created",
         "knowledge_id": knowledge_id,
@@ -508,8 +873,14 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
     }
 
 
-@router.put("/api/memory/knowledge/{knowledge_id}")
-def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
+@router.put(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def edit_knowledge(
+    knowledge_id: str, body: KnowledgeUpdate, db: ChatDatabase = Depends(get_db)
+) -> Dict:
     """Edit a knowledge entry from the dashboard; re-embed changed content."""
     kwargs = {k: v for k, v in body.model_dump().items() if v is not None}
     if not kwargs:
@@ -522,6 +893,7 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
         raise HTTPException(422, str(exc)) from exc
     if not success:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
+    _hide_titles_if_private(store, knowledge_id, db)
     result: Dict[str, Any] = {"status": "updated", "knowledge_id": knowledge_id}
     # A content change cleared the old vector; other edits keep it.
     if "content" in kwargs:
@@ -529,33 +901,71 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
     return result
 
 
-@router.delete("/api/memory/knowledge/{knowledge_id}")
-def delete_knowledge(knowledge_id: str) -> Dict:
+#: What the page sends back to re-create a forgotten row.
+_RESTORABLE_FIELDS = ("content", "category", "domain", "context", "entity", "due_at")
+
+
+@router.delete(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def delete_knowledge(knowledge_id: str, db: ChatDatabase = Depends(get_db)) -> Dict:
     """Delete an entry; one about the user is also recorded as forgotten.
 
     Forgotten, it is not learned again from old chats. A tool lesson or
     session summary is the agent's own record, so deleting it forgets nothing.
+    A sensitive fact also stops naming chats: their auto titles are reset.
     """
     store = _get_store()
     item = store.get_item(knowledge_id)
     if item is None:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
+    sensitive = bool(item.get("sensitive"))
+    copies: List[Dict[str, Any]] = []
     if is_about_user(item):
         # Copies of the same fact go too, or the deleted fact is still recalled.
-        deleted = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        # Read before the forget: Undo needs their text when none is sensitive.
+        copies = [
+            row
+            for kid in store.copies_of(knowledge_id)
+            if (row := store.get_item(kid)) is not None
+        ]
+        gone = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        deleted = gone.ids if gone else []
+        sensitive = sensitive or bool(gone and gone.sensitive)
     elif store.delete(knowledge_id, allow_privileged=True):
         deleted = [knowledge_id]
     else:
         deleted = []
     if not deleted:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
-    result: Dict[str, Any] = {"status": "deleted", "knowledge_id": knowledge_id}
+    if sensitive:
+        db.hide_private_titles(store.private_fact_matcher())
+    # "sensitive" covers the copies too; the page offers no undo when set.
+    result: Dict[str, Any] = {
+        "status": "deleted",
+        "knowledge_id": knowledge_id,
+        "sensitive": sensitive,
+    }
     if len(deleted) > 1:
         result["knowledge_ids"] = deleted
+        if not sensitive:
+            # What Undo needs to put every row back; never a sensitive row's text.
+            erased = set(deleted)
+            result["copies"] = [
+                {key: row.get(key) for key in _RESTORABLE_FIELDS}
+                for row in copies
+                if row["id"] in erased
+            ]
     return result
 
 
-@router.get("/api/memory/knowledge/{knowledge_id}")
+@router.get(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeItem,
+    response_model_exclude_unset=True,
+)
 def get_knowledge_item(knowledge_id: str) -> Dict:
     """Fetch one knowledge entry by ID, including superseded rows.
 
@@ -603,7 +1013,9 @@ def _require_memory_admin() -> None:
         )
 
 
-@router.post("/api/memory/admin/clear")
+@router.post(
+    "/api/memory/admin/clear", dependencies=[Depends(refuse_on_device_listener)]
+)
 def admin_clear(body: AdminClearRequest) -> Dict:
     """Wipe memory for an eval scenario reset.  Eval-only.
 
@@ -628,7 +1040,9 @@ def admin_clear(body: AdminClearRequest) -> Dict:
     return {"scope": body.scope, "cleared": cleared}
 
 
-@router.post("/api/memory/admin/seed")
+@router.post(
+    "/api/memory/admin/seed", dependencies=[Depends(refuse_on_device_listener)]
+)
 def admin_seed(body: AdminSeedRequest) -> Dict:
     """Bulk-insert knowledge items, bypassing dedup.  Eval-only.
 
@@ -661,7 +1075,11 @@ def admin_seed(body: AdminSeedRequest) -> Dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/entities")
+@router.get(
+    "/api/memory/entities",
+    response_model=List[MemoryEntity],
+    response_model_exclude_unset=True,
+)
 def list_entities(limit: int = Query(100, ge=1, le=500)) -> List[Dict]:
     """List all unique entities with their knowledge counts."""
     return _get_store().get_entities(limit=limit)
@@ -678,7 +1096,11 @@ def get_entity(entity: str, limit: int = Query(20, ge=1, le=200)) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/tools")
+@router.get(
+    "/api/memory/tools",
+    response_model=List[MemoryToolSummary],
+    response_model_exclude_unset=True,
+)
 def tool_summary() -> List[Dict]:
     """Per-tool performance stats."""
     return _get_store().get_tool_summary()
@@ -689,13 +1111,21 @@ def tool_summary() -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/conversations")
+@router.get(
+    "/api/memory/conversations",
+    response_model=List[MemorySession],
+    response_model_exclude_unset=True,
+)
 def list_sessions(limit: int = Query(20, ge=1, le=100)) -> List[Dict]:
     """List conversation sessions with timestamps and turn counts."""
     return _get_store().get_sessions(limit=limit)
 
 
-@router.get("/api/memory/conversations/search")
+@router.get(
+    "/api/memory/conversations/search",
+    response_model=List[MemoryConversationTurn],
+    response_model_exclude_unset=True,
+)
 def search_conversations(
     query: str = Query(..., min_length=1, max_length=500),
     limit: int = Query(20, ge=1, le=100),
@@ -704,7 +1134,11 @@ def search_conversations(
     return _get_store().search_conversations(query, limit=limit)
 
 
-@router.get("/api/memory/conversations/{session_id}")
+@router.get(
+    "/api/memory/conversations/{session_id}",
+    response_model=List[MemoryConversationTurn],
+    response_model_exclude_unset=True,
+)
 def get_session(
     session_id: str,
     limit: int = Query(200, ge=1, le=500),
@@ -718,7 +1152,11 @@ def get_session(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/upcoming")
+@router.get(
+    "/api/memory/upcoming",
+    response_model=List[MemoryKnowledgeItem],
+    response_model_exclude_unset=True,
+)
 def upcoming_items(
     days: int = Query(7, ge=1, le=90),
     include_sensitive: bool = Query(
@@ -740,7 +1178,11 @@ def upcoming_items(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/api/memory/consolidate")
+@router.post(
+    "/api/memory/consolidate",
+    response_model=MemoryConsolidateResponse,
+    response_model_exclude_unset=True,
+)
 def trigger_consolidation(
     max_sessions: int = Query(5, ge=1, le=50),
 ) -> Dict:
@@ -765,7 +1207,11 @@ def trigger_consolidation(
         raise HTTPException(500, f"Consolidation failed: {type(exc).__name__}")
 
 
-@router.post("/api/memory/rebuild-embeddings")
+@router.post(
+    "/api/memory/rebuild-embeddings",
+    response_model=MemoryRebuildEmbeddingsResponse,
+    response_model_exclude_unset=True,
+)
 def rebuild_embeddings() -> Dict:
     """Trigger embedding backfill for items missing embeddings.
 
@@ -788,7 +1234,11 @@ def rebuild_embeddings() -> Dict:
         )
 
 
-@router.post("/api/memory/reconcile")
+@router.post(
+    "/api/memory/reconcile",
+    response_model=MemoryReconcileResponse,
+    response_model_exclude_unset=True,
+)
 def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
     """Manually trigger background memory reconciliation.
 
@@ -818,10 +1268,7 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
             reconciliation_max_tokens,
         )
         from gaia.llm import create_client
-        from gaia.llm.lemonade_client import (
-            no_thinking_kwargs,
-            resolve_local_chat_model,
-        )
+        from gaia.llm.lemonade_client import no_thinking_kwargs
 
         store = _get_store()
         llm: Dict[str, Any] = {}
@@ -829,7 +1276,12 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
         def classify(prompt: str) -> str:
             # Created on first use: a run with no new pairs needs no LLM.
             if not llm:
-                llm["model"] = resolve_local_chat_model()
+                try:
+                    llm["model"] = local_chat_model()
+                except LocalModelError as e:
+                    raise HTTPException(
+                        409, _no_local_model(e, "Memory reconciliation")
+                    ) from e
                 llm["client"] = create_client()
             model = llm["model"]
             raw = llm["client"].chat(
@@ -855,7 +1307,11 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
         raise HTTPException(500, f"Reconciliation failed: {type(exc).__name__}: {exc}")
 
 
-@router.get("/api/memory/embedding-coverage")
+@router.get(
+    "/api/memory/embedding-coverage",
+    response_model=MemoryEmbeddingCoverage,
+    response_model_exclude_unset=True,
+)
 def embedding_coverage() -> Dict:
     """Return embedding status for all knowledge items.
 
@@ -872,7 +1328,11 @@ def embedding_coverage() -> Dict:
         )
 
 
-@router.post("/api/memory/rebuild-fts")
+@router.post(
+    "/api/memory/rebuild-fts",
+    response_model=MemoryRebuildFtsResponse,
+    response_model_exclude_unset=True,
+)
 def rebuild_fts() -> Dict:
     """Rebuild all FTS5 indexes from source tables.
 
@@ -886,7 +1346,11 @@ def rebuild_fts() -> Dict:
         raise HTTPException(500, f"FTS rebuild failed: {type(exc).__name__}")
 
 
-@router.post("/api/memory/prune")
+@router.post(
+    "/api/memory/prune",
+    response_model=MemoryPruneResponse,
+    response_model_exclude_unset=True,
+)
 def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
     """Prune old tool history, conversations, and low-confidence knowledge.
 
@@ -901,9 +1365,9 @@ def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
 
 @router.delete(
     "/api/memory/all",
-    dependencies=[
-        Depends(_require_ui_header),
-    ],
+    dependencies=[Depends(_require_ui_header)],
+    response_model=MemoryClearCounts,
+    response_model_exclude_unset=True,
 )
 def clear_all_memory() -> Dict:
     """Permanently delete all knowledge, tool history, and conversation data.
@@ -923,9 +1387,9 @@ def clear_all_memory() -> Dict:
 
 @router.post(
     "/api/memory/reinitialize",
-    dependencies=[
-        Depends(_require_ui_header),
-    ],
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=MemoryReinitializeResponse,
+    response_model_exclude_unset=True,
 )
 def reinitialize_memory() -> Dict:
     """Wipe all memory and re-run initialization from scratch.
@@ -1015,7 +1479,12 @@ def _do_system_context_refresh() -> Dict:
     return {"stored": stored, "skipped": False}
 
 
-@router.post("/api/memory/refresh-system-context")
+@router.post(
+    "/api/memory/refresh-system-context",
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemorySystemContextRefresh,
+    response_model_exclude_unset=True,
+)
 def refresh_system_context() -> Dict:
     """Re-collect OS, hardware, installed apps, and version facts.
 
@@ -1074,88 +1543,49 @@ _DISCOVERY_SOURCE_LABELS = {
     "ssh_config": "SSH configuration",
 }
 
-# LLM inference prompt (mirrors _INFER_PROMPT in cli.py)
-_INFER_PROMPT = """\
-You are analyzing a user's computing environment to generate personalized profile insights.
-
-Based on the data below, generate 5-10 concise profile facts about this user. Focus on:
-- Professional role or domain (e.g. software developer, data scientist, designer)
-- Key technologies, languages, and tools they regularly use
-- Technical interests and areas of focus
-- Non-technical interests or hobbies (if clearly evident)
-- Personal file landscape (config files, writing, creative projects, data analysis)
-
-Raw data:
-{sections}
-
-Respond with a JSON array of insight objects. Each object must have:
-  "content"    - A clear, specific fact about the user (1 sentence, ≤120 chars)
-  "confidence" - Float 0.0-1.0 (how confident you are, given the evidence)
-  "domain"     - One of: "work", "technical", "personal", "general"
-
-Rules:
-- Only state what the data clearly supports - do not guess.
-- Skip generic facts that apply to almost everyone.
-- Return ONLY the JSON array, no other text, no markdown fences.
-
-Example output:
-[
-  {{"content": "Primarily a Python developer with strong AI/ML focus", "confidence": 0.9, "domain": "work"}},
-  {{"content": "Regularly contributes to open-source projects on GitHub", "confidence": 0.8, "domain": "technical"}}
-]"""
-
 
 def _sse(event: dict) -> str:
     """Format a dict as an SSE data line."""
     return f"data: {json.dumps(event)}\n\n"
 
 
-def _scan_or_reason(source_key: str, scanner) -> Tuple[List[Dict], Optional[str]]:
-    """Run `scanner`, unless this platform has no branch for `source_key`.
-
-    Callers that invoke a scanner directly bypass the ``scan_all`` platform
-    gate, so a source with no branch here would stream nothing and read as
-    "you have none" rather than "GAIA cannot look here".
-
-    Args:
-        source_key: A discovery source name as used by ``scan_all``.
-        scanner: Zero-argument callable returning the scanner's fact dicts.
-
-    Returns:
-        ``(items, message)``. `message` is a user-facing line to stream when the
-        source cannot run or failed, and is None when the scan succeeded.
-    """
-    from gaia.agents.base.discovery import covered_by_twin, unsupported_reason
-
-    if covered_by_twin(source_key):
-        return [], None
-    reason = unsupported_reason(source_key)
-    if reason:
-        return [], f"  {reason}"
-    try:
-        return scanner(), None
-    except Exception as e:
-        cid = _log_server_error(f"inference scanner '{source_key}' failed", e)
-        return [], f"  {source_key} unavailable — see server logs (id={cid})"
+def _scanner_failure(source_key: str, exc: Exception) -> str:
+    """Log a failed scanner and return the line to stream."""
+    cid = _log_server_error(f"inference scanner '{source_key}' failed", exc)
+    return f"  {source_key} unavailable — see server logs (id={cid})"
 
 
-def _downloaded_on_this_pc(model_id: str) -> bool:
-    """True when Lemonade lists *model_id* as downloaded.
-
-    Raises:
-        LemonadeClientError: the catalog couldn't be read, or wasn't a model list.
-    """
-    from gaia.llm.lemonade_client import LemonadeClient, _model_ids_match
-
-    # list_models raises on anything but {"data": [{...}, ...]}.
-    catalog = LemonadeClient(verbose=False).list_models(show_all=True)
-    return any(
-        _model_ids_match(entry.get("id"), model_id) and entry.get("downloaded") is True
-        for entry in catalog["data"]
+def _no_local_model(exc: LocalModelError, feature: str = "Profile inference") -> str:
+    """Why *feature* has no local model to run on, and what to do in the app."""
+    model = exc.model
+    if isinstance(exc, LocalModelUncheckedError):
+        cid = _log_server_error(
+            f"{feature.lower()} locality check failed", exc.__cause__
+        )
+        return (
+            f"{feature} runs only on a local model, and "
+            f"GAIA couldn't check '{model}' on this PC: Lemonade's "
+            "model list didn't load. Check that Lemonade is running "
+            f"in Settings > Models > Setup, then try again (id={cid})."
+        )
+    if isinstance(exc, LocalModelNotDownloadedError):
+        return (
+            f"{feature} runs only on a local model, and "
+            f"'{model}' isn't downloaded on this PC. Download it "
+            "under Settings > Models > Model provider > Manage downloads and disk "
+            "space, then try again."
+        )
+    return (
+        f"{feature} runs only on a local model, but "
+        f"the chat model '{model}' isn't one this PC runs. "
+        "Open Settings > Models > Setup, press Run setup again and "
+        "choose a local chat model, then try again."
     )
 
 
-@router.get("/api/memory/stream-discovery")
+@router.get(
+    "/api/memory/stream-discovery", dependencies=[Depends(refuse_on_device_listener)]
+)
 def stream_discovery():
     """Stream system discovery findings as SSE.
 
@@ -1264,7 +1694,9 @@ def stream_discovery():
     )
 
 
-@router.get("/api/memory/stream-inference")
+@router.get(
+    "/api/memory/stream-inference", dependencies=[Depends(refuse_on_device_listener)]
+)
 def stream_inference(include_browser: bool = Query(False)):
     """Stream LLM-assisted profile inference as SSE.
 
@@ -1279,136 +1711,31 @@ def stream_inference(include_browser: bool = Query(False)):
     def _generate():
         try:
             from gaia.agents.base.discovery import SystemDiscovery
-            from gaia.llm import create_client
-            from gaia.llm.lemonade_client import (
-                LemonadeClientError,
-                resolve_chat_model,
-                resolve_default_chat_model,
+            from gaia.agents.base.profile_inference import (
+                build_prompt,
+                collect_sections,
             )
-            from gaia.ui._chat_helpers import _runs_on_this_pc
+            from gaia.llm import create_client
+
+            # Before the scan, so no personal data is read for a run that can't happen.
+            try:
+                model = local_chat_model()
+            except LocalModelError as e:
+                yield _sse({"type": "error", "message": _no_local_model(e)})
+                yield _sse({"type": "done", "total": 0})
+                return
 
             discovery = SystemDiscovery()
             sections: list = []
 
-            if include_browser:
-                yield _sse({"type": "log", "message": "Reading browser history..."})
-                browser_results, msg = _scan_or_reason(
-                    "browser_history", lambda: discovery.scan_browser_history(days=30)
-                )
-                if msg:
-                    yield _sse({"type": "log", "message": msg})
-                elif browser_results:
-                    lines = [f"  {r['content']}" for r in browser_results[:40]]
-                    sections.append(
-                        "BROWSER HISTORY (top domains, last 30 days):\n"
-                        + "\n".join(lines)
-                    )
-                    yield _sse(
-                        {
-                            "type": "log",
-                            "message": f"  Collected {len(browser_results)} domains",
-                        }
-                    )
-
-            yield _sse({"type": "log", "message": "Collecting installed apps..."})
-            app_results, msg = _scan_or_reason(
-                "installed_apps", discovery.scan_installed_apps
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            else:
-                apps = [
-                    r["content"][len("Installed app: ") :].strip()
-                    for r in app_results
-                    if r.get("content", "").startswith("Installed app: ")
-                ]
-                if apps:
-                    sections.append("INSTALLED APPS:\n  " + ", ".join(apps))
-                    yield _sse({"type": "log", "message": f"  Found {len(apps)} apps"})
-
-            yield _sse({"type": "log", "message": "Scanning recent file types..."})
-            ft_results, msg = _scan_or_reason(
-                "recent_file_types", discovery.scan_recent_file_types
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            elif ft_results:
-                lines = [f"  {r['content']}" for r in ft_results]
-                sections.append("RECENT FILE TYPES:\n" + "\n".join(lines))
-
-            yield _sse({"type": "log", "message": "Scanning gaming & media..."})
-            gm_results, msg = _scan_or_reason(
-                "gaming_and_media", discovery.scan_gaming_and_media
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            elif gm_results:
-                lines = [f"  {r['content']}" for r in gm_results]
-                sections.append("GAMING AND MEDIA:\n" + "\n".join(lines))
-
-            yield _sse({"type": "log", "message": "Scanning personal files..."})
-            pf_results, msg = _scan_or_reason(
-                "personal_files", discovery.scan_personal_files
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            elif pf_results:
-                lines = [f"  {r['content']}" for r in pf_results]
-                sections.append("PERSONAL FILES:\n" + "\n".join(lines))
-                yield _sse(
-                    {
-                        "type": "log",
-                        "message": f"  Found {len(pf_results)} personal file insights",
-                    }
-                )
-
-            yield _sse({"type": "log", "message": "Scanning app usage frequency..."})
-            combined = []
-            for source_key, scanner in (
-                ("windows_userassist", discovery.scan_windows_userassist),
-                ("macos_app_usage", discovery.scan_macos_app_usage),
+            for line in collect_sections(
+                discovery,
+                sections,
+                include_browser=include_browser,
+                include_personal_files=True,
+                on_failure=_scanner_failure,
             ):
-                items, msg = _scan_or_reason(source_key, scanner)
-                if msg:
-                    yield _sse({"type": "log", "message": msg})
-                else:
-                    combined.extend(items)
-            if combined:
-                lines = [f"  {r['content']}" for r in combined[:20]]
-                sections.append("FREQUENTLY USED APPS:\n" + "\n".join(lines))
-                yield _sse(
-                    {
-                        "type": "log",
-                        "message": f"  Found {len(combined)} usage signals",
-                    }
-                )
-
-            yield _sse(
-                {"type": "log", "message": "Collecting git identity & projects..."}
-            )
-            git_results, msg = _scan_or_reason(
-                "git_identity", discovery.scan_git_identity
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            else:
-                non_sensitive = [r for r in git_results if not r.get("sensitive")]
-                if non_sensitive:
-                    lines = [f"  {r['content']}" for r in non_sensitive]
-                    sections.append("GIT IDENTITY:\n" + "\n".join(lines))
-
-            manifest_results, msg = _scan_or_reason(
-                "project_manifests", discovery.scan_project_manifests
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            else:
-                non_sensitive = [r for r in manifest_results if not r.get("sensitive")][
-                    :10
-                ]
-                if non_sensitive:
-                    lines = [f"  {r['content']}" for r in non_sensitive]
-                    sections.append("PROJECT MANIFESTS (sample):\n" + "\n".join(lines))
+                yield _sse({"type": "log", "message": line})
 
             if not sections:
                 yield _sse(
@@ -1420,77 +1747,8 @@ def stream_inference(include_browser: bool = Query(False)):
                 yield _sse({"type": "done", "total": 0})
                 return
 
-            prompt_sections = "\n\n".join(sections)
-            prompt = _INFER_PROMPT.format(sections=prompt_sections)
+            prompt = build_prompt(sections)
 
-            # The local model chat runs, so no second model loads; the machine's
-            # default when that pick is a cloud one, since this data stays local.
-            model = resolve_default_chat_model()
-            try:
-                from gaia.llm.hybrid import HybridConfigError, start_model
-
-                try:
-                    picked = start_model(resolve_chat_model())
-                except HybridConfigError as e:
-                    # The default stays local and on disk; say why the pick wasn't used.
-                    logger.warning(
-                        "Profile inference uses %s: the hybrid setting can't be read (%s)",
-                        model,
-                        e,
-                    )
-                    picked = model
-                if (
-                    picked != model
-                    and _runs_on_this_pc(picked)
-                    and _downloaded_on_this_pc(picked)
-                ):
-                    model = picked
-                local = _runs_on_this_pc(model)
-                # Lemonade downloads a missing model on first use, unasked.
-                downloaded = local and _downloaded_on_this_pc(model)
-            except LemonadeClientError as e:
-                cid = _log_server_error("inference locality check failed", e)
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            "Profile inference runs only on a local model, and "
-                            f"GAIA couldn't check '{model}' on this PC: Lemonade's "
-                            "model list didn't load. Check that Lemonade is running "
-                            f"in Settings > Setup, then try again (id={cid})."
-                        ),
-                    }
-                )
-                yield _sse({"type": "done", "total": 0})
-                return
-            if not local:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            f"Profile inference runs only on a local model, but "
-                            f"the chat model '{model}' isn't one this PC runs. "
-                            "Open Settings > Setup, press Run setup again and "
-                            "choose a local chat model, then try again."
-                        ),
-                    }
-                )
-                yield _sse({"type": "done", "total": 0})
-                return
-            if not downloaded:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            "Profile inference runs only on a local model, and "
-                            f"'{model}' isn't downloaded on this PC. Download it "
-                            "under Settings > Agent & model > Manage downloads and disk "
-                            "space, then try again."
-                        ),
-                    }
-                )
-                yield _sse({"type": "done", "total": 0})
-                return
             yield _sse(
                 {
                     "type": "log",
@@ -1620,7 +1878,12 @@ class InferenceCommit(BaseModel):
     insights: List[InferenceCommitItem]
 
 
-@router.post("/api/memory/commit-discovery")
+@router.post(
+    "/api/memory/commit-discovery",
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryCommitResponse,
+    response_model_exclude_unset=True,
+)
 def commit_discovery(body: DiscoveryCommit) -> Dict:
     """Store approved discovery findings. Returns ``{stored: int}``.
 
@@ -1660,7 +1923,12 @@ def commit_discovery(body: DiscoveryCommit) -> Dict:
     return {"stored": stored}
 
 
-@router.post("/api/memory/commit-inference")
+@router.post(
+    "/api/memory/commit-inference",
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryCommitResponse,
+    response_model_exclude_unset=True,
+)
 def commit_inference(body: InferenceCommit) -> Dict:
     """Store approved inference insights, replacing old inferred entries.
 
@@ -1868,7 +2136,11 @@ def set_embedder(body: EmbedderBody) -> Dict[str, Any]:
     return {**_embedder_view(), "changed": changed}
 
 
-@router.get("/api/memory/settings")
+@router.get(
+    "/api/memory/settings",
+    response_model=MemorySettingsResponse,
+    response_model_exclude_unset=True,
+)
 def get_memory_settings(db: ChatDatabase = Depends(get_db)) -> Dict:
     """Return memory-related feature settings.
 
@@ -1881,7 +2153,12 @@ def get_memory_settings(db: ChatDatabase = Depends(get_db)) -> Dict:
     return _get_memory_settings_dict(db)
 
 
-@router.put("/api/memory/settings", dependencies=[Depends(_require_ui_header)])
+@router.put(
+    "/api/memory/settings",
+    dependencies=[Depends(_require_ui_header)],
+    response_model=MemorySettingsUpdateResponse,
+    response_model_exclude_unset=True,
+)
 def update_memory_settings(
     body: MemorySettingsBody,
     db: ChatDatabase = Depends(get_db),

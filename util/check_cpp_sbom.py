@@ -12,7 +12,10 @@ SPDX package, and the SBOM must not list anything the build no longer uses:
 - each vendored tree under cpp/third_party/<dir>/, described by its
   ``*_VERSION.txt`` (``UPSTREAM_URL``, ``UPSTREAM_SHA256``, ``<X>_VERSION``);
 - each dependency named in cpp/vcpkg.json, matched by package name;
-- the root package's ``versionInfo`` equals ``project(gaia-cpp VERSION ...)``.
+- the root package's ``versionInfo`` equals a literal ``project(gaia-cpp VERSION ...)``;
+  when the project takes GAIA's release version (``${GAIA_RELEASE_VERSION}``, read
+  from src/gaia/version.py) the root package carries none, since a copy here would
+  drift at every release.
 
 Run from anywhere: ``python util/check_cpp_sbom.py``. Exit 0 when in sync.
 """
@@ -36,6 +39,9 @@ _BRACKET_COMMENT_RE = re.compile(r"#\[(=*)\[.*?\]\1\]", re.DOTALL)
 _SHA256_RE = re.compile(r"SHA256=([0-9a-fA-F]{64})")
 _PROJECT_RE = re.compile(
     r"^\s*project\s*\(\s*gaia-cpp\s+VERSION\s+([0-9][0-9.]*)", re.MULTILINE
+)
+_PROJECT_FROM_RELEASE_RE = re.compile(
+    r"^\s*project\s*\(\s*gaia-cpp\s+VERSION\s+\$\{GAIA_RELEASE_VERSION\}", re.MULTILINE
 )
 _TAG_RE = re.compile(r"/refs/tags/v?([^/]+?)\.(?:tar\.gz|zip)$")
 # These CMake commands can fetch third-party code without producing a pin the
@@ -232,7 +238,14 @@ def check(cpp_dir: Path, sbom_path: Path) -> List[str]:
         errors.append(f"no root package named {ROOT_PACKAGE!r}")
     else:
         accounted.add(ROOT_PACKAGE)
-        if not project:
+        if not project and _PROJECT_FROM_RELEASE_RE.search(cmake_text):
+            if "versionInfo" in root:
+                errors.append(
+                    f"{ROOT_PACKAGE} carries versionInfo {root.get('versionInfo')!r}, but "
+                    "its version is GAIA's release version from src/gaia/version.py. "
+                    "Remove versionInfo from the root package."
+                )
+        elif not project:
             errors.append(f"{cmake_path}: could not read project(gaia-cpp VERSION ...)")
         elif root.get("versionInfo") != project.group(1):
             errors.append(

@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from gaia.credential_shapes import mask_private_keys
 from gaia.engineering.repository import repository_lock
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
 
 BACKENDS = frozenset({"claude", "codex"})
@@ -93,7 +95,7 @@ def atomic_json(path: Path, value: dict) -> None:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
+        replace_retrying(name, path)
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -122,12 +124,7 @@ def clean_context(text: str) -> str:
         raise ValueError("Select at most 128 KiB of context per snapshot")
     text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
-    text = re.sub(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-        "[REDACTED PRIVATE KEY]",
-        text,
-        flags=re.S,
-    )
+    text = mask_private_keys(text, "[REDACTED PRIVATE KEY]")
     text = re.sub(
         r"(?i)([A-Za-z0-9_.-]*"
         r"(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret|authorization)"

@@ -84,7 +84,11 @@ $tuiDirs   = @($tuiLayouts | ForEach-Object { $_.Dir })
 $uiGuid    = '071ff68a-44b8-5d94-b099-f93e99d1c3f3'
 $uiKey     = "HKCU:\Software\$uiGuid"
 $uiArp     = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uiGuid"
-$uiDefault = "$env:LOCALAPPDATA\Programs\gaia-desktop"
+$uiDefault = "$env:LOCALAPPDATA\Programs\gaia-ui"
+# The desktop app was gaia-desktop before; the published release a PR tests, and
+# an install it upgrades, still use that name and folder.
+$uiLegacyDefault = "$env:LOCALAPPDATA\Programs\gaia-desktop"
+$uiExeNames = @('gaia-ui.exe', 'gaia-desktop.exe')
 $desktop   = [Environment]::GetFolderPath('Desktop')
 $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 $runKey    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -127,12 +131,36 @@ function Ui-Dir {
     return (Get-ItemProperty -Path $uiKey -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation
 }
 
+# The installed app's executable under either name, or $null.
+function Ui-Exe([string]$Dir) {
+    foreach ($n in $uiExeNames) { if ($Dir -and (Test-Path "$Dir\$n")) { return "$Dir\$n" } }
+    return $null
+}
+
+# A setup that ships gaia-ui.exe must have removed gaia-desktop.exe.
+function Assert-NoLegacyUiExe([string]$Dir) {
+    if ((Test-Path "$Dir\gaia-ui.exe") -and (Test-Path "$Dir\gaia-desktop.exe")) { Fail "the setup left the old gaia-desktop.exe in $Dir" }
+}
+
 # The `gaia` the app runs: the one it ships, or, for a release from before it
 # shipped one (the upgrade row's first install), the venv it built.
 function Backend-Gaia {
     $dir = Ui-Dir
     if ($dir -and (Test-Path "$dir\resources\core\gaia.exe")) { return "$dir\resources\core\gaia.exe" }
     return "$gaiaHome\venv\Scripts\gaia.exe"
+}
+
+# The frozen Python core, the only GAIA on the box that can reach its own FLM
+# refusal: the TUI preflight refuses a model Lemonade hides before any backend
+# is asked. install.ps1 puts it in bin; the terminal setup ships it beside
+# gaia-cli; the desktop app carries it under resources\core.
+function Core-Gaia {
+    foreach ($p in "$gaiaHome\bin\gaia.exe", "$tuiDir\gaia.exe", "$gaiaHome\venv\Scripts\gaia.exe") {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    $dir = Ui-Dir
+    if ($dir -and (Test-Path "$dir\resources\core\gaia.exe")) { return "$dir\resources\core\gaia.exe" }
+    return ''
 }
 
 function Wants([string]$Component) {
@@ -181,12 +209,13 @@ function Check-TuiVersion([string[]]$Expected) {
 # ── The Agent UI ──────────────────────────────────────────────────────────────
 function Start-AgentUi {
     $dir = Ui-Dir
-    if (-not $dir -or -not (Test-Path "$dir\gaia-desktop.exe")) { Fail "no installed gaia-desktop.exe to launch (InstallLocation: '$dir')" }
+    $exe = Ui-Exe $dir
+    if (-not $exe) { Fail "no installed gaia-ui.exe to launch (InstallLocation: '$dir')" }
     # These rows install a published release; one before #5629 runs gaia init
     # (several GB of models) on first launch. Later apps ignore the variable.
     $env:GAIA_SKIP_GAIA_INIT = '1'
     if ($env:SETUP_JOURNEY -eq '1') { $env:LEMONADE_BASE_URL = Start-Fake -Catalog -PidFile 'app-fake.pid' }
-    $p = Start-Process -FilePath "$dir\gaia-desktop.exe" -WindowStyle Hidden -PassThru
+    $p = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
     Set-Content -Path "$work\app.pid" -Value $p.Id
     Start-Sleep -Seconds 10
     if ($p.HasExited) { Get-Content "$gaiaHome\electron-main.log" -Tail 50 -ErrorAction SilentlyContinue; Fail "the app exited within 10s of launch (exit $($p.ExitCode))" }
@@ -235,7 +264,7 @@ function Setup-Journey {
     $env:PLAYWRIGHT_BROWSERS_PATH = "$work\playwright-browsers"
     Push-Location "$repo\src\gaia\apps\webui"
     try {
-        # Dependabot writes the Agent UI lockfile with npm 11; the runner's Node 22 ships npm 10.
+        # Dependabot writes the Agent UI lockfile with npm 11; pin npm 11 explicitly so lockfile installs match.
         & npx -y npm@11 ci --ignore-scripts
         if ($LASTEXITCODE -ne 0) { Fail 'npm ci failed in the web UI' }
         & npx playwright install chromium
@@ -255,7 +284,7 @@ function Stop-AgentUi {
         $backendPid = Get-Content $record.FullName -ErrorAction SilentlyContinue
         if ($backendPid) { & taskkill.exe /T /F /PID $backendPid 2>&1 | Out-Null }
     }
-    & taskkill.exe /T /F /IM gaia-desktop.exe 2>&1 | Out-Null
+    foreach ($n in $uiExeNames) { & taskkill.exe /T /F /IM $n 2>&1 | Out-Null }
     Get-Process | Where-Object { $_.Path -and $_.Path -like "$gaiaHome\venv\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 3
 }
@@ -284,7 +313,7 @@ function Start-Fake([switch]$Catalog, [string]$PidFile = 'fake.pid') {
     # (INIT_PROFILES in src/gaia/installer/init_command.py) and the larger
     # default a big machine picks, as downloaded.
     if ($Catalog) { $fakeArgs += '--catalog' }
-    else { $fakeArgs += @('--model', 'Gemma-4-E4B-it-GGUF', '--model', 'user.embeddinggemma-300m-GGUF', '--model', 'Qwen3.6-35B-A3B-GGUF') }
+    else { $fakeArgs += @('--model', 'Gemma-4-E4B-it-GGUF', '--model', 'user.embeddinggemma-300m-GGUF', '--model', 'Qwen4-35B-A3B-GGUF') }
     $p = Start-Process -FilePath $python -ArgumentList $fakeArgs `
         -PassThru -RedirectStandardOutput "$logs\fake-server.out" -RedirectStandardError "$logs\fake-server.err"
     Set-Content -Path "$work\$PidFile" -Value $p.Id
@@ -314,6 +343,63 @@ function One-Shot {
     } else { Write-Host '(no requests reached the fake server)' }
     if ($rc -ne 0) { Fail "the one-shot turn exited $rc" }
     if (-not (Select-String -Path "$logs\oneshot.out" -Pattern 'fake model server' -Quiet)) { Fail 'the one-shot exited 0 but did not print the model''s answer' }
+}
+
+# An FLM backend Lemonade reports as not installed must make init's model pull
+# fail, naming the FLM backend -- never a success, and never a silent timeout.
+# The TUI cannot show this: its preflight refuses a model Lemonade hides, which
+# is the right refusal for a chat but never exercises the backend.
+function InitFlmUnavailable {
+    Use-NewTerminalPath
+    $core = Core-Gaia
+    if (-not $core) { Fail 'no frozen gaia core to run init with' }
+    $env:FAKE_LEMONADE_NPU = '1'
+    $env:FAKE_LEMONADE_FLM_STATE = 'installable'
+    $url = Start-Fake -Catalog
+    $env:LEMONADE_BASE_URL = $url
+    $before = 0
+    if (Test-Path "$logs\fake-requests.jsonl") { $before = @(Get-Content "$logs\fake-requests.jsonl").Count }
+    $savedProfile = $env:USERPROFILE; $savedHome = $env:HOME
+    $initHome = "$work\init-home"
+    New-Item -ItemType Directory -Force -Path $initHome | Out-Null
+    $env:USERPROFILE = $initHome; $env:HOME = $initHome
+    try {
+        & $python $journey bounded --seconds 300 --stdout "$logs\flm.out" --stderr "$logs\flm.err" -- `
+            $core init --profile npu --yes --skip-webui-build --skip-pip-extras
+        $rc = $LASTEXITCODE
+    } finally {
+        $env:USERPROFILE = $savedProfile; $env:HOME = $savedHome
+        Remove-Item Env:\LEMONADE_BASE_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:\FAKE_LEMONADE_NPU -ErrorAction SilentlyContinue
+        Remove-Item Env:\FAKE_LEMONADE_FLM_STATE -ErrorAction SilentlyContinue
+        Stop-Process -Id ([int](Get-Content "$work\fake.pid")) -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host '--- stdout ---'; Get-Content "$logs\flm.out" -ErrorAction SilentlyContinue
+    Write-Host '--- stderr (tail) ---'; Get-Content "$logs\flm.err" -Tail 60 -ErrorAction SilentlyContinue
+    if ($rc -eq 0) { Fail 'with an installable FLM backend, init exited 0' }
+    # The fixture release says "FLM backend" (Lemonade's 400); the newer core
+    # refuses before pulling with "FastFlowLM ... isn't ready". Match the
+    # refusal itself: a bare FastFlowLM mention can come from a progress or
+    # runtime line, and must not pass a timed-out or otherwise failed init.
+    $refusedFastFlow = Select-String -Path "$logs\flm.out", "$logs\flm.err" `
+        -Pattern "FastFlowLM.*isn't ready|isn't ready.*FastFlowLM" -Quiet -ErrorAction SilentlyContinue
+    $refusedLegacy = Select-String -Path "$logs\flm.out", "$logs\flm.err" `
+        -Pattern 'FLM backend' -Quiet -ErrorAction SilentlyContinue
+    if (-not $refusedFastFlow -and -not $refusedLegacy) {
+        Fail "the refusal does not say the FastFlowLM backend isn't ready"
+    }
+    # When the refusal is Lemonade's own 400, it must be a refused pull: that,
+    # and not a preflight, is what the fake was set up to produce.
+    $pulls = @(Get-Content "$logs\fake-requests.jsonl" -ErrorAction SilentlyContinue |
+        Select-Object -Skip $before | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { $_.path -eq '/api/v1/pull' })
+    if ($pulls -and -not ($pulls | Where-Object { $_.status -eq 400 })) {
+        Write-Host ($pulls | Format-Table | Out-String)
+        Fail 'the fake did not answer the FLM pull with a 400'
+    }
+    if (-not $pulls -and -not $refusedFastFlow) {
+        Fail 'the FLM refusal came from neither Lemonade pull nor GAIA FastFlowLM message'
+    }
 }
 
 # First-run setup would install GAIA's own Lemonade, so "no Lemonade" here is
@@ -351,13 +437,13 @@ function Uninstall-Tui {
 }
 function Uninstall-Ui {
     if (-not (Test-Path $uiArp)) { return }
-    $dir = Ui-Dir
+    $exe = Ui-Exe (Ui-Dir)
     $quiet = (Get-ItemProperty -Path $uiArp -Name QuietUninstallString).QuietUninstallString
     Write-Host "desktop app quiet uninstall: $quiet"
     $u = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $quiet -PassThru -Wait
     if ($u.ExitCode -ne 0) { Fail "the desktop app's uninstaller exited $($u.ExitCode)" }
     Wait-Gone $uiArp
-    if ($dir) { Wait-Gone "$dir\gaia-desktop.exe" }
+    if ($exe) { Wait-Gone $exe }
 }
 
 function Setup-Name { return Asset-Name 'win-setup' }
@@ -460,7 +546,8 @@ switch ($Step) {
         }
         if (Wants 'ui') {
             $dir = Ui-Dir
-            if (-not $dir -or -not (Test-Path "$dir\gaia-desktop.exe")) { Fail "the desktop app is not installed (InstallLocation: '$dir')" }
+            if (-not (Ui-Exe $dir)) { Fail "the desktop app is not installed (InstallLocation: '$dir')" }
+            Assert-NoLegacyUiExe $dir
         } elseif (Test-Path $uiKey) { Fail 'the desktop app was installed though it was not chosen' }
     }
 
@@ -472,6 +559,7 @@ switch ($Step) {
         $shown = (Get-ItemProperty -Path $uiArp -Name DisplayVersion).DisplayVersion
         Write-Host "Installed apps now shows the desktop app at $shown"
         if ($shown -ne $version) { Fail "after the upgrade the desktop app is $shown, expected $version" }
+        Assert-NoLegacyUiExe (Ui-Dir)
         if ((Get-Content "$gaiaHome\headless-upgrade-marker" -Raw) -ne (Get-Content "$work\marker.expected" -Raw)) {
             Fail 'the upgrade lost or changed ~\.gaia\headless-upgrade-marker'
         }
@@ -508,6 +596,7 @@ switch ($Step) {
             # install.ps1 put GAIA too.
             if ($env:KIND -eq 'install-ps1') { $env:USERPROFILE = $userHome; $env:HOME = $userHome }
             One-Shot
+            InitFlmUnavailable
         }
     }
 
@@ -524,7 +613,7 @@ switch ($Step) {
         Stop-AgentUi
         Stop-Daemon
         $left = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -eq 'gaia-desktop' -or ($_.Path -and ($_.Path -like "$gaiaHome\venv\*" -or $_.Path -like "*\resources\core\*"))
+            $_.ProcessName -in @('gaia-ui', 'gaia-desktop') -or ($_.Path -and ($_.Path -like "$gaiaHome\venv\*" -or $_.Path -like "*\resources\core\*"))
         }
         if ($left) { Fail "still running after the app was stopped: $(($left | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ')" }
     }
@@ -570,7 +659,7 @@ switch ($Step) {
             $regPath = (Get-ItemProperty -Path 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path
             if ($regPath -like "*$gaiaHome*") { $problems += 'the user PATH still names the sandbox .gaia' }
         } else {
-            foreach ($p in @($tuiLayouts | ForEach-Object { $_.Dir; $_.Arp; $_.Key }) + @($uiArp, $uiDefault, "$desktop\GAIA.lnk", "$desktop\GAIA Terminal UI.lnk",
+            foreach ($p in @($tuiLayouts | ForEach-Object { $_.Dir; $_.Arp; $_.Key }) + @($uiArp, $uiDefault, $uiLegacyDefault, "$desktop\GAIA.lnk", "$desktop\GAIA Terminal UI.lnk",
                            "$startMenu\GAIA.lnk", "$startMenu\GAIA\GAIA Terminal UI.lnk", $fragment)) {
                 if (Test-Path $p) { $problems += "left behind: $p" }
             }
@@ -580,7 +669,7 @@ switch ($Step) {
             if (Test-Path $uiKey) { Write-Host "::warning::$uiKey survived the uninstall" }
         }
         $running = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -in @('gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent') -or ($_.Path -and $_.Path -like "$gaiaHome\venv\*")
+            $_.ProcessName -in @('gaia-ui', 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent') -or ($_.Path -and $_.Path -like "$gaiaHome\venv\*")
         }
         foreach ($r in $running) { $problems += "still running: $($r.ProcessName) ($($r.Path))" }
         foreach ($d in Daemon-Processes) { $problems += "still running: the daemon, pid $($d.ProcessId) ($($d.CommandLine))" }

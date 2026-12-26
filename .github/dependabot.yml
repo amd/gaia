@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Dependabot configuration for automated dependency updates
-# This file configures Dependabot to check for updates to Python, JavaScript, Go, and GitHub Actions dependencies
+# This file configures Dependabot to check for updates to Python, JavaScript, Go, GitHub Actions, and Docker dependencies
 #
 # For detailed documentation on adding/modifying entries, see: docs/reference/dependency-management.mdx
 # Official Dependabot docs: https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
@@ -52,9 +52,8 @@ updates:
         patterns:
           - "*"
 
-  # JavaScript - standalone npm packages outside the root workspace: the
-  # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers
-  # and the VS Code extension. util/check_dependabot.py fails lint if a tracked
+  # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers,
+  # the VS Code extension and the mobile app. util/check_dependabot.py fails lint if a tracked
   # lockfile is missing here (#3525). One grouped PR per directory for minor and
   # patch bumps; each major bump gets its own PR so one migration can't block the rest.
   - package-ecosystem: "npm"
@@ -67,6 +66,7 @@ updates:
       - "/.claude/skills/oss-dashboard/template"
       - "/workers/website-router"
       - "/src/vscode/gaia"
+      - "/src/gaia/apps/mobile"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -122,3 +122,18 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/docs"
+      - "/workers/agent-hub"
+      - "/.devcontainer"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "security"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7

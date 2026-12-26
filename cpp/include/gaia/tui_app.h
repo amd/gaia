@@ -95,8 +95,6 @@ public:
     /// Deny the pending request and every future one.
     void shutdown();
 
-    bool isShutdown() const;
-
 private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
@@ -179,7 +177,6 @@ public:
     std::string renderToString(int width = 80, int height = 24);
 
     TuiTranscript& transcript() { return *transcript_; }
-    TuiConfirmBroker& confirmBroker() { return *broker_; }
 
     bool busy() const { return busy_.load(); }
     bool cancelling() const { return cancelling_.load(); }

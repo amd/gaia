@@ -46,6 +46,7 @@ from gaia.daemon.instance import (
 )
 from gaia.daemon.lock import StartLock
 from gaia.env import is_internal_secret
+from gaia.home import env_path
 from gaia.log_rotation import rotate_if_oversized
 from gaia.logger import get_logger
 from gaia.utils.terminal import background_popen_kwargs, popen_outliving_job
@@ -108,6 +109,9 @@ _ENSURE_TIMEOUT = (5.0, 900.0)
 # A cold start's health wait (60s) plus a start already in flight. Keep
 # gaiainit.CheckTimeout in the TUI above this plus daemon start (60s).
 _LEMONADE_ENSURE_TIMEOUT = (5.0, 80.0)
+
+# How long a killed daemon may take to release its GAIA home lock.
+_RECLAIM_SETTLE_S = 5.0
 
 # How long `gaia daemon stop` waits before tree-killing. Shutdown now stops
 # GAIA's Lemonade Server, so this must outlast that teardown or a
@@ -345,6 +349,14 @@ def start_or_attach(
             )
             terminate_instance(inst)
             _clear_busy(None)
+            # Its lock frees once the OS has reaped it, a moment after the kill.
+            _refuse_spawn_beside_another_daemon(wait=_RECLAIM_SETTLE_S)
+        else:
+            starting = _await_starting_daemon(timeout, on_progress)
+            if starting is not None:
+                _set_deferred_notice(None)
+                return starting
+            _refuse_spawn_beside_another_daemon()
         missing = missing_daemon_deps()
         if missing:
             raise DaemonStartError(
@@ -354,6 +366,80 @@ def start_or_attach(
                 "(or uv pip install), then retry."
             )
         return _spawn_and_wait(timeout, on_progress, drop_env)
+
+
+def _await_starting_daemon(
+    timeout: float, on_progress: Optional[ProgressCallback] = None
+) -> Optional[DaemonInstance]:
+    """Wait for a daemon that holds this GAIA home's lock to answer, and return it.
+
+    A daemon takes the lock before it registers or binds its port, so one still
+    starting looks like a silent daemon. None when no other daemon holds the lock.
+
+    Raises:
+        DaemonBusyError: it holds the lock but did not answer within *timeout*.
+    """
+    from gaia.daemon import singleton
+
+    if not singleton.held_elsewhere():
+        return None
+    started = time.monotonic()
+    deadline = started + timeout
+    next_progress = started + _PROGRESS_AFTER
+    while singleton.held_elsewhere():
+        try:
+            inst = attach(patient=False)
+        except (DaemonBusyError, DaemonHungError):
+            inst = None
+        if inst is not None:
+            logger.info(
+                "daemon: pid=%s port=%s finished starting; using it",
+                inst.pid,
+                inst.port,
+            )
+            return inst
+        now = time.monotonic()
+        if now >= deadline:
+            raise DaemonBusyError(
+                "not starting a second GAIA daemon: one is already running for "
+                f"{singleton.managed_home()} but did not answer within "
+                f"{timeout:.0f}s. Retry in a moment, or run `gaia daemon "
+                "restart` to replace it. Where to look: `gaia daemon logs` "
+                f"({paths.log_path()})."
+            )
+        if now >= next_progress:
+            next_progress = now + _PROGRESS_EVERY
+            logger.info("daemon: waiting %.0fs for a starting daemon", now - started)
+            if on_progress is not None:
+                on_progress(now - started)
+        time.sleep(0.25)
+    # It exited while starting (a second daemon bowing out, or a crash): the
+    # caller decides afresh whether to spawn.
+    return None
+
+
+def _refuse_spawn_beside_another_daemon(wait: float = 0.0) -> None:
+    """Raise when a daemon already manages this GAIA home.
+
+    A missing instance.json, or one that read as gone, does not mean no daemon
+    runs: starting another would take over its Lemonade Server. *wait* gives a
+    daemon just killed that long to let go of the lock.
+    """
+    from gaia.daemon import singleton
+
+    deadline = time.monotonic() + wait
+    while singleton.held_elsewhere() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if singleton.held_elsewhere():
+        raise DaemonBusyError(
+            "not starting a second GAIA daemon: one is already running for "
+            f"{singleton.managed_home()} but did not answer, so it may be busy. "
+            "Retry in a moment, or run `gaia daemon restart` to replace it. "
+            f"Where to look: `gaia daemon logs` ({paths.log_path()})."
+        )
+    problem = singleton.registered_elsewhere()
+    if problem is not None:
+        raise DaemonStartError(f"not starting a second GAIA daemon: {problem}")
 
 
 _JOBS_AT_WORK_SQL = (
@@ -418,6 +504,24 @@ def remove_local_work(check: Callable[[], Optional[str]]) -> None:
     """Undo :func:`add_local_work`."""
     if check in _LOCAL_WORK:
         _LOCAL_WORK.remove(check)
+
+
+def deferred_notice_still_current() -> bool:
+    """Whether the remembered deferral still describes the running daemon.
+
+    Clears it when the daemon has since been replaced (by another process,
+    or by the restart the notice itself suggests), so a long-lived backend
+    does not keep announcing an update that is no longer pending (#6002).
+    """
+    try:
+        inst = attach()
+    except Exception as e:
+        logger.debug("daemon: could not attach to check deferral freshness: %s", e)
+        inst = None
+    if inst is None or runs_replaced_install(inst) is None:
+        _set_deferred_notice(None)
+        return False
+    return True
 
 
 def deferred_restart_notice() -> Optional[str]:
@@ -594,12 +698,10 @@ def _daemon_env(drop: tuple = ()) -> dict:
         and name not in drop
     }
     # The daemon runs from its host dir, so a relative path must not follow it.
-    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
-        raw = env.get(name, "").strip()
-        if raw:
-            env[name] = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
-    if env.get(paths.HOME_ENV_VAR):
-        env[paths.HOME_ENV_VAR] = os.path.abspath(env[paths.HOME_ENV_VAR])
+    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR", paths.HOME_ENV_VAR):
+        path = env_path(env.get(name))
+        if path:
+            env[name] = os.path.abspath(path)
     if env.get("PYTHONPATH"):
         env["PYTHONPATH"] = os.pathsep.join(
             os.path.abspath(entry) if entry else entry
@@ -696,6 +798,21 @@ def _spawn_and_wait(
                 on_progress(elapsed)
         rc = proc.poll()
         if rc is not None:
+            # Code 0 is a clean bow-out: another daemon came up for this home
+            # first, e.g. one a killed launcher spawned just before releasing the lock.
+            other = read_instance() if rc == 0 else None
+            if (
+                other is not None
+                and not _is_spawned_daemon(other.pid, proc.pid)
+                and is_live(other)
+            ):
+                _check_version(other)
+                logger.info(
+                    "daemon: pid=%s port=%s already serves this home; using it",
+                    other.pid,
+                    other.port,
+                )
+                return other
             raise DaemonStartError(
                 f"the daemon process exited early (code {rc}) before registering. "
                 f"See the daemon log at {paths.log_path()}."
@@ -1162,9 +1279,10 @@ def release_lemonade_client(
     """Release a registration from :func:`register_lemonade_client`.
 
     Returns:
-        The daemon's answer (``clients`` left, whether it ``unloaded``), or None
-        when there was nothing to release: the daemon has exited, or already
-        dropped the registration.
+        The daemon's answer (``clients`` left; the agents are stopped and the
+        models unloaded after it answers, ``unloading``), or None when there
+        was nothing to release: the daemon has exited, or already dropped the
+        registration.
 
     Raises:
         DaemonError: The daemon could not be reached or refused the release.

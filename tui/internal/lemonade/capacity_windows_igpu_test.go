@@ -29,11 +29,11 @@ func withCarveOut(t *testing.T, gb float64) {
 func largeDefault(t *testing.T) Recommended {
 	t.Helper()
 	for _, r := range RecommendedFor("local") {
-		if r.ID == "Qwen3.6-35B-A3B-GGUF" {
+		if r.ID == "Qwen4-35B-A3B-GGUF" {
 			return r
 		}
 	}
-	t.Fatal("Qwen3.6-35B-A3B-GGUF is not a local recommendation")
+	t.Fatal("Qwen4-35B-A3B-GGUF is not a local recommendation")
 	return Recommended{}
 }
 

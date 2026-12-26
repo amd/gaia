@@ -11,8 +11,6 @@ back to the document it came from.
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.ui.sse_handler import SSEOutputHandler
@@ -21,14 +19,6 @@ _CHUNKS = [
     "Liquidation preference: 1x non-participating.",
     "Valuation cap of $12M post-money.",
 ]
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 class _RagHost(RAGToolsMixin):

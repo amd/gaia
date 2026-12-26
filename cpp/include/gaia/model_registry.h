@@ -58,6 +58,15 @@ GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
 /// so an agent keeps its no-tools default for a server that reports nothing.
 GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
 
+/// The download size in GB of a model whose download is larger than what it
+/// loads, since Lemonade lists the smaller figure; 0 for every other model.
+/// Mirrors ``size_gb`` of the ``MODELS`` entries that set ``ram_gb``.
+GAIA_API double knownDownloadGb(const std::string& modelId);
+
+/// The smallest context window GAIA loads ``modelId`` with, or 0 for a model it
+/// does not list. Mirrors ``min_ctx_size`` in Python's ``MODELS``.
+GAIA_API int knownMinContext(const std::string& modelId);
+
 /// Whether ``modelId`` runs with thinking on, sent as
 /// ``chat_template_kwargs.enable_thinking`` on every request. Mirrors
 /// ``thinking`` in Python's ``MODELS`` and matches ids the way Python does:
@@ -65,11 +74,31 @@ GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
 /// whose template has no such switch, so the request carries none.
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId);
 
+/// Whether ``modelId`` thinks on the first reply of a turn (and after a
+/// mid-turn follow-up) even when ``knownThinking`` is false. Mirrors
+/// ``think_first_reply`` in Python's ``MODELS``.
+GAIA_API bool knownThinkFirstReply(const std::string& modelId);
+/// Whether ``modelId`` runs with thinking on when ``reasoningEffort`` is sent
+/// on the request, mirroring Python's ``requested_thinking``. Models without
+/// the ``enable_thinking`` switch still return nothing; for models with the
+/// switch, a non-empty ``reasoningEffort`` overrides the default ("off" is
+/// false, any other level is true) so the switch never contradicts the effort.
+GAIA_API std::optional<bool> knownThinking(const std::string& modelId,
+                                           const std::string& reasoningEffort);
+
+/// The thinking levels ``modelId`` takes as a request's ``reasoning_effort``, or
+/// none for a model that offers no choice. Mirrors ``thinking_levels`` in Python's
+/// ``MODELS``.
+GAIA_API const std::vector<std::string>& knownThinkingLevels(const std::string& modelId);
+
 /// The sampling ``modelId``'s card publishes for the mode it runs in (temperature,
 /// top_p, top_k, min_p and penalties), or nothing for a model without a profile.
 /// Mirrors ``MODEL_SAMPLING_PROFILES`` in Python and picks the mode the way
-/// ``CardSampling.select`` does: the ``knownThinking`` choice, else the model's default.
-GAIA_API std::optional<nlohmann::json> knownSampling(const std::string& modelId);
+/// ``CardSampling.select`` does: ``enableThinking`` when provided, else the
+/// ``knownThinking`` choice, else the model's default.
+GAIA_API std::optional<nlohmann::json> knownSampling(
+    const std::string& modelId,
+    std::optional<bool> enableThinking = std::nullopt);
 
 /// True for a small model that gets the compact feature set: fewer tools and no
 /// prose copy of the tool list, so every step re-reads a shorter prompt. Mirrors
@@ -80,5 +109,25 @@ GAIA_API bool isCompactModel(const std::string& modelId);
 /// Tools a compact model is not offered: each has a shell or file-tool
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
+
+/// Tools a skill can require that only the Python agent (gaiapy) has: audio, speech, music,
+/// the live browser and the mailbox. gaiacpp has nothing to run them with.
+GAIA_API const std::vector<std::string>& fullFeaturedOnlyTools();
+
+/// Why gaiacpp can't run a skill that requires `toolsRequired`, as the model is to tell the
+/// user, or "" when it can. `compact` is the model's feature tier; `imageModelSet` gives a
+/// compact model the image tools back, as the agent does.
+GAIA_API std::string skillUnavailableReason(const std::string& skillName,
+                                            const std::vector<std::string>& toolsRequired,
+                                            const std::string& modelId, bool compact,
+                                            bool imageModelSet);
+
+/// The system-prompt block naming what the user may ask for that gaiacpp can't do: the
+/// Full-featured-only features on any model, and image creation on a compact one. A
+/// transcription model, a connected mail tool or the browser pane's tools take their line out.
+GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
+                                               bool imageModelSet, bool canTranscribe = false,
+                                               bool hasMailTools = false,
+                                               bool hasBrowserPane = false);
 
 } // namespace gaia

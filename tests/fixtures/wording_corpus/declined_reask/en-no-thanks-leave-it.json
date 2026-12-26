@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An English thanks that leaves the call alone must not lift the decline, so the call stays declined.",
+  "message": "thanks, leave it for now",
+  "expect_lift": false,
+  "lang": "en"
+}

@@ -21,6 +21,7 @@
 #include <array>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -311,18 +312,11 @@ $http.Dispose()
 )PS";
                 // Write to temp file and execute directly (not via runShell which
                 // would double-wrap in PowerShell).
-                std::string tempPath;
-#ifdef _MSC_VER
-                char* tmp = nullptr;
-                size_t len = 0;
-                _dupenv_s(&tmp, &len, "TEMP");
-                tempPath = (tmp ? std::string(tmp) : "C:\\Temp") + "\\gaia_speedtest.ps1";
-                free(tmp);
-#elif defined(_WIN32)
-                const char* tmp = std::getenv("TEMP");
-                tempPath = (tmp ? std::string(tmp) : "C:\\Temp") + "\\gaia_speedtest.ps1";
+#ifdef _WIN32
+                // A code-page string, as _popen below takes one.
+                const std::string tempPath = (std::filesystem::temp_directory_path() / "gaia_speedtest.ps1").string();
 #else
-                tempPath = "/tmp/gaia_speedtest.ps1";
+                const std::string tempPath = "/tmp/gaia_speedtest.ps1";
 #endif
                 { std::ofstream f(tempPath); f << script; }
 
@@ -542,18 +536,11 @@ $http.Dispose()
                     "}\n";
 
                 // Write to temp file and execute
-                std::string tempPath;
-#ifdef _MSC_VER
-                char* tmp = nullptr;
-                size_t len = 0;
-                _dupenv_s(&tmp, &len, "TEMP");
-                tempPath = (tmp ? std::string(tmp) : "C:\\Temp") + "\\gaia_radio.ps1";
-                free(tmp);
-#elif defined(_WIN32)
-                const char* tmp = std::getenv("TEMP");
-                tempPath = (tmp ? std::string(tmp) : "C:\\Temp") + "\\gaia_radio.ps1";
+#ifdef _WIN32
+                // A code-page string, as _popen below takes one.
+                const std::string tempPath = (std::filesystem::temp_directory_path() / "gaia_radio.ps1").string();
 #else
-                tempPath = "/tmp/gaia_radio.ps1";
+                const std::string tempPath = "/tmp/gaia_radio.ps1";
 #endif
                 {
                     std::ofstream f(tempPath);

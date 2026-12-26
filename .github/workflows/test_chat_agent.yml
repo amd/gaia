@@ -18,8 +18,10 @@ on:
       # test_registry.py's importorskip cases actually run (#2240).
       - 'src/gaia/agents/registry.py'
       - 'tests/unit/agents/test_registry.py'
+      - 'src/gaia/browser/**'
       - 'src/gaia/web/**'
       - 'src/gaia/rag/**'
+      - 'src/gaia/filesystem/index.py'
       - 'src/gaia/chat/**'
       - 'src/gaia/llm/**'
       - 'src/gaia/ui/**'
@@ -61,11 +63,13 @@ on:
       - 'tests/unit/test_skill_loads_with.py'
       - 'tests/unit/test_skill_tools_same_turn.py'
       - 'tests/unit/test_tool_admission_order.py'
+      - 'tests/unit/test_shell_prompt_instead_of_refuse.py'
       - 'tests/unit/chat/test_session_prompt_context.py'
       - 'src/gaia/eval/retrieval/**'
       - 'tests/unit/rag/test_retrieval_bench_harness.py'
       - 'setup.py'
       - '.github/workflows/test_chat_agent.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -108,8 +112,10 @@ on:
       # test_registry.py's importorskip cases actually run (#2240).
       - 'src/gaia/agents/registry.py'
       - 'tests/unit/agents/test_registry.py'
+      - 'src/gaia/browser/**'
       - 'src/gaia/web/**'
       - 'src/gaia/rag/**'
+      - 'src/gaia/filesystem/index.py'
       - 'src/gaia/chat/**'
       - 'src/gaia/llm/**'
       - 'src/gaia/ui/**'
@@ -151,11 +157,13 @@ on:
       - 'tests/unit/test_skill_loads_with.py'
       - 'tests/unit/test_skill_tools_same_turn.py'
       - 'tests/unit/test_tool_admission_order.py'
+      - 'tests/unit/test_shell_prompt_instead_of_refuse.py'
       - 'tests/unit/chat/test_session_prompt_context.py'
       - 'src/gaia/eval/retrieval/**'
       - 'tests/unit/rag/test_retrieval_bench_harness.py'
       - 'setup.py'
       - '.github/workflows/test_chat_agent.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -213,7 +221,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
@@ -284,6 +294,7 @@ jobs:
             tests/unit/test_skill_loads_with.py \
             tests/unit/test_skill_tools_same_turn.py \
             tests/unit/test_tool_admission_order.py \
+            tests/unit/test_shell_prompt_instead_of_refuse.py \
             tests/unit/chat/test_session_prompt_context.py \
             tests/unit/rag/test_retrieval_bench_harness.py \
             -v --tb=short

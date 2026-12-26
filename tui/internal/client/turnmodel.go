@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/catalog"
 )
 
 // modelSwitchContract is the flagship contract from which a turn's `model`
@@ -73,9 +75,9 @@ func (s *SSEClient) CheckModelSwitch(ctx context.Context) error {
 	if !contractAtLeast(peer.version, modelSwitchContractMajor, modelSwitchContractMinor) {
 		return fmt.Errorf(
 			"the installed '%s' agent speaks contract %s, and switching models in a "+
-				"conversation needs %d.%d or newer — update it with `%s` then `%s`",
+				"conversation needs %d.%d or newer — update it with `%s`",
 			s.agentID, peer.versionLabel(), modelSwitchContractMajor, modelSwitchContractMinor,
-			updateCommand("uninstall", s.agentID), updateCommand("install", s.agentID))
+			catalog.InstallCommand)
 	}
 	return nil
 }

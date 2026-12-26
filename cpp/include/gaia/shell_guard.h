@@ -30,6 +30,18 @@ namespace gaia {
 
 class Workspace;
 
+/// What a command changes by name, for saving copies before it runs.
+struct ShellWrites {
+    /// Files and folders written, made, moved or deleted, wildcards expanded.
+    std::vector<std::string> paths;
+    /// What mkdir and touch name. A folder already there is left as it is.
+    std::vector<std::string> made;
+    /// For cp and mv: the destination, and the names that land in it when it is a folder.
+    std::vector<std::pair<std::string, std::vector<std::string>>> into;
+    /// Nothing else on the line can change a file.
+    bool complete = true;
+};
+
 struct ShellJudgement {
     /// A place outside the folders, as the command wrote it. "" = none found.
     std::string outsideWord;
@@ -43,6 +55,8 @@ struct ShellJudgement {
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;
+    /// The command on the line that made it opaque, roughly as written. "" = the whole line.
+    std::string opaqueAt;
     /// Set when what runs is decided while the command runs (a program name from a
     /// variable, eval, text piped into a shell): nothing can be said about it at all.
     std::string hidden;
@@ -58,6 +72,10 @@ struct ShellJudgement {
 
     /// Files the command writes by name (redirection, tee, cp), spelled from the folder it runs in.
     std::vector<std::string> written;
+    /// Places the command writes, makes, moves or deletes by name, spelled the same way. A
+    /// wildcard is given as the folder it is read from.
+    std::vector<std::string> changed;
+    ShellWrites writes;
 
     /// More than one command on the line: a chain, a pipe, a subshell or a substitution.
     bool compound = false;
@@ -67,7 +85,7 @@ struct ShellJudgement {
 
 /// Judge `command` as bash would run it standing in `cwd`, with `env` laid over
 /// this process's environment. With no workspace, paths are not judged: only
-/// `opaque`, `hidden`, `network` and `compound` are filled.
+/// `opaque`, `hidden`, `network`, `writes` and `compound` are filled.
 GAIA_API ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                           const std::map<std::string, std::string>& env, const Workspace* ws);
 

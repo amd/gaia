@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from gaia.config import default_gaia_home
+from gaia.home import default_gaia_home, env_path
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -59,12 +59,12 @@ def is_daemon_cmdline(cmdline: List[str]) -> bool:
 
 def home_from_environ(environ: dict) -> Path:
     """The daemon home a process with *environ* uses (see :func:`paths.host_dir`)."""
-    override = environ.get("GAIA_DAEMON_HOME")
+    override = env_path(environ.get("GAIA_DAEMON_HOME"))
     if override:
-        return Path(override)
-    gaia_home = environ.get("GAIA_HOME", "").strip()
+        return override
+    gaia_home = env_path(environ.get("GAIA_HOME"))
     if gaia_home:
-        return Path(os.path.expandvars(os.path.expanduser(gaia_home))) / "host"
+        return gaia_home / "host"
     default = default_gaia_home()
     user_home = environ.get("USERPROFILE" if os.name == "nt" else "HOME")
     if user_home:
@@ -80,8 +80,10 @@ def find_daemons() -> List[DaemonProcess]:
     """
     import psutil
 
+    from gaia.utils.process_tree import readable_processes
+
     found = {}
-    for proc in psutil.process_iter(["pid", "ppid", "cmdline", "create_time"]):
+    for proc in readable_processes(["pid", "ppid", "cmdline", "create_time"]):
         if not is_daemon_cmdline(proc.info["cmdline"] or []):
             continue
         try:

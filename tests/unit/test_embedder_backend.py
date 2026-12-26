@@ -77,7 +77,7 @@ def _loads(calls):
 def test_only_the_embedder_backend_is_managed_under_either_name(not_macos):
     assert manages_embedder_backend(DEFAULT_EMBEDDING_MODEL)
     assert manages_embedder_backend("embeddinggemma-300m-GGUF")
-    assert not manages_embedder_backend("Qwen3.6-35B-A3B-GGUF")
+    assert not manages_embedder_backend("Qwen4-35B-A3B-GGUF")
     assert not manages_embedder_backend("Gemma-4-E4B-it-GGUF")
 
 
@@ -125,23 +125,41 @@ def test_the_embedder_loads_on_lemonades_gpu_backend_and_saves_it(not_macos):
         {
             "model_name": DEFAULT_EMBEDDING_MODEL,
             "llamacpp_backend": "vulkan",
-            "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+            "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
             "save_options": True,
         }
     ]
 
 
-def test_the_cpu_fallback_drops_the_gpu_table_placement(not_macos):
+def test_the_cpu_fallback_drops_an_explicit_gpu_table_placement(not_macos):
     # The CPU backend has no Vulkan0 buffer; llama-server would refuse to start.
     calls = []
     client = _recording_client(calls, failing_backends=("vulkan",))
 
-    client.load_model(DEFAULT_EMBEDDING_MODEL, prompt=False)
+    client.load_model(
+        DEFAULT_EMBEDDING_MODEL,
+        prompt=False,
+        llamacpp_args=with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+    )
 
     loads = _loads(calls)
     assert loads[0]["llamacpp_args"] == with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
     assert loads[-1]["llamacpp_backend"] == "cpu"
     assert loads[-1]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
+
+
+def test_other_embedder_with_embedder_args_gets_no_vulkan0_override(not_macos):
+    """Explicit EMBEDDER_LLAMACPP_ARGS must never gain --override-tensor token_embd=Vulkan0."""
+    calls = []
+    client = _recording_client(calls)
+
+    client.load_model(
+        "nomic-embed-text-v2-moe-GGUF",
+        prompt=False,
+        llamacpp_args=EMBEDDER_LLAMACPP_ARGS,
+    )
+
+    assert _loads(calls)[0]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
 
 
 @pytest.mark.parametrize("devices", [{}, {"amd_igpu": {"available": False}}])
@@ -248,7 +266,7 @@ def test_the_first_embedding_loads_the_embedder_once(not_macos):
     """Lemonade's own auto-load would reuse a CPU pin saved by an older GAIA."""
     calls = []
     client = _recording_client(calls)
-    client.model = "Qwen3.6-35B-A3B-GGUF"
+    client.model = "Qwen4-35B-A3B-GGUF"
 
     client.embeddings("one", model=DEFAULT_EMBEDDING_MODEL)
     client.embeddings("two", model=DEFAULT_EMBEDDING_MODEL)
@@ -261,7 +279,7 @@ def test_the_first_embedding_loads_the_embedder_once(not_macos):
         "embeddings",
     ]
     assert _loads(calls)[0]["llamacpp_backend"] == "vulkan"
-    assert client.model == "Qwen3.6-35B-A3B-GGUF"
+    assert client.model == "Qwen4-35B-A3B-GGUF"
 
 
 def test_other_embedders_are_not_loaded_first(not_macos):
@@ -290,9 +308,9 @@ def test_chat_models_get_no_embedder_ubatch_or_backend(not_macos):
     calls = []
     client = _recording_client(calls)
 
-    client.load_model("Qwen3.6-35B-A3B-GGUF", prompt=False)
+    client.load_model("Qwen4-35B-A3B-GGUF", prompt=False)
 
-    assert _loads(calls) == [{"model_name": "Qwen3.6-35B-A3B-GGUF"}]
+    assert _loads(calls) == [{"model_name": "Qwen4-35B-A3B-GGUF"}]
 
 
 # ── ROCm: the embedder runs on the CPU (#5267) ────────────────────────────
@@ -355,11 +373,7 @@ def test_without_rocm_the_embedder_request_is_unchanged(
         {
             "model_name": DEFAULT_EMBEDDING_MODEL,
             "llamacpp_backend": default_backend,
-            "llamacpp_args": (
-                with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
-                if default_backend == "vulkan"
-                else EMBEDDER_LLAMACPP_ARGS
-            ),
+            "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
             "save_options": True,
         }
     ]
@@ -419,11 +433,11 @@ def test_embedded_lemonade_saves_the_embedder_ubatch_but_no_backend(
     tmp_path, not_macos
 ):
     options = _options_after_write_config(
-        tmp_path, {"builtin.Qwen3.6-35B-A3B-GGUF": {"ctx_size": 65536}}
+        tmp_path, {"builtin.Qwen4-35B-A3B-GGUF": {"ctx_size": 65536}}
     )
 
     assert options[DEFAULT_EMBEDDING_MODEL] == {"llamacpp_args": EMBEDDER_LLAMACPP_ARGS}
-    assert options["builtin.Qwen3.6-35B-A3B-GGUF"] == {"ctx_size": 65536}
+    assert options["builtin.Qwen4-35B-A3B-GGUF"] == {"ctx_size": 65536}
 
 
 @pytest.mark.parametrize("system", ["Darwin", "Windows", "Linux"])
@@ -495,16 +509,20 @@ def test_an_unreadable_options_file_fails_loudly(tmp_path, not_macos):
         manager.write_config()
 
 
-def test_embedded_lemonade_keeps_the_gpu_table_placement_with_vulkan(
+def test_embedded_lemonade_strips_saved_gpu_table_placement_even_with_vulkan(
     tmp_path, not_macos
 ):
+    """Upgrade cleanup: strip --override-tensor token_embd=Vulkan0 saved by earlier RCs."""
     saved = {
         "llamacpp_backend": "vulkan",
         "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
     }
     options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
 
-    assert options[DEFAULT_EMBEDDING_MODEL] == saved
+    assert options[DEFAULT_EMBEDDING_MODEL] == {
+        "llamacpp_backend": "vulkan",
+        "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
+    }
 
 
 @pytest.mark.parametrize("backend", ["cpu", "rocm", None])

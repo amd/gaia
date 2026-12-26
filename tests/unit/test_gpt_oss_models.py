@@ -60,6 +60,7 @@ class TestRegistry:
         for model_id in GGUF_BUILDS:
             assert model_id not in lc.DEFAULT_MODEL_LADDER
         assert lc.OPTIONAL_CHAT_MODELS == (
+            lc.RETIRED_LARGE_DEFAULT_MODEL_NAME,
             "user.ggml-gpt-oss-20b-MXFP4-GGUF",
             lc.MUSE_GLIMMER_MODEL_NAME,
             "gpt-oss-120b-mxfp-GGUF",
@@ -81,6 +82,7 @@ class TestFit:
             (
                 STRIX_HALO_128,
                 [
+                    lc.RETIRED_LARGE_DEFAULT_MODEL_NAME,
                     "user.ggml-gpt-oss-20b-MXFP4-GGUF",
                     lc.MUSE_GLIMMER_MODEL_NAME,
                     "gpt-oss-120b-mxfp-GGUF",
@@ -88,18 +90,28 @@ class TestFit:
             ),
             (
                 STRIX_HALO_64,
-                ["user.ggml-gpt-oss-20b-MXFP4-GGUF", lc.MUSE_GLIMMER_MODEL_NAME],
+                [
+                    lc.RETIRED_LARGE_DEFAULT_MODEL_NAME,
+                    "user.ggml-gpt-oss-20b-MXFP4-GGUF",
+                    lc.MUSE_GLIMMER_MODEL_NAME,
+                ],
             ),
             (DGPU, ["user.ggml-gpt-oss-20b-MXFP4-GGUF"]),
             (
                 CPU_ONLY,
-                ["user.ggml-gpt-oss-20b-MXFP4-GGUF", lc.MUSE_GLIMMER_MODEL_NAME],
+                [
+                    lc.RETIRED_LARGE_DEFAULT_MODEL_NAME,
+                    "user.ggml-gpt-oss-20b-MXFP4-GGUF",
+                    lc.MUSE_GLIMMER_MODEL_NAME,
+                ],
             ),
             (MAC_M4, []),
         ],
     )
     def test_optional_models_offered_only_where_they_fit(self, info, expected):
-        assert lc.optional_chat_models_that_fit(_cap(info)) == expected
+        assert (
+            lc.optional_chat_models_that_fit(_cap(info), experimental=False) == expected
+        )
 
     def test_twenty_needs_about_15gb_at_its_floor(self):
         kv = model_fit.kv_cache_gb(TWENTY.kv_bytes_per_token, TWENTY.min_ctx_size)

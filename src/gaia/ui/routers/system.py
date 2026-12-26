@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -31,7 +31,10 @@ from gaia.llm.lemonade_client import (
     resolve_lemonade_base_url,
     runs_on_npu,
 )
-from gaia.llm.lemonade_manager import gpu_display_info
+from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
+from gaia.llm.model_origin import model_place
+from gaia.llm.model_server_info import entry_ctx_size
+from gaia.tls import client_ssl_context
 
 from .. import security, warmup
 from ..agent_loop import resolve_agent_mode
@@ -39,6 +42,7 @@ from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import (
     DownloadProgress,
+    ExperimentalBackendsRequest,
     InitTaskInfo,
     ModelServerBackendRequest,
     ModelServerInfo,
@@ -50,6 +54,7 @@ from ..models import (
     SystemStatus,
     UnloadModelResponse,
     WarmUpStatus,
+    WireModel,
     WorkInProgress,
 )
 from ..run_manager import run_manager
@@ -101,7 +106,9 @@ async def _pull_body(model_name: str) -> Dict[str, Any]:
     base_url = resolve_lemonade_base_url()
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0, verify=await client_ssl_context()
+        ) as client:
             resp = await client.get(
                 f"{base_url}/models", params={"show_all": "true"}, headers=headers
             )
@@ -345,7 +352,9 @@ async def _stream_lemonade_pull(
                 {**starting, "message": "Getting the NPU backend ready…"},
             )
             await asyncio.to_thread(_install_npu_backend, model_name)
-        async with httpx.AsyncClient(timeout=client_timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=client_timeout, verify=await client_ssl_context()
+        ) as client:
             async with client.stream(
                 "POST", f"{base_url}/pull", json=payload, headers=headers
             ) as resp:
@@ -620,6 +629,9 @@ def _loaded_chat_entry(
 # Most the Lemonade probes in /api/system/status may take together.
 _STATUS_PROBE_BUDGET_S = 20.0
 
+# Addresses a model server answered at since this backend started.
+_answered_urls: set = set()
+
 # The daemon start of GAIA's own stopped server that a status poll asked for.
 _own_server_restart: Optional[threading.Thread] = None
 _own_server_restart_failed_at: Optional[float] = None
@@ -695,7 +707,12 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # renders the same answer. Never fatal: a banner losing its hint is far
     # better than the status endpoint failing.
     try:
-        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+        from gaia.llm.lemonade_launcher import (
+            NOT_INSTALLED_START_HINT,
+            describe_chosen_server_hint,
+            describe_start_hint,
+            gaia_runs_lemonade,
+        )
 
         # GAIA starts its own server by itself; the app has nothing to tell
         # the user to run, so its own "it starts on its own" line shows.
@@ -705,6 +722,19 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             hint = describe_start_hint(_MIN_CONTEXT_SIZE)
             status.start_instruction = hint.instruction
             status.start_command = hint.command
+            status.start_hint_key = hint.key
+            status.start_hint_params = dict(hint.params)
+            status_url = resolve_lemonade_base_url()
+            # A server that answered here before is installed, just stopped.
+            if (
+                hint.instruction == NOT_INSTALLED_START_HINT
+                and status_url in _answered_urls
+            ):
+                chosen_hint = describe_chosen_server_hint(status_url)
+                status.start_instruction = chosen_hint.instruction
+                status.start_command = None
+                status.start_hint_key = chosen_hint.key
+                status.start_hint_params = dict(chosen_hint.params)
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 
@@ -730,6 +760,8 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # bounds them all together.
     import httpx
 
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
     async def _probe_lemonade() -> None:
         # Failures of the supplementary probes below: transport, bad JSON, or
         # an unexpected payload shape.
@@ -739,7 +771,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             _restart_gaia_lemonade()
             raise httpx.ConnectError("GAIA's own model server is not running")
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0, verify=await client_ssl_context()
+        ) as client:
             base_url = resolve_lemonade_base_url()
             _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
 
@@ -748,6 +782,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             health_resp = await client.get(f"{base_url}/health", headers=_auth)
             if health_resp.status_code == 200:
                 status.lemonade_running = True
+                _answered_urls.add(base_url)
                 health_data = health_resp.json()
                 status.lemonade_version = health_data.get("version")
                 loaded_models = [
@@ -765,7 +800,10 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                     status.model_device = chat_entry.get("device")
                     # recipe_options.ctx_size is a config echo, not a
                     # measurement: clamp it to the model's real window (#2992).
-                    ctx = (chat_entry.get("recipe_options") or {}).get("ctx_size")
+                    # A reported 0 stays 0: "not measured yet" (#2400).
+                    ctx = entry_ctx_size(chat_entry) or (
+                        chat_entry.get("recipe_options") or {}
+                    ).get("ctx_size")
                     # A cloud entry's ctx_size is a 4096 placeholder, not
                     # the provider's window: leave it unknown, never "too small".
                     if chat_entry.get("recipe") == "cloud":
@@ -873,8 +911,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                                         _target, m.get("size")
                                     )
                                     break
-                            # Model not found in catalog → treat as not downloaded
-                            if status.model_downloaded is None:
+                            # Not in the catalog → not downloaded, unless it may
+                            # be a cloud model whose provider is gone.
+                            if status.model_downloaded is None and model_place(_target):
                                 status.model_downloaded = False
                             _probe_ok("catalog")
                     except probe_errors as exc:
@@ -929,33 +968,27 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                         status, "stats", f"Could not read inference stats: {exc}"
                     )
 
-                # Fetch GPU/NPU/device info (short timeout — supplementary info)
+                # GPU/NPU/device info. Shared with chat turns: this poll must not
+                # queue requests of its own on a Lemonade slow to answer them.
                 try:
-                    sysinfo_resp = await client.get(
-                        f"{base_url}/system-info", timeout=3.0, headers=_auth
+                    hardware = await asyncio.to_thread(
+                        LemonadeClient(verbose=False).get_hardware_info, first_wait=3.0
                     )
-                    if sysinfo_resp.status_code == 200:
-                        devices = sysinfo_resp.json().get("devices", {})
-                        # Build detected_devices list for multi-device support
-                        # (#1220). CPU and GPU are always available — llamacpp
-                        # works on both via cpu/vulkan backends. NPU requires
-                        # explicit hardware detection.
-                        detected = ["cpu", "gpu"]
-                        status.gpu_name, status.gpu_vram_gb = gpu_display_info(devices)
-                        for key, dev in devices.items():
-                            if "npu" in key.lower() and isinstance(dev, dict):
-                                if dev.get("available"):
-                                    detected.append("npu")
-                        status.detected_devices = detected
-                        _probe_ok("devices")
-                    else:
-                        _probe_failed(
-                            status,
-                            "devices",
-                            "Could not read device info: Lemonade returned "
-                            f"HTTP {sysinfo_resp.status_code}.",
-                        )
-                except probe_errors as exc:
+                    devices = hardware.get("devices", {})
+                    # Build detected_devices list for multi-device support
+                    # (#1220). CPU and GPU are always available — llamacpp
+                    # works on both via cpu/vulkan backends. NPU requires
+                    # explicit hardware detection.
+                    detected = ["cpu", "gpu"]
+                    status.gpu_name, status.gpu_vram_gb = gpu_display_info(devices)
+                    status.gpu_names = gpu_names(devices)
+                    for key, dev in devices.items():
+                        if "npu" in key.lower() and isinstance(dev, dict):
+                            if dev.get("available"):
+                                detected.append("npu")
+                    status.detected_devices = detected
+                    _probe_ok("devices")
+                except (*probe_errors, LemonadeClientError) as exc:
                     _probe_failed(
                         status, "devices", f"Could not read device info: {exc}"
                     )
@@ -1130,8 +1163,8 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
 async def request_warm_up(fresh: bool = False):
     """Prime the prompt a new chat's first turn sends; returns the warm-up state.
 
-    Called when the user opens a new chat. Debounced and single-flight, so a
-    repeat call while one runs, or just after one finished, changes nothing.
+    The UI calls it only with ``?fresh=true``. Debounced and single-flight, so
+    a repeat call while one runs, or just after one finished, changes nothing.
     ``?fresh=true`` retries a picked model's load: it skips the debounce and
     runs after a warm-up already under way.
     """
@@ -1162,7 +1195,9 @@ async def _check_model_status(model_name: str) -> ModelStatus:
     try:
         base_url = resolve_lemonade_base_url()
         _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(
+            timeout=5.0, verify=await client_ssl_context()
+        ) as client:
             # Check catalog: is model known and downloaded?
             models_resp = await client.get(
                 f"{base_url}/models",
@@ -1264,12 +1299,16 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     """Save the agent choice and stop the running agent so the next message starts the new one."""
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
-    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.daemon.sidecars.errors import ProgramBusyError, SidecarError
+    from gaia.harnesses import default_harness
+    from gaia.ui.routers.agent_programs import running_program
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
     saved = GaiaConfig.load().flagship_agent
-    if choice == saved:
+    # A terminal session may have moved the agent onto the other program.
+    other_runs = running_program() not in (None, choice)
+    if choice == saved and not other_runs:
         return
     if choice == fetch.NATIVE_FLAGSHIP and fetch.native_flagship() is None:
         looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
@@ -1283,7 +1322,7 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 ),
             },
         )
-    if saved is None and choice == fetch.PYTHON_FLAGSHIP:
+    if saved is None and choice == default_harness() and not other_runs:
         # Already what runs here; saving it makes the terminal UI use it too.
         GaiaConfig.save_key("flagship_agent", choice)
         return
@@ -1312,11 +1351,16 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 "chats": chats,
             },
         )
-    GaiaConfig.save_key("flagship_agent", choice)
-    logger.info("Flagship agent set: %s", choice)
     try:
-        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        # The daemon also sees a terminal's answer, which _busy_chats can't.
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID, switch_to=choice)
+    except ProgramBusyError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"status": "agent_switch_terminal_busy", "message": str(e)},
+        ) from e
     except SidecarError as e:
+        _save_flagship_choice(choice)
         raise HTTPException(
             status_code=500,
             detail={
@@ -1329,6 +1373,17 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 ),
             },
         ) from e
+    _save_flagship_choice(choice)
+
+
+def _save_flagship_choice(choice: str) -> None:
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars import fetch
+
+    GaiaConfig.save_key("flagship_agent", choice)
+    # Drops a terminal's pin, even one the daemon (not running now) could not.
+    fetch.pin_flagship(choice)
+    logger.info("Flagship agent set: %s", choice)
 
 
 def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, Any]:
@@ -1512,6 +1567,32 @@ def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     return GaiaConfig.load().dynamic_tools, False
 
 
+def _history_compaction_fields() -> Dict[str, bool]:
+    """The summarize-older-turns switch as the Settings pane shows it.
+
+    ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
+    otherwise the saved setting.
+    """
+    from gaia.agents.base.history_compaction import (
+        CONFIG_KEY,
+        compaction_env_override,
+    )
+    from gaia.config import GaiaConfig
+
+    try:
+        override = compaction_env_override()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "history_compaction": (
+            override
+            if override is not None
+            else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
+        ),
+        "history_compaction_locked": override is not None,
+    }
+
+
 @router.get("/api/settings", response_model=SettingsResponse)
 async def get_settings(db: ChatDatabase = Depends(get_db)):
     """Get current user settings with model status."""
@@ -1538,6 +1619,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1696,6 +1778,17 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "history_compaction" in request.model_fields_set
+        and request.history_compaction is not None
+    ):
+        # Saved even while GAIA_HISTORY_COMPACTION decides, so it applies once unset.
+        from gaia.agents.base.history_compaction import CONFIG_KEY
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key(CONFIG_KEY, request.history_compaction)
+        logger.info("Chat summaries setting saved: %s", request.history_compaction)
+
+    if (
         "developer_mode" in request.model_fields_set
         and request.developer_mode is not None
     ):
@@ -1743,7 +1836,9 @@ async def update_settings(
         from gaia.llm import local_only
 
         try:
-            result = local_only.apply_policy(request.network_policy)
+            result = await run_in_threadpool(
+                local_only.apply_policy, request.network_policy
+            )
         except (ValueError, OSError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         policy_warnings = result["warnings"]
@@ -1770,6 +1865,7 @@ async def update_settings(
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1779,7 +1875,18 @@ async def update_settings(
     )
 
 
-@router.get("/api/health")
+class AgentUiHealthResponse(WireModel):
+    """The server is up."""
+
+    status: Literal["ok"]
+    service: Literal["gaia-agent-ui"]
+
+
+@router.get(
+    "/api/health",
+    response_model=AgentUiHealthResponse,
+    response_model_exclude_unset=True,
+)
 async def health():
     """Liveness probe. Needs no token, so it returns nothing about the user."""
     return {"status": "ok", "service": "gaia-agent-ui"}
@@ -1793,6 +1900,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     """
     from gaia.config import GaiaConfig
     from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.backend_support import llamacpp_backend_untested
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1800,7 +1908,8 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     )
     from gaia.llm.model_server_info import describe_model_server, server_owner
 
-    preferred = GaiaConfig.load().llamacpp_backend
+    config = GaiaConfig.load()
+    preferred = config.llamacpp_backend
     client = LemonadeClient(verbose=False)
     base_url = client.base_url
     owner = server_owner(base_url, gaia_lemonade_port())
@@ -1815,6 +1924,8 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
             base_url=shown,
             owner=owner,
             preferred_backend=preferred,
+            preferred_backend_tested=not llamacpp_backend_untested(preferred),
+            experimental_backends=config.experimental_backends,
         )
     system_info = None
     system_info_error = None
@@ -1831,6 +1942,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
         preferred_backend=preferred,
         is_cloud_model=cloud_model_provider,
         chat_model_id=custom_model or _default_model_name(),
+        experimental=config.experimental_backends,
     )
     return ModelServerInfo(**info, system_info_error=system_info_error)
 
@@ -1858,7 +1970,8 @@ async def set_model_server_backend(
 ):
     """Save the llama.cpp backend for chat models; it applies on the next load.
 
-    Only a backend GAIA has tested and Lemonade can run on this machine is accepted.
+    Only a backend this panel offers is accepted: one Lemonade can run on this
+    machine, and GAIA has tested unless Experimental backends is on.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
 
@@ -1875,13 +1988,32 @@ async def set_model_server_backend(
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"llama.cpp's '{choice}' backend isn't one GAIA offers here: "
-                        f"it offers only backends it has tested that this machine "
-                        f"can run ({offered})."
+                        f"llama.cpp's '{choice}' backend isn't one GAIA offers here "
+                        f"({offered}). GAIA offers only backends this machine can "
+                        "run, and only ones it has tested unless Experimental "
+                        "backends is on."
                     ),
                 )
         await asyncio.to_thread(GaiaConfig.save_key, "llamacpp_backend", choice)
         return await asyncio.to_thread(_read_model_server, custom_model)
+    except GaiaConfigError as exc:
+        raise _config_http_error(exc) from exc
+
+
+@router.put("/api/system/model-server/experimental", response_model=ModelServerInfo)
+async def set_experimental_backends(
+    body: ExperimentalBackendsRequest, db: ChatDatabase = Depends(get_db)
+):
+    """Turn Experimental backends on or off; a backend already chosen stays chosen."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        await asyncio.to_thread(
+            GaiaConfig.save_key, "experimental_backends", body.enabled
+        )
+        return await asyncio.to_thread(
+            _read_model_server, db.get_setting("custom_model")
+        )
     except GaiaConfigError as exc:
         raise _config_http_error(exc) from exc
 
@@ -1956,7 +2088,20 @@ def _chats_answering() -> list:
     return run_manager.active_sessions()
 
 
-@router.post("/api/system/load-model", status_code=202)
+class LoadModelResponse(WireModel):
+    """The load started in the background."""
+
+    status: Literal["loading"]
+    model: str
+    ctx_size: int
+
+
+@router.post(
+    "/api/system/load-model",
+    status_code=202,
+    response_model=LoadModelResponse,
+    response_model_exclude_unset=True,
+)
 async def load_model_endpoint(body: LoadModelRequest):
     """Trigger loading a model on Lemonade server (non-blocking).
 
@@ -2062,6 +2207,14 @@ async def work_in_progress(request: Request, db: ChatDatabase = Depends(get_db))
                 document_id=doc_id, filename=doc["filename"] if doc else None
             )
         )
+    # A folder still being added: quitting leaves the rest marked interrupted.
+    for job in request.app.state.index_jobs.running():
+        indexing.append(
+            RunningIndexJob(
+                document_id=f"folder-job:{job.id}",
+                filename=Path(job.folder).name or job.folder,
+            )
+        )
     return WorkInProgress(
         answers=answers,
         indexing=indexing,
@@ -2084,7 +2237,7 @@ async def unload_model_endpoint(body: UnloadModelRequest, request: Request):
 
     Only the named model: the embedder and any other loaded model stay. The
     next message loads it again. Refused with ``409`` while an answer is
-    running or a document is indexing in this app.
+    running or a document or folder is indexing in this app.
     """
     if run_manager.active_sessions():
         raise HTTPException(
@@ -2092,7 +2245,7 @@ async def unload_model_endpoint(body: UnloadModelRequest, request: Request):
             detail="An answer is still being written. Stop it or wait for it "
             "to finish, then free memory.",
         )
-    if _running_index_ids(request):
+    if _running_index_ids(request) or request.app.state.index_jobs.running():
         raise HTTPException(
             status_code=409,
             detail="A document is still being indexed. Wait for it to finish, "
@@ -2154,7 +2307,19 @@ async def dismiss_download_failure(body: DismissDownloadRequest):
     }
 
 
-@router.post("/api/system/download-model", status_code=202)
+class DownloadModelResponse(WireModel):
+    """The download started in the background."""
+
+    status: Literal["downloading"]
+    model: str
+
+
+@router.post(
+    "/api/system/download-model",
+    status_code=202,
+    response_model=DownloadModelResponse,
+    response_model_exclude_unset=True,
+)
 async def download_model_endpoint(body: DownloadModelRequest):
     """Trigger downloading a model via Lemonade server (non-blocking).
 

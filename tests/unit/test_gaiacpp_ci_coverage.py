@@ -28,6 +28,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp.py"
 CONTRACT_SUITE = "tests/integration/test_harness_surface_contract.py"
 HARDWARE_SUITE = "tests/hardware/test_halo_harness_surfaces.py"
+STRESS_SUITE = "tests/hardware/test_halo_gaiacpp_stress.py"
 FETCH = "util/fetch_ci_gaiacpp.py"
 FIND_BUILT_GAIACPP = "find cpp/build -type f"
 
@@ -131,9 +132,12 @@ def test_release_binaries_are_tested_on_every_platform_they_ship_to():
 
 def test_the_unit_and_chaos_tests_cover_every_desktop_os():
     job = _job("build_cpp.yml", "build-and-test")
-    assert {"ubuntu-latest", "windows-latest", "macos-latest"} <= _matrix_values(
-        job, "os"
-    )
+    assert {
+        "ubuntu-latest",
+        "windows-latest",
+        "windows-2022",  # the compiler the build docs name
+        "macos-latest",
+    } <= _matrix_values(job, "os")
 
 
 def test_a_cpp_change_triggers_both_workflows():
@@ -234,7 +238,9 @@ def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
     assert 'requireNativeEnv = "GAIA_TEST_REQUIRE_GAIACPP"' in native
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", switch)
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", native)
-    assert "func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(" in native
+    assert (
+        "func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(" in native
+    )
     # That test may not hand gaiacpp the server's address.
     assert 't.Setenv("LEMONADE_BASE_URL", lemonadeStub' not in native
 
@@ -273,6 +279,21 @@ def test_the_hardware_lane_runs_both_agents_on_a_real_model():
     suite = (REPO_ROOT / HARDWARE_SUITE).read_text(encoding="utf-8")
     assert 'HARNESSES = ("gaiapy", "gaiacpp")' in suite
     assert "LEMONADE_BASE_URL" not in suite
+
+
+def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    index = _running(job, STRESS_SUITE)
+    step = job["steps"][index]
+    assert _running(job, HARDWARE_SUITE) < index
+    assert "--junitxml=" in step["run"]
+    assert step["timeout-minutes"] <= 45
+    _loud(job, step)
+    suite = (REPO_ROOT / STRESS_SUITE).read_text(encoding="utf-8")
+    loose = [m for m in re.findall(r"xfail\([^)]*\)", suite) if "strict=True" not in m]
+    assert (
+        not loose
+    ), f"a case that is expected to fail must say so (strict=True): {loose}"
 
 
 def test_the_fetched_gaiacpp_is_the_one_build_agents_packages(fetch):
@@ -319,3 +340,221 @@ def test_an_expired_artifact_on_the_newest_run_falls_back_to_an_older_run(
     listings[1] = []
     with pytest.raises(fetch.FetchError, match="none of the last 3 green"):
         fetch.newest_with_artifact("amd/gaia", "main", "cpp-agents-linux-x64", "t")
+
+
+class _Clock:
+    """A clock that moves only when the code under test sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.naps = 0
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.naps += 1
+
+
+def _builds(fetch, monkeypatch, polls, artifacts=None):
+    """Answer each poll for the commit's runs with the next list in *polls*."""
+    answers = iter(polls)
+    last = []
+
+    def fake_runs(repo, sha, token):
+        nonlocal last
+        last = next(answers, last)
+        return last
+
+    monkeypatch.setattr(fetch, "runs_of_commit", fake_runs)
+    monkeypatch.setattr(
+        fetch,
+        "_live_artifact",
+        lambda repo, run, name, token: (artifacts or {}).get(run["id"]),
+    )
+
+
+def _wait(fetch, minutes, clock):
+    return fetch.build_of_commit(
+        "amd/gaia",
+        "abc123def4567890",
+        "cpp-agents-linux-x64",
+        "t",
+        wait_minutes=minutes,
+        sleep=clock.sleep,
+        clock=lambda: clock.now,
+    )
+
+
+def test_a_tag_waits_for_its_own_build_then_takes_it(fetch, monkeypatch):
+    going = {"id": 7, "status": "in_progress", "conclusion": None}
+    done = {"id": 7, "status": "completed", "conclusion": "success"}
+    _builds(fetch, monkeypatch, [[going], [going], [done]], {7: {"id": "a7"}})
+    clock = _Clock()
+    run, artifact = _wait(fetch, 120, clock)
+    assert run["id"] == 7 and artifact == {"id": "a7"} and clock.naps == 2
+
+
+def test_a_tag_whose_build_failed_fails_loudly(fetch, monkeypatch):
+    _builds(
+        fetch,
+        monkeypatch,
+        [[{"id": 7, "status": "completed", "conclusion": "failure"}]],
+    )
+    with pytest.raises(fetch.FetchError, match="gaiacpp did not build"):
+        _wait(fetch, 120, _Clock())
+
+
+def test_a_tag_never_settles_for_a_build_of_another_commit(fetch, monkeypatch):
+    # A green run with its artifact expired is no build of this commit either.
+    _builds(
+        fetch,
+        monkeypatch,
+        [[{"id": 7, "status": "completed", "conclusion": "success"}]],
+    )
+    with pytest.raises(fetch.FetchError, match="7 success"):
+        _wait(fetch, 120, _Clock())
+
+
+def test_a_build_still_running_at_the_deadline_names_the_run(fetch, monkeypatch):
+    _builds(fetch, monkeypatch, [[{"id": 7, "status": "queued", "conclusion": None}]])
+    clock = _Clock()
+    with pytest.raises(fetch.FetchError, match="run 7 .* still queued after 5"):
+        _wait(fetch, 5, clock)
+    assert clock.now >= 5 * 60
+
+
+def test_a_commit_the_build_never_ran_on_fails_after_the_wait(fetch, monkeypatch):
+    _builds(fetch, monkeypatch, [[]])
+    clock = _Clock()
+    with pytest.raises(fetch.FetchError, match="never ran on abc123def456"):
+        _wait(fetch, 3, clock)
+    assert clock.now >= 3 * 60
+
+
+def test_a_rerun_after_a_failure_is_taken_once_green(fetch, monkeypatch):
+    failed = {"id": 7, "status": "completed", "conclusion": "failure"}
+    rerun = {"id": 8, "status": "in_progress", "conclusion": None}
+    green = {"id": 8, "status": "completed", "conclusion": "success"}
+    _builds(fetch, monkeypatch, [[rerun, failed], [green, failed]], {8: {"id": "a8"}})
+    run, _ = _wait(fetch, 120, _Clock())
+    assert run["id"] == 8
+
+
+def test_the_hardware_lane_tests_the_gaiacpp_its_tag_built():
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    step = job["steps"][_running(job, FETCH)]
+    assert '--sha "$TAG_SHA"' in step["run"] and "--wait-minutes" in step["run"]
+    assert (
+        step["env"]["TAG_SHA"] == "${{ github.ref_type == 'tag' && github.sha || '' }}"
+    )
+    # build_agents.yml must build every tag this lane runs on.
+    assert "v*" in _triggers("build_agents.yml")["push"]["tags"]
+    _loud(job, step)
+
+
+@pytest.mark.parametrize(
+    "workflow, jobs",
+    [
+        ("test_agent_ui_setup_hw.yml", {"setup": "win32-x64"}),
+        ("test_npu_agent_chat.yml", {"windows": "win32-x64", "linux": "linux-x64"}),
+    ],
+)
+def test_cold_setup_checks_install_the_gaiacpp_this_commit_built(workflow, jobs):
+    """A tag's run starts before its release has gaiacpp (#10618)."""
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    fetched = _job(workflow, "gaiacpp")
+    step = fetched["steps"][_running(fetched, FETCH)]
+    assert '--sha "$TAG_SHA"' in step["run"] and "--wait-minutes" in step["run"]
+    assert (
+        step["env"]["TAG_SHA"] == "${{ github.ref_type == 'tag' && github.sha || '' }}"
+    )
+    assert gaiacpp_fetch.SUMS_NAME in step["run"]
+    # main's newest build must carry this version, or setup refuses it.
+    assert "is_stamped" in step["run"] and "src/gaia/version.py" in step["run"]
+    assert "src/gaia/version.py" in _triggers("build_agents.yml")["push"]["paths"]
+    assert fetched["permissions"]["actions"] == "read"
+    _loud(fetched, step)
+    upload = next(
+        s for s in fetched["steps"] if "upload-artifact" in str(s.get("uses"))
+    )
+    assert upload["with"]["name"] == "gaiacpp-release"
+
+    for name, platform_key in jobs.items():
+        job = _job(workflow, name)
+        assert job["needs"] == "gaiacpp"
+        assert "needs.gaiacpp.result == 'success'" in job["if"]
+        assert gaiacpp_fetch.ASSETS[platform_key] in step["run"]
+        download = next(
+            i
+            for i, s in enumerate(job["steps"])
+            if "download-artifact" in str(s.get("uses"))
+        )
+        assert job["steps"][download]["with"]["name"] == "gaiacpp-release"
+        # Through the download, so setup still checks and installs it as a user's.
+        setup = [
+            i
+            for i, s in enumerate(job["steps"])
+            if gaiacpp_fetch.ASSETS_URL_ENV in s.get("run", "")
+        ]
+        assert len(setup) == 1 and download < setup[0]
+        assert "GAIA_GAIACPP_PATH" not in str(job)
+
+
+@pytest.mark.parametrize(
+    "workflow, name, platforms",
+    [
+        ("test_gaia_init_hw.yml", "first-run", {"win-x64"}),
+        (
+            "test_setup_real_download.yml",
+            "download",
+            {"win-x64", "linux-x64", "darwin-arm64"},
+        ),
+    ],
+)
+def test_first_run_checks_do_not_need_the_release_they_gate(workflow, name, platforms):
+    """main's version has no release yet, and a final waits for this check."""
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    fetched = _job(workflow, "gaiacpp")
+    assert fetched["permissions"]["actions"] == "read"
+    use = next(s for s in fetched["steps"] if "gaiacpp-release" in str(s.get("uses")))
+    assert set(use["with"]["platforms"].split()) == platforms
+
+    job = _job(workflow, name)
+    assert job["needs"] == "gaiacpp"
+    download = next(
+        i
+        for i, s in enumerate(job["steps"])
+        if "download-artifact" in str(s.get("uses"))
+    )
+    assert job["steps"][download]["with"]["name"] == "gaiacpp-release"
+    init = next(
+        i for i, s in enumerate(job["steps"]) if " init --profile" in s.get("run", "")
+    )
+    assert download < init
+    assert gaiacpp_fetch.ASSETS_URL_ENV in job["steps"][init]["run"]
+
+
+def test_the_shared_action_lays_out_every_release_asset():
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    path = REPO_ROOT / ".github/actions/gaiacpp-release/action.yml"
+    step = yaml.safe_load(path.read_text(encoding="utf-8"))["runs"]["steps"][0]
+    run = step["run"]
+    assert '--sha "$TAG_SHA"' in run and "is_stamped" in run
+    assert gaiacpp_fetch.SUMS_NAME in run
+    for asset in gaiacpp_fetch.ASSETS.values():
+        platform = asset.removeprefix("gaiacpp-")
+        assert asset in run or platform in run
+
+
+def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():
+    """TheNoise runs only on Linux, so this lane is the one place it is proven."""
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    step = job["steps"][_running(job, "tests/hardware/test_halo_thenoise.py")]
+    assert "--junitxml=" in step["run"]
+    _loud(job, step)
+    # The step's own limit fits inside the job's, with the other steps' too.
+    assert step["timeout-minutes"] < job["timeout-minutes"]
+    suite = (REPO_ROOT / "tests/hardware/test_halo_thenoise.py").read_text("utf-8")
+    assert "LEMONADE_BASE_URL" not in suite

@@ -31,8 +31,6 @@ const FEEDBACK_CSS = String.raw`
 .fb-btn[disabled]{opacity:.5;cursor:default}
 .fb-btn.danger{border-color:var(--line);background:none;color:var(--bad);font-weight:500}
 .fb-link{color:var(--accent);font-size:13px}
-.fb-link.btnlike{background:none;border:0;padding:0;font:inherit;font-size:13px;cursor:pointer;text-decoration:underline}
-.fb-sender{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px}
 .fb-pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11.5px;border:1px solid var(--line);color:var(--ink2)}
 .fb-pill.bug{color:var(--bad);border-color:currentColor}.fb-pill.idea{color:var(--s1);border-color:currentColor}.fb-pill.comment{color:var(--s5);border-color:currentColor}
 .fb-pill.new{color:var(--warn);border-color:currentColor;font-weight:600}
@@ -46,21 +44,17 @@ var INFO={` + INFO_COMMON + String.raw`
 'fb-bug':['Bugs','Feedback the sender or a maintainer marked as a bug, in the selected range, spam left out.'],
 'fb-idea':['Ideas','Feedback marked as an idea or request, in the selected range, spam left out.'],
 'fb-comment':['Comments','Feedback marked as a general comment, neither a bug nor an idea, in the selected range, spam left out.'],
-'fb-tr':['With a chat or logs','Feedback where the sender chose to include the chat, GAIA’s recent logs, or both (reports sent from an error offer the logs). Both are deleted __DAYS__ days after they arrive; the message stays.'],
+'fb-tr':['With a chat or logs','Feedback where the sender chose to include the chat, GAIA’s recent logs, or both (reports sent from an error offer the logs). Both, and the reply address, are deleted __DAYS__ days after they arrive; the message stays.'],
 'fb-trend':['Feedback over time','Feedback received per period, by kind, spam left out.'],
 'fb-list':['Feedback','Newest first, filtered by the status, kind and search above. Click a row to read and triage it.']};
 var REPO=__REPO__;
-var P={status:pick(qs.get('status'),['open','new','triaged','resolved','wontfix','spam','all'],'open'),kind:pick(qs.get('kind'),['','bug','idea','comment','none'],''),q:qs.get('q')||'',sender:/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(qs.get('sender')||'')?qs.get('sender'):'',id:Number(qs.get('id'))||0};
+var P={status:pick(qs.get('status'),['open','new','triaged','resolved','wontfix','spam','all'],'open'),kind:pick(qs.get('kind'),['','bug','idea','comment','none'],''),q:qs.get('q')||'',id:Number(qs.get('id'))||0};
 var KLAB={bug:'Bug',idea:'Idea',comment:'Comment',none:'Unlabeled'},SLAB={'new':'New',triaged:'Triaged',resolved:'Resolved',wontfix:'Won’t fix',spam:'Spam'};
 var KCOL={bug:'var(--bad)',idea:'var(--s1)',comment:'var(--s5)',none:'var(--neutral)'};
 var CUR=null,BUSY=false;
-function fq(){return 'status='+encodeURIComponent(P.status)+'&kind='+encodeURIComponent(P.kind)+'&q='+encodeURIComponent(P.q)+(P.sender?'&sender='+encodeURIComponent(P.sender):'');}
+function fq(){return 'status='+encodeURIComponent(P.status)+'&kind='+encodeURIComponent(P.kind)+'&q='+encodeURIComponent(P.q);}
 function jobs(){return [['feedback','/api/feedback?'+fq()]];}
-function sync(){setUrl({status:P.status!=='open'?P.status:'',kind:P.kind,q:P.q,sender:P.sender,id:P.id?String(P.id):''});}
-function bySender(id){P.sender=id||'';if(id)P.status='all';sync();load(jobs(),render);}
-function drawSender(){var b=el('fb-sender');if(!P.sender){b.hidden=true;b.innerHTML='';return;}
-  b.hidden=false;b.innerHTML='<span>Showing only reports from sender ID <span class="mono">'+esc(P.sender)+'</span></span><button type="button" class="fb-link btnlike" id="fb-sender-clear">Show everyone</button>';
-  el('fb-sender-clear').addEventListener('click',function(){bySender('');});}
+function sync(){setUrl({status:P.status!=='open'?P.status:'',kind:P.kind,q:P.q,id:P.id?String(P.id):''});}
 function when(iso){return iso?esc(iso.replace('T',' ').slice(0,16))+' UTC':'—';}
 function ago(iso){var h=(Date.now()-Date.parse(iso))/36e5;return h<1?'under an hour':h<48?Math.round(h)+' hours':Math.round(h/24)+' days';}
 function kindPill(k){return k?'<span class="fb-pill '+esc(k)+'">'+esc(KLAB[k]||k)+'</span>':'<span class="fb-pill">'+KLAB.none+'</span>';}
@@ -107,19 +101,17 @@ function select(id){P.id=id;sync();document.querySelectorAll('#fb-list tr[data-i
   api('/api/feedback/'+id).then(function(r){if(P.id!==id)return;CUR=r;drawDetail();}).catch(function(e){if(P.id!==id)return;CUR=null;el('fb-detail').innerHTML='<div class="empty">Could not load feedback #'+id+': '+esc(e.message)+'</div>';});}
 
 function issueLink(r){var lines=[r.message,'','---','Reported from the app as feedback #'+r.id+' ('+(KLAB[r.kind||'none'])+').'];
-  [['GAIA',r.app_version],['System',[r.os,r.arch].filter(Boolean).join(' ')],['Model',r.model],['Harness',r.harness],['Sent from',r.surface]].forEach(function(m){if(m[1])lines.push('- '+m[0]+': '+m[1]);});
+  [['GAIA',r.app_version],['System',r.os],['Model',r.model],['Harness',r.harness],['Sent from',r.surface]].forEach(function(m){if(m[1])lines.push('- '+m[0]+': '+m[1]);});
   var title=r.message.replace(/\s+/g,' ').slice(0,80),body=lines.join('\n').slice(0,6000);
   return 'https://github.com/'+REPO+'/issues/new?title='+encodeURIComponent(title)+'&body='+encodeURIComponent(body);}
 
 function drawDetail(){var box=el('fb-detail'),r=CUR;
   if(!r){box.innerHTML='<div class="empty">Select feedback on the left to read and triage it.</div>';return;}
-  var meta=[['Received',when(r.created_at)],['App version',esc(r.app_version||'—')],['System',esc([r.os,r.arch].filter(Boolean).join(' ')||'—')],['Model',esc(r.model||'—')],['Harness',esc(r.harness||'—')],
-    ['Sent from',esc(r.surface||'—')],['Language',esc(r.locale||'—')],['Reply to',r.email?'<a href="mailto:'+esc(r.email)+'">'+esc(r.email)+'</a>':'Not given'],
-    ['From this address',plural(r.from_sender,'item')+(r.from_sender>3?' <span class="warnc">(check for spam)</span>':'')],
-    ['Sender ID',r.feedback_id?'<span class="mono">'+esc(r.feedback_id)+'</span>'+(r.from_id>1&&P.sender!==r.feedback_id?' <button type="button" class="fb-link btnlike" id="fb-by-sender">'+esc(plural(r.from_id-1,'other report'))+' from this sender</button>':''):'Not sent (an older app or a script)']];
+  var meta=[['Received',when(r.created_at)],['App version',esc(r.app_version||'—')],['System',esc(r.os||'—')],['Model',esc(r.model||'—')],['Harness',esc(r.harness||'—')],
+    ['Sent from',esc(r.surface||'—')],['Reply to',r.email?'<a href="mailto:'+encodeURIComponent(r.email)+'">'+esc(r.email)+'</a>':'Not given']];
   if(r.updated_at)meta.push(['Last triaged',when(r.updated_at)+' by '+esc(r.updated_by||'?')]);
   var tr=r.transcript!=null?'<details><summary>Chat ('+fmt(r.transcript.length)+' characters) · deleted '+__DAYS__+' days after it arrived</summary><pre class="fb-tr">'+esc(r.transcript)+'</pre></details>'
-    :r.transcript_removed_at?'<p class="ks">The chat, logs and PC details were deleted on '+when(r.transcript_removed_at)+', '+__DAYS__+' days after they arrived.</p>':'<p class="ks">The sender did not include the chat.</p>';
+    :r.transcript_removed_at?'<p class="ks">The reply address and anything attached were deleted on '+when(r.transcript_removed_at)+', '+__DAYS__+' days after they arrived.</p>':'<p class="ks">The sender did not include the chat.</p>';
   if(r.logs!=null)tr+='<details><summary>GAIA’s logs ('+fmt(r.logs.length)+' characters) · deleted '+__DAYS__+' days after they arrived</summary><pre class="fb-tr">'+esc(r.logs)+'</pre></details>';
   else if(!r.transcript_removed_at)tr+='<p class="ks">No logs were included.</p>';
   if(r.system!=null)tr+='<details><summary>PC specs and GAIA settings ('+fmt(r.system.length)+' characters) · deleted '+__DAYS__+' days after they arrived</summary><pre class="fb-tr">'+esc(r.system)+'</pre></details>';
@@ -135,8 +127,7 @@ function drawDetail(){var box=el('fb-detail'),r=CUR;
     +(r.issue_url?'<a class="fb-link" href="'+esc(r.issue_url)+'" target="_blank" rel="noopener">Open linked issue</a>':'<a class="fb-link" href="'+esc(issueLink(r))+'" target="_blank" rel="noopener" title="Opens a pre-filled issue with the message and system details; the transcript and email are left out">Draft a GitHub issue</a>')
     +'<span class="spacer"></span><button type="button" class="fb-btn danger" id="fb-del">Delete permanently</button></div><div id="fb-msg" role="status" class="ks" style="margin-top:8px"></div>';
   el('fb-save').addEventListener('click',save);el('fb-form').addEventListener('submit',function(e){e.preventDefault();save();});
-  el('fb-del').addEventListener('click',remove);
-  var bs=el('fb-by-sender');if(bs)bs.addEventListener('click',function(){bySender(r.feedback_id);});}
+  el('fb-del').addEventListener('click',remove);}
 
 function say(msg,cls){var m=el('fb-msg');if(m){m.className='ks'+(cls?' '+cls:'');m.textContent=msg;}}
 function save(){if(BUSY||!CUR)return;var id=CUR.id;BUSY=true;el('fb-save').disabled=true;say('Saving…');
@@ -149,8 +140,8 @@ function remove(){if(BUSY||!CUR)return;var id=CUR.id;
     .then(function(){BUSY=false;P.id=0;CUR=null;sync();drawDetail();load(jobs(),render);})
     .catch(function(e){BUSY=false;say('Not deleted: '+e.message,'bad');});}
 
-function render(){ATTN=[];syncShell();drawFilters();drawSender();drawKpis();drawTrend();drawList();drawAttention();
-  el('status').textContent='Feedback is stored as it arrives from the GAIA apps; chats and logs sent with it are deleted '+__DAYS__+' days after they arrive.';el('fresh').textContent='';}
+function render(){ATTN=[];syncShell();drawFilters();drawKpis();drawTrend();drawList();drawAttention();
+  el('status').textContent='Feedback is stored as it arrives from the GAIA apps; anything attached and the reply address are deleted '+__DAYS__+' days after they arrive.';el('fresh').textContent='';}
 
 document.querySelectorAll('[data-fs]').forEach(function(b){b.addEventListener('click',function(){P.status=b.dataset.fs;sync();load(jobs(),render);});});
 document.querySelectorAll('[data-fk]').forEach(function(b){b.addEventListener('click',function(){P.kind=b.dataset.fk;sync();load(jobs(),render);});});
@@ -164,8 +155,7 @@ export function renderFeedbackPage(repo: string): string {
   const body = `<style>${FEEDBACK_CSS}</style>
 <div class="card fb-bar"><div class="ctl"><span>Status</span>${seg("fs", [["open", "Open"], ["new", "New"], ["triaged", "Triaged"], ["resolved", "Resolved"], ["wontfix", "Won’t fix"], ["spam", "Spam"], ["all", "All"]], "Status")}</div>
 <div class="ctl"><span>Kind</span>${seg("fk", [["", "All"], ["bug", "Bugs"], ["idea", "Ideas"], ["comment", "Comments"], ["none", "Unlabeled"]], "Kind")}</div>
-<input type="search" id="fb-q" placeholder="Search message, email, note, version, model, sender ID" aria-label="Search feedback" maxlength="200">
-<div class="fb-sender" id="fb-sender" hidden></div></div>
+<input type="search" id="fb-q" placeholder="Search message, email, note, version, model" aria-label="Search feedback" maxlength="200"></div>
 <div id="ov"><div class="skel"></div></div>
 <section class="stack">
 <div class="card"><div class="ch"><span class="t">Feedback over time${infoBtn("fb-trend", "Feedback over time")}</span><span class="d">Per period, by kind, spam left out.</span></div><div class="cb" id="fb-trend"><div class="skel"></div></div></div>

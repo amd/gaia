@@ -8,14 +8,12 @@
  * and what their SHA-256 must be. Platform keys are
  * `${process.platform}-${process.arch}`.
  *
- * The lock is keyed by COMPONENT first (`sidecar` and `tui`), because
- * `npx @amd-gaia/gaia` needs both and they differ in three ways: platform
- * coverage (the Go TUI cross-compiles to arm64 Linux/Windows, the frozen Python
- * sidecar does not), version, and — since schemaVersion 3.0 — the hub lane they
- * are published in.
+ * The lock is keyed by COMPONENT first (`gaiacpp`, `sidecar` and `tui`), because
+ * they differ in three ways: platform coverage, version, and — since
+ * schemaVersion 3.0 — where they are published:
  *
- * The two lanes:
- *
+ *   gaiacpp  the core GAIA release on GitHub      the default agent program, on
+ *                                                 the platforms it lists
  *   sidecar  agents/gaia/<agentVersion>/          built by this package's release
  *   tui      agents/terminal-hub/<tuiVersion>/    the `terminal-hub` component,
  *                                                 published by the core release
@@ -36,8 +34,8 @@ import fs from "node:fs";
 
 import { PlatformError } from "./errors.js";
 
-/** The two binaries `npx @amd-gaia/gaia` needs. */
-export const COMPONENTS = ["sidecar", "tui"] as const;
+/** The binaries this package can install: two agent programs and the terminal UI. */
+export const COMPONENTS = ["gaiacpp", "sidecar", "tui"] as const;
 export type ComponentName = (typeof COMPONENTS)[number];
 
 /** The lock schema this package reads. Loading any other major fails loudly. */
@@ -154,14 +152,14 @@ export function loadLock(lockPath: string = defaultLockPath()): BinaryLock {
       `binaries.lock.json at ${lockPath} declares schemaVersion ` +
         `'${parsed.schemaVersion ?? "(absent)"}', but this package reads ` +
         `${SCHEMA_MAJOR}.x — where each component carries its own baseUrl ` +
-        "(the sidecar from the gaia lane, the TUI from the terminal-hub lane). " +
+        "(the agent programs and the TUI are published separately). " +
         "Reinstall @amd-gaia/gaia so the lock and the code ship together.",
     );
   }
   if (!parsed.components || typeof parsed.components !== "object") {
     throw new PlatformError(
       `binaries.lock.json at ${lockPath} is missing a "components" map. ` +
-        `Expected schemaVersion ${SCHEMA_MAJOR}.x with components.sidecar and components.tui.`,
+        `Expected schemaVersion ${SCHEMA_MAJOR}.x with ${COMPONENTS.join(", ")}.`,
     );
   }
   for (const component of COMPONENTS) {
@@ -169,8 +167,8 @@ export function loadLock(lockPath: string = defaultLockPath()): BinaryLock {
     if (!lane || typeof lane !== "object") {
       throw new PlatformError(
         `binaries.lock.json at ${lockPath} has no "${component}" component. ` +
-          `Both of ${COMPONENTS.join(" and ")} are required — \`gaia\` launches the ` +
-          "TUI against the sidecar and cannot run with only one of them.",
+          `All of ${COMPONENTS.join(", ")} are required — \`gaia\` launches the ` +
+          "TUI against one of the two agent programs.",
       );
     }
     if (!lane.platforms || typeof lane.platforms !== "object") {
@@ -241,7 +239,10 @@ export function resolveEntry(
             "`gaia` cannot run there yet. Run it on one of the platforms above, or " +
             "run the agent from source (see hub/agents/gaia/python/) and drive the " +
             "TUI against it."
-          : "Run `gaia` on one of the platforms above."),
+          : component === "gaiacpp"
+            ? "gaiacpp is not built for this platform. Run " +
+              "`gaia config set flagship_agent gaiapy` to use the Python agent."
+            : "Run `gaia` on one of the platforms above."),
     );
   }
   if (!entry.sha256 || !entry.filename || !entry.executable) {
@@ -271,4 +272,16 @@ export function resolveEntry(
 export function isPlaceholderSha(sha256: string): boolean {
   if (!sha256) return false;
   return /^0+$/.test(sha256) || sha256.toUpperCase().includes("PENDING");
+}
+
+/** System32's taskkill by absolute path; a bare name would search the working folder first. */
+export function taskkillExe(
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = fs.existsSync,
+): string {
+  const root = env.SystemRoot ?? env.SYSTEMROOT;
+  if (!root) throw new Error("SystemRoot is not set, so taskkill.exe cannot be located.");
+  const exe = path.win32.join(root, "System32", "taskkill.exe");
+  if (!exists(exe)) throw new Error(`taskkill.exe not found at ${exe}`);
+  return exe;
 }

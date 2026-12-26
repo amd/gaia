@@ -1,10 +1,13 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { MessageKey } from '../i18n/registry';
+import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
+import { diskFullRef, localizeDiskFull } from './diskFull.core';
 
 /** What a failed turn's card is headed with. */
-export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'unknown';
+export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'memoryDamaged' | 'unknown';
 
 export interface FailedTurn {
     kind: FailedTurnKind;
@@ -27,20 +30,29 @@ const RAW_MAX_CHARS = 1500;
 // A remedy written for a terminal never reads as the answer in the app.
 const COMMAND_RE = /\brun:\s|re-run your|`gaia [a-z]/i;
 
-const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b/i;
+const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b|doesn't offer [^\n]{0,80} any more/i;
 // Anchored on the model: "GAIA's assistant failed to load" is a setup fault, not a model one.
 const MODEL_LOAD_RE = /\bmodel\b[^\n]{0,40}\b(?:couldn't|didn't|failed to) (?:pre)?load|failed to (?:pre)?load (?:lemonade )?model/i;
 const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available context|maximum context|too many tokens/i;
 
-// Every tab by the English label it shows; Voice is shown as "Read aloud".
+// Every page by the English label it shows, with a group standing for the section it opens on.
 const SECTION_LABELS: Record<string, SettingsSection> = {
-    general: 'general', setup: 'setup', 'agent & model': 'model', model: 'model', permissions: 'permissions', skills: 'skills',
-    connectors: 'connectors', messaging: 'messaging', automations: 'automations', memory: 'memory',
-    privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', developer: 'developer', about: 'about',
+    general: 'general', models: 'agent', abilities: 'features', connectors: 'connectors', memory: 'memory',
+    notifications: 'notifications', 'safety and privacy': 'permissions', advanced: 'advanced',
+    'model provider': 'model', 'image creation': 'images', 'read aloud': 'voice', setup: 'setup',
+    skills: 'skills', automations: 'automations', browser: 'browser', messaging: 'messaging', 'phones and tablets': 'devices',
+    // Replies saved before these became parts of a page, or were renamed.
+    agent: 'agent', 'agent & model': 'model', 'run mode': 'model', model: 'model', features: 'features',
+    permissions: 'permissions', privacy: 'privacy', developer: 'developer', about: 'about',
 };
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+// The menu's group may stand before the page, as in "Settings › Models › Model provider".
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(?:(?:General|Models|Abilities|Connectors|Safety and privacy|Advanced)\s*(?:>|›|→)\s*)?(General|Models|Abilities|Safety and privacy|Setup|Agent & model|Agent|Model provider|Run mode|Model(?! server)|Image creation|Features|Permissions|Skills|Browser|Connectors|Messaging|Phones and tablets|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+
+/** Both agents open with this (`DamagedMemoryError`, `gaia_agent.cpp`). */
+const MEMORY_DAMAGED_RE = /GAIA's memory file is damaged: /;
 
 function kindOf(text: string): FailedTurnKind {
+    if (MEMORY_DAMAGED_RE.test(text)) return 'memoryDamaged';
     if (MODEL_UNAVAILABLE_RE.test(text)) return 'modelUnavailable';
     if (MODEL_LOAD_RE.test(text)) return 'modelLoad';
     if (CONTEXT_RE.test(text)) return 'context';
@@ -52,10 +64,13 @@ export function describeFailedTurn(content: string): FailedTurn {
     const text = failedTurnDetails(content);
     const kind = kindOf(text);
     // Length-capped: a long answer that only mentions a command is not an error dump.
-    const raw = RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
+    const raw = kind === 'memoryDamaged' || RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
     const sections: SettingsSection[] = kind === 'modelUnavailable' || kind === 'modelLoad' ? ['model'] : [];
     for (const match of text.matchAll(SECTION_RE)) {
-        const section = SECTION_LABELS[match[1].toLowerCase()];
+        const named = SECTION_LABELS[match[1].toLowerCase()];
+        // Both settings are in their page's second half.
+        const section = named === 'permissions' && /\bLocal only\b/.test(text) ? 'privacy'
+            : named === 'advanced' && /\bDynamic tools\b/.test(text) ? 'developer' : named;
         if (!sections.includes(section)) sections.push(section);
     }
     const targets: FailedTurn['targets'] = {};
@@ -63,6 +78,42 @@ export function describeFailedTurn(content: string): FailedTurn {
         if (sections.includes(named.section) && named.re.test(text)) targets[named.section] = named.target;
     }
     return { kind, raw, sections, targets };
+}
+
+/** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
+export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
+    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.", 'server.engineStartFailed'],
+    ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
+    ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
+    ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
+];
+
+/** *text* in the app's language when it is only the backend's outage sentences or names a full disk, else as written. */
+export function serverMessageText(t: Translate, text: string): string {
+    if (diskFullRef(text)) return localizeDiskFull(t, text);
+    const said: string[] = [];
+    let rest = text.trim();
+    while (rest) {
+        const hit = SERVER_SENTENCES.find(([english]) => rest.startsWith(english));
+        if (!hit) return text;
+        said.push(t(hit[1]));
+        rest = rest.slice(hit[0].length).trimStart();
+    }
+    return said.length ? said.join(' ') : text;
+}
+
+const WONT_HELP_RE = /trying again won't help|resending it is refused again/i;
+
+/**
+ * Whether a failed turn's own text says asking again cannot succeed (#7981):
+ * a model that is not there. Advice to fix something and send again ("won't
+ * help until it is repaired", "will fail the same way until that is fixed")
+ * keeps Try again, matching `_TURN_NOT_RETRYABLE_RE` in the chat backend,
+ * which classifies new turns; this covers rows saved before it existed.
+ */
+export function retryWontHelp(content: string): boolean {
+    const text = failedTurnDetails(content);
+    return kindOf(text) === 'modelUnavailable' || WONT_HELP_RE.test(text);
 }
 
 /** The server's own words for Details, without the wrapper the app adds. */

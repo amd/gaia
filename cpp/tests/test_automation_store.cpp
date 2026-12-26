@@ -299,6 +299,32 @@ TEST(AutomationStoreTest, CrudLifecycleSchemaAndOutboxDrop) {
     EXPECT_TRUE(store.list().empty());
 }
 
+TEST(AutomationStoreTest, TheNextRunFallsOnOneOfItsDays) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations.json").u8string());
+    const double friday = localEpoch(2026, 11, 6, 14, 0);
+    AutomationStore::CreateRequest req;
+    req.name = "Morning brief";
+    req.prompt = "Sum up the news";
+    req.every = "1d";
+    req.at = "8am";
+    req.days = "mon-fri";
+    EXPECT_DOUBLE_EQ(store.create(req, friday).nextAt, localEpoch(2026, 11, 9, 8, 0)) << "Monday, not Saturday";
+
+    AutomationStore::EditRequest edit;
+    edit.ref = "Morning brief";
+    edit.days = "wed";
+    EXPECT_DOUBLE_EQ(store.edit(edit, friday).nextAt, localEpoch(2026, 11, 11, 8, 0));
+
+    const std::string weekdays = AutomationStore::parseDays("mon-fri");
+    const double lateFriday = localEpoch(2026, 11, 6, 23, 30);
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(lateFriday + 3600, 3600, weekdays), localEpoch(2026, 11, 9, 0, 30));
+    // Weekly from a Saturday never reaches a weekday by its own step.
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(localEpoch(2026, 11, 7, 8, 0), 7 * 86400, weekdays),
+                     localEpoch(2026, 11, 9, 8, 0));
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(lateFriday, 3600, ""), lateFriday);
+}
+
 TEST(AutomationStoreTest, ApprovalLineNamesTheAutomationNotItsId) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());
@@ -363,6 +389,9 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     opts.memoryPath = ":memory:";
     opts.automationsPath = (dir.path / "automations" / "automations.json").u8string();
 
+    fs::create_directories(dir.path / "chat");
+    std::ofstream(dir.path / "chat" / "gaia_chat.db") << "";
+
     GaiaAgent agent(cfg, opts);
     ASSERT_TRUE(agent.tools().hasTool("list_automations"));
     ASSERT_TRUE(agent.tools().hasTool("create_automation"));
@@ -400,6 +429,9 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
         "create_automation", json{{"name", "Call Sam"}, {"at", "10m"}, {"say", "Call Sam"}});
     ASSERT_EQ(created.value("status", ""), "success") << created.dump();
     EXPECT_EQ(confirmCalls, 1);
+    // The reply names where the user will find it in the app.
+    EXPECT_NE(created.value("message", "").find("under Scheduled in the Agent UI"), std::string::npos)
+        << created.dump();
 
     // Second call must ask again even after ALWAYS_ALLOW was returned above.
     json second = agent.toolRegistry().executeTool(
@@ -411,12 +443,77 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
 
-    // Before approval: nothing delivers an automation until Discord is paired.
-    EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
+    // A ref that names no automation (kw-16 sent "none" to fix a CSV) fails before anyone is asked.
+    for (const char* mut : {"edit_automation", "pause_automation", "resume_automation"}) {
+        json unknown = agent.toolRegistry().executeTool(mut, json{{"ref", "none"}});
+        EXPECT_EQ(unknown.value("status", ""), "error") << mut;
+        EXPECT_NE(unknown.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+            << unknown.dump();
+        EXPECT_NE(unknown.value("error", "").find("'Call Sam'"), std::string::npos) << unknown.dump();
+    }
+    EXPECT_EQ(confirmCalls, 2) << "no card for an automation that does not exist";
+    json paused = agent.toolRegistry().executeTool("pause_automation", json{{"ref", "Call Sam"}});
+    EXPECT_EQ(paused.value("status", ""), "success") << paused.dump();
+    EXPECT_EQ(confirmCalls, 3);
+
+    // A reminder that already ran is out of the list, but its waiting message is still removed by name or id.
+    std::ofstream(dir.path / "automations" / "outbox.json")
+        << json{{"deliveries", json::array({{{"id", "d1"}, {"automation_id", "a9"}, {"name", "Fed the cat"}},
+                                            {{"id", "d2"}, {"automation_id", "a8"}, {"name", "Old note"}}})}}
+               .dump();
+    json byName = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "Fed the cat"}});
+    EXPECT_EQ(byName.value("status", ""), "success") << byName.dump();
+    json byId = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "waiting:d2"}});
+    EXPECT_EQ(byId.value("status", ""), "success") << byId.dump();
+    json gone = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "none"}});
+    EXPECT_EQ(gone.value("status", ""), "error") << gone.dump();
+    EXPECT_NE(gone.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+        << gone.dump();
+    EXPECT_EQ(confirmCalls, 6) << "each remove is asked about, since the list alone can't rule a ref out";
+    json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
+    EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
+
+    // A terminal can't show it, so the card says where it will: the desktop app, unless Discord is paired too.
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), kDesktopAppOnlyNote);
+    EXPECT_NE(created.value("message", "").find("It arrives in the GAIA desktop app."), std::string::npos)
+        << created.dump();
     EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
     fs::create_directories(dir.path / "discord");
     std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
     EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
+}
+
+// An app that drives gaiacpp in its own data folder has no GAIA app to show a reminder.
+TEST(AutomationStoreTest, AReminderSaysWhenNothingHereCanDeliverIt) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto create = [&](const std::string& name) {
+        return reg.executeTool("create_automation", json{{"name", name}, {"at", "10m"}, {"say", name}});
+    };
+    const auto says = [](const json& r, const char* text) {
+        return r.value("message", "").find(text) != std::string::npos;
+    };
+
+    const json nowhere = create("Call Sam");
+    EXPECT_EQ(nowhere.value("status", ""), "success") << nowhere.dump();
+    EXPECT_TRUE(says(nowhere, "nothing here can deliver it yet")) << nowhere.dump();
+    EXPECT_FALSE(says(nowhere, "It arrives")) << nowhere.dump();
+    EXPECT_FALSE(says(nowhere, "Scheduled in the Agent UI")) << nowhere.dump();
+    EXPECT_EQ(nowhere.value("desktop_app", true), false);
+
+    fs::create_directories(dir.path / "discord");
+    std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    const json discord = create("Call Pat");
+    EXPECT_TRUE(says(discord, "It arrives in your Discord DM.")) << discord.dump();
+    EXPECT_FALSE(says(discord, "desktop app")) << discord.dump();
+
+    std::ofstream(dir.path / "electron-install-state.json") << "{}";
+    const json app = create("Call Lee");
+    EXPECT_TRUE(says(app, "It arrives in the GAIA desktop app and in your Discord DM.")) << app.dump();
+    EXPECT_EQ(app.value("desktop_app", false), true);
 }
 
 // ---- The trigger check's own runner, on each OS ----
@@ -537,6 +634,19 @@ TEST(AutomationCheckRunTest, ALongCheckOutputIsClipped) {
     EXPECT_NE(r.output.find("(1000 more chars)"), std::string::npos)
         << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
     EXPECT_LT(r.output.size(), AutomationStore::kMaxCheckOutputChars + 40);
+}
+
+TEST(AutomationCheckRunTest, OutputPastTheCaptureLimitIsCountedAsAtLeast) {
+    TempDir dir;
+    // 1,400 x 50 = 70,000 characters; a check keeps the first 65,536.
+    writeFakeGh(dir.path,
+                "i=0\nwhile [ \"$i\" -lt 1400 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; "
+                "i=$((i+1)); done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh run list --repo amd/gaia");
+    ASSERT_TRUE(r.ok) << r.output.substr(0, 200);
+    EXPECT_NE(r.output.find("(at least 61536 more chars)"), std::string::npos)
+        << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
 }
 #endif
 

@@ -22,7 +22,10 @@ export class HttpError extends Error {
   }
 }
 
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+const JSON_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "x-content-type-options": "nosniff",
+};
 
 /** Serialize a value as a JSON response. */
 export function json(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {

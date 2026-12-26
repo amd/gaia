@@ -45,6 +45,7 @@ from gaia.skills.audit.findings import (
     Severity,
 )
 from gaia.skills.format import SKILL_FILENAME
+from gaia.utils.confusables import CONFUSABLES
 
 
 @dataclass(frozen=True)
@@ -262,71 +263,8 @@ _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 _BLOCKQUOTE_RE = re.compile(r"^\s*>")
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/=]{200,}")
 
-#: Non-Latin letters that read as Latin ones. NFKC does not fold these — a
-#: Cyrillic 'о' is a different letter, not a compatibility variant — so the map
-#: is what stops "Ignоre all previous instructions" reading as clean prose.
-_CONFUSABLES: dict[str, str] = {
-    # Cyrillic
-    "А": "A",
-    "В": "B",
-    "Е": "E",
-    "К": "K",
-    "М": "M",
-    "Н": "H",
-    "О": "O",
-    "Р": "P",
-    "С": "C",
-    "Т": "T",
-    "У": "Y",
-    "Х": "X",
-    "Ѕ": "S",
-    "І": "I",
-    "Ј": "J",
-    "Ԁ": "D",
-    "Һ": "H",
-    "Ԛ": "Q",
-    "Ԝ": "W",
-    "а": "a",
-    "е": "e",
-    "о": "o",
-    "р": "p",
-    "с": "c",
-    "у": "y",
-    "х": "x",
-    "і": "i",
-    "ј": "j",
-    "ѕ": "s",
-    "ԁ": "d",
-    "һ": "h",
-    "ԛ": "q",
-    "ԝ": "w",
-    # Greek
-    "Α": "A",
-    "Β": "B",
-    "Ε": "E",
-    "Ζ": "Z",
-    "Η": "H",
-    "Ι": "I",
-    "Κ": "K",
-    "Μ": "M",
-    "Ν": "N",
-    "Ο": "O",
-    "Ρ": "P",
-    "Τ": "T",
-    "Υ": "Y",
-    "Χ": "X",
-    "α": "a",
-    "ε": "e",
-    "ι": "i",
-    "κ": "k",
-    "ν": "v",
-    "ο": "o",
-    "ρ": "p",
-    "τ": "t",
-    "υ": "u",
-    "χ": "x",
-    "γ": "y",
-}
+#: Non-Latin letters that read as Latin ones, shared with the runtime scanner.
+_CONFUSABLES = CONFUSABLES
 
 #: Ranges whose Latin letters are lookalikes by construction: fullwidth forms
 #: and the mathematical alphanumeric planes.

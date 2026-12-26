@@ -26,7 +26,10 @@ def workflow() -> dict:
 
 def test_deploy_runs_only_on_a_dispatch_that_asks_for_it(workflow):
     deploy = workflow["jobs"]["deploy"]
-    assert deploy["if"] == "github.event_name == 'workflow_dispatch' && inputs.deploy"
+    assert deploy["if"] == (
+        "${{ !cancelled() && needs.test.result == 'success' && "
+        "github.event_name == 'workflow_dispatch' && inputs.deploy }}"
+    )
     # PyYAML reads the bare `on:` key as True.
     dispatch = workflow[True]["workflow_dispatch"]["inputs"]["deploy"]
     assert dispatch["type"] == "boolean"

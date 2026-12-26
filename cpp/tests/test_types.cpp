@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/types.h>
@@ -177,6 +178,35 @@ TEST(TypesTest, AgentConfigRejectsApiKeyInFile) {
     EXPECT_THROW(AgentConfig::fromJson(j), std::invalid_argument);
 }
 
+TEST(TypesTest, ApiKeyHeaderDefaultsToBearerAuthorization) {
+    EXPECT_EQ(apiKeyHeaderFor("k1", ""), (std::pair<std::string, std::string>{"Authorization", "Bearer k1"}));
+    EXPECT_EQ(apiKeyHeaderFor("k1", "api-key"), (std::pair<std::string, std::string>{"api-key", "k1"}));
+    // Naming Authorization sends the bare key, for a gateway that wants no Bearer prefix.
+    EXPECT_EQ(apiKeyHeaderFor("k1", "Authorization"), (std::pair<std::string, std::string>{"Authorization", "k1"}));
+}
+
+TEST(TypesTest, ApiKeyHeaderMustBeAHeaderName) {
+    for (const char* ok : {"api-key", "Ocp-Apim-Subscription-Key", "X_Key.1", "Authorization"}) {
+        EXPECT_TRUE(validApiKeyHeader(ok)) << ok;
+    }
+    for (const char* bad : {"", "api key", "api-key:", "x\r\nInjected: 1", "k\xc3\xa9y", "(key)", "a/b",
+                            "Content-Type", "content-length", "Host", "Transfer-Encoding"}) {
+        EXPECT_FALSE(validApiKeyHeader(bad)) << bad;
+        if (!*bad) continue;  // empty is "no header": Authorization: Bearer
+        EXPECT_THROW(AgentConfig::fromJson(json{{"apiKeyHeader", bad}}), std::invalid_argument) << bad;
+        EXPECT_THROW(apiKeyHeaderFor("k1", bad), std::invalid_argument) << bad;
+    }
+    AgentConfig c = AgentConfig::fromJson(json{{"apiKeyHeader", "api-key"}});
+    EXPECT_EQ(c.apiKeyHeader, "api-key");
+    c.apiKey = "sk-secret";
+    EXPECT_EQ(c.toJson()["apiKeyHeader"], "api-key");
+    EXPECT_EQ(c.toJson().dump().find("sk-secret"), std::string::npos);
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).apiKeyHeader, "api-key");
+    // A key still never comes from the file, whatever header it would go in.
+    EXPECT_THROW(AgentConfig::fromJson(json{{"apiKeyHeader", "api-key"}, {"apiKey", "sk-secret"}}),
+                 std::invalid_argument);
+}
+
 TEST(TypesTest, ResolveApiKeyOrder) {
     AgentConfig config;
     config.apiKey = "direct";
@@ -203,6 +233,26 @@ TEST(TypesTest, ResolveApiKeyOrder) {
     EXPECT_EQ(resolveApiKey(config), "from-env");
     unsetenv("GAIA_TEST_KEY_VAR");
 #endif
+}
+
+// LEMONADE_API_KEY goes to the server LEMONADE_BASE_URL names, wherever it is, and to no other host (#10215).
+TEST(TypesTest, ResolveApiKeySendsTheLemonadeKeyToTheServerLemonadeBaseUrlNames) {
+    testsupport::EnvGuard url("LEMONADE_BASE_URL"), key("LEMONADE_API_KEY"), gaiaKey("GAIA_API_KEY");
+    gaiaKey.clear();
+    key.set("remote-key");
+    url.set("http://192.168.1.50:8000/api/v1");
+    AgentConfig config;
+    config.baseUrl = "http://192.168.1.50:8000/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "remote-key");
+    config.baseUrl = "http://192.168.1.50:8000/api/v0/";
+    EXPECT_EQ(resolveApiKey(config), "remote-key");
+    config.baseUrl = "http://10.0.0.9:8000/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "") << "a --base-url elsewhere got LEMONADE_BASE_URL's key";
+    config.baseUrl = "http://127.0.0.1:13305/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "remote-key") << "loopback is unchanged";
+    url.clear();
+    config.baseUrl = "http://192.168.1.50:8000/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "") << "no LEMONADE_BASE_URL, no remote server";
 }
 
 TEST(TypesTest, AgentConfigValidateEmptyBaseUrl) {

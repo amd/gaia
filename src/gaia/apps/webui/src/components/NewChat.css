@@ -64,7 +64,7 @@
 
 .new-chat-setup-failed-title {
     color: var(--danger);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .new-chat-setup-failed-error {
@@ -88,7 +88,7 @@
 .new-chat-inner > :nth-child(2) { animation-delay: var(--stagger); }
 .new-chat-inner > :nth-child(n + 3) { animation-delay: calc(var(--stagger) * 2); }
 /* The box only fades: someone typing the moment the screen opens must not chase it. */
-.new-chat-inner > :has(> .composer) { animation-name: newChatFade; }
+.new-chat-inner > :has(> .composer-stack) { animation-name: newChatFade; }
 
 @keyframes newChatRise {
     from { opacity: 0; transform: translateY(6px); }
@@ -118,19 +118,6 @@
     font-size: 0.55em;
 }
 
-/* Holds its height before the folder arrives, so nothing below jumps. */
-.new-chat-meta {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 28px;
-    margin-top: 8px;
-}
-
-.new-chat-meta .composer-chip-agent {
-    margin-inline-start: auto;
-}
-
 .new-chat-folder {
     display: inline-flex;
     align-items: center;
@@ -139,18 +126,6 @@
     max-width: 100%;
     color: var(--text-muted);
     font-size: 12.5px;
-}
-
-.new-chat-folder.is-button {
-    padding: 3px 9px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-full);
-    color: var(--text-secondary);
-}
-
-.new-chat-folder.is-button:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--text-primary);
 }
 
 .new-chat-folder.is-on {
@@ -179,11 +154,6 @@
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
     white-space: nowrap;
-}
-
-.new-chat-folder-error {
-    color: var(--danger);
-    font-size: 12px;
 }
 
 .new-chat-note {
@@ -225,8 +195,8 @@
     margin-block-start: 10px;
 }
 
-/* Doubled with .btn-secondary, whose nowrap would push a long agent name off a narrow window. */
-.agent-recovery-actions .btn-secondary {
+/* Doubled with the button's own class, whose nowrap would push a long agent name off a narrow window. */
+.agent-recovery-actions :is(.btn-primary, .btn-secondary) {
     max-inline-size: 100%;
     height: auto;
     min-height: 32px;

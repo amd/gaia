@@ -55,6 +55,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.logger import get_logger
 from gaia.retired_agents import RETIRED_AGENT_IDS
+from gaia.utils.process_tree import taskkill_exe
 
 logger = get_logger(__name__)
 
@@ -469,7 +470,11 @@ def kill_command(pids: "list[int]") -> str:
     cannot target an agent by install path.
     """
     if os.name == "nt":
-        return " ".join(["taskkill", "/F"] + [f"/PID {p}" for p in pids])
+        try:
+            exe = taskkill_exe()
+        except FileNotFoundError:
+            exe = "taskkill"  # display text only; nothing is launched here
+        return " ".join([exe, "/F"] + [f"/PID {p}" for p in pids])
     return "kill -9 " + " ".join(str(p) for p in pids)
 
 

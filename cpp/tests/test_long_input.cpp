@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -27,9 +29,11 @@
 #include "gaia/api_server.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -59,6 +63,8 @@ std::map<std::string, std::string> pathologicalShapes(size_t bytes) {
             {"runs of 255", repeated(std::string(255, 'A') + " ", bytes)},
             {"figures", repeated("12,345.67;", bytes)},
             {"words", repeated("lorem ipsum dolor ", bytes)},
+            {"spaces", "a" + std::string(bytes - 2, ' ') + "b"},
+            {"blank lines", "a" + std::string(bytes - 2, '\n') + "b"},
             {"multibyte", repeated("\xC3\xA9", bytes)}};
 }
 
@@ -74,13 +80,17 @@ TEST(LongInput, TextForChecksBoundsLengthAndRuns) {
         const std::string out = gaia::textForChecks(text);
         EXPECT_LT(secondsSince(start), 0.5) << name;
         EXPECT_LE(out.size(), 64u * 1024 + 1024) << name;
-        size_t run = 0, longest = 0;
+        size_t run = 0, longest = 0, spaces = 0, longestSpaces = 0;
         for (const char c : out) {
-            run = (c == ' ' || c == '\n') ? 0 : run + 1;
+            const bool space = c == ' ' || c == '\n';
+            run = space ? 0 : run + 1;
+            spaces = space ? spaces + 1 : 0;
             longest = (std::max)(longest, run);
+            longestSpaces = (std::max)(longestSpaces, spaces);
         }
         // A cut waits for a character boundary, so a run may pass the limit by one character.
         EXPECT_LE(longest, 256u + 4) << name;
+        EXPECT_LE(longestSpaces, 256u + 5) << name;
     }
 }
 
@@ -142,6 +152,140 @@ TEST(LongInput, NamedFilesIsLinear) {
     EXPECT_LT(secondsSince(start), 0.5);
 }
 
+// A long inline script or heredoc still has its dollars kept and its syntax checked, in one pass.
+TEST(LongInput, ScriptChecksReadALongCommandInOnePass) {
+    const size_t bytes = 1 << 16;
+    const std::string script = "python -c \"print('$fmt')\"", kept = "python -c \"print('\\$fmt')\"";
+    for (const std::string unit : {"a", "word ", "-a ", "read x ", "python x ", "$HOME ", "; x "}) {
+        const std::string filler = repeated(unit, bytes) + "\n";
+        const auto start = Clock::now();
+        EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars(filler + script), filler + kept) << unit;
+        EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars(script, "read " + filler), kept) << unit;
+        EXPECT_LT(secondsSince(start), 1.0) << unit;
+    }
+    const std::string words = repeated("word ", bytes);
+    EXPECT_NE(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + ": pass\""), "");
+    EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + "\""), "");
+    EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python" + std::string(bytes, ' ') + "-c 'print(1)'"), "");
+    EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("echo python" + std::string(bytes, '3')), "");
+}
+
+TEST(LongInput, ScriptDollarsTheShellSetsAreLeftAlone) {
+    const std::string script = "python3 -u -c \"print('$x')\"", kept = "python3 -u -c \"print('\\$x')\"";
+    for (const std::string sets : {"x=1; ", "export x=1 && ", "for x in a b; do ", "read x; ", "read -r -s y x; ",
+                                   "read y x z; ", "(x=1; "}) {
+        EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars(sets + script), sets + script) << sets;
+    }
+    for (const std::string other : {"xx=1; ", "echo x; ", "for y in x; do ", "thread x; ", "read -r; echo x; ", "a.x=1; "}) {
+        EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars(other + script), other + kept) << other;
+    }
+    EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars("python - <<-EOF\nprint('$x')\n\tEOF\necho $x"),
+              "python - <<-EOF\nprint('\\$x')\n\tEOF\necho $x");
+    EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars("python - <<'EOF'\nprint('$x')\nEOF\n"),
+              "python - <<'EOF'\nprint('$x')\nEOF\n");
+    EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars("cat <<EOF\n$x\nEOF\n"), "cat <<EOF\n$x\nEOF\n");
+}
+
+class UnreadTable : public ::testing::Test {
+protected:
+    void SetUp() override {
+        dir_ = fs::temp_directory_path() / ("gaiacpp-tables-" + std::to_string(Clock::now().time_since_epoch().count()));
+        fs::create_directories(dir_ / "data");
+        for (const char* name : {"sales.csv", "Q3.CSV", "a.b.tsv", "x-1.csv", "data/in.csv"}) {
+            std::ofstream(dir_ / name) << "region,amount\nNorth,5\n";
+        }
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(dir_, ec);
+    }
+    std::string unread(const std::string& command) const {
+        return gaia::GaiaAgent::unreadTable(command, {}, {dir_.u8string()});
+    }
+
+    fs::path dir_;
+};
+
+TEST_F(UnreadTable, MatchesThePatternsItReplaced) {
+    static const std::regex table(R"([\w.&~:/\\-]+\.(?:csv|tsv)\b)", std::regex::icase);
+    static const std::regex otherFile(R"([\w.*~/\\-]+\.(?!(?:csv|tsv)\b)[A-Za-z]\w{0,4}\b)", std::regex::icase);
+    int named = 0, others = 0;
+    for (const std::string text :
+         {"head -5 sales.csv", "cat Q3.CSV", "cat ./data/in.csv", "wc -l 'a.b.tsv'", "cat README.md sales.csv",
+          "cat *.py sales.csv", "cat sales.csv.bak", "cat missing.csv x-1.csv", "cat sales.csvx", "cat sales.csv_old",
+          "cat .csv sales.csv", "cat .md sales.csv", "cat +.md sales.csv", "cat a.parquet sales.csv",
+          "cat a.1 sales.csv", "cat a.c sales.csv", "cat sales.csv,x-1.csv", "cat sales.csv.", "cat a.csv.md",
+          "cat missing.csv.sales.csv", "cat ~/sales.csv", "cat \"sales.csv\"", "cut -d, -f1 sales.csv | sort", "ls",
+          "cat caf\xC3\xA9.csv sales.csv", "cat a.tar.gz sales.csv", "cat ..md sales.csv", "cat v1.2.3 sales.csv"}) {
+        std::string expected;
+        if (std::regex_search(text, otherFile)) {
+            ++others;
+        } else {
+            for (auto it = std::sregex_iterator(text.begin(), text.end(), table);
+                 it != std::sregex_iterator() && expected.empty(); ++it) {
+                if (fs::is_regular_file(dir_ / fs::u8path(it->str()))) expected = it->str();
+            }
+        }
+        named += !expected.empty();
+        EXPECT_EQ(unread(text), expected) << text;
+    }
+    EXPECT_GT(named, 8);
+    EXPECT_GT(others, 5);
+}
+
+// Beside another file, a table is named only when the command starts a program that works on it.
+TEST_F(UnreadTable, AProgramThatWorksOnTablesIsKnownAsBefore) {
+    static const std::regex script(
+        R"((?:^|[\s;&|(`'"])(?:python[\d.]*|py|node|perl|ruby|Rscript|g?awk|sqlite3|duckdb|mlr|csv\w+)(?:\.exe)?(?=[\s;&|)'"]|$))",
+        std::regex::icase);
+    int programs = 0, others = 0;
+    for (const std::string word :
+         {"python", "python3", "Python3.12", "python3.12.exe", "python.", "python.exe", "pythonw", "python3x", "py",
+          "PY.EXE", "pyx", "py.test", "node", "nodes", "perl", "ruby", "Rscript", "rscript.exe", "awk", "gawk", "mawk",
+          "awk.exe.exe", "sqlite3", "sqlite", "duckdb", "mlr", "csvcut", "csvstat.exe", "csv", "csv.exe", "csv_x1",
+          "csv-cut", "csvcut.py", ".py", "./python", "a=python", "'python'", "`awk", "(awk)", "{awk}", "[awk", "awk;",
+          "awk,", "awk>x", "a|mlr", "a&&py", "\"node\"", "$py"}) {
+        for (const std::string text : {word, "x " + word, word + " -f y", "x\t" + word + "\ny"}) {
+            const std::string command = text + " README.md sales.csv";
+            const bool expected = std::regex_search(command, script);
+            ++(expected ? programs : others);
+            EXPECT_EQ(unread(command), expected ? "sales.csv" : "") << command;
+        }
+    }
+    EXPECT_GT(programs, 60);
+    EXPECT_GT(others, 60);
+}
+
+// The script of `python -c` is found as before.
+TEST(LongInput, AnInlinePythonScriptIsFoundAsBefore) {
+    static const std::regex inlineScript(R"(\bpython[\d.]*(?:\.exe)?\s{1,99}-c\s{1,99}(["']))", std::regex::icase);
+    int found = 0, others = 0;
+    for (const std::string start :
+         {"python -c '", "python3.12 -c \"", "PYTHON.EXE -C '", "python3..exe -c '", "/usr/bin/python3\t-c  '",
+          "python  -c\n'", "pythonw -c '", "xpython -c '", "_python -c '", "python -u -c '", "python-c '", "python -c'",
+          "python -c x'", "python.exe.exe -c '", "python python -c '", "python -c", "python", "pythonpython -c '"}) {
+        const bool expected = std::regex_search(start, inlineScript);
+        ++(expected ? found : others);
+        EXPECT_EQ(!gaia::GaiaAgent::oneLineBlockRefusal(start + "import os; for x in y: pass").empty(), expected) << start;
+    }
+    EXPECT_GT(found, 6);
+    EXPECT_GT(others, 6);
+}
+
+TEST_F(UnreadTable, IsLinear) {
+    const size_t bytes = 1 << 16;  // a longer command is cut to this before the check
+    auto shapes = pathologicalShapes(bytes);
+    shapes["stars"] = repeated("a*", bytes);
+    shapes["drives"] = repeated("a:", bytes);
+    shapes["csv word"] = "csv" + std::string(bytes, 'a');
+    shapes["python word"] = "python" + std::string(bytes, '3');
+    for (const auto& [name, text] : shapes) {
+        const auto start = Clock::now();
+        EXPECT_EQ(unread("echo " + text), "") << name;
+        EXPECT_LT(secondsSince(start), 1.0) << name;
+    }
+}
+
 class LongInputCli : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -162,12 +306,13 @@ protected:
                 {"GAIA_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""}};
     }
 
-    gaia::ProcessResult run(const bench::MockLlmServer& mock, const std::string& prompt) {
+    gaia::ProcessResult run(const bench::MockLlmServer& mock, const std::string& prompt,
+                            const std::string& flags = " --no-web") {
         std::ofstream(dir_ / "work" / "prompt.txt", std::ios::binary) << prompt;
         std::string bin = GAIACPP_BIN;
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
         const std::string cmd = bin + " --prompt-file prompt.txt -m mock-model --base-url " + mock.baseUrl() +
-                                " --output-format json --no-memory --no-skills --no-web";
+                                " --output-format json --no-memory --no-skills" + flags;
         return gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated(), 4u << 20);
     }
 
@@ -210,30 +355,75 @@ TEST_F(LongInputCli, ALongRunInTheModelsAnswerIsAsCheap) {
     }
 }
 
+// A command holding a very long word is run, not refused by one of the checks that read it first.
+TEST_F(LongInputCli, ACommandWithAVeryLongWordRuns) {
+    if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "these commands need a POSIX shell";
+    for (const size_t letters : {700u, 2000u, 40000u}) {
+        const std::string word(letters, 'a');
+        const std::map<std::string, std::string> commands = {
+            {"echo", "echo " + word},
+            {"csv word", "echo csv" + word},
+            {"python word", "echo python" + std::string(letters, '3')},
+            {"path", "ls " + repeated("src/pkg/", letters)},
+            {"quoted word", "echo \"" + word + "\""},
+            {"heredoc", "cat <<'EOF'\n" + word + "\nEOF"},
+        };
+        for (const auto& [name, command] : commands) {
+            bench::MockLlmServer mock;
+            const json call = {{"id", "c1"},
+                               {"type", "function"},
+                               {"function",
+                                {{"name", "bash_execute"},
+                                 {"arguments", json{{"command", command + "\necho it-ran"}}.dump()}}}};
+            const json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+            mock.pushResponse(
+                json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump());
+            mock.pushResponses(finalAnswer("done"), 4);
+            const gaia::ProcessResult r = run(mock, "Run it.",
+                                               " --native-tools always --no-final-check --dangerously-skip-permissions");
+            EXPECT_FALSE(r.timedOut) << name << ", " << letters;
+            std::string result;
+            for (const std::string& body : mock.receivedBodies()) {
+                const json sent = json::parse(body, nullptr, false);
+                if (!sent.is_object() || !sent.contains("messages")) continue;
+                for (const auto& m : sent["messages"]) {
+                    if (m.value("role", "") == "tool") result = m["content"].dump();
+                }
+            }
+            // A path longer than the system can resolve may be outside the folder, so it is refused.
+            const bool unresolvable = name == "path" && result.find("Refused: src/pkg/") != std::string::npos;
+            EXPECT_TRUE(unresolvable || result.find("it-ran") != std::string::npos)
+                << name << ", " << letters << ": " << result.substr(0, 400) << r.stderr_output.substr(0, 400);
+        }
+    }
+}
+
 #ifndef _WIN32
 // A request held up in a check must not leave `serve` busy or deaf to SIGTERM.
 TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     bench::MockLlmServer mock;
     mock.pushResponse(finalAnswer("big-ok"));
-    const fs::path out = dir_ / "serve.stdout", err = dir_ / "serve.stderr";
-    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("test-key")}};
+    const fs::path out = dir_ / "serve.stdout", err = dir_ / "serve.stderr", steps = dir_ / "steps.jsonl";
+    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("test-key")}, {"GAIA_STEP_LOG", steps.string()}};
     for (const auto& [k, v] : isolated()) env[k] = v;
     testsupport::ChildProcess serve({GAIACPP_BIN, "serve", "--port", "0", "--server-key-env", "SERVE_KEY", "-m",
                                      "mock-model", "--base-url", mock.baseUrl(), "--no-memory", "--no-skills"},
                                     env, (dir_ / "work").string(), out.string(), err.string());
     int port = 0;
-    for (int i = 0; i < 300 && port == 0 && serve.running(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        std::ifstream in(out);
-        std::string line;
-        if (std::getline(in, line)) {
-            const json ready = json::parse(line, nullptr, false);
-            if (ready.is_object() && ready.contains("url")) {
-                const std::string url = ready["url"].get<std::string>();
-                port = std::stoi(url.substr(url.rfind(':') + 1));
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::ifstream in(out);
+            std::string line;
+            if (std::getline(in, line)) {
+                const json ready = json::parse(line, nullptr, false);
+                if (ready.is_object() && ready.contains("url")) {
+                    const std::string url = ready["url"].get<std::string>();
+                    port = std::stoi(url.substr(url.rfind(':') + 1));
+                }
             }
-        }
-    }
+            return port > 0 || !serve.running();
+        },
+        "serve to announce its port or exit"));
     ASSERT_GT(port, 0) << "serve never announced its port";
 
     httplib::Client client("127.0.0.1", port);
@@ -250,16 +440,22 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     EXPECT_EQ(res->status, 200) << res->body.substr(0, 300);
     EXPECT_LT(secondsSince(start), 10.0);
 
-    bool idle = false;
-    for (int i = 0; i < 100 && !idle; ++i) {
-        const auto health = client.Get("/health", auth);
-        idle = health && json::parse(health->body, nullptr, false).value("busy", true) == false;
-        if (!idle) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    EXPECT_TRUE(idle) << "the server is still busy 5 s after it answered";
+    EXPECT_TRUE(testsupport::waitUntil(
+        [&] {
+            const auto health = client.Get("/health", auth);
+            return health && json::parse(health->body, nullptr, false).value("busy", true) == false;
+        },
+        "the server to go idle after it answered", std::chrono::milliseconds(5000), std::chrono::milliseconds(50)));
 
     ASSERT_TRUE(serve.terminate());
     EXPECT_TRUE(serve.waitExit(5000)) << "serve ignored SIGTERM";
+    std::ifstream log(steps);
+    std::vector<std::string> kinds;
+    for (std::string line; std::getline(log, line);) kinds.push_back(json::parse(line).value("kind", ""));
+    // 200 KB of text is far past the mock's 16K window, so the log says so before the call.
+    ASSERT_FALSE(kinds.empty()) << "serve wrote no step log";
+    EXPECT_EQ(kinds.front(), "context_over_cap");
+    EXPECT_NE(std::find(kinds.begin(), kinds.end(), "llm"), kinds.end());
 }
 #endif
 
@@ -283,8 +479,7 @@ TEST(LongInput, AnOversizedServeRequestGets413WithAReason) {
     opts.maxRequestBytes = 4096;
     gaia::ApiServer server(agent, opts);
     std::thread thread([&server] { server.run(); });
-    for (int i = 0; i < 200 && !server.isRunning(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    ASSERT_TRUE(server.isRunning());
+    EXPECT_TRUE(testsupport::waitUntil([&] { return server.isRunning(); }, "the API server to start"));
 
     httplib::Client client("127.0.0.1", server.port());
     const std::string body =

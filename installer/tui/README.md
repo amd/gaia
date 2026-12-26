@@ -7,10 +7,9 @@ puts these executables on disk and on `PATH`:
 - **`gaia-agent`** — the flagship agent the Terminal UI spawns as a child process
   (`TransportSubprocess` in `tui/internal/catalog/catalog.go`)
 - **`gaiacpp`** — the native flagship agent, on Windows x64, Linux x64 and Apple
-  silicon. The Terminal UI runs it from beside `gaia-cli` in place of
-  `gaia-agent` once the user picks it with `/agent gaiacpp` (`FindNative` in
-  `tui/internal/catalog/native.go`); an Intel Mac package has none, so it runs
-  `gaia-agent`
+  silicon. The Terminal UI runs it from beside `gaia-cli` (`FindNative` in
+  `tui/internal/catalog/native.go`) unless the user picks `gaia-agent` with
+  `/agent gaiapy`; an Intel Mac package has none, so it runs `gaia-agent`
 
 Shipping only the first installs a front end with nothing behind it, which is
 why the sidecar is bundled rather than fetched on first run.
@@ -32,6 +31,8 @@ exit codes are listed in `gaia-setup.nsi` and [Install GAIA](../../docs/guides/i
 | Windows x64 | [`nsis/build-setup.sh`](nsis/build-setup.sh) | `gaia-<version>-win-x64-setup.exe` (desktop app and/or terminal) |
 | macOS arm64 / x64 | [`macos/build-pkg.sh`](macos/build-pkg.sh) | `gaia-<version>-darwin-<arch>.pkg` |
 | Linux x64 | [`linux/build-packages.sh`](linux/build-packages.sh) | `gaia_<version>_amd64.deb`, `gaia-<version>.x86_64.rpm` |
+
+The macOS and Linux builders source [`lib.sh`](lib.sh) from this folder for the helpers they share, so it must sit beside their folders wherever they run.
 
 **No installer is built for `win-arm64` or `linux-arm64`** — the flagship agent
 publishes no build for either, and [`fetch_gaiapy.py`](fetch_gaiapy.py) refuses

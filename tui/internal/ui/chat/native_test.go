@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/amd/gaia/tui/internal/client"
 )
 
@@ -52,6 +54,31 @@ func TestAClaudeModelIsRefusedInWordsOnTheNativeAgent(t *testing.T) {
 	}
 }
 
+// gaiacpp lists every model the server knows, tested or not, so a bare
+// /model opens the curated picker instead of asking it.
+func TestBareModelOnTheNativeAgentOpensThePicker(t *testing.T) {
+	c := &nativeCapturingClient{}
+	m := NewChatModelForCatalogAgent(c, setupAgentID, "GAIA")
+	m.width, m.height = 120, 30
+	m.setupChecking = false
+
+	updated, _ := m.submit("/model")
+	next := updated.(ChatModel)
+	if next.providerPanel == nil || len(c.sent) != 0 || next.streaming {
+		t.Fatalf("bare /model: panel %v, sent %q", next.providerPanel != nil, c.sent)
+	}
+
+	updated, cmd := m.submit("/model fireworks.gemma-4-31b-it")
+	findBatchedMsg(cmd, func(msg tea.Msg) bool { _, ok := msg.(channelReadyMsg); return ok })
+	if next = updated.(ChatModel); next.providerPanel != nil || len(c.sent) != 1 {
+		t.Fatalf("/model <id> must still reach the agent: panel %v, sent %q", next.providerPanel != nil, c.sent)
+	}
+}
+
+type nativeCapturingClient struct{ queryCapturingClient }
+
+func (*nativeCapturingClient) Native() bool { return true }
+
 // The Python agent still takes a Claude model.
 func TestAClaudeModelIsStillSentToThePythonAgent(t *testing.T) {
 	m, _ := newTestModel(t)
@@ -75,10 +102,10 @@ func TestTheNativeAgentIsNeverPointedAtClaude(t *testing.T) {
 func TestTheHeaderNamesTheNativeAgent(t *testing.T) {
 	m := nativeChat(t)
 	m.agentVersion = "0.25.4"
-	if got := m.agentIdentity(); got != "agent gaia v0.25.4 (Fast and light · Beta)" {
+	if got := m.agentIdentity(); got != "agent gaia v0.25.4 (Fast and light)" {
 		t.Errorf("identity = %q", got)
 	}
-	if !strings.Contains(m.renderHeader(), "(Fast and light · Beta)") {
+	if !strings.Contains(m.renderHeader(), "(Fast and light)") {
 		t.Errorf("the header does not name the native agent: %q", m.renderHeader())
 	}
 

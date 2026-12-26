@@ -32,31 +32,11 @@ TEST(IntegrationMCP, SkipNonWindows) {
 // ---------------------------------------------------------------------------
 
 static std::string testModel() {
-#ifdef _MSC_VER
-    char* env = nullptr;
-    size_t len = 0;
-    _dupenv_s(&env, &len, "GAIA_CPP_TEST_MODEL");
-    std::string result = env ? std::string(env) : "Qwen3-4B-Instruct-2507-GGUF";
-    free(env);
-    return result;
-#else
-    const char* env = std::getenv("GAIA_CPP_TEST_MODEL");
-    return env ? std::string(env) : "Qwen3-4B-Instruct-2507-GGUF";
-#endif
+    return gaia::getEnvVar("GAIA_CPP_TEST_MODEL", "Qwen3-4B-Instruct-2507-GGUF");
 }
 
 static std::string testBaseUrl() {
-#ifdef _MSC_VER
-    char* env = nullptr;
-    size_t len = 0;
-    _dupenv_s(&env, &len, "GAIA_CPP_BASE_URL");
-    std::string result = env ? std::string(env) : "http://localhost:13305/api/v1";
-    free(env);
-    return result;
-#else
-    const char* env = std::getenv("GAIA_CPP_BASE_URL");
-    return env ? std::string(env) : "http://localhost:13305/api/v1";
-#endif
+    return gaia::getEnvVar("GAIA_CPP_BASE_URL", "http://localhost:13305/api/v1");
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +81,7 @@ static std::string listToolNames(const gaia::ToolRegistry& tools) {
 // Returns the first matching tool name, or empty string if none found.
 static std::string findShellTool(const gaia::ToolRegistry& tools) {
     // Try exact-case-insensitive match for the canonical name first
-    std::string resolved = tools.resolveName("mcp_windows_Shell");
+    std::string resolved = tools.resolveName("mcp_windows_PowerShell");
     if (!resolved.empty()) return resolved;
 
     // Fallback: scan all tools for shell/command-related substrings

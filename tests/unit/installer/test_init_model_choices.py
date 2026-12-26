@@ -27,7 +27,9 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    LOOM_DEFAULT_MODEL_NAME,
     NPU_DEFAULT_MODEL_NAME,
+    RETIRED_LARGE_DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     TINY_DEFAULT_MODEL_NAME,
     LemonadeClient,
@@ -35,7 +37,7 @@ from gaia.llm.lemonade_client import (
 from gaia.ui import setup_plan as sp
 
 GB = 1_000_000_000
-FLM = "gemma4-it-e2b-FLM"
+FLM = "gemma4-it-e4b-FLM"  # the tested NPU build; the E2B one is withheld
 EMBEDDER = DEFAULT_EMBEDDING_MODEL.removeprefix("user.")
 # Not this PC, so no probe reads this machine's real free memory.
 URL = "http://lemonade.test:13305/api/v1"
@@ -65,7 +67,7 @@ class FakeLemonade(LemonadeClient):
                 "checkpoint": f"org/{m}:Q4",
             }
             for m, size, labels, recipe in (
-                (LARGE_DEFAULT_MODEL_NAME, 23.3, [], "llamacpp"),
+                (LARGE_DEFAULT_MODEL_NAME, 37.1, [], "llamacpp"),
                 (DEFAULT_MODEL_NAME, 5.97, ["vision"], "llamacpp"),
                 (SMALL_DEFAULT_MODEL_NAME, 3.58, ["vision"], "llamacpp"),
                 (TINY_DEFAULT_MODEL_NAME, 2.01, ["vision"], "llamacpp"),
@@ -80,7 +82,7 @@ class FakeLemonade(LemonadeClient):
         self.deleted = []
 
     def health_check(self):
-        return {"status": "ok", "version": "2026.44.1"}
+        return {"status": "ok", "version": "2026.50.3"}
 
     def get_system_info(self, timeout=None):
         devices = {"amd_igpu": {"available": True, "vram_gb": self.vram_gb}}
@@ -209,6 +211,8 @@ def test_flm_only_user_picks_their_npu_model_and_gets_no_gguf_chat_model(
     lemonade, home, capsys
 ):
     fake = lemonade(downloaded=[FLM], npu=True)
+    # Already chats on it: GAIA offers an NPU build it hasn't proven only then.
+    home.write_text(json.dumps({"last_model": FLM}))
     sp.choose_chat_model(FLM)
     assert _config(home)["default_model"] == FLM
 
@@ -220,6 +224,7 @@ def test_flm_only_user_picks_their_npu_model_and_gets_no_gguf_chat_model(
 
 def test_flm_only_user_who_also_skips_the_embedder_downloads_nothing(lemonade, home):
     fake = lemonade(downloaded=[FLM], npu=True)
+    home.write_text(json.dumps({"last_model": FLM}))
     sp.choose_chat_model(FLM)
     sp.set_model_skipped(DEFAULT_EMBEDDING_MODEL, True)
     assert _download(InitCommand(profile="gaia", yes=True))
@@ -838,3 +843,453 @@ def test_a_voice_downloaded_before_it_was_withheld_stays_listed(lemonade, monkey
         if e["id"] == "kokoro-v1"
     )
     assert entry["downloaded"] is True and entry["planned"] is False
+
+
+# ── the retired large default (Qwen3.6 -> Qwen4) ───────────────────────────
+
+RETIRED = (RETIRED_LARGE_DEFAULT_MODEL_NAME, 23.3, ["vision"], "llamacpp")
+
+
+def _saved(home, **fields):
+    home.write_text(json.dumps(fields))
+
+
+def test_a_saved_retired_default_moves_to_qwen4_where_it_fits(lemonade, home):
+    """`gaia init` saved Qwen3.6 on every PC it picked it for; it reads as that pick."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(
+        home,
+        default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        last_model=RETIRED_LARGE_DEFAULT_MODEL_NAME,
+    )
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        LARGE_DEFAULT_MODEL_NAME,
+        False,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    # A built-in, pulled by name alone (#1655).
+    assert fake.pulls == [(LARGE_DEFAULT_MODEL_NAME, {})]
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == LARGE_DEFAULT_MODEL_NAME
+    assert config.last_model == LARGE_DEFAULT_MODEL_NAME
+    # The old weights are the user's to delete.
+    assert fake.deleted == []
+
+
+def test_an_undownloaded_qwen4_never_replaces_the_saved_default(lemonade, home):
+    """A failed pull must leave the PC on the model it can still run."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(vram_gb=64, extra=[RETIRED])
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    cmd = InitCommand(profile="gaia", yes=True)
+    cmd._chat_choice = resolve_init_chat_model(
+        fake, reset_corrupt=False, enforce_fit=False
+    )
+    cmd._chat_model_ready = False
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_a_saved_retired_default_stays_where_qwen4_does_not_fit(lemonade, home):
+    """A 32 GB GPU already runs Qwen3.6; moving it would only shrink the model."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=32,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        True,
+        None,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_qwen36_picked_again_after_the_move_stays_the_default(lemonade, home):
+    """The move happens once: with Qwen4 already downloaded, a saved Qwen3.6 is
+    the user's own choice of the option they kept."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[
+            RETIRED_LARGE_DEFAULT_MODEL_NAME,
+            LARGE_DEFAULT_MODEL_NAME,
+            DEFAULT_MODEL_NAME,
+            EMBEDDER,
+        ],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        True,
+        None,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_a_user_prefixed_retired_default_moves_too(lemonade, home):
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(vram_gb=64, extra=[RETIRED])
+    _saved(home, default_model="user." + RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert choice.model_id == LARGE_DEFAULT_MODEL_NAME and not choice.user_set
+
+
+@pytest.mark.parametrize(
+    "loom_downloaded, want, replaces",
+    [
+        # Loom runs here, but the experimental build is never the pick: the
+        # move goes to Qwen4 on llama.cpp.
+        (False, LARGE_DEFAULT_MODEL_NAME, RETIRED_LARGE_DEFAULT_MODEL_NAME),
+        # Either Qwen4 build on disk means the move has happened already.
+        (True, RETIRED_LARGE_DEFAULT_MODEL_NAME, None),
+    ],
+)
+def test_a_saved_retired_default_moves_to_qwen4_where_loom_runs(
+    lemonade, home, monkeypatch, loom_downloaded, want, replaces
+):
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    loom = (LOOM_DEFAULT_MODEL_NAME, 38.2, ["vision"], "loom")
+    downloaded = [RETIRED_LARGE_DEFAULT_MODEL_NAME]
+    if loom_downloaded:
+        downloaded.append(LOOM_DEFAULT_MODEL_NAME)
+    fake = lemonade(extra=[RETIRED, loom], downloaded=downloaded)
+    # A 128 GB Strix Halo on the first Lemonade that serves Loom.
+    halo = {
+        "Physical Memory": "128 GB",
+        "devices": {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "vram_gb": 96.0,
+                    "virtual_mem_gb": 15.8,
+                }
+            ]
+        },
+        "model_storage": {"free_bytes": 900 * GB, "path": fake.store},
+        "recipes": {"loom": {"backends": {"hrx": {"state": "installable"}}}},
+    }
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: halo)
+    monkeypatch.setattr(
+        fake, "health_check", lambda: {"status": "ok", "version": "2026.50.10"}
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert (choice.model_id, choice.replaces) == (want, replaces)
+    assert choice.user_set is loom_downloaded
+
+
+@pytest.mark.parametrize(
+    "saved", [DEFAULT_MODEL_NAME, SMALL_DEFAULT_MODEL_NAME, "Qwen3.6-35B-A3B-MTP-GGUF"]
+)
+def test_any_other_saved_model_is_never_moved(lemonade, home, saved):
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(vram_gb=64, extra=[RETIRED, (saved, 23.3, [], "llamacpp")])
+    _saved(home, default_model=saved)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert (choice.model_id, choice.user_set) == (saved, True)
+
+
+def test_last_model_alone_is_the_users_pick_and_stays(lemonade, home):
+    """Only a saved default reads as the hardware's; a chat pick is the user's."""
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(home, last_model=RETIRED_LARGE_DEFAULT_MODEL_NAME, last_provider="local")
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.last_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_the_setup_plan_offers_the_move_as_the_hardwares_pick(lemonade, home):
+    lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    plan = sp.build_plan(skip_chat_model=False)
+    assert plan["chat_model"]["id"] == LARGE_DEFAULT_MODEL_NAME
+    assert plan["chat_model"]["user_set"] is False
+
+
+# ── Loom's engine installs before Qwen4's download (#10912) ──────────────────
+
+
+def _halo_on_loom(lemonade, monkeypatch, install_error=None, downloaded=()):
+    """A cold 128 GB Strix Halo where Qwen4 on Loom runs and fits, its engine
+    not yet installed. *install_error* is what Lemonade's ``/install`` raises."""
+    loom = (LOOM_DEFAULT_MODEL_NAME, 38.2, ["vision"], "loom")
+    fake = lemonade(extra=[loom], downloaded=downloaded)
+    backend = {"state": "installable"}
+    halo = {
+        "Physical Memory": "128 GB",
+        "devices": {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "vram_gb": 96.0,
+                    "virtual_mem_gb": 15.8,
+                }
+            ]
+        },
+        "model_storage": {"free_bytes": 900 * GB, "path": fake.store},
+        "recipes": {"loom": {"backends": {"hrx": backend}}},
+    }
+    events = []
+
+    def install_backend(spec, force=False, timeout=300):
+        events.append(("install", spec))
+        if install_error:
+            raise lemonade_client.LemonadeClientError(install_error)
+        backend["state"] = "installed"
+        return {"status": "success"}
+
+    pull = fake.pull_model_stream
+
+    def pull_model_stream(model_name, **fields):
+        events.append(("pull", model_name))
+        return pull(model_name, **fields)
+
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: halo)
+    monkeypatch.setattr(
+        fake, "health_check", lambda: {"status": "ok", "version": "2026.50.10"}
+    )
+    monkeypatch.setattr(fake, "install_backend", install_backend)
+    monkeypatch.setattr(fake, "pull_model_stream", pull_model_stream)
+    return fake, events
+
+
+def _said(monkeypatch):
+    said = []
+    monkeypatch.setattr(InitCommand, "_print_warning", lambda self, m: said.append(m))
+    monkeypatch.setattr(InitCommand, "_print_error", lambda self, m: said.append(m))
+    return said
+
+
+def test_loom_engine_installs_before_qwen4_on_loom_downloads(
+    lemonade, home, monkeypatch
+):
+    fake, events = _halo_on_loom(lemonade, monkeypatch)
+    _saved(home, default_model=LOOM_DEFAULT_MODEL_NAME)
+    assert _download(InitCommand(profile="gaia", yes=True))
+    assert events[0] == ("install", "loom:hrx")
+    assert ("pull", LOOM_DEFAULT_MODEL_NAME) in events
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+
+
+def test_where_loom_runs_and_fits_setup_picks_qwen4_on_llamacpp(lemonade, monkeypatch):
+    """Qwen4 on Loom is experimental: the pick passes over it and says why."""
+    fake, events = _halo_on_loom(lemonade, monkeypatch)
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert cmd._chat_choice.model_id == LARGE_DEFAULT_MODEL_NAME
+    assert not cmd._chat_choice.user_set
+    assert LOOM_DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert ("install", "loom:hrx") not in events
+    assert any(
+        m == LOOM_DEFAULT_MODEL_NAME and why.startswith("experimental")
+        for m, why in cmd._chat_choice.skipped
+    )
+
+
+GITHUB_403 = (
+    "No published SHA-256 for ROCm/hrx-system@v0.3.0/"
+    "hrx_loom-0.3.0-py3-none-win_amd64.whl on GitHub (HTTP 403)"
+)
+
+
+def test_a_refused_loom_install_on_the_users_choice_stops_without_switching(
+    lemonade, home, monkeypatch
+):
+    fake, _ = _halo_on_loom(lemonade, monkeypatch, install_error=GITHUB_403)
+    said = _said(monkeypatch)
+    _saved(home, default_model=LOOM_DEFAULT_MODEL_NAME)
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert not _download(cmd)
+    assert fake.pulls == []
+    assert cmd._chat_choice.model_id == LOOM_DEFAULT_MODEL_NAME
+    assert len(said) == 1
+    assert "HTTP 403" in said[0] and "try again later" in said[0]
+    assert "You chose" in said[0]
+
+
+def test_a_downloaded_loom_model_is_not_swapped_for_a_failed_install(
+    lemonade, home, monkeypatch
+):
+    fake, events = _halo_on_loom(
+        lemonade,
+        monkeypatch,
+        install_error=GITHUB_403,
+        downloaded=[LOOM_DEFAULT_MODEL_NAME],
+    )
+    _saved(home, default_model=LOOM_DEFAULT_MODEL_NAME)
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert cmd._chat_choice.model_id == LOOM_DEFAULT_MODEL_NAME
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert ("install", "loom:hrx") not in events
+
+
+# ── --use-model before the server exists (#11199) ───────────────────────────
+
+
+@pytest.fixture
+def clean_pc(lemonade, monkeypatch):
+    """A PC whose server only answers once init has started it."""
+
+    def use(**kwargs):
+        fake = lemonade(**kwargs)
+        up = []
+        monkeypatch.setattr(sp, "_client", lambda url: fake if up else None)
+        monkeypatch.setattr(InitCommand, "_choose_lemonade", lambda self: True)
+        monkeypatch.setattr(
+            InitCommand, "_ensure_lemonade_ready", lambda self: up.append(1) or True
+        )
+        monkeypatch.setattr(
+            InitCommand, "_ensure_llamacpp_backend", lambda self: up == [1]
+        )
+        monkeypatch.setattr(InitCommand, "_enable_npu_if_present", lambda self: None)
+        monkeypatch.setattr(InitCommand, "_install_pip_extras", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_verify_setup", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_print_completion", lambda self: True)
+        monkeypatch.setattr(
+            InitCommand, "_ensure_hub_agent_installed", lambda self: None
+        )
+        return fake
+
+    return use
+
+
+def _gaia_init(monkeypatch, *flags):
+    from gaia import cli
+
+    monkeypatch.setattr(
+        "sys.argv", ["gaia", "init", "--yes", "--skip-webui-build", *flags]
+    )
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    return stop.value.code
+
+
+def test_use_model_starts_the_server_before_checking_the_fit(
+    clean_pc, monkeypatch, home
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", TINY_DEFAULT_MODEL_NAME) == 0
+    assert TINY_DEFAULT_MODEL_NAME in _pulled(fake)
+    assert DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+def test_use_model_that_does_not_fit_is_refused_once_the_server_is_up(
+    clean_pc, monkeypatch, home, capsys
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", LARGE_DEFAULT_MODEL_NAME) == 4
+    err = capsys.readouterr().err
+    assert "may not run on this PC" in err and "--acknowledge-no-fit" in err
+    assert fake.pulls == []
+    assert "default_model" not in _config(home)
+
+
+def test_use_model_that_does_not_fit_is_saved_once_acknowledged(
+    clean_pc, monkeypatch, home
+):
+    clean_pc()
+    flags = ("--use-model", LARGE_DEFAULT_MODEL_NAME, "--acknowledge-no-fit")
+    assert _gaia_init(monkeypatch, "--server-only", *flags) == 0
+    assert _config(home)["default_model"] == LARGE_DEFAULT_MODEL_NAME
+
+
+def test_use_model_nobody_has_exits_2_and_downloads_nothing(
+    clean_pc, monkeypatch, capsys
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", "no-such-model") == 2
+    assert "is not a chat model GAIA knows" in capsys.readouterr().err
+    assert fake.pulls == []
+
+
+def test_server_only_still_saves_the_model_choice(clean_pc, monkeypatch, home):
+    fake = clean_pc()
+    flags = ("--server-only", "--use-model", TINY_DEFAULT_MODEL_NAME)
+    assert _gaia_init(monkeypatch, *flags) == 0
+    assert fake.pulls == []
+    assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+def test_plan_with_use_model_names_the_command_that_starts_the_server(
+    clean_pc, monkeypatch, capsys
+):
+    """--plan changes nothing, so it can't start the server itself."""
+    clean_pc()
+    assert _gaia_init(monkeypatch, "--plan", "--use-model", DEFAULT_MODEL_NAME) == 2
+    assert "gaia init --server-only" in capsys.readouterr().err
+
+
+def test_ctrl_c_is_not_held_up_by_a_silent_download(lemonade, monkeypatch):
+    """Windows can't interrupt a blocked socket read, and Lemonade can send
+    nothing for two minutes, so the read must not run on the main thread."""
+    import threading
+    from types import SimpleNamespace
+
+    fake = lemonade(downloaded=[EMBEDDER])
+    readers = []
+
+    class Response(SimpleNamespace):
+        def iter_lines(self):
+            readers.append(threading.current_thread())
+            yield b"event: complete"
+            yield b'data: {"percent": 100}'
+
+    monkeypatch.setattr(
+        fake,
+        "pull_model_stream",
+        LemonadeClient.pull_model_stream.__get__(fake),
+    )
+    monkeypatch.setattr(
+        lemonade_client.requests,
+        "post",
+        lambda *a, **k: Response(status_code=200, close=lambda: None, raw=None),
+    )
+    assert _download(InitCommand(profile="gaia", yes=True))
+    assert readers and threading.main_thread() not in readers

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/sse_parser.h"
+#include "gaia/json_utils.h"
 
 namespace gaia {
 
@@ -82,7 +83,7 @@ void SseParser::processData(const std::string& payload) {
 
     std::string token;
     try {
-        const json j = json::parse(data);
+        const json j = parseBoundedJson(data);
 
         if (j.is_object() && j.contains("error") && !j["error"].is_null()) {
             if (errorEvent_.is_null()) errorEvent_ = j;
@@ -109,6 +110,11 @@ void SseParser::processData(const std::string& payload) {
         }
 
         const auto& choice = j["choices"][0];
+        // Some servers send an empty finish_reason with every piece.
+        if (const auto finish = choice.find("finish_reason");
+            finish != choice.end() && finish->is_string() && !finish->get_ref<const std::string&>().empty()) {
+            hasFinishReason_ = true;
+        }
         if (!choice.contains("delta")) return;
 
         const auto& delta = choice["delta"];
@@ -120,6 +126,7 @@ void SseParser::processData(const std::string& payload) {
         for (const char* key : {"reasoning_content", "reasoning"}) {
             if (delta.contains(key) && delta[key].is_string() && !delta[key].get_ref<const std::string&>().empty()) {
                 progress.made = true;
+                hasReasoning_ = true;
                 if (reasoning_) reasoning_(delta[key].get<std::string>());
                 break;
             }

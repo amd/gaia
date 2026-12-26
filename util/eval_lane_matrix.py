@@ -48,7 +48,7 @@ GAIA_PREFIX = "gaia_"
 
 #: Tags a gaia_* lane passes to ``--exclude-tag`` in eval_flagship.yml's run
 #: step. A test keeps the two in step.
-GAIA_LANE_EXCLUDE_TAGS = ("live", "local_blocked_win_shim")
+GAIA_LANE_EXCLUDE_TAGS = ("live",)
 
 #: The outcomes job (`gaia eval tasks`) is not a scenario category, but a
 #: targeted dispatch can still ask for it by this name.

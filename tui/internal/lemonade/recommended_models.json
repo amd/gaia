@@ -4,17 +4,27 @@
     "memory_overhead_gb": 1.0,
     "windows_igpu_shared_ram_fraction": 0.5,
     "app_reserve_min_gb": 10.0,
-    "app_reserve_fraction": 0.25
+    "app_reserve_fraction": 0.25,
+    "loom_runtime_fraction": 0.2
   },
   "models": [
     {
-      "id": "Qwen3.6-35B-A3B-GGUF",
+      "id": "Qwen4-35B-A3B-Loom",
       "provider": "local",
-      "label": "Qwen3.6 35B A3B",
-      "note": "default where a GPU holds it (~27 GB for models); faster than Flash, with vision",
-      "size_gb": 23.3,
+      "label": "Qwen4 35B A3B on Loom",
+      "note": "experimental, never a default: may crash mid-chat. Offered where Lemonade runs Loom and it fits, such as a 128 GB Strix Halo (~49 GB for models); Qwen4 on AMD's Loom runtime, writing about 1.6 times as fast, with vision",
+      "size_gb": 38.2,
+      "engine": "loom",
+      "experimental": true
+    },
+    {
+      "id": "Qwen4-35B-A3B-GGUF",
+      "provider": "local",
+      "label": "Qwen4 35B A3B",
+      "note": "default on a 64 GB+ Strix Halo or a 48 GB+ GPU (~42 GB for models); faster than Flash, with vision",
+      "size_gb": 37.1,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 20480
+      "kv_bytes_per_token": 25600
     },
     {
       "id": "Qwen3.8-Flash-Next-GGUF",
@@ -72,10 +82,33 @@
       "kv_bytes_per_token": 22528
     },
     {
+      "id": "qwen4-35b-a3b-FLM",
+      "provider": "local",
+      "label": "Qwen4 35B A3B NPU",
+      "note": "optional: Qwen4 on the Ryzen AI NPU, for PCs with 64 GB of RAM, with vision; untested by GAIA's evals; needs Lemonade 2026.51.5+",
+      "device": "npu",
+      "option": true,
+      "listed_only": true,
+      "untested": true,
+      "size_gb": 45.0,
+      "vision": true,
+      "min_ctx_size": 65536,
+      "kv_bytes_per_token": 25600
+    },
+    {
+      "id": "Qwen3.6-35B-A3B-GGUF",
+      "provider": "local",
+      "label": "Qwen3.6 35B A3B",
+      "note": "optional: the default before Qwen4; smaller (~27 GB for models), with vision",
+      "size_gb": 23.3,
+      "min_ctx_size": 65536,
+      "kv_bytes_per_token": 20480
+    },
+    {
       "id": "Muse-Glimmer-30B-GGUF",
       "provider": "local",
       "label": "Muse Glimmer 30B",
-      "note": "optional: Meta's agent model, with vision; dense, so slower than Qwen3.6 on Strix Halo; needs ~24 GB for models",
+      "note": "optional: Meta's agent model, with vision; dense, so slower than Qwen4 on Strix Halo; needs ~24 GB for models",
       "size_gb": 21.36,
       "min_ctx_size": 65536,
       "kv_bytes_per_token": 13312
@@ -113,22 +146,22 @@
       "label": "Qwen3 Coder Next"
     },
     {
-      "id": "fireworks.deepseek-v4p1-flash",
+      "id": "fireworks.hy4-flash",
       "provider": "fireworks",
-      "label": "DeepSeek V4.1 Flash",
-      "note": "best overall, fastest"
+      "label": "HY4 Flash",
+      "note": "best quality, cheapest"
+    },
+    {
+      "id": "fireworks.deepseek-v4p1-flash-1214",
+      "provider": "fireworks",
+      "label": "DeepSeek V4.1 Flash 1214",
+      "note": "fastest"
     },
     {
       "id": "fireworks.glm-5p3-flash",
       "provider": "fireworks",
       "label": "GLM-5.3 Flash",
-      "note": "cheapest"
-    },
-    {
-      "id": "fireworks.deepseek-v4-pro-0813",
-      "provider": "fireworks",
-      "label": "DeepSeek V4 Pro",
-      "note": "most truthful"
+      "note": "fast and low-cost"
     },
     {
       "id": "amd.DeepSeek-V4.1-Flash",

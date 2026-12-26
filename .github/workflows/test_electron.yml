@@ -8,14 +8,55 @@ on:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
+      # Repo files the Electron and Agent UI tests read outside their own trees.
+      - 'tests/fixtures/browser_pane/**'
+      - 'tests/fixtures/webui/**'
+      - 'src/gaia/ui/__init__.py'
+      - 'src/gaia/ui/server.py'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'src/gaia/ui/database.py'
+      - 'src/gaia/ui/models.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.py'
+      - 'src/gaia/ports.py'
+      - 'src/gaia/cli.py'
+      - 'installer/headless/windows-journey.ps1'
+      - 'installer/headless/posix-journey.sh'
+      - '.github/workflows/build-installers.yml'
       - '.github/workflows/test_electron.yml'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
+      - 'tests/fixtures/browser_pane/**'
+      - 'tests/fixtures/webui/**'
+      - 'src/gaia/ui/__init__.py'
+      - 'src/gaia/ui/server.py'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'src/gaia/ui/database.py'
+      - 'src/gaia/ui/models.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.py'
+      - 'src/gaia/ports.py'
+      - 'src/gaia/cli.py'
+      - 'installer/headless/windows-journey.ps1'
+      - 'installer/headless/posix-journey.sh'
+      - '.github/workflows/build-installers.yml'
       - '.github/workflows/test_electron.yml'
   merge_group:
   workflow_dispatch:
@@ -40,7 +81,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: tests/electron/package.json
 
@@ -49,10 +90,34 @@ jobs:
         run: |
           npm ci
 
+      # test:ci measures coverage and holds package.json's coverageThreshold.
       - name: Run Electron framework unit tests
         working-directory: tests/electron
         run: |
-          npm test
+          npm run test:ci
+
+      # Main pushes hold each area at its baseline; a dispatch only reports.
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py lcov tests/electron/coverage/lcov.info --lang jest \
+            --base-dir tests/electron --out coverage-areas-jest.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-jest.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-jest
+          path: coverage-areas-jest.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
 
       # node:test files (`.mjs`) for modules that don't fit Jest's CJS
       # mocking model — port-manager and the index-query helper. Keep
@@ -73,8 +138,18 @@ jobs:
           retention-days: 7
 
   test-webui-vitest:
-    name: Test Agent UI Components (Vitest)
-    runs-on: ubuntu-latest
+    # #10120: one lane per platform. The component tests read the real
+    # navigator.platform, so a Linux or Windows assumption only shows up when
+    # they run there. macOS is left out until its lane is stable: it kept
+    # failing on a different load-sensitive visual case each run (pinned
+    # scroll, top notice, auto-scroll, skill list), and a red lane would block
+    # every Agent UI PR. Restore it after two consecutive green macOS runs.
+    name: Test Agent UI Components (Vitest, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
 
     steps:
@@ -90,14 +165,13 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
       - name: Install dependencies
         working-directory: src/gaia/apps/webui
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
           npx -y npm@11 ci
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
@@ -106,15 +180,59 @@ jobs:
         run: |
           npx tsc --noEmit
 
+      # Main pushes and dispatches measure coverage; a PR skips the cost. Only
+      # the Linux lane measures it: the scripts below are bash and the artifact
+      # name is fixed, so three lanes would collide and the ratchet would read
+      # a Windows run.
       - name: Run Vitest component tests
         working-directory: src/gaia/apps/webui
+        # The script is bash on every runner; Windows would otherwise run it in pwsh.
+        shell: bash
+        env:
+          COVERAGE: ${{ runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         run: |
-          npm test
+          if [ "$COVERAGE" = true ]; then
+            npx vitest run --coverage
+          else
+            npm test
+          fi
+
+      - name: Check coverage by area
+        if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py lcov src/gaia/apps/webui/coverage/lcov.info --lang vitest \
+            --base-dir src/gaia/apps/webui --out coverage-areas-vitest.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-vitest.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-vitest
+          path: coverage-areas-vitest.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Install Playwright browser
+        working-directory: src/gaia/apps/webui
+        run: |
+          npx playwright install chromium
+
+      # --with-deps/install-deps is Linux-only; Windows and macOS need none.
+      - name: Install Playwright OS dependencies
+        if: runner.os == 'Linux'
+        working-directory: src/gaia/apps/webui
+        run: |
+          npx playwright install-deps chromium
 
       - name: Check right-to-left layout
         working-directory: src/gaia/apps/webui
         run: |
-          npx playwright install --with-deps chromium
           npm run test:rtl
 
       - name: Check auto-scroll in a real browser
@@ -133,7 +251,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: tests/electron/package.json
 
@@ -174,13 +292,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
       - name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
         run: npx -y npm@11 ci
 
       - name: Install xvfb
@@ -197,13 +314,98 @@ jobs:
             node --test tests/electron/sigterm-electron.test.mjs
           fi
 
+      - name: A hidden agent cursor lets the page rest
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/cursor-idle-electron.test.mjs
+          else
+            node --test tests/electron/cursor-idle-electron.test.mjs
+          fi
+
+      - name: The zoom outlives a restart on another port
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/zoom-electron.test.mjs
+          else
+            node --test tests/electron/zoom-electron.test.mjs
+          fi
+
+      - name: GAIA's clicks reach a page nobody can see
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/pane-asleep-electron.test.mjs
+          else
+            node --test tests/electron/pane-asleep-electron.test.mjs
+          fi
+
+      - name: A picture of the browser pane shows the page or says why not
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/pane-screenshot-electron.test.mjs
+          else
+            node --test tests/electron/pane-screenshot-electron.test.mjs
+          fi
+
+  # Only Windows stops drawing a window that another window covers.
+  test-covered-window:
+    name: Clicks land behind another window (windows)
+    runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/gaia/apps/webui/package-lock.json
+
+      - name: Install the Agent UI's Electron
+        working-directory: src/gaia/apps/webui
+        run: npx -y npm@11 ci
+
+      - name: GAIA's clicks reach a page nobody can see
+        run: node --test tests/electron/pane-asleep-electron.test.mjs
+
+      - name: A picture of the browser pane shows the page or says why not
+        run: node --test tests/electron/pane-screenshot-electron.test.mjs
+
+  # Open or update a bot PR when an area rose past the baseline.
+  coverage-raise-jest:
+    name: Raise the Electron coverage baseline
+    needs: test-electron-framework
+    if: >-
+      !cancelled() && needs.test-electron-framework.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: jest
+
+  coverage-raise-vitest:
+    name: Raise the Agent UI coverage baseline
+    needs: test-webui-vitest
+    if: >-
+      !cancelled() && needs.test-webui-vitest.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: vitest
+
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
     # Not always(): a superseded run is cancelled and its replacement reports. A
     # child that was cancelled or timed out inside a live run fails this check.
     if: ${{ !cancelled() }}
-    needs: [test-electron-framework, test-webui-vitest, test-apps-integration, test-sigterm-quit]
+    needs: [test-electron-framework, test-webui-vitest, test-apps-integration, test-sigterm-quit, test-covered-window]
 
     steps:
       - name: Check test results
@@ -216,6 +418,7 @@ jobs:
           echo "Test Agent UI Vitest: ${{ needs.test-webui-vitest.result }}"
           echo "Test Apps Integration: ${{ needs.test-apps-integration.result }}"
           echo "SIGTERM quits the real Electron: ${{ needs.test-sigterm-quit.result }}"
+          echo "Clicks land behind another window: ${{ needs.test-covered-window.result }}"
           echo ""
 
           FAILED=false
@@ -239,6 +442,11 @@ jobs:
 
           if bad "${{ needs.test-sigterm-quit.result }}"; then
             echo "❌ FAILED: SIGTERM did not quit the Agent UI's Electron"
+            FAILED=true
+          fi
+
+          if bad "${{ needs.test-covered-window.result }}"; then
+            echo "❌ FAILED: GAIA's clicks did not reach a page behind another window"
             FAILED=true
           fi
 

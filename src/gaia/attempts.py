@@ -647,6 +647,7 @@ def remove_tree(path: Path) -> None:
 
 
 def _force_remove(func, target, _exc) -> None:
+    # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- owner-only 0o700 by design
     os.chmod(target, 0o700)  # git marks objects read-only on Windows
     func(target)
 
@@ -657,7 +658,17 @@ _CHILD_MAIN = "import sys; del sys.path[0]; from gaia.cli import main; sys.exit(
 
 
 def _child_argv(flags: Sequence[str]) -> List[str]:
-    return [sys.executable, "-c", _CHILD_MAIN, "-p", "--output-format", "json", *flags]
+    return [
+        sys.executable,
+        "-c",
+        _CHILD_MAIN,
+        "-p",
+        "--harness",
+        "gaiapy",
+        "--output-format",
+        "json",
+        *flags,
+    ]
 
 
 def _run_attempt(

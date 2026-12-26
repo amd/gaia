@@ -93,6 +93,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Replaced, not merged: a respawned agent may be another build.
 			m.agentVersion = reportedVersion(e.AgentVersion)
 			m.gaiaVersion = reportedVersion(e.GaiaVersion)
+			// Replaced too: what a respawned build offers is what it says now.
+			m.permissionModes = e.PermissionModes
+			m.commandsAsk = e.CommandsAsk
 			if e.LemonadeReachable != nil {
 				m.lemonadeKnown = true
 				m.lemonadeUp = *e.LemonadeReachable
@@ -100,6 +103,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				m.lemonadeStatus = e.LemonadeStatus
 				// The agent shows the address without its sign-in part; requests need the user's own setting.
 				if lemonade.SignInHidden(e.LemonadeBaseURL) {
 					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")
@@ -166,6 +170,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 	case event.CanonicalToolCallEvent:
 		m.stashNarration()
 		m.phase = modelPhase{}
+		if e.Tool == planTool {
+			m.showStages(e.Args)
+			break
+		}
 		m.activity = append(m.activity, ActivityItem{
 			Kind:     "tool",
 			Tool:     e.Tool,
@@ -179,6 +187,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalToolResultEvent:
 		m.phase = modelPhase{}
+		if e.Tool == planTool {
+			// Its call drew no row, so there is none to close; a refusal goes to the model.
+			break
+		}
 		// Read before the generic failure path: its `error` text is for the model.
 		if d, ok := delegationOf(e.Data); ok {
 			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
@@ -236,9 +248,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		m.awaitApproval(e.Action)
 
 		cm := components.NewConfirmationModel(e.RunID, e.Action, e.Summary, e.ConfirmURL).
-			WithRisk(e.Risk)
+			WithRisk(e.Risk).
+			WithRerunQuestion(e.RerunQuestion).
+			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
-			cm = cm.WithLiveChannel(e.ConfirmID, e.AlwaysScope)
+			cm = cm.WithLiveChannel(e.ConfirmID, grantShown(e.AlwaysLabel, e.AlwaysScope))
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())
@@ -263,6 +277,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			return m, nil, true
 		}
 		usage := event.CanonicalUsageOf(e)
+		m.takeFinalContext(e)
 		// ttft is the BACKEND's own measurement or nothing — see
 		// CanonicalUsage. The client used to stamp it when the first token
 		// reached the screen, which on a multi-step turn is the time the agent
@@ -385,7 +400,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		// The agent is up (it pinged) and refused the opening switch: the
 		// failure line says why. An agent that died first shows its own error.
 		if m.startup.inFlight && m.startup.pinged {
-			m.startup.reason = startupFailureReason(m.startup.provider, e.Detail)
+			m.startup.reason = startupFailureReason(m.startup.provider, m.startup.model, e.Detail)
 		} else {
 			m.messages = append(m.messages, Message{Role: RoleError, Content: sanitizeErrorText(e.Detail)})
 		}
@@ -566,6 +581,22 @@ func (m ChatModel) respondToolPermission(msg components.ConfirmationDecidedMsg) 
 	}
 }
 
+// grantShown is what an "always" answer grants, for one line of the card: the
+// agent's wording when it sent one, and a multi-line command by its first line
+// and "…", as the card above it already shows every line. gaiacpp writes a
+// line break in a grant as [U+000A].
+func grantShown(label, scope string) string {
+	shown := label
+	if shown == "" {
+		shown = scope
+	}
+	shown = strings.ReplaceAll(shown, "[U+000A]", "\n")
+	if first, _, multi := strings.Cut(shown, "\n"); multi {
+		return strings.TrimRight(first, " \t\r") + " …"
+	}
+	return shown
+}
+
 // confirmationOutcomeText is the outcome recorded on a confirmed step — a word
 // where a word is the whole truth. Never claims delivery that cannot happen:
 // an approval with no channel says nothing was sent, not "approved" — see
@@ -584,7 +615,7 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 	case msg.Approved:
 		return "approved, but not sent — no approval channel", false
 	default:
-		return "denied", false
+		return "declined by you", false
 	}
 }
 

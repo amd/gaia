@@ -11,8 +11,8 @@ dropping the scenario's numbers entirely.
 
 import pytest
 
+from gaia.eval import runner
 from gaia.eval.runner import _aggregate_performance
-from gaia.mcp.servers.agent_ui_mcp import _model_pin
 
 
 def _turn(tps=None, ttft=None, inp=None, out=None, tools=()):
@@ -62,6 +62,31 @@ class TestPerformanceSpread:
         assert result["tool_usage"]["total_tool_calls"] == 3
         assert result["tool_usage"]["max_tool_calls_in_a_turn"] == 2
 
+    def test_app_indexing_step_is_not_an_agent_tool_call(self):
+        """The app indexes attached documents itself; the model's own
+        ``index_document`` still counts."""
+        result = {
+            "turns": [
+                _turn(tps=10.0, tools=["index_documents", "query_documents"]),
+                _turn(tps=10.0, tools=["index_documents", "index_document"]),
+            ]
+        }
+        _aggregate_performance(result, "s")
+        assert result["tool_usage"]["total_tool_calls"] == 2
+        assert result["tool_usage"]["max_tool_calls_in_a_turn"] == 1
+        assert result["performance_summary"]["total_tool_calls"] == 2
+
+
+class TestAppIndexingRubric:
+    @pytest.mark.parametrize(
+        "load", [runner._load_judge_turn_content, runner._load_simulator_content]
+    )
+    def test_prompts_exempt_app_indexing_from_scoring(self, load):
+        text = load()
+        assert "`index_documents` (plural)" in text
+        assert "`index_document` (singular)" in text
+        assert "Never lower `tool_selection` or `efficiency`" in text
+
 
 class TestNoStatsBackend:
     def test_tool_calls_survive_when_no_inference_stats(self):
@@ -81,21 +106,15 @@ class TestNoStatsBackend:
         assert "tool_usage" not in result
 
 
-class TestEvalModelPin:
-    """CI must evaluate Gemma. A regression here would silently evaluate
-    whatever model Lemonade happened to have loaded."""
+class TestPerformanceFlags:
+    """The fixed prompt alone is past 4,000 tokens, so ``token_explosion`` fired
+    on nearly every turn and said nothing; the prompts must not ask for it."""
 
-    def test_unset_provider_pins_the_lemonade_default(self, monkeypatch):
-        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
-
-        monkeypatch.delenv("GAIA_EVAL_AGENT_PROVIDER", raising=False)
-        assert _model_pin() == {"model": DEFAULT_MODEL_NAME}
-
-    def test_claude_provider_sends_no_lemonade_pin(self, monkeypatch):
-        monkeypatch.setenv("GAIA_EVAL_AGENT_PROVIDER", "claude")
-        assert _model_pin() == {}
-
-    def test_unknown_provider_refuses_to_guess(self, monkeypatch):
-        monkeypatch.setenv("GAIA_EVAL_AGENT_PROVIDER", "ollama")
-        with pytest.raises(ValueError, match="not a supported eval agent provider"):
-            _model_pin()
+    @pytest.mark.parametrize(
+        "load", [runner._load_judge_turn_content, runner._load_simulator_content]
+    )
+    def test_prompts_ask_only_for_flags_that_carry_signal(self, load):
+        text = load()
+        assert "token_explosion" not in text
+        for flag in ("no_stats", "low_throughput", "high_latency"):
+            assert f"`{flag}`" in text

@@ -40,6 +40,9 @@ class _Child:
             return self.returncode
         raise subprocess.TimeoutExpired(self.argv, timeout)
 
+    def poll(self):
+        return self.returncode
+
     def kill(self):
         self.killed = True
 
@@ -93,6 +96,28 @@ def test_stop_kills_the_child(tmp_path):
     assert made[0].killed
 
 
+def test_any_other_way_out_of_the_wait_kills_the_child_too(tmp_path):
+    popen, made = _launch(finishes=False)
+
+    def boom():
+        raise KeyboardInterrupt
+
+    with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+        with patch.object(diarize, "current_cancel_event", side_effect=boom):
+            with pytest.raises(KeyboardInterrupt):
+                diarize.diarize_in_child(tmp_path / "a.wav")
+
+    assert made[0].killed
+
+
+def test_a_child_that_already_ended_is_not_killed(tmp_path):
+    popen, made = _launch()
+    with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+        diarize.diarize_in_child(tmp_path / "a.wav")
+
+    assert not made[0].killed
+
+
 def test_the_child_entry_point_reports_errors_on_stderr(tmp_path, capsys):
     missing = diarize.DiarizationError("No such audio file: missing.wav")
     with patch.object(diarize, "diarize", side_effect=missing):
@@ -119,3 +144,101 @@ def test_the_child_imports_this_copy_of_gaia(tmp_path):
 
     here = str(Path(diarize.__file__).resolve().parents[2])
     assert made[0].env["PYTHONPATH"].split(os.pathsep)[0] == here
+
+
+@pytest.fixture
+def frozen(monkeypatch):
+    monkeypatch.setattr(diarize.sys, "frozen", True, raising=False)
+
+
+def test_a_frozen_build_still_diarizes_in_a_child(tmp_path, frozen):
+    """In-process, a long recording starved the agent's keepalives past the
+    relay's idle timeout and the turn failed after transcribing."""
+    popen, made = _launch()
+    with patch.object(diarize, "diarize", side_effect=AssertionError("in-process")):
+        with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+            spans = diarize.diarize_in_child(tmp_path / "a.wav")
+
+    assert spans == [diarize.SpeakerSpan(0.0, 2.5, "Speaker 1")]
+    assert made[0].argv[:3] == [sys.executable, "-m", "gaia.audio.diarize"]
+
+
+def test_a_frozen_child_reuses_this_bundle(tmp_path, frozen):
+    """A one-file binary relaunched without the bundle's env unpacks itself again."""
+    popen, _ = _launch()
+    with patch.object(diarize, "child_env", return_value={}) as env:
+        with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+            diarize.diarize_in_child(tmp_path / "a.wav")
+
+    env.assert_called_once_with(relaunch_self=True, extra={"PYTHONPATH": ""})
+
+
+def test_a_frozen_child_ignores_another_gaia_on_pythonpath(
+    tmp_path, frozen, monkeypatch
+):
+    """The binary's -m runner would import a source tree ahead of its bundle."""
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "other-gaia" / "src"))
+    popen, made = _launch()
+    with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+        diarize.diarize_in_child(tmp_path / "a.wav")
+
+    assert made[0].env["PYTHONPATH"] == ""
+
+
+def test_stop_kills_a_frozen_child(tmp_path, frozen):
+    popen, made = _launch(finishes=False)
+    cancelled = threading.Event()
+    cancelled.set()
+    set_tool_cancel_event(cancelled)
+    try:
+        with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+            with pytest.raises(ToolCancelled):
+                diarize.diarize_in_child(tmp_path / "a.wav")
+    finally:
+        set_tool_cancel_event(None)
+
+    assert made[0].killed
+
+
+_GAIA_ENTRY = (
+    "import sys; from gaia.frozen import dispatch; sys.exit(dispatch(sys.argv[1:]))"
+)
+_AGENT_ENTRY = (
+    "import sys; from gaiapy.python_runner import dispatch; "
+    "sys.exit(dispatch(sys.argv[1:]))"
+)
+
+
+@pytest.mark.parametrize("entry", [_GAIA_ENTRY, _AGENT_ENTRY], ids=["gaia", "agent"])
+def test_each_frozen_entry_runs_the_child_not_its_own_cli(tmp_path, entry):
+    """Both shipped binaries hand ``-m gaia.audio.diarize`` to the child's main."""
+    env = diarize._child_env_with_this_gaia()
+    if entry is _AGENT_ENTRY:
+        gaiapy = pytest.importorskip("gaiapy")
+        agent_pkg = str(Path(gaiapy.__file__).resolve().parents[1])
+        env["PYTHONPATH"] = os.pathsep.join([env["PYTHONPATH"], agent_pkg])
+    spans_file = tmp_path / "spans.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            entry,
+            "-m",
+            "gaia.audio.diarize",
+            str(tmp_path / "missing.wav"),
+            str(spans_file),
+            "0",
+            "0.65",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+
+    # 3 is _child_main's DiarizationError exit: the child ran and said why.
+    assert result.returncode == 3, result.stderr
+    assert result.stderr.strip()
+    assert not spans_file.exists()

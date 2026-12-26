@@ -95,7 +95,7 @@ describe("GAIA's eye sprite sheet", () => {
     });
 
     it('mirrors the eyes in right-to-left layouts, so they read the way the text runs', () => {
-        expect(eyesCss).toMatch(/:root\[dir="rtl"\] \.gaia-eyes\s*\{[^}]*scale:\s*-1 1/);
+        expect(eyesCss).toMatch(/:root\[dir="rtl"\] \.gaia-eyes,\s*:root\[dir="rtl"\] \.status-eyes\s*\{[^}]*scale:\s*-1 1/);
     });
 
     it('can reach every mood it draws from a message', () => {

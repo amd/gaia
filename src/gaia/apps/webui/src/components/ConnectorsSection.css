@@ -13,22 +13,13 @@
 .connectors-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
 }
 
 /* ── Connector tile ───────────────────────────────────────────── */
 
-.connector-tile {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    overflow: hidden;
-    transition: border-color var(--duration) var(--ease);
-}
-.connector-tile:hover,
-.connector-tile--open {
-    border-color: var(--border);
-}
+/* Rows of the group's own card, told apart by a line. */
+.connector-tile { overflow: hidden; }
+.connector-tile + .connector-tile { border-top: 1px solid var(--border-light); }
 
 @media (max-width: 768px) {
     .connector-tile-header {
@@ -40,6 +31,12 @@
         flex-basis: 100%;
         min-width: 0;
         overflow-wrap: anywhere;
+    }
+    /* On its own line it is as wide as the tile, so a pill would stretch. */
+    .connector-tile-header .connector-status.disabled {
+        padding: 0;
+        border: 0;
+        background: none;
     }
 }
 
@@ -85,7 +82,7 @@
 
 .connector-tile-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .connector-tile-type {
@@ -208,7 +205,7 @@
 
 .oauth-setup-label {
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .oauth-setup-input {
@@ -248,7 +245,7 @@
 .oauth-grant-onconnect-label {
     color: var(--text-primary);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin: 0;
 }
 
@@ -337,7 +334,7 @@
 
 .grants-header {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-muted);
     margin-bottom: 8px;
@@ -363,7 +360,7 @@
 
 .grant-agent-card-name {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-primary);
     margin-bottom: 10px;
@@ -590,7 +587,7 @@
 
 .agent-mcp-server-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .agent-mcp-agent-label {
@@ -735,7 +732,7 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 18px;
     letter-spacing: 2px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     padding: 4px 10px;
     border-radius: 6px;
     background: var(--bg-tertiary);
@@ -879,3 +876,41 @@ p.connector-check { flex-direction: row; align-items: center; gap: 6px; }
 }
 .connector-add-account:hover:not(:disabled) { text-decoration: underline; }
 .connector-add-account:disabled { color: var(--text-muted); cursor: default; }
+
+/* The one-time reveal of a key GAIA minted: shown once, in place. */
+.connector-revealed {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+}
+.connector-revealed-title {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: var(--fw-text);
+    color: var(--text-primary);
+}
+.connector-revealed-body {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+}
+.connector-revealed .btn-secondary { align-self: flex-start; }
+/* Monospace, selectable, and wrapped before it can push the row wider. */
+.connector-revealed-key {
+    display: block;
+    padding: 6px 8px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+

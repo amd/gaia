@@ -17,6 +17,7 @@ import pytest
 
 from gaia.agents.base import history
 from gaia.config import GaiaConfigError
+from gaia.llm import context_choice
 from gaia.llm.lemonade_client import LemonadeClientError
 from gaia.llm.model_fit import ModelFitError
 from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
@@ -26,7 +27,7 @@ from gaia.ui.sidecar import daemon_client
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
 
-LOCAL_MODEL = "Qwen3.6-35B-A3B-GGUF"
+LOCAL_MODEL = "Qwen4-35B-A3B-GGUF"
 ANSWER = "The door code on line 211 is 7351-ORCA."
 
 
@@ -237,7 +238,7 @@ def test_relayed_budget_follows_the_in_process_window_policy(monkeypatch):
     )
     # Cloud with no window in the catalogue: GAIA's default, the reply outside it.
     monkeypatch.setattr("gaia.llm.lemonade_client.cloud_model_info", lambda _m: None)
-    default = history.CLOUD_DEFAULT_CTX
+    default = context_choice.CLOUD_DEFAULT_CTX
     assert history.relayed_history_budget("fireworks.qwen3", "q", cloud=True) == min(
         default // 2, default - 10 - 2048
     )

@@ -54,11 +54,11 @@ gaia-ui
 On first run, GAIA automatically installs the Python backend and all dependencies.
 
 <Note>
-  Requires [Node.js 20+](https://nodejs.org). If you don't have it:
+  Requires [Node.js 26+](https://nodejs.org). If you don't have it:
 
   - **Windows:** `winget install OpenJS.NodeJS.LTS`
-  - **macOS:** `brew install node@22`
-  - **Linux:** `curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt install -y nodejs`
+  - **macOS:** `brew install node`
+  - **Linux:** `curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash - && sudo apt install -y nodejs`
 </Note>
 
 See the [Agent UI guide](/guides/agent-ui) for more details.
@@ -490,8 +490,8 @@ print(result.get("result"))
 
 <Note>
   **Why `model_id`?** Without it, the agent uses the chat model `gaia init`
-  picked for your hardware — the larger Qwen3.6-35B-A3B-GGUF on a PC whose GPU
-  can hold it, such as Ryzen AI Max, or the smaller Qwen3.5-2B-GGUF on a PC with
+  picked for your hardware — the larger Qwen4-35B-A3B-GGUF on a PC whose GPU
+  can hold it, such as a 64 GB+ Ryzen AI Max, or the smaller Qwen3.5-2B-GGUF on a PC with
   16 GB of RAM or less. Pinning `Gemma-4-E4B-it-GGUF`, the
   tool-calling model the install steps above downloaded, keeps this tutorial the
   same on every machine.

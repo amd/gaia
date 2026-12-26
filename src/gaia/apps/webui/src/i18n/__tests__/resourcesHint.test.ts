@@ -9,6 +9,7 @@ const EXTRA_READINGS: Record<string, string[]> = {
     en: ['power', 'temperature', 'speed'],
     'pt-BR': ['energia', 'temperatura', 'velocidade'],
     'es-419': ['energía', 'temperatura', 'velocidad'],
+    de: ['leistung', 'temperatur', 'geschwindigkeit'],
     ar: ['الطاقة', 'الحرارة', 'سرعة'],
 };
 

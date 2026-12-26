@@ -9,27 +9,48 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { browserPaneApi } from '../stores/browserPaneStore';
-import { formatShortcut } from '../utils/platform';
+import { formatShortcut, isDesktopApp } from '../utils/platform';
 import './ShortcutsDialog.css';
 
+export interface ShortcutEntry {
+    label: MessageKey;
+    keys: string;
+    desktopKeys?: string;
+    /** Listed only where it works: in the desktop app, or where there is a browser pane. */
+    needs?: 'desktop' | 'browserPane';
+}
+
+const NEW_CHAT_WEB_KEYS = 'Mod+Shift+O';
+const NEW_CHAT_DESKTOP_KEYS = 'Mod+N';
+
 /** Every shortcut the app answers; the one list the sheet and Settings both show. */
-export const SHORTCUTS: ReadonlyArray<{ label: MessageKey; keys: string; desktopOnly?: boolean }> = [
-    { label: 'shortcuts.newChat', keys: 'Mod+Shift+O' },
+export const SHORTCUTS: ReadonlyArray<ShortcutEntry> = [
+    // Browsers reserve Mod+N for a new window, so only the desktop app advertises it.
+    { label: 'shortcuts.newChat', keys: NEW_CHAT_WEB_KEYS, desktopKeys: NEW_CHAT_DESKTOP_KEYS },
     { label: 'shortcuts.search', keys: 'Mod+K' },
     { label: 'shortcuts.sidebar', keys: 'Mod+B' },
     { label: 'shortcuts.settings', keys: 'Mod+,' },
     { label: 'shortcuts.sheet', keys: 'Mod+/' },
-    { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', desktopOnly: true },
+    { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', needs: 'browserPane' },
+    { label: 'shortcuts.zoomIn', keys: 'Mod++', needs: 'desktop' },
+    { label: 'shortcuts.zoomOut', keys: 'Mod+-', needs: 'desktop' },
+    { label: 'shortcuts.zoomReset', keys: 'Mod+0', needs: 'desktop' },
     { label: 'shortcuts.send', keys: 'Enter' },
     { label: 'shortcuts.newLine', keys: 'Shift+Enter' },
     { label: 'shortcuts.editLast', keys: '↑' },
     { label: 'shortcuts.stop', keys: 'Esc' },
 ];
 
-/** The shortcuts this window answers; the browser pane exists only in the desktop app. */
+export function newChatShortcut(desktop: boolean = isDesktopApp()): string {
+    return desktop ? NEW_CHAT_DESKTOP_KEYS : NEW_CHAT_WEB_KEYS;
+}
+
 export function visibleShortcuts() {
-    const desktop = !!browserPaneApi();
-    return SHORTCUTS.filter((s) => desktop || !s.desktopOnly);
+    const desktop = isDesktopApp();
+    const has = { desktop, browserPane: !!browserPaneApi() };
+    return SHORTCUTS
+        .filter((s) => !s.needs || has[s.needs])
+        .map((s) => ({ label: s.label, keys: desktop && s.desktopKeys ? s.desktopKeys : s.keys }));
 }
 
 /** The keyboard shortcuts sheet (Ctrl+/ or ⌘/). */

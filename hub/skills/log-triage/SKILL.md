@@ -2,7 +2,7 @@
 name: log-triage
 description: Find what actually went wrong in log files. Use when the user asks for a root cause, an incident summary, anomalies, errors, failures or "what happened" in system, application, server, cluster, device or audit logs. Its triage_logs tool reads every file over its full range, keeps steady baseline noise apart from anomalies, finds bursts with exact first and last timestamps, and lists the hosts and ids an incident hit.
 license: MIT
-version: 1.2.1
+version: 1.2.3
 metadata:
   gaia:
     security_tier: community
@@ -111,8 +111,8 @@ incident.
 2. Check `checks`, then `coverage`: every file, its first and last timestamp,
    and `times_in` (UTC or as written).
 3. Read `anomalies` (ranked by severity, hosts hit, rarity) and `bursts`
-   (exact `start` / `end`; `vs_quiet_window` shows what `rose` and what
-   `fell_silent`).
+   (ranked by severity, then excess lines, then hosts hit; exact `start` / `end`;
+   `vs_quiet_window` shows what `rose` and what `fell_silent`).
 4. Read the lines before the first burst line with the `read_file` call in
    `next_step`. Causes come before their symptoms.
 5. Write a blameless postmortem: Summary, Impact, Detection, Timeline,

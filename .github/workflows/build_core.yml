@@ -8,9 +8,15 @@
 #   build-installers.yml  the desktop app (resources/core)
 #   tui_installers.yml    the terminal .pkg / .deb / .rpm (beside gaia-cli)
 #   windows_setup.yml     the Windows setup's terminal component
+#                         (only when its caller's run froze no win32-x64)
 # Each passes its own artifact_prefix and only the platforms it packs, so two
 # callers in one run never upload the same artifact name. Dispatch it on its
 # own to check that main still freezes.
+#
+# A release freezes each platform once for all three (publish.yml and the
+# release-train dry run): `stage: freeze` as the run starts, then `stage: check`
+# once the run's flagship exists, and each packer is told the core is already
+# in the run (core_from_run / core_artifact) so it freezes none of its own.
 #
 # The Linux build runs in a Rocky Linux 9 container (glibc 2.34), like the
 # flagship agent's, so it runs on RHEL 9, Ubuntu 22.04 and Debian 12 too.
@@ -52,6 +58,11 @@ on:
         required: false
         type: string
         default: ''
+      stage:
+        description: 'all (the default): freeze, then the real-engine check. freeze: only freeze and upload. check: only the real-engine check, on the <artifact_prefix>gaia-core-<platform> artifacts a freeze call in this run uploaded.'
+        required: false
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       platforms:
@@ -73,15 +84,23 @@ env:
 jobs:
   freeze:
     name: Freeze core (${{ matrix.key }})
-    runs-on: ${{ matrix.os }}
+    if: inputs.stage != 'check'
+    # A leg nobody asked for only reports so, on a cheap runner: it must not wait
+    # for an Intel Mac runner that may never come.
+    runs-on: ${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && matrix.os || 'ubuntu-latest' }}
+    # The want/skip part keeps two calls in one run apart: publish.yml freezes
+    # darwin-x64 in a call of its own, and the other call's skipped darwin-x64
+    # leg must not queue behind it.
     concurrency:
-      group: core-freeze-${{ matrix.key }}-${{ inputs.artifact_prefix }}${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
+      group: core-freeze-${{ matrix.key }}-${{ inputs.artifact_prefix }}${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && 'want' || 'skip' }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     container: ${{ matrix.container }}
     continue-on-error: ${{ !matrix.required }}
-    # Best-effort legs run on slower runners, and a timeout cancels the whole run
-    # even there: continue-on-error covers a failure, not a cancel.
-    timeout-minutes: ${{ matrix.required && 40 || 60 }}
+    # About twice a healthy freeze, so a dead runner fails in minutes. The Intel
+    # Mac leg freezes in 12-20 minutes and has hung for 48 with no log. A timeout
+    # is a cancel, which continue-on-error does not cover, so the whole call
+    # fails: publish.yml keeps darwin-x64 in a call nothing waits for.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,18 +109,22 @@ jobs:
             key: win32-x64
             exe: gaia.exe
             required: true
+            timeout: 40
           - os: macos-latest
             key: darwin-arm64
             exe: gaia
             required: true
+            timeout: 40
           - os: macos-26-intel
             key: darwin-x64
             exe: gaia
             required: false
+            timeout: 30
           - os: ubuntu-latest
             key: linux-x64
             exe: gaia
             required: true
+            timeout: 40
             container: rockylinux/rockylinux:9
             glibc_floor: '2.34'
           # Best-effort: only install.sh fetches it, for Linux on Arm.
@@ -109,6 +132,7 @@ jobs:
             key: linux-arm64
             exe: gaia
             required: false
+            timeout: 60
             container: rockylinux/rockylinux:9
             glibc_floor: '2.34'
     steps:
@@ -130,8 +154,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Node 25+ Linux x64 binaries dynamically link against libatomic.so.1.
           dnf install -y --setopt=install_weak_deps=False \
-            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils
+            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils libatomic
           ln -sf /usr/bin/python3.12 /usr/local/bin/python
           echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
           echo "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" >> "$GITHUB_PATH"
@@ -156,8 +181,9 @@ jobs:
 
       - name: Install uv (glibc-floor container)
         if: steps.want.outputs.build == 'true' && matrix.container
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
+          prune-cache: true
           # Release builds restore no cache: any job that writes main's cache could poison them.
           enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
@@ -180,7 +206,7 @@ jobs:
         if: steps.want.outputs.build == 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
@@ -193,7 +219,6 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           set -euo pipefail
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break
@@ -204,16 +229,17 @@ jobs:
           npm run build
           test -f dist/index.html
 
-      # Every extra a listed command needs (FREEZE_EXTRAS in freeze.py): the
-      # frozen app has no pip to add one later. numpy>=2.5.5: older Linux wheels
-      # vendor libgfortran/libquadmath, which check_bundle_licenses.py forbids.
+      # Installs the hashed lock, then the checkout with no further resolution.
+      # What goes in it, and why, is in installer/core/requirements-freeze.in;
+      # `python util/freeze_lock.py` rewrites it and lint fails when it is stale.
       - name: Install the core + PyInstaller (frozen-build env)
         if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
           uv venv .venv-freeze --python 3.12
-          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" "numpy>=2.5.5" "opentelemetry-api<1.46" pyinstaller
+          uv pip install --python .venv-freeze --require-hashes -r installer/core/requirements-freeze.txt
+          uv pip install --python .venv-freeze --no-deps --no-build-isolation -e .
 
       - name: Freeze
         if: steps.want.outputs.build == 'true'
@@ -269,10 +295,16 @@ jobs:
   # them (rc-flagship / build_gaiapy.yml) before calling this.
   rc-flagship:
     name: Pack this run's flagship (release candidate)
-    if: inputs.flagship == 'artifact' && (contains(inputs.tag, '-rc') || contains(inputs.version, '-rc'))
+    # Only when a real-engine leg will install it: darwin-x64 and linux-arm64 have none.
+    if: >-
+      inputs.stage != 'freeze' &&
+      inputs.flagship == 'artifact' && (contains(inputs.tag, '-rc') || contains(inputs.version, '-rc')) &&
+      (contains(format(' {0} ', inputs.platforms), ' win32-x64 ') ||
+       contains(format(' {0} ', inputs.platforms), ' darwin-arm64 ') ||
+       contains(format(' {0} ', inputs.platforms), ' linux-x64 '))
     runs-on: ubuntu-latest
-    # Two 5-minute download attempts plus packing.
-    timeout-minutes: 15
+    # Two 35-minute download attempts plus packing.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:
@@ -287,7 +319,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_1
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 35
         with:
           pattern: gaia-agent-*
           path: flagship
@@ -295,7 +327,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_1.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 35
         with:
           pattern: gaia-agent-*
           path: flagship
@@ -316,7 +348,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_prefix }}rc-flagship-release
-          path: release-assets
+          # Not the binaries: real-engine takes its own platform's from the
+          # gaia-agent-<platform> artifact the release attaches.
+          path: |
+            release-assets/gaia-agent-release.json
+            release-assets/gaia-agent.yaml
           if-no-files-found: error
           retention-days: 7
 
@@ -330,11 +366,13 @@ jobs:
     needs: [freeze, rc-flagship]
     if: >-
       !cancelled() &&
-      needs.freeze.result == 'success' &&
+      inputs.stage != 'freeze' &&
+      (needs.freeze.result == 'success' ||
+       (inputs.stage == 'check' && needs.freeze.result == 'skipped')) &&
       (needs.rc-flagship.result == 'success' || needs.rc-flagship.result == 'skipped')
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -399,7 +437,7 @@ jobs:
         if: steps.want.outputs.run == 'true'
         id: download_try_2
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: ${{ inputs.artifact_prefix }}gaia-core-${{ matrix.key }}
           path: ${{ runner.temp }}/core-tgz
@@ -407,7 +445,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: (steps.want.outputs.run == 'true') && steps.download_try_2.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: ${{ inputs.artifact_prefix }}gaia-core-${{ matrix.key }}
           path: ${{ runner.temp }}/core-tgz
@@ -438,6 +476,25 @@ jobs:
         timeout-minutes: 5
         with:
           name: ${{ inputs.artifact_prefix }}rc-flagship-release
+          path: ${{ runner.temp }}/rc-flagship
+
+      # The binary the pre-release ships, beside the release file that holds its digest.
+      # One bounded retry: a stalled download once cancelled a whole release.
+      - uses: actions/download-artifact@v8
+        if: steps.want.outputs.run == 'true' && needs.rc-flagship.result == 'success'
+        id: download_try_4
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          name: gaia-agent-${{ matrix.key }}
+          path: ${{ runner.temp }}/rc-flagship
+
+      - name: Download (second try)
+        uses: actions/download-artifact@v8
+        if: (steps.want.outputs.run == 'true' && needs.rc-flagship.result == 'success') && steps.download_try_4.outcome == 'failure'
+        timeout-minutes: 10
+        with:
+          name: gaia-agent-${{ matrix.key }}
           path: ${{ runner.temp }}/rc-flagship
 
       - name: Set up and chat through a real Lemonade

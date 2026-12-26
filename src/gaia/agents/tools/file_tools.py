@@ -13,6 +13,7 @@ import csv
 import fnmatch
 import heapq
 import itertools
+import math
 import mimetypes
 import os
 import platform
@@ -633,8 +634,9 @@ class FileSearchToolsMixin:
                 directory: WHERE to look. Pass it whenever the user names a
                     folder ("under docs"); without it the search covers the
                     whole workspace and can match the wrong file.
-                deep_search: search entire drives. Slow; only after a normal
-                    search found nothing.
+                deep_search: also search common folders (Documents, Downloads,
+                    Desktop) and entire drives. Slow; only use when the user
+                    explicitly asks to search outside the working folder.
                 file_types: comma-separated extensions to restrict to, e.g.
                     "go,md". Defaults to common document and source types.
             """
@@ -816,6 +818,7 @@ class FileSearchToolsMixin:
                     return result
 
                 walked = set()
+                candidate_files: List[Path] = []
                 guard = ProtectedFolders(self)
 
                 def search_location(
@@ -834,8 +837,10 @@ class FileSearchToolsMixin:
                     searched_locations.append(str(location))
                     walked.add(location)
                     logger.debug(f"Searching {location}...")
+                    location_candidates = 0
 
                     def search_recursive(current_path: Path, depth: int):
+                        nonlocal location_candidates
                         if depth > max_depth or len(matching_files) >= 20:
                             return
 
@@ -884,6 +889,9 @@ class FileSearchToolsMixin:
                                     if matches_pattern_and_type(item):
                                         matching_files.append(str(item.resolve()))
                                         logger.debug(f"Found: {item.name}")
+                                    elif not deep_search and location_candidates < 200:
+                                        candidate_files.append(item)
+                                        location_candidates += 1
                                 elif (
                                     item.is_dir()
                                     and depth < max_depth
@@ -958,52 +966,53 @@ class FileSearchToolsMixin:
                             hidden, max_depth=search_scope.SHALLOW_ROOT_DEPTH
                         )
 
-                    # Always also search common locations (Documents, Downloads, etc.)
-                    # Wider than the allowed folders on purpose: a name search only
-                    # returns paths, and opening one goes through the read check.
-                    if hasattr(self, "console") and hasattr(
-                        self.console, "start_progress"
-                    ):
-                        self.console.start_progress(
-                            "🔍 Searching common folders (Documents, Downloads, Desktop)..."
+                    # Phase 1: Common folders (Documents, Downloads, etc.) — only
+                    # when the user explicitly asks to search beyond the working
+                    # folder (`deep_search=True`).
+                    if deep_search:
+                        if hasattr(self, "console") and hasattr(
+                            self.console, "start_progress"
+                        ):
+                            self.console.start_progress(
+                                "🔍 Searching common folders (Documents, Downloads, Desktop)..."
+                            )
+
+                        logger.debug("Phase 1: Searching common document locations...")
+
+                        common_locations = confine_roots(
+                            self,
+                            [
+                                documents_dir(home),
+                                home / "Downloads",
+                                home / "Desktop",
+                                home / "OneDrive",
+                                home / "Google Drive",
+                                home / "Dropbox",
+                            ],
                         )
 
-                    logger.debug("Phase 1: Searching common document locations...")
-
-                    common_locations = confine_roots(
-                        self,
-                        [
-                            documents_dir(home),
-                            home / "Downloads",
-                            home / "Desktop",
-                            home / "OneDrive",
-                            home / "Google Drive",
-                            home / "Dropbox",
-                        ],
-                    )
-
-                    # By path, not string prefix: a root ~/Doc must not cover ~/Documents.
-                    for location in common_locations:
-                        if len(matching_files) >= 20:
-                            break
-                        # Skip anything already covered by a searched root. A
-                        # broad root was only walked shallowly, so it covers
-                        # nothing.
-                        try:
-                            resolved = location.resolve()
-                            if any(
-                                resolved.is_relative_to(root.resolve())
-                                for root in roots
-                                if not is_broad_root(root)
-                            ):
-                                continue
-                        except (OSError, ValueError) as e:
-                            logger.debug(
-                                "Could not resolve %s, searching it anyway: %s",
-                                location,
-                                e,
-                            )
-                        search_location(location, max_depth=5)
+                        # By path, not string prefix: a root ~/Doc must not cover ~/Documents.
+                        for location in common_locations:
+                            if len(matching_files) >= 20:
+                                break
+                            # Skip anything already covered by a searched root. A
+                            # broad root was only walked shallowly, so it covers
+                            # nothing.
+                            try:
+                                resolved = location.resolve()
+                                if any(
+                                    resolved.is_relative_to(root.resolve())
+                                    for root in roots
+                                    if not is_broad_root(root)
+                                ):
+                                    continue
+                            except (OSError, ValueError) as e:
+                                logger.debug(
+                                    "Could not resolve %s, searching it anyway: %s",
+                                    location,
+                                    e,
+                                )
+                            search_location(location, max_depth=5)
 
                 # Deduplicate results (CWD and common locations may overlap)
                 unique_files = []
@@ -1030,7 +1039,13 @@ class FileSearchToolsMixin:
                             # Report only what the UI can actually access (avoid "count > returned files").
                             "count": len(limited_files),
                             "total_locations_searched": len(searched_locations),
-                            "search_context": "common_locations",
+                            "search_context": (
+                                "directory"
+                                if directory
+                                else (
+                                    "common_locations" if deep_search else "workspace"
+                                )
+                            ),
                             "display_message": f"✓ Found {len(limited_files)} file(s)",
                         }
                     )
@@ -1044,28 +1059,58 @@ class FileSearchToolsMixin:
                     # Name the places that were searched. A bare zero reads as
                     # "there are none", and the model relays it that way.
                     where = ", ".join(str(r) for r in roots) or "nowhere"
-                    return with_truncation(
-                        {
-                            "status": "success",
-                            "files": [],
-                            "count": 0,
-                            "total_locations_searched": len(searched_locations),
-                            "searched_paths": [str(p) for p in searched_locations],
-                            "search_context": (
-                                "directory" if directory else "workspace"
-                            ),
-                            "display_message": (
-                                f"No files matching '{file_pattern}' under {where}"
-                            ),
-                            "deep_search_available": not directory,
-                            "suggestion": (
-                                "Zero here means zero UNDER THE PATHS LISTED IN "
-                                "searched_paths, not zero on the machine. Say where "
-                                "you looked. If the user named a folder, pass it as "
-                                "`directory`."
-                            ),
-                        }
-                    )
+                    close_matches: List[str] = []
+                    if candidate_files and not any(ch in file_pattern for ch in "*?[]"):
+                        import difflib
+
+                        by_name: Dict[str, List[str]] = {}
+                        for cand in candidate_files:
+                            key = cand.name.lower()
+                            by_name.setdefault(key, []).append(str(cand.resolve()))
+                        matched_names = difflib.get_close_matches(
+                            file_pattern.strip().lower(),
+                            list(by_name.keys()),
+                            n=5,
+                            cutoff=0.5,
+                        )
+                        for m in matched_names:
+                            for p in by_name[m]:
+                                if p not in close_matches:
+                                    close_matches.append(p)
+                                    if len(close_matches) >= 5:
+                                        break
+                            if len(close_matches) >= 5:
+                                break
+                    display_msg = f"No files matching '{file_pattern}' under {where}"
+                    if close_matches:
+                        names = ", ".join(Path(p).name for p in close_matches)
+                        display_msg += f" (close matches: {names})"
+                    miss_result: Dict[str, Any] = {
+                        "status": "success",
+                        "files": [],
+                        "count": 0,
+                        "total_locations_searched": len(searched_locations),
+                        "searched_paths": [str(p) for p in searched_locations],
+                        "search_context": ("directory" if directory else "workspace"),
+                        "display_message": display_msg,
+                        "deep_search_available": not directory,
+                        "suggestion": (
+                            "Zero here means zero UNDER THE PATHS LISTED IN "
+                            "searched_paths, not zero on the machine. Say where "
+                            "you looked, report that the file is missing"
+                            + (
+                                " and mention the close matches"
+                                if close_matches
+                                else ""
+                            )
+                            + ", and only search elsewhere (e.g. deep_search=True) "
+                            "if the user asks. If the user named a folder, pass "
+                            "it as `directory`."
+                        ),
+                    }
+                    if close_matches:
+                        miss_result["close_matches"] = close_matches
+                    return with_truncation(miss_result)
 
                 # Phase 2: Deep drive search (only when explicitly requested).
                 # Paths only, like phase 1; reading a hit is still checked.
@@ -2009,10 +2054,13 @@ class FileSearchToolsMixin:
                 return "date"
             return "text"
 
-        def _parse_numeric(val) -> float:
-            """Parse a value as a float, handling currency symbols and accounting format."""
+        def _read_number(val) -> Optional[float]:
+            """A cell as a float, or None when it holds no number ("N/A", "NaN", "").
+
+            Handles currency symbols and accounting format.
+            """
             if val is None:
-                return 0.0
+                return None
             cleaned = (
                 str(val)
                 .replace(",", "")
@@ -2030,9 +2078,15 @@ class FileSearchToolsMixin:
                 negative = True
             try:
                 result = float(cleaned)
-                return -result if negative else result
             except (ValueError, TypeError):
-                return 0.0
+                return None
+            if not math.isfinite(result):
+                return None
+            return -result if negative else result
+
+        def _parse_numeric(val) -> float:
+            """A cell's amount for a running total; one without a number adds nothing."""
+            return _read_number(val) or 0.0
 
         # --- New tool definitions ---
 
@@ -2881,11 +2935,18 @@ class FileSearchToolsMixin:
                         col_summary: Dict[str, Any] = {"type": col_type}
 
                         if col_type == "numeric":
-                            numeric_vals = []
-                            for v in col_values:
-                                parsed = _parse_numeric(v)
-                                if v is not None and str(v).strip() != "":
-                                    numeric_vals.append(parsed)
+                            filled = [
+                                v
+                                for v in col_values
+                                if v is not None and str(v).strip() != ""
+                            ]
+                            numeric_vals = [
+                                n for n in map(_read_number, filled) if n is not None
+                            ]
+                            if len(numeric_vals) < len(filled):
+                                col_summary["cells_without_number"] = len(filled) - len(
+                                    numeric_vals
+                                )
                             if numeric_vals:
                                 numeric_vals_sorted = sorted(numeric_vals)
                                 col_summary["min"] = round(min(numeric_vals), 2)
@@ -3026,9 +3087,9 @@ class FileSearchToolsMixin:
                         primary_amount_col = amount_cols[0]
                         amounts = []
                         for row in rows:
-                            val = row.get(primary_amount_col)
-                            if val is not None and str(val).strip():
-                                amounts.append(_parse_numeric(val))
+                            amount = _read_number(row.get(primary_amount_col))
+                            if amount is not None:
+                                amounts.append(amount)
 
                         debits = [a for a in amounts if a < 0]
                         credits = [a for a in amounts if a > 0]
@@ -3243,7 +3304,7 @@ class FileSearchToolsMixin:
 
                         for row in rows:
                             date_val = row.get(date_col)
-                            amount_val = _parse_numeric(row.get(amount_col))
+                            amount_val = _read_number(row.get(amount_col))
                             period = (
                                 None
                                 if date_val is None or str(date_val).strip() == ""
@@ -3251,6 +3312,8 @@ class FileSearchToolsMixin:
                             )
                             if period is None:
                                 trend_unplaced += 1
+                                continue
+                            if amount_val is None:
                                 continue
                             kind, key, day = period
                             if kind == "quarter":

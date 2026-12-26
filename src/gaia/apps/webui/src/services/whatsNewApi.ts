@@ -3,7 +3,7 @@
 
 import { apiFetch } from './api';
 
-/** The short list from a release's notes. Shown once, after an update to a final release. */
+/** The short list from one release's notes. Shown once, after an update to a final release. */
 export interface WhatsNewHighlights {
     version: string;
     url: string;
@@ -16,7 +16,12 @@ export interface WhatsNewHighlights {
 export interface WhatsNewStatus {
     due: boolean;
     version: string;
-    highlights: WhatsNewHighlights | null;
+    /** Every final release since the last version run, newest first; null when not due. */
+    releases: WhatsNewHighlights[] | null;
+    /** Releases since the last version run that the list leaves out. */
+    earlier: number;
+    /** Every release's notes. */
+    releases_url: string;
 }
 
 export async function getWhatsNew(): Promise<WhatsNewStatus> {

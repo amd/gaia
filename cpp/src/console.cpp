@@ -2,13 +2,60 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/console.h"
+#include "gaia/visible_text.h"
 
+#include <atomic>
+#include <cstdio>
 #include <limits>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace gaia {
+
+namespace ansi {
+namespace {
+
+// What std::cout and std::cerr write to before anything points them elsewhere.
+std::streambuf* const kStdoutBuf = std::cout.rdbuf();
+std::streambuf* const kStderrBuf = std::cerr.rdbuf();
+
+std::atomic<bool> g_colourOff{false};
+
+bool isTerminal(std::FILE* file) {
+#ifdef _WIN32
+    return _isatty(_fileno(file)) != 0;
+#else
+    return isatty(fileno(file)) != 0;
+#endif
+}
+
+}  // namespace
+
+void setColourOff(bool off) { g_colourOff = off; }
+
+bool enabledFor(const std::ostream& os) {
+    if (g_colourOff || !getEnvVar("NO_COLOR").empty()) return false;
+    const std::streambuf* buf = os.rdbuf();
+    if (buf == kStdoutBuf) return isTerminal(stdout);
+    if (buf == kStderrBuf) return isTerminal(stderr);
+    return false;
+}
+
+Style::operator const char*() const { return enabledFor(std::cout) ? seq : ""; }
+
+std::ostream& operator<<(std::ostream& os, const Style& style) {
+    if (enabledFor(os)) os << style.seq;
+    return os;
+}
+
+}  // namespace ansi
 
 std::string sanitizeTerminalText(const std::string& text) {
     std::string out;
@@ -52,19 +99,36 @@ std::string sanitizeTerminalText(const std::string& text) {
         out.push_back(text[i]);
         ++i;
     }
-    return out;
+    // A byte outside a valid UTF-8 character could read as a C1 control.
+    std::string checked;
+    checked.reserve(out.size());
+    for (size_t k = 0; k < out.size();) {
+        const size_t len = decodeUtf8At(out, k).second;
+        if (len == 0) {
+            checked += "\xEF\xBF\xBD";
+            ++k;
+        } else {
+            checked.append(out, k, len);
+            k += len;
+        }
+    }
+    return codeHiddenCharacters(checked);
+}
+
+std::string answerForStdout(const std::string& answer, bool toTerminal) {
+    return toTerminal ? sanitizeTerminalText(answer) : answer;
 }
 
 // ---- TerminalConsole ----
 
 void TerminalConsole::printProcessingStart(const std::string& query, int maxSteps,
                                            const std::string& modelId) {
-    std::cout << "\n" << BOLD << CYAN << "Processing query" << RESET << ": " << query << "\n";
+    std::cout << "\n" << BOLD << CYAN << "Processing query" << RESET << ": " << sanitizeTerminalText(query) << "\n";
     std::cout << DIM << "Max steps: ";
     if (maxSteps == (std::numeric_limits<int>::max)()) std::cout << "no limit";
     else std::cout << maxSteps;
     if (!modelId.empty()) {
-        std::cout << " | Model: " << modelId;
+        std::cout << " | Model: " << sanitizeTerminalText(modelId);
     }
     std::cout << RESET << "\n\n";
 }
@@ -76,7 +140,7 @@ void TerminalConsole::printStepHeader(int stepNum, int stepLimit) {
 }
 
 void TerminalConsole::printStateInfo(const std::string& message) {
-    std::cout << DIM << "[" << message << "]" << RESET << "\n";
+    std::cout << DIM << "[" << sanitizeTerminalText(message) << "]" << RESET << "\n";
 }
 
 void TerminalConsole::printThought(const std::string& thought) {
@@ -113,7 +177,7 @@ void TerminalConsole::printPlan(const json& plan, int currentStep) {
 }
 
 void TerminalConsole::printToolUsage(const std::string& toolName) {
-    std::cout << YELLOW << "Tool: " << BOLD << toolName << RESET << "\n";
+    std::cout << YELLOW << "Tool: " << BOLD << sanitizeTerminalText(toolName) << RESET << "\n";
 }
 
 void TerminalConsole::printToolComplete() {
@@ -130,27 +194,31 @@ void TerminalConsole::prettyPrintJson(const json& data, const std::string& title
 
     // Truncate if very long
     if (formatted.size() > 2000) {
-        formatted = formatted.substr(0, 1000) + "\n...[truncated]...\n" +
-                    formatted.substr(formatted.size() - 500);
+        std::string head = formatted.substr(0, 1000);
+        head.resize(head.size() - unfinishedUtf8Tail(head));
+        size_t tailStart = formatted.size() - 500;
+        while (tailStart < formatted.size() && decodeUtf8At(formatted, tailStart).second == 0)
+            ++tailStart;
+        formatted = head + "\n...[truncated]...\n" + formatted.substr(tailStart);
     }
 
     std::cout << formatted << "\n";
 }
 
 void TerminalConsole::printError(const std::string& message) {
-    std::cout << RED << "ERROR: " << RESET << message << "\n";
+    std::cout << RED << "ERROR: " << RESET << sanitizeTerminalText(message) << "\n";
 }
 
 void TerminalConsole::printWarning(const std::string& message) {
-    std::cout << YELLOW << "WARNING: " << RESET << message << "\n";
+    std::cout << YELLOW << "WARNING: " << RESET << sanitizeTerminalText(message) << "\n";
 }
 
 void TerminalConsole::printInfo(const std::string& message) {
-    std::cout << BLUE << "INFO: " << RESET << message << "\n";
+    std::cout << BLUE << "INFO: " << RESET << sanitizeTerminalText(message) << "\n";
 }
 
 void TerminalConsole::startProgress(const std::string& message) {
-    std::cout << DIM << message << "..." << RESET << std::flush;
+    std::cout << DIM << sanitizeTerminalText(message) << "..." << RESET << std::flush;
 }
 
 void TerminalConsole::stopProgress() {
@@ -169,7 +237,7 @@ void TerminalConsole::printCompletion(int stepsTaken, int stepsLimit) {
 }
 
 void TerminalConsole::printHeader(const std::string& text) {
-    std::cout << "\n" << BOLD << text << RESET << "\n";
+    std::cout << "\n" << BOLD << sanitizeTerminalText(text) << RESET << "\n";
 }
 
 void TerminalConsole::printSeparator(int length) {
@@ -178,16 +246,32 @@ void TerminalConsole::printSeparator(int length) {
 
 void TerminalConsole::printToolInfo(const std::string& name, const std::string& params,
                                     const std::string& description) {
-    std::cout << BOLD << name << RESET << "(" << params << ")\n"
-              << DIM << "  " << description << RESET << "\n\n";
+    std::cout << BOLD << sanitizeTerminalText(name) << RESET << "(" << sanitizeTerminalText(params) << ")\n"
+              << DIM << "  " << sanitizeTerminalText(description) << RESET << "\n\n";
+}
+
+std::string StreamText::push(const std::string& piece) {
+    pending_ += piece;
+    // Keep back the start of a UTF-8 character whose last bytes haven't arrived.
+    const size_t keep = unfinishedUtf8Tail(pending_);
+    const size_t n = pending_.size();
+    std::string ready = sanitizeTerminalText(pending_.substr(0, n - keep));
+    pending_.erase(0, n - keep);
+    return ready;
+}
+
+std::string StreamText::finish() {
+    std::string rest = sanitizeTerminalText(pending_);
+    pending_.clear();
+    return rest;
 }
 
 void TerminalConsole::printStreamToken(const std::string& token) {
-    std::cout << sanitizeTerminalText(token) << std::flush;
+    std::cout << stream_.push(token) << std::flush;
 }
 
 void TerminalConsole::printStreamEnd() {
-    std::cout << "\n";
+    std::cout << stream_.finish() << "\n";
 }
 
 // ---- SilentConsole ----

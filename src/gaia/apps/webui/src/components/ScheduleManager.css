@@ -1,7 +1,56 @@
 /* Schedule Manager */
-.schedule-modal { width: 640px; max-height: 80vh; display: flex; flex-direction: column; }
+.schedule-modal { width: 640px; max-height: calc(100vh - 2 * max(24px, 7vh)); display: flex; flex-direction: column; }
+
+/* Pinned to the top, as in the document library, so the title stays put while
+   the form opens, tasks come and go and an edit starts. */
+.modal-overlay:has(> .schedule-modal) {
+    align-items: flex-start;
+    padding-block-start: max(24px, 7vh);
+}
 
 .schedule-modal .modal-body { overflow-y: auto; flex: 1; }
+
+/* A deleted task waiting on its Undo, as in the document library. */
+.schedule-removed-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+}
+.schedule-removed-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.schedule-undo {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-weight: var(--fw-text);
+    white-space: nowrap;
+}
+.schedule-undo:hover { background: var(--bg-hover); }
+
+/* What the screen is for, and its one main action */
+.schedule-lead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+}
+.schedule-lead p {
+    flex: 1 1 240px;
+    margin: 0;
+    font-size: var(--fs-ui);
+    color: var(--text-secondary);
+}
 
 /* Create form */
 .schedule-create-form {
@@ -19,12 +68,11 @@
 
 .schedule-field-label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 
-.schedule-field-hint,
-.schedule-prompt-hint {
+.schedule-field-hint {
     font-size: 11px;
     color: var(--text-muted);
 }
@@ -120,7 +168,7 @@
 
 .schedule-section h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -135,19 +183,24 @@
 .schedule-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
 }
 
-/* Individual schedule card */
+/* One schedule: a row told apart by a line, not a box */
 .schedule-card {
     display: flex;
     flex-direction: column;
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
+    position: relative;
+    margin-inline: -10px;
+    padding: 12px 10px;
     cursor: pointer;
     transition: background var(--duration-fast) var(--ease);
+}
+.schedule-card::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 10px;
+    border-block-start: 1px solid var(--border-light);
 }
 
 .schedule-card:hover {
@@ -155,7 +208,6 @@
 }
 
 .schedule-card.selected {
-    border-color: var(--accent);
     background: var(--bg-hover);
 }
 
@@ -164,8 +216,8 @@
 }
 
 @keyframes schedule-flash {
-    0% { border-color: var(--accent-green); }
-    100% { border-color: var(--border-light); }
+    0% { background: color-mix(in srgb, var(--accent-green) 12%, transparent); }
+    100% { background: transparent; }
 }
 
 .schedule-card-header {
@@ -177,7 +229,7 @@
 
 .schedule-card-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     flex: 1;
     overflow: hidden;
     text-overflow: clip;
@@ -188,25 +240,20 @@
 
 .schedule-card-status {
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: capitalize;
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
 }
 
 .schedule-card-status.active {
     color: var(--accent-green);
-    background: color-mix(in srgb, var(--accent-green) 10%, transparent);
 }
 
 .schedule-card-status.paused {
-    color: var(--accent-yellow);
-    background: color-mix(in srgb, var(--accent-yellow) 10%, transparent);
+    color: var(--text-secondary);
 }
 
 .schedule-card-status.cancelled {
     color: var(--text-muted);
-    background: var(--bg-tertiary);
 }
 
 .schedule-card-meta {
@@ -249,10 +296,12 @@
     max-inline-size: 100%;
 }
 
+/* Quiet until used: the row's own name leads, and the first icon lines up with it. */
 .schedule-card-actions {
     display: flex;
     gap: 4px;
     margin-top: 8px;
+    margin-inline: -10px;
 }
 
 .schedule-card-actions .btn-sm {
@@ -263,25 +312,23 @@
     font-size: var(--fs-label);
     padding: 3px 10px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
     cursor: pointer;
-    transition: background var(--duration-fast) var(--ease);
+    transition: background var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
 }
 
-.schedule-card-actions .btn-sm:hover {
+.schedule-card-actions .btn-sm:hover,
+.schedule-card-actions .btn-sm:focus-visible {
     background: var(--bg-active);
+    color: var(--text-primary);
 }
 
-/* Delete wears the danger hue, not brass: brass marks what you would most likely do. */
-.schedule-card-actions .btn-sm.danger {
-    color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
-}
-
-.schedule-card-actions .btn-sm.danger:hover {
+.schedule-card-actions .btn-sm.danger:hover,
+.schedule-card-actions .btn-sm.danger:focus-visible {
     background: color-mix(in srgb, var(--danger) 10%, transparent);
+    color: var(--danger);
 }
 
 .schedule-card-actions {
@@ -291,15 +338,12 @@
 /* Past runs sit at the far end, as the disclosure for the panel below. */
 .schedule-card-actions .schedule-history-toggle {
     margin-inline-start: auto;
-    background: transparent;
-    border-color: transparent;
-    color: var(--text-secondary);
 }
 
 .schedule-form-title {
     margin: 0;
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
 }
 
@@ -335,7 +379,7 @@
 
 .schedule-results h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -343,17 +387,15 @@
 .schedule-results-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     max-height: 200px;
     overflow-y: auto;
 }
 
 .schedule-result-item {
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-tertiary);
+    padding-block: 8px;
     font-size: 12px;
 }
+.schedule-result-item + .schedule-result-item { border-block-start: 1px solid var(--border-light); }
 
 .schedule-result-time {
     color: var(--text-muted);
@@ -431,7 +473,7 @@
 }
 
 .schedule-parsed-description {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     margin-bottom: 4px;
 }
@@ -469,4 +511,14 @@
 .schedule-field-missing {
     border-color: var(--accent-yellow) !important;
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-yellow) 30%, transparent);
+}
+
+/* Made by GAIA in chat: a quiet chip naming the kind, so it reads apart from a schedule made here. */
+.schedule-card-origin {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-muted);
 }

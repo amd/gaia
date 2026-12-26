@@ -220,6 +220,10 @@ def write_status(state: str, detail: str = "", **extra: Any) -> BridgeStatus:
     return status
 
 
+#: How long an "Always allow" answer lasts before GAIA asks again.
+ALWAYS_TTL_SECONDS = 30 * 24 * 60 * 60
+
+
 def always_path() -> Path:
     """The grants the paired user answered "Always allow" to, kept across restarts.
 
@@ -227,6 +231,7 @@ def always_path() -> Path:
     it, so without this file every restart asks again. Holds the agent's own
     grant keys (tool plus exact target), never the shorter prompt label, and
     the account that gave them: another account's consent never carries over.
+    Each grant records when it was given and lapses after ``ALWAYS_TTL_SECONDS``.
     """
     return discord_dir() / "always.json"
 
@@ -240,17 +245,37 @@ def _always_data() -> Dict[str, Any]:
     }
 
 
+def _live_grants(grants: Dict[str, Any]) -> Dict[str, str]:
+    """``{key: label}`` of the grants still in force.
+
+    One saved before grants carried a time has no ``at`` and counts as lapsed,
+    so it is asked again once.
+    """
+    now = time.time()
+    live: Dict[str, str] = {}
+    for key, grant in grants.items():
+        if not (isinstance(key, str) and key and isinstance(grant, dict)):
+            continue
+        at = grant.get("at")
+        if not isinstance(at, (int, float)) or isinstance(at, bool):
+            continue
+        if not 0 <= now - at < ALWAYS_TTL_SECONDS:
+            continue
+        live[key] = str(grant.get("label") or "")
+    return live
+
+
 def always_keys(owner_id: str) -> Set[str]:
-    """Grant keys *owner_id* answered "Always allow" to; none for anyone else."""
+    """Live grant keys *owner_id* answered "Always allow" to; none for anyone else."""
     data = _always_data()
     if not owner_id or data["owner_id"] != owner_id:
         return set()
-    return {k for k in data["grants"] if isinstance(k, str) and k}
+    return set(_live_grants(data["grants"]))
 
 
 def always_labels() -> List[str]:
-    """What each remembered answer allows, as its prompt described it."""
-    return [str(label) for label in _always_data()["grants"].values()]
+    """What each live remembered answer allows, as its prompt described it."""
+    return list(_live_grants(_always_data()["grants"]).values())
 
 
 def remember_always(owner_id: str, keys: Sequence[str], label: str) -> None:
@@ -259,8 +284,11 @@ def remember_always(owner_id: str, keys: Sequence[str], label: str) -> None:
     with file_lock(always_path()):
         data = _always_data()
         grants = data["grants"] if data["owner_id"] == owner_id else {}
+        live = _live_grants(grants)
+        grants = {k: v for k, v in grants.items() if k in live}
+        now = time.time()
         for key in keys:
-            grants[key] = label
+            grants[key] = {"label": label, "at": now}
         write_json(always_path(), {"owner_id": owner_id, "grants": grants})
 
 

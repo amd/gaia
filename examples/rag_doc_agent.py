@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from gaia import Agent, tool
+from gaia.llm.lemonade_client import resolve_default_chat_model
 from gaia.rag.sdk import RAGSDK, RAGConfig
 
 
@@ -55,15 +56,9 @@ class DocAgent(Agent):
         self.index_dir = Path(index_dir)
         self.index_dir.mkdir(parents=True, exist_ok=True)
 
-        # Use the compact 4B model for faster local inference.  ``setdefault``
-        # lets callers override the model via kwargs (used by the integration
-        # tests to pin to whatever model is loaded by the CI Lemonade server).
-        kwargs.setdefault("model_id", "Qwen3-4B-Instruct-2507-GGUF")
-
-        # Initialize the shared RAG SDK with the same model so that both the
-        # agent's reasoning and the RAG SDK's internal answer-synthesis call
-        # use the same loaded Lemonade model.  Without this the RAG path
-        # silently tries to load the framework default (Qwen3.5-35B-A3B-GGUF).
+        # The model ``gaia init`` picked for this PC, unless the caller passed
+        # one. The RAG SDK gets the same id so both share one loaded model.
+        kwargs.setdefault("model_id", resolve_default_chat_model())
         self.rag = RAGSDK(
             RAGConfig(
                 model=kwargs["model_id"],

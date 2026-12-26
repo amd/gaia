@@ -9,7 +9,11 @@
 #pragma once
 
 #include <chrono>
+#include <optional>
 #include <string>
+#include <vector>
+
+#include "gaia/types.h"
 
 namespace gaia {
 
@@ -17,6 +21,7 @@ struct SidecarOptions {
     std::string host = "127.0.0.1";
     int port = 0;
     std::string defaultModel;  // used when a /query names none
+    std::string baseUrl;       // --base-url; beats GAIA_BASE_URL. "" = that variable, else GAIA's own server
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
     std::string featureTier;   // "", "auto", "full", or "compact"
     // Off for every chat; a request can't turn them back on.
@@ -27,11 +32,26 @@ struct SidecarOptions {
     bool noDocuments = false;  // no document or code search, and no embedding model
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
+    // What --native-tools asked for, for every chat's every turn. Empty keeps the
+    // old choice: fireworks.* -> Always, others -> Auto.
+    std::optional<NativeToolCalls> nativeToolCalls;
+    // GAIA_RESEND_REASONING=1: send a reply's reasoning back within its turn, as -p does.
+    bool resendReasoning = false;
+    // The settings file's role, for every chat: a /query adds to disallowedTools, never removes.
+    std::string skillManifest;  // absolute; the folder changes with each chat
+    std::string skillSet;
+    std::vector<std::string> disallowedTools;
+    std::vector<std::string> allowedTools;  // a /query's allowed_tools narrows it further, never widens
+    std::string settingsFile;  // where they came from, for a message
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;
     int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
+    int mcpIdleSeconds = 15 * 60;  // how long a chat goes unused before its MCP servers stop
     // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(10);
+    // GAIA_AUTO_APPROVE_TOOLS: gated tools run unasked in every chat, as on the Python agent.
+    // A run's own skip_permissions or full access, which go further, still decide for that run.
+    bool preApproveTools = false;
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

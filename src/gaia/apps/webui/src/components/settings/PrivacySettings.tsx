@@ -1,16 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
+import { forgetProviders } from '../../services/modelReads';
 import { useChatStore } from '../../stores/chatStore';
 import { syncModelAfterSettingChange, useInferencePlace, useModelStore } from '../../stores/modelStore';
 import { useT } from '../../i18n/useT';
 import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingReport';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
-import { FeedbackIdSettings } from './FeedbackIdSettings';
 import { SettingsDisclosure } from './SettingsDisclosure';
+import { ChatRetentionSettings } from './ChatRetentionSettings';
 import { UndoHistorySettings } from './UndoHistorySettings';
 
 const REPORT_CLASSES: ReportClasses = {
@@ -42,6 +43,16 @@ export function PrivacySettings() {
         return () => { active = false; };
     }, []);
 
+    // A result line (the delete outcome, or an open-folder failure) is an alert the eye is already
+    // looking for. The dialog hands focus back to its button, which a delete just disabled, so
+    // focus (and the pane's scroll with it) jumped to the top. Land on the result instead.
+    const resultRef = useRef<HTMLParagraphElement>(null);
+    useEffect(() => {
+        if (!result) return;
+        resultRef.current?.focus({ preventScroll: true });
+        resultRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }, [result]);
+
     const toggleLocalOnly = useCallback(async () => {
         if (localOnly === null || savingPolicy) return;
         const previous = localOnly;
@@ -53,6 +64,7 @@ export function PrivacySettings() {
         try {
             const settings = await api.updateSettings({ network_policy: next ? 'local_ai_only' : 'cloud_allowed' });
             setLocalOnly(settings.network_policy === 'local_ai_only');
+            forgetProviders();
             // Turning Local only on drops a cloud model for the local default.
             void syncModelAfterSettingChange(modelBefore);
             const notices = settings.policy_notices ?? [];
@@ -183,9 +195,11 @@ export function PrivacySettings() {
                 <p className="settings-note">{t('settings.privacy.reportNote')}</p>
                 <TroubleshootingReport classes={REPORT_CLASSES} />
             </section>
-            <FeedbackIdSettings />
-            <SettingsDisclosure title={t('settings.privacy.undo')}>
+            <SettingsDisclosure title={t('settings.privacy.undo')} targetId="undo-history">
                 <UndoHistorySettings />
+            </SettingsDisclosure>
+            <SettingsDisclosure title={t('settings.privacy.retention')} targetId="chat-retention">
+                <ChatRetentionSettings />
             </SettingsDisclosure>
             <section className="settings-card" aria-labelledby="privacy-delete-title">
                 <h3 className="settings-label" id="privacy-delete-title">{t('settings.privacy.deleteTitle')}</h3>
@@ -210,7 +224,7 @@ export function PrivacySettings() {
                     <p>{t('settings.privacy.deleteFinal')}</p>
                 </ConfirmSheet>
             )}
-            {result && <p className={result.ok ? 'settings-ok' : 'settings-error'} role={result.ok ? 'status' : 'alert'}>{result.text}</p>}
+            {result && <p ref={resultRef} tabIndex={-1} className={result.ok ? 'settings-ok' : 'settings-error'} role={result.ok ? 'status' : 'alert'}>{result.text}</p>}
         </div>
     );
 }

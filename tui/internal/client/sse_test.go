@@ -114,10 +114,15 @@ type fakeRelay struct {
 	followUps      []followUpCall
 	decisions      []decisionCall
 	bypasses       []bypassCall
+	workspaces     []workspaceRequest
 	decisionStatus int
 	bypassStatus   int
-	auths          []string
-	versionHits    int
+	// workspaceStatus overrides the status POST .../workspace answers with;
+	// zero means 200, which reports workspaceCommandsAsk.
+	workspaceStatus      int
+	workspaceCommandsAsk string
+	auths                []string
+	versionHits          int
 	// sidecarGone models a daemon that restarted: it has no sidecar, so every
 	// relay route answers 503 until the agent is ensured again.
 	sidecarGone bool
@@ -390,6 +395,29 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"session_id":"s","enabled":true}`))
 
+	case strings.HasSuffix(r.URL.Path, "/workspace"):
+		if r.Method != http.MethodPost {
+			f.t.Errorf("workspace method = %q, want POST", r.Method)
+		}
+		var body workspaceRequest
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &body); err != nil {
+			f.t.Errorf("workspace body: %v", err)
+		}
+		f.mu.Lock()
+		f.workspaces = append(f.workspaces, body)
+		status := f.workspaceStatus
+		ask := f.workspaceCommandsAsk
+		f.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"detail":"no such session"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		out, _ := json.Marshal(map[string]any{"enabled": body.Enabled, "commands_ask": ask})
+		_, _ = w.Write(out)
+
 	case strings.HasSuffix(r.URL.Path, "/confirm"):
 		// No shipped sidecar has this route (the resume model is unimplemented
 		// anywhere — spec §5, D1 unsigned); this fake exists purely so the
@@ -427,6 +455,21 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 			dec.DisallowUnknownFields()
 			var derr error
 			switch {
+			case contractAtLeast(f.contractVersion, 2, 35):
+				var strict struct {
+					Query              string    `json:"query"`
+					RunID              string    `json:"run_id"`
+					Context            []Turn    `json:"context"`
+					Model              string    `json:"model"`
+					MaxSteps           int       `json:"max_steps"`
+					CanAnswerQuestions *bool     `json:"can_answer_questions"`
+					SessionID          string    `json:"session_id"`
+					Surface            string    `json:"surface"`
+					WorkingDirectory   string    `json:"working_directory"`
+					AllowedPaths       []string  `json:"allowed_paths"`
+					WorkspaceFolders   *[]string `json:"workspace_folders"`
+				}
+				derr = dec.Decode(&strict)
 			case contractAtLeast(f.contractVersion, 2, 24):
 				var strict struct {
 					Query              string   `json:"query"`

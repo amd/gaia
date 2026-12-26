@@ -17,7 +17,13 @@ import { log } from '../utils/logger';
 import { formatSize } from '../utils/format';
 import { ref, type MessageKey } from '../i18n/registry';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
+import {
+    ACTIVITY_RANGES, ACTIVITY_RANGE_LABELS, CATEGORY_KEYS, DEFAULT_ACTIVITY_DAYS, KNOWLEDGE_CATEGORIES, KNOWLEDGE_PAGE_SIZE, ROLE_KEYS, UPCOMING_DAYS,
+    confidenceLevel, formatDate, formatDateFull, formatDateRange, formatDuration, formatRelativeDate, isOverdue, successRateClass, todayCount,
+    type ActivityDay, type ConvSession, type ConvTurn, type EntityInfo, type KnowledgeEntry, type TemporalItem, type ToolStat,
+} from '../utils/memoryFormat.core';
 import { MEMORY_SOURCE_KEYS, MemoryDashboardAboutYou } from './MemoryDashboardAboutYou';
+import { ConfirmSheet } from './setup/ConfirmSheet';
 import './MemoryDashboard.css';
 
 // ── Type definitions ─────────────────────────────────────────────────────
@@ -62,80 +68,11 @@ interface MemoryStats {
     db_size_bytes: number;
 }
 
-interface ActivityDay {
-    date: string;
-    conversations: number;
-    tool_calls: number;
-    knowledge_added: number;
-    errors: number;
-}
-
-interface KnowledgeEntry {
-    id: string;
-    category: string;
-    content: string;
-    domain: string | null;
-    source: string;
-    confidence: number;
-    metadata: Record<string, unknown> | string | null;
-    use_count: number;
-    context: string;
-    sensitive: boolean;
-    entity: string | null;
-    created_at: string;
-    updated_at: string;
-    last_used: string | null;
-    due_at: string | null;
-    reminded_at: string | null;
-    superseded_by: string | null;
-    has_embedding?: boolean;
-}
-
 interface KnowledgeResponse {
     items: KnowledgeEntry[];
     total: number;
     offset: number;
     limit: number;
-}
-
-interface ToolStat {
-    tool_name: string;
-    total_calls: number;
-    success_count: number;
-    failure_count: number;
-    denied_count?: number;
-    success_rate: number;
-    avg_duration_ms: number;
-    last_used: string | null;
-    last_error: string | null;
-}
-
-interface ConvSession {
-    session_id: string;
-    turn_count: number;
-    started_at: string | null;
-    last_activity: string | null;
-    first_message: string | null;
-    consolidated?: boolean;
-}
-
-interface ConvTurn {
-    id: number;
-    session_id: string;
-    role: string;
-    content: string;
-    context: string;
-    timestamp: string;
-}
-
-interface TemporalItem {
-    id: string;
-    content: string;
-    category: string;
-    due_at: string;
-    reminded_at: string | null;
-    context: string;
-    created_at: string;
 }
 
 // imported from memoryApi but we alias for local use
@@ -150,12 +87,6 @@ interface EmbeddingCoverage {
     coverage_pct: number;
 }
 
-interface EntityInfo {
-    entity: string;
-    count: number;
-    last_updated: string;
-}
-
 interface ToastMessage {
     id: number;
     text: string;
@@ -163,111 +94,6 @@ interface ToastMessage {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
-
-function formatDate(iso: string | null, locale: string | undefined): string {
-    if (!iso) return '\u2014';
-    try {
-        const d = new Date(iso);
-        if (isNaN(d.getTime())) return '\u2014';
-        const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-        if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
-        return d.toLocaleDateString(locale, opts);
-    } catch { return '\u2014'; }
-}
-
-function formatDateFull(iso: string | null, locale: string | undefined): string {
-    if (!iso) return '';
-    try {
-        const d = new Date(iso);
-        if (isNaN(d.getTime())) return '';
-        return d.toLocaleString(locale, {
-            year: 'numeric', month: 'short', day: 'numeric',
-            hour: '2-digit', minute: '2-digit', second: '2-digit',
-        });
-    } catch { return ''; }
-}
-
-function formatRelativeDate(iso: string | null, t: Translate): string {
-    if (!iso) return '\u2014';
-    try {
-        const d = new Date(iso);
-        if (isNaN(d.getTime())) return '\u2014';
-        const now = Date.now();
-        const diff = d.getTime() - now;
-        const absDiff = Math.abs(diff);
-        const secs = Math.floor(absDiff / 1000);
-        const mins = Math.floor(absDiff / 60000);
-        const hours = Math.floor(absDiff / 3600000);
-        const days = Math.floor(absDiff / 86400000);
-
-        if (diff < 0) {
-            // Past
-            if (secs < 5) return t('time.justNow');
-            if (secs < 60) return t('mem.rel.secondsAgo', { n: secs });
-            if (hours === 0) return t('time.minutesAgo', { n: mins });
-            if (days === 0) return t('time.hoursAgo', { n: hours });
-            if (days === 1) return t('time.yesterday');
-            if (days < 30) return t('time.daysAgo', { n: days });
-            return formatDateFull(iso, dateLocale(t));
-        } else {
-            // Future
-            if (secs < 5) return t('mem.rel.now');
-            if (secs < 60) return t('mem.rel.inSeconds', { n: secs });
-            if (hours === 0) return t('mem.rel.inMinutes', { n: mins });
-            if (days === 0) return t('mem.rel.inHours', { n: hours });
-            if (days === 1) return t('mem.rel.tomorrow');
-            if (days < 30) return t('mem.rel.inDays', { n: days });
-            return formatDateFull(iso, dateLocale(t));
-        }
-    } catch { return '\u2014'; }
-}
-
-function formatDuration(ms: number): string {
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function isOverdue(dueAt: string): boolean {
-    try {
-        return new Date(dueAt).getTime() < Date.now();
-    } catch { return false; }
-}
-
-function confidenceLevel(c: number): 'high' | 'medium' | 'low' {
-    if (c >= 0.7) return 'high';
-    if (c >= 0.4) return 'medium';
-    return 'low';
-}
-
-function successRateClass(rate: number): string {
-    if (rate >= 0.9) return 'high';
-    if (rate >= 0.7) return 'medium';
-    return 'low';
-}
-
-function formatDateRange(start: string | null, end: string | null, locale: string | undefined): string {
-    const s = formatDate(start, locale);
-    const e = formatDate(end, locale);
-    if (s === '\u2014' && e === '\u2014') return '';
-    if (s === e) return s;
-    return `${s} \u2013 ${e}`;
-}
-
-/** Count today's activity from the timeline data. */
-function todayCount(activity: ActivityDay[]): number {
-    if (activity.length === 0) return 0;
-    const today = new Date().toISOString().slice(0, 10);
-    const todayData = activity.find(d => d.date === today);
-    if (!todayData) return 0;
-    return todayData.knowledge_added;
-}
-
-const ALL_CATEGORIES = ['fact', 'preference', 'error', 'skill', 'note', 'reminder'] as const;
-
-const CATEGORY_KEYS: Record<string, MessageKey> = {
-    fact: 'mem.cat.fact', preference: 'mem.cat.preference', error: 'mem.cat.error',
-    skill: 'mem.cat.skill', note: 'mem.cat.note', reminder: 'mem.cat.reminder',
-};
 
 const STATUS_KEYS: Record<string, MessageKey> = {
     pending_approval: 'mem.status.pending_approval', queued: 'mem.status.queued',
@@ -280,8 +106,6 @@ const PRIORITY_KEYS: Record<string, MessageKey> = { low: 'mem.priority.low', med
 const GOAL_SOURCE_KEYS: Record<string, MessageKey> = {
     agent_inferred: 'mem.goals.source.agent_inferred', agent_scheduled: 'mem.goals.source.agent_scheduled',
 };
-
-const ROLE_KEYS: Record<string, MessageKey> = { user: 'mem.role.user', assistant: 'mem.role.assistant' };
 
 const DOMAIN_KEYS: Record<string, MessageKey> = {
     work: 'mem.domain.work', technical: 'mem.domain.technical', personal: 'mem.domain.personal', general: 'mem.domain.general',
@@ -359,7 +183,8 @@ export function MemoryDashboard() {
 
     // UI state
     const [loading, setLoading] = useState(true);
-    const [loadFailed, setLoadFailed] = useState(false);
+    /** The Advanced reads whose latest try failed, so a failure never reads as an empty memory. */
+    const [failedLoads, setFailedLoads] = useState<ReadonlySet<string>>(new Set());
     const [hoveredBar, setHoveredBar] = useState<number | null>(null);
     const [showMaintenanceMenu, setShowMaintenanceMenu] = useState(false);
     const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
@@ -375,7 +200,7 @@ export function MemoryDashboard() {
     const [kOrder, setKOrder] = useState<'desc' | 'asc'>('desc');
     const [kOffset, setKOffset] = useState(0);
     const [includeSuperseded, setIncludeSuperseded] = useState(false);
-    const kLimit = 15;
+    const kLimit = KNOWLEDGE_PAGE_SIZE;
 
     // Conversation search
     const [convSearch, setConvSearch] = useState('');
@@ -422,6 +247,9 @@ export function MemoryDashboard() {
     const [showAddGoalForm, setShowAddGoalForm] = useState(false);
     const [goalForm, setGoalForm] = useState({ title: '', description: '', priority: 'medium' as memoryApi.Priority });
 
+    // The server refused a PC-only call (scan, save, refresh, reset): this window isn't on the PC.
+    const [pcOnly, setPcOnly] = useState(false);
+
     // Profile Setup — Discovery
     const [discPhase, setDiscPhase] = useState<ProfilePhase>('idle');
     const [discLogs, setDiscLogs] = useState<LogLine[]>([]);
@@ -442,7 +270,7 @@ export function MemoryDashboard() {
     const infEsRef = useRef<EventSource | null>(null);
 
     // Activity range
-    const [activityDays, setActivityDays] = useState(30);
+    const [activityDays, setActivityDays] = useState<number>(DEFAULT_ACTIVITY_DAYS);
 
     // Maintenance state
     const [consolidating, setConsolidating] = useState(false);
@@ -495,10 +323,6 @@ export function MemoryDashboard() {
     useEscapeToClose(true, () => {
         if (betaConfirm) {
             setBetaConfirm(null);
-        } else if (deleteConfirm) {
-            setDeleteConfirm(false);
-        } else if (reinitConfirm) {
-            setReinitConfirm(false);
         } else if (convDetail) {
             setConvDetail(null);
         } else if (showMaintenanceMenu) {
@@ -546,23 +370,36 @@ export function MemoryDashboard() {
         }
     }, []);
 
+    const markLoad = useCallback((what: string, ok: boolean) => {
+        setFailedLoads(prev => {
+            if (prev.has(what) !== ok) return prev;
+            const next = new Set(prev);
+            if (ok) next.delete(what); else next.add(what);
+            return next;
+        });
+    }, []);
+
     const loadStats = useCallback(async () => {
         try {
             const data = await memoryApi.getMemoryStats();
             setStats(data);
+            markLoad('stats', true);
         } catch (err) {
             log.system.warn('Failed to load memory stats', err);
+            markLoad('stats', false);
         }
-    }, []);
+    }, [markLoad]);
 
     const loadActivity = useCallback(async () => {
         try {
             const data = await memoryApi.getMemoryActivity(activityDays);
             setActivity(data);
+            markLoad('activity', true);
         } catch (err) {
             log.system.warn('Failed to load memory activity', err);
+            markLoad('activity', false);
         }
-    }, [activityDays]);
+    }, [activityDays, markLoad]);
 
     const loadKnowledge = useCallback(async () => {
         try {
@@ -579,55 +416,67 @@ export function MemoryDashboard() {
                 include_superseded: includeSuperseded,
             });
             setKnowledge(data);
+            markLoad('knowledge', true);
         } catch (err) {
             log.system.warn('Failed to load knowledge', err);
+            markLoad('knowledge', false);
         }
-    }, [kCategories, kContext, kEntity, kSearch, kSort, kOrder, kOffset, includeSuperseded]);
+    }, [kCategories, kContext, kEntity, kSearch, kSort, kOrder, kOffset, includeSuperseded, markLoad]);
 
     const loadTools = useCallback(async () => {
         try {
             const data = await memoryApi.getToolSummary();
             setTools(data);
+            markLoad('tools', true);
         } catch (err) {
             log.system.warn('Failed to load tool summary', err);
+            markLoad('tools', false);
         }
-    }, []);
+    }, [markLoad]);
 
     const loadConversations = useCallback(async () => {
         try {
             const data = await memoryApi.getMemoryConversations(20);
             setConversations(data);
+            markLoad('conversations', true);
         } catch (err) {
             log.system.warn('Failed to load conversations', err);
+            markLoad('conversations', false);
         }
-    }, []);
+    }, [markLoad]);
 
     const loadUpcoming = useCallback(async () => {
         try {
-            const data = await memoryApi.getUpcomingItems(7);
+            const data = await memoryApi.getUpcomingItems(UPCOMING_DAYS);
             setUpcoming(data);
+            markLoad('upcoming', true);
         } catch (err) {
             log.system.warn('Failed to load upcoming items', err);
+            markLoad('upcoming', false);
         }
-    }, []);
+    }, [markLoad]);
 
     const loadEmbeddingCoverage = useCallback(async () => {
         try {
             const data = await memoryApi.getEmbeddingCoverage();
             setEmbeddingCoverage(data);
+            markLoad('coverage', true);
         } catch (err) {
             log.system.warn('Failed to load embedding coverage', err);
+            markLoad('coverage', false);
         }
-    }, []);
+    }, [markLoad]);
 
     const loadEntities = useCallback(async () => {
         try {
             const data = await memoryApi.getEntities();
             setEntities(data || []);
+            markLoad('entities', true);
         } catch (err) {
             log.system.warn('Failed to load entities', err);
+            markLoad('entities', false);
         }
-    }, []);
+    }, [markLoad]);
 
     const loadSettings = useCallback(async () => {
         try {
@@ -635,10 +484,12 @@ export function MemoryDashboard() {
             setMcpMemoryEnabled(s.mcp_memory_enabled);
             setMemoryEnabled(s.memory_enabled);
             setSystemDiscoveryConsent(s.system_discovery_consent);
+            markLoad('settings', true);
         } catch (err) {
             log.system.warn('Failed to load memory settings', err);
+            markLoad('settings', false);
         }
-    }, []);
+    }, [markLoad]);
 
     /** `quiet` re-reads without swapping the list for a spinner. */
     const loadGoals = useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
@@ -723,8 +574,8 @@ export function MemoryDashboard() {
 
     const loadAll = useCallback(async () => {
         setLoading(true);
-        setLoadFailed(false);
         const clearAdvanced = () => {
+            setFailedLoads(new Set());
             setStats(null);
             setActivity([]);
             setKnowledge(null);
@@ -765,9 +616,6 @@ export function MemoryDashboard() {
                 ...(found.supports.goals ? [loadGoals()] : []),
             ]);
             setAboutReloadKey(k => k + 1);
-        } catch (err) {
-            setLoadFailed(true);
-            log.system.error('Memory dashboard load failed', err);
         } finally {
             setLoading(false);
         }
@@ -1106,7 +954,10 @@ export function MemoryDashboard() {
             }
         } catch (err) {
             log.system.error('Failed to refresh system context', err);
-            showToast(t('mem.toast.systemFailed', { error: errorText(err) }), 'error');
+            if (memoryApi.isPcOnlyRefusal(err)) {
+                setPcOnly(true);
+                showToast(t('mem.toast.pcOnly'), 'error');
+            } else showToast(t('mem.toast.systemFailed', { error: errorText(err) }), 'error');
         } finally {
             setRefreshingSystem(false);
         }
@@ -1124,6 +975,9 @@ export function MemoryDashboard() {
         setDiscSavedCount(null);
 
         const es = memoryApi.openDiscoveryStream();
+        // A refused stream never opens; only then is it worth asking why it failed.
+        let opened = false;
+        es.onopen = () => { opened = true; };
         discEsRef.current = es;
 
         es.onmessage = (event) => {
@@ -1156,11 +1010,15 @@ export function MemoryDashboard() {
         es.onerror = () => {
             es.close();
             discEsRef.current = null;
-            setDiscLogs(prev => [...prev, { text: t('mem.log.discoveryConnection'), kind: 'error' }]);
             // Only go to review if items were found; otherwise stay idle so user can retry
             setDiscItems(prev => {
                 setDiscPhase(prev.length > 0 ? 'review' : 'idle');
                 return prev;
+            });
+            const refused = opened ? Promise.resolve(false) : memoryApi.streamRefusedAsPcOnly('discovery');
+            void refused.then(isRefused => {
+                if (isRefused) setPcOnly(true);
+                else setDiscLogs(prev => [...prev, { text: t('mem.log.discoveryConnection'), kind: 'error' }]);
             });
         };
     }, [t]);
@@ -1179,7 +1037,8 @@ export function MemoryDashboard() {
             showToast(t('mem.disc.saved', { n: result.stored }), 'success');
         } catch (err) {
             log.system.error('Failed to commit discovery items', err);
-            showToast(t('mem.disc.saveFailed', { error: errorText(err) }), 'error');
+            if (memoryApi.isPcOnlyRefusal(err)) setPcOnly(true);
+            else showToast(t('mem.disc.saveFailed', { error: errorText(err) }), 'error');
             setDiscPhase('review');
         }
     }, [discItems, refreshKnowledgeViews, showToast, t]);
@@ -1193,6 +1052,9 @@ export function MemoryDashboard() {
         setInfSavedCount(null);
 
         const es = memoryApi.openInferenceStream(infIncludeBrowser);
+        // A refused stream never opens; only then is it worth asking why it failed.
+        let opened = false;
+        es.onopen = () => { opened = true; };
         infEsRef.current = es;
 
         es.onmessage = (event) => {
@@ -1221,10 +1083,14 @@ export function MemoryDashboard() {
         es.onerror = () => {
             es.close();
             infEsRef.current = null;
-            setInfLogs(prev => [...prev, { text: t('mem.log.inferenceConnection'), kind: 'error' }]);
             setInfItems(prev => {
                 setInfPhase(prev.length > 0 ? 'review' : 'idle');
                 return prev;
+            });
+            const refused = opened ? Promise.resolve(false) : memoryApi.streamRefusedAsPcOnly('inference', infIncludeBrowser);
+            void refused.then(isRefused => {
+                if (isRefused) setPcOnly(true);
+                else setInfLogs(prev => [...prev, { text: t('mem.log.inferenceConnection'), kind: 'error' }]);
             });
         };
     }, [infIncludeBrowser, t]);
@@ -1242,7 +1108,8 @@ export function MemoryDashboard() {
             showToast(t('mem.inf.saved', { n: result.stored }), 'success');
         } catch (err) {
             log.system.error('Failed to commit inference insights', err);
-            showToast(t('mem.inf.saveFailed', { error: errorText(err) }), 'error');
+            if (memoryApi.isPcOnlyRefusal(err)) setPcOnly(true);
+            else showToast(t('mem.inf.saveFailed', { error: errorText(err) }), 'error');
             setInfPhase('review');
         }
     }, [infItems, refreshKnowledgeViews, showToast, t]);
@@ -1297,7 +1164,7 @@ export function MemoryDashboard() {
                         >
                             <ArrowLeft size={18} />
                         </button>
-                        <h1>{t('mem.title')} <span className="mem-beta" style={{ fontSize: 11, fontWeight: 500, color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '2px 8px', borderRadius: 4, marginInlineStart: 8, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{t('mem.beta')}</span></h1>
+                        <h1>{t('mem.title')} <span className="mem-beta" style={{ fontSize: 11, fontWeight: 'var(--fw-text)', color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '2px 8px', borderRadius: 4, marginInlineStart: 8, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{t('mem.beta')}</span></h1>
                     </div>
                     <div className="memory-dashboard-header-actions">
                         {activeTab === 'advanced' && <>
@@ -1365,7 +1232,7 @@ export function MemoryDashboard() {
                                     <button
                                         className="mem-maintenance-item"
                                         onClick={handleRefreshSystemContext}
-                                        disabled={refreshingSystem}
+                                        disabled={refreshingSystem || pcOnly}
                                         role="menuitem"
                                     >
                                         <RefreshCw size={14} />
@@ -1459,13 +1326,13 @@ export function MemoryDashboard() {
                     )}
 
                     {activeTab === 'advanced' && (<>
-                    {loading && !stats ? (
+                    {loading && !(stats && knowledge) ? (
                         <div className="mem-loading">
                             <div className="mem-spinner" />
                             {t('mem.loadingData')}
                         </div>
-                    ) : loadFailed ? (
-                        <div className="mem-empty">
+                    ) : failedLoads.size > 0 && (!(stats && knowledge) || (!memoryEnabled && failedLoads.has('settings'))) ? (
+                        <div className="mem-empty" role="alert">
                             <div className="mem-empty-icon"><AlertTriangle size={32} /></div>
                             <p>{t('mem.loadFailed')}</p>
                             <button className="btn-secondary" onClick={loadAll} style={{ marginTop: 12 }}>
@@ -1484,6 +1351,14 @@ export function MemoryDashboard() {
                             )}
 
                             {memoryEnabled && <>
+                            {failedLoads.size > 0 && (
+                                <div className="mem-advanced-error" role="alert">
+                                    <AlertTriangle size={14} /> {t('mem.loadFailed')}
+                                    <button className="btn-secondary" onClick={loadAll}>
+                                        <RefreshCw size={14} /> {t('mem.retry')}
+                                    </button>
+                                </div>
+                            )}
                             {stats?.embedding_error && (
                                 <div className="mem-advanced-error" role="alert">
                                     <AlertTriangle size={14} /> <bdi>{stats.embedding_error}</bdi>
@@ -1559,13 +1434,13 @@ export function MemoryDashboard() {
                                         <TrendingUp size={14} /> {t('mem.activity.title')}
                                     </span>
                                     <div className="mem-range-tabs" role="group" aria-label={t('mem.activity.range')}>
-                                        {([1, 7, 30] as const).map(d => (
+                                        {ACTIVITY_RANGES.map(d => (
                                             <button
                                                 key={d}
                                                 className={`mem-range-tab${activityDays === d ? ' active' : ''}`}
                                                 onClick={() => setActivityDays(d)}
                                             >
-                                                {t(d === 1 ? 'mem.activity.day1' : d === 7 ? 'mem.activity.days7' : 'mem.activity.days30')}
+                                                {t(ACTIVITY_RANGE_LABELS[d])}
                                             </button>
                                         ))}
                                     </div>
@@ -1631,7 +1506,7 @@ export function MemoryDashboard() {
                                 ) : (
                                     <div className="mem-empty">
                                         <div className="mem-empty-icon"><TrendingUp size={28} /></div>
-                                        <p>{t('mem.activity.empty')}</p>
+                                        <p>{t(failedLoads.has('activity') ? 'settings.connectors.unavailableStatus' : 'mem.activity.empty')}</p>
                                     </div>
                                 )}
                             </div>
@@ -1659,7 +1534,7 @@ export function MemoryDashboard() {
                                 {/* Filters */}
                                 <div className="mem-filters">
                                     <div className="mem-category-pills" role="group" aria-label={t('mem.knowledge.filterCategory')}>
-                                        {ALL_CATEGORIES.map(c => (
+                                        {KNOWLEDGE_CATEGORIES.map(c => (
                                             <button
                                                 key={c}
                                                 className={`mem-category-pill ${c}${kCategories.includes(c) ? ' active' : ''}`}
@@ -1732,7 +1607,7 @@ export function MemoryDashboard() {
                                             <label>{t('mem.col.category')}</label>
                                             <select value={formData.category}
                                                 onChange={e => setFormData(prev => ({ ...prev, category: e.target.value }))}>
-                                                {ALL_CATEGORIES.map(c => (
+                                                {KNOWLEDGE_CATEGORIES.map(c => (
                                                     <option key={c} value={c}>{t.bare(CATEGORY_KEYS[c])}</option>
                                                 ))}
                                             </select>
@@ -2104,7 +1979,7 @@ export function MemoryDashboard() {
                                     ) : (
                                         <div className="mem-empty">
                                             <div className="mem-empty-icon"><Wrench size={28} /></div>
-                                            <p>{t('mem.tools.empty')}</p>
+                                            <p>{t(failedLoads.has('tools') ? 'settings.connectors.unavailableStatus' : 'mem.tools.empty')}</p>
                                         </div>
                                     )}
                                 </div>
@@ -2137,7 +2012,7 @@ export function MemoryDashboard() {
                                     ) : (
                                         <div className="mem-empty">
                                             <div className="mem-empty-icon"><CheckCircle size={28} /></div>
-                                            <p>{t('mem.upcoming.empty')}</p>
+                                            <p>{t(failedLoads.has('upcoming') ? 'settings.connectors.unavailableStatus' : 'mem.upcoming.empty')}</p>
                                         </div>
                                     )}
                                 </div>
@@ -2221,7 +2096,7 @@ export function MemoryDashboard() {
                                 ) : (
                                     <div className="mem-empty">
                                         <div className="mem-empty-icon"><MessageSquare size={28} /></div>
-                                        <p>{t('mem.conv.empty')}</p>
+                                        <p>{t(failedLoads.has('conversations') ? 'settings.connectors.unavailableStatus' : 'mem.conv.empty')}</p>
                                     </div>
                                 )}
                             </div>
@@ -2271,7 +2146,7 @@ export function MemoryDashboard() {
                             {/* ── Settings ─────────────────────── */}
                             <div className="mem-section">
                                 <div className="mem-section-title">
-                                    <Shield size={14} /> {t('mem.settings.title')} <span className="mem-beta" style={{ fontSize: 10, fontWeight: 500, color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '1px 6px', borderRadius: 4, marginInlineStart: 6, verticalAlign: 'middle' }}>{t('mem.beta')}</span>
+                                    <Shield size={14} /> {t('mem.settings.title')} <span className="mem-beta" style={{ fontSize: 10, fontWeight: 'var(--fw-text)', color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '1px 6px', borderRadius: 4, marginInlineStart: 6, verticalAlign: 'middle' }}>{t('mem.beta')}</span>
                                 </div>
                                 <div className="mem-setting-row">
                                     <div className="mem-setting-info">
@@ -2377,11 +2252,11 @@ export function MemoryDashboard() {
                                         >
                                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
                                                 <span className="mem-beta" style={{
-                                                    fontSize: 11, fontWeight: 500, color: 'var(--accent-yellow)',
+                                                    fontSize: 11, fontWeight: 'var(--fw-text)', color: 'var(--accent-yellow)',
                                                     background: 'var(--accent-yellow-dim)', padding: '3px 10px',
                                                     borderRadius: 4,
                                                 }}>{t('mem.beta')}</span>
-                                                <h2 id="mem-beta-confirm-title" style={{ fontSize: 16, fontWeight: 500, color: 'var(--text-primary)' }}>
+                                                <h2 id="mem-beta-confirm-title" style={{ fontSize: 16, fontWeight: 'var(--fw-title)', color: 'var(--text-primary)' }}>
                                                     {t(cfg.title)}
                                                 </h2>
                                             </div>
@@ -2407,14 +2282,17 @@ export function MemoryDashboard() {
                                                             await cfg.onConfirm();
                                                         } catch (err) {
                                                             log.system.warn('Failed to update setting', err);
-                                                            showToast(t('mem.toast.settingFailed', { error: errorText(err) }), 'error');
+                                                            if (memoryApi.isPcOnlyRefusal(err)) {
+                                                                setPcOnly(true);
+                                                                showToast(t('mem.toast.pcOnly'), 'error');
+                                                            } else showToast(t('mem.toast.settingFailed', { error: errorText(err) }), 'error');
                                                         } finally {
                                                             setSettingsLoading(false);
                                                             setBetaConfirm(null);
                                                         }
                                                     }}
                                                     style={{
-                                                        padding: '8px 24px', fontSize: 13, fontWeight: 500,
+                                                        padding: '8px 24px', fontSize: 13, fontWeight: 'var(--fw-text)',
                                                         borderRadius: 6, border: 'none', cursor: 'pointer',
                                                         background: 'var(--accent-fill)',
                                                         color: 'var(--accent-fill-text)',
@@ -2464,7 +2342,7 @@ export function MemoryDashboard() {
                                     </div>
                                     <button
                                         className={`mem-toggle${systemDiscoveryConsent ? ' mem-toggle-on' : ''}`}
-                                        disabled={settingsLoading}
+                                        disabled={settingsLoading || (pcOnly && !systemDiscoveryConsent)}
                                         onClick={async () => {
                                             if (!systemDiscoveryConsent) {
                                                 setBetaConfirm('discovery');
@@ -2494,52 +2372,48 @@ export function MemoryDashboard() {
                                         <span className="mem-setting-label">{t('mem.settings.reinit')}</span>
                                         <span className="mem-setting-desc">{t('mem.settings.reinitDesc')}</span>
                                     </div>
-                                    {reinitConfirm ? (
-                                        <div className="mem-delete-confirm">
-                                            <span className="mem-delete-confirm-label">{t('mem.settings.sure')}</span>
-                                            <button
-                                                className="mem-btn-danger"
-                                                disabled={settingsLoading}
-                                                onClick={async () => {
-                                                    setSettingsLoading(true);
-                                                    try {
-                                                        const result = await memoryApi.reinitializeMemory();
-                                                        if (result.system_context.error) {
-                                                            showToast(t('mem.toast.server', { message: result.system_context.error }), 'error');
-                                                        } else {
-                                                            showToast(
-                                                                t('mem.toast.reinitialized', { cleared: result.cleared.knowledge, stored: result.system_context.stored }),
-                                                                'info'
-                                                            );
-                                                        }
-                                                        loadAll();
-                                                    } catch (err) {
-                                                        log.system.warn('Failed to reinitialize memory', err);
-                                                        showToast(t('mem.toast.reinitFailed', { error: errorText(err) }), 'error');
-                                                    } finally {
-                                                        setSettingsLoading(false);
-                                                        setReinitConfirm(false);
+                                    <button
+                                        className="mem-btn-danger"
+                                        disabled={settingsLoading || pcOnly}
+                                        onClick={() => setReinitConfirm(true)}
+                                    >
+                                        {t('mem.settings.reinitButton')}
+                                    </button>
+                                    {reinitConfirm && (
+                                        <ConfirmSheet
+                                            title={t('mem.settings.reinit')}
+                                            confirmLabel={t('mem.settings.reinitConfirm')}
+                                            cancelLabel={t('mem.cancel')}
+                                            danger
+                                            busy={settingsLoading}
+                                            onConfirm={async () => {
+                                                setSettingsLoading(true);
+                                                try {
+                                                    const result = await memoryApi.reinitializeMemory();
+                                                    if (result.system_context.error) {
+                                                        showToast(t('mem.toast.server', { message: result.system_context.error }), 'error');
+                                                    } else {
+                                                        showToast(
+                                                            t('mem.toast.reinitialized', { cleared: result.cleared.knowledge, stored: result.system_context.stored }),
+                                                            'info'
+                                                        );
                                                     }
-                                                }}
-                                            >
-                                                {t('mem.settings.reinitConfirm')}
-                                            </button>
-                                            <button
-                                                className="btn-secondary"
-                                                onClick={() => setReinitConfirm(false)}
-                                                style={{ padding: '6px 14px', fontSize: 12 }}
-                                            >
-                                                {t('mem.cancel')}
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <button
-                                            className="mem-btn-danger"
-                                            disabled={settingsLoading}
-                                            onClick={() => setReinitConfirm(true)}
+                                                    loadAll();
+                                                } catch (err) {
+                                                    log.system.warn('Failed to reinitialize memory', err);
+                                                    if (memoryApi.isPcOnlyRefusal(err)) {
+                                                        setPcOnly(true);
+                                                        showToast(t('mem.toast.pcOnly'), 'error');
+                                                    } else showToast(t('mem.toast.reinitFailed', { error: errorText(err) }), 'error');
+                                                } finally {
+                                                    setSettingsLoading(false);
+                                                    setReinitConfirm(false);
+                                                }
+                                            }}
+                                            onCancel={() => setReinitConfirm(false)}
                                         >
-                                            {t('mem.settings.reinitButton')}
-                                        </button>
+                                            <p>{t('mem.settings.reinitDesc')}</p>
+                                        </ConfirmSheet>
                                     )}
                                 </div>
                                 <div className="mem-setting-row mem-setting-row-danger">
@@ -2547,45 +2421,38 @@ export function MemoryDashboard() {
                                         <span className="mem-setting-label">{t('mem.settings.deleteAll')}</span>
                                         <span className="mem-setting-desc">{t('mem.settings.deleteAllDesc')}</span>
                                     </div>
-                                    {deleteConfirm ? (
-                                        <div className="mem-delete-confirm">
-                                            <span className="mem-delete-confirm-label">{t('mem.settings.sure')}</span>
-                                            <button
-                                                className="mem-btn-danger"
-                                                disabled={settingsLoading}
-                                                onClick={async () => {
-                                                    setSettingsLoading(true);
-                                                    try {
-                                                        const result = await memoryApi.clearAllMemory();
-                                                        showToast(t('mem.toast.cleared', { knowledge: result.knowledge, conversations: result.conversations }), 'info');
-                                                        loadAll();
-                                                    } catch (err) {
-                                                        log.system.warn('Failed to clear memory', err);
-                                                        showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
-                                                    } finally {
-                                                        setSettingsLoading(false);
-                                                        setDeleteConfirm(false);
-                                                    }
-                                                }}
-                                            >
-                                                {t('mem.settings.deleteConfirm')}
-                                            </button>
-                                            <button
-                                                className="btn-secondary"
-                                                onClick={() => setDeleteConfirm(false)}
-                                                style={{ padding: '6px 14px', fontSize: 12 }}
-                                            >
-                                                {t('mem.cancel')}
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <button
-                                            className="mem-btn-danger"
-                                            disabled={settingsLoading}
-                                            onClick={() => setDeleteConfirm(true)}
+                                    <button
+                                        className="mem-btn-danger"
+                                        disabled={settingsLoading}
+                                        onClick={() => setDeleteConfirm(true)}
+                                    >
+                                        {t('mem.settings.deleteButton')}
+                                    </button>
+                                    {deleteConfirm && (
+                                        <ConfirmSheet
+                                            title={t('mem.settings.deleteAll')}
+                                            confirmLabel={t('mem.settings.deleteConfirm')}
+                                            cancelLabel={t('mem.cancel')}
+                                            danger
+                                            busy={settingsLoading}
+                                            onConfirm={async () => {
+                                                setSettingsLoading(true);
+                                                try {
+                                                    const result = await memoryApi.clearAllMemory();
+                                                    showToast(t('mem.toast.cleared', { knowledge: result.knowledge, conversations: result.conversations }), 'info');
+                                                    loadAll();
+                                                } catch (err) {
+                                                    log.system.warn('Failed to clear memory', err);
+                                                    showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
+                                                } finally {
+                                                    setSettingsLoading(false);
+                                                    setDeleteConfirm(false);
+                                                }
+                                            }}
+                                            onCancel={() => setDeleteConfirm(false)}
                                         >
-                                            {t('mem.settings.deleteButton')}
-                                        </button>
+                                            <p>{t('mem.settings.deleteAllDesc')}</p>
+                                        </ConfirmSheet>
                                     )}
                                 </div>
                             </div>
@@ -2617,6 +2484,7 @@ export function MemoryDashboard() {
                     {activeTab === 'profile' && (
                         <div className="mem-profile-grid">
                             <p className="mem-tab-intro">{t('mem.profile.intro')}</p>
+                            {pcOnly && <div className="mem-advanced-error" role="alert">{t('mem.profile.pcOnly')}</div>}
                             {/* Card A: System Discovery */}
                             <div className="mem-profile-card">
                                 <div className="mem-profile-card-title">
@@ -2625,7 +2493,7 @@ export function MemoryDashboard() {
                                 <p className="mem-profile-desc">{t('mem.disc.desc')}</p>
                                 <button
                                     className="btn-primary mem-profile-run-btn"
-                                    disabled={discPhase === 'running' || discPhase === 'saving'}
+                                    disabled={pcOnly || discPhase === 'running' || discPhase === 'saving'}
                                     onClick={runDiscovery}
                                 >
                                     {discPhase === 'running' ? (
@@ -2688,7 +2556,7 @@ export function MemoryDashboard() {
                                         <div className="mem-review-actions">
                                             <button
                                                 className="btn-primary"
-                                                disabled={discPhase === 'saving' || discPhase === 'done' || discItems.filter(i => i._checked).length === 0}
+                                                disabled={pcOnly || discPhase === 'saving' || discPhase === 'done' || discItems.filter(i => i._checked).length === 0}
                                                 onClick={saveDiscoveryItems}
                                             >
                                                 {discPhase === 'saving' ? (
@@ -2739,7 +2607,7 @@ export function MemoryDashboard() {
                                 </label>
                                 <button
                                     className="btn-primary mem-profile-run-btn"
-                                    disabled={infPhase === 'running' || infPhase === 'saving'}
+                                    disabled={pcOnly || infPhase === 'running' || infPhase === 'saving'}
                                     onClick={runInference}
                                 >
                                     {infPhase === 'running' ? (
@@ -2786,7 +2654,7 @@ export function MemoryDashboard() {
                                         <div className="mem-review-actions">
                                             <button
                                                 className="btn-primary"
-                                                disabled={infPhase === 'saving' || infPhase === 'done' || infItems.filter(i => i._checked).length === 0}
+                                                disabled={pcOnly || infPhase === 'saving' || infPhase === 'done' || infItems.filter(i => i._checked).length === 0}
                                                 onClick={saveInferenceItems}
                                             >
                                                 {infPhase === 'saving' ? (

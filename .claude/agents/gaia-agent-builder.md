@@ -145,7 +145,7 @@ That's the full `KNOWN_TOOLS` set — re-read `registry.py` rather than trusting
 
 ## Default models (verified)
 
-- Leave `model_id` unset and your agent inherits `Gemma-4-E4B-it-GGUF` (`DEFAULT_MODEL_NAME`) — that's what nearly every agent uses, so switching agents never evicts and cold-reloads the resident model (Summarizer is the deliberate exception)
+- Leave `model_id` unset and your agent calls `resolve_default_chat_model()` — the `default_model` saved in `~/.gaia/config.json` (which `gaia init` picks from the hardware), else `DEFAULT_MODEL_NAME` (`Gemma-4-E4B-it-GGUF`). Every agent resolving the same way is what keeps switching agents from evicting and cold-reloading the resident model
 - Vision: same default (`Qwen3-VL-4B-Instruct-GGUF` also supported)
 - Summarization: `Qwen3-4B-Instruct-2507-GGUF`
 

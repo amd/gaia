@@ -38,11 +38,11 @@ import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
-from gaia.automations import outbox
-from gaia.automations import runner as automations
+from gaia.agents.base.console import auto_approve_env_enabled
+from gaia.automations import daemon_tick, outbox
 from gaia.automations import tick as automation_tick
 from gaia.logger import get_logger
 from gaia.messaging.bridge import (
@@ -50,9 +50,12 @@ from gaia.messaging.bridge import (
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    PLAN_TOOL,
     AgentChannel,
     Turn,
     resolve_agent_argv,
+    split_reply,
+    stage_line,
     written_file_path,
 )
 from gaia.messaging.discord import github_watch, state
@@ -86,14 +89,14 @@ DISCORD_REPLY_NOTE = (
     "user is likely on their phone: never tell them to run a command or paste "
     "one for them to run; name the GAIA app screen that does it, like Settings "
     "→ Connectors, or say what you could not do and leave it there. On the "
-    "PC, Settings → Automations lists their reminders, alerts and triggers "
+    "PC, Settings → Abilities → Automations lists their reminders, alerts and triggers "
     "and pauses, resumes or removes one; changing what one does, and GitHub "
     "watches, happen by asking you here.)"
 )
 
 PAIRING_PROMPT = (
     "That isn't the current pairing code. Send the code shown right now on the "
-    "PC that runs GAIA (Settings → Messaging → Discord in the app, or /discord "
+    "PC that runs GAIA (Settings → Connectors → Messaging → Discord in the app, or /discord "
     "in the terminal app) — it changes after an hour or a few wrong tries."
 )
 
@@ -116,7 +119,7 @@ OPEN_PLACEHOLDER = "placeholder"
 OPEN_PROMPT = "prompt"
 
 RESTART_HINT = (
-    "In the GAIA app, open Settings → Messaging and press Stop, then Start; or "
+    "In the GAIA app, open Settings → Connectors → Messaging and press Stop, then Start; or "
     "type /discord restart in the terminal app."
 )
 
@@ -233,6 +236,12 @@ SEND_MARK = re.compile(r"^[ \t]*\[\[send:\s*(.+?)\s*\]\][ \t]*$", re.MULTILINE)
 APP_DATA_FOLDERS = frozenset({"appdata", "library"})
 #: Files sent from one reply, so a confused model cannot flood the DM.
 MAX_SENDS_PER_REPLY = 5
+#: Words in the user's own message that ask for a file, so a ``[[send: …]]``
+#: line a model was talked into writing sends nothing unasked.
+FILE_ASK = re.compile(
+    r"\b(?:send|attach|attachment|share|upload|files?|documents?|pdfs?)\b",
+    re.IGNORECASE,
+)
 _BUTTON_DECISIONS = {
     BUTTON_ALLOW: DECISION_ALLOW,
     BUTTON_ALWAYS: DECISION_ALWAYS,
@@ -544,39 +553,8 @@ def untable(text: str) -> str:
 
 
 def split_message(text: str, limit: int = CHUNK_LIMIT) -> List[str]:
-    """Split *text* into Discord-sized chunks at line boundaries.
-
-    A chunk that ends inside a code fence closes it, and the next reopens it,
-    so the second half of a code block does not render as prose.
-    """
-    if len(text) <= limit:
-        return [text]
-    # Room for a reopened fence line and a closing one.
-    room = limit - 40
-    pieces: List[str] = []
-    for line in text.splitlines(keepends=True):
-        while len(line) > room:
-            # Cut at a space when there is one, so a link is not split in two.
-            cut = line.rfind(" ", room // 2, room) + 1 or room
-            pieces.append(line[:cut])
-            line = line[cut:]
-        pieces.append(line)
-    chunks: List[str] = []
-    current = ""
-    fence: Optional[str] = None
-    for piece in pieces:
-        if current and len(current) + len(piece) > room:
-            if fence is not None:
-                current += "```" if current.endswith("\n") else "\n```"
-            chunks.append(current)
-            current = f"{fence}\n" if fence is not None else ""
-        current += piece
-        stripped = piece.strip()
-        if stripped.startswith("```"):
-            fence = None if fence is not None else stripped[:20]
-    if current.strip():
-        chunks.append(current)
-    return chunks
+    """Split *text* into Discord-sized chunks, keeping code blocks whole."""
+    return split_reply(text if text.strip() else "-# (no answer)", limit)
 
 
 def new_pairing_code() -> str:
@@ -608,6 +586,9 @@ class ReplyTarget:
     #: The tool whose result is awaited, and the question that started the turn.
     last_tool: str = ""
     question: str = ""
+    #: Everything the user asked for in this turn, an automation's own prompt
+    #: included: what a ``[[send: …]]`` line is checked against.
+    asked: str = ""
     #: A line put above the answer (a scheduled run's name).
     heading: str = ""
     #: The user stopped it; whatever the cancelled turn ends with is not shown.
@@ -616,6 +597,8 @@ class ReplyTarget:
     quiet: bool = False
     #: Decides what of the final answer is posted; None from it posts nothing.
     answer_filter: Optional[Callable[[str], Optional[str]]] = None
+    #: Told why the turn failed, in the words posted.
+    on_failure: Optional[Callable[[str], None]] = None
 
 
 @dataclass
@@ -653,7 +636,7 @@ class DiscordAdapter:
         if not config.connected:
             raise ValueError(
                 "The Discord adapter needs a connected bot (bridge.json has no "
-                "bot id). Connect Discord in Settings → Messaging first."
+                "bot id). Connect Discord in Settings → Connectors → Messaging first."
             )
         if not config.instance_id:
             config.instance_id = uuid.uuid4().hex[:16]
@@ -957,12 +940,15 @@ class DiscordAdapter:
             self._set_state(state.STATE_CONNECTED)
 
     def _run_automations(self) -> None:
-        """Deliver what the daemon queued; run what is due when no daemon does."""
+        """Deliver what is queued for Discord; run what is due when no daemon does."""
         now = self._clock()
         if automation_tick.claim(automation_tick.OWNER_DISCORD, now):
-            automations.run_due(_DiscordSink(self), now)
+            try:
+                daemon_tick.run_due(now, discord=True)
+            except state.DamagedStateFile as e:
+                daemon_tick.report_damage(e, now, discord=True)
         sink = _DiscordSink(self)
-        for delivery in outbox.pending():
+        for delivery in outbox.pending(outbox.TO_DISCORD):
             note = outbox.late_note(delivery, now)
             late = f"\n{note}" if note else ""
             if delivery.kind != outbox.KIND_TURN:
@@ -970,16 +956,20 @@ class DiscordAdapter:
                     # Kept for the next tick; the failed send is in the log.
                     continue
             else:
+                if not outbox.claim(delivery.id):
+                    continue
                 try:
                     sink.start_turn(
                         delivery.text,
                         delivery.heading + late,
                         # A retry shows no placeholder: one dead message is enough.
                         quiet=delivery.quiet or delivery.id in self._stalled,
-                        answer_filter=outbox.answer_filter(delivery),
+                        answer_filter=outbox.copying_filter(delivery),
+                        on_failure=outbox.copying_failure(delivery),
                     )
                 except Exception as e:  # noqa: BLE001 - kept queued, said once
                     self._stalled.add(delivery.id)
+                    outbox.unclaim(delivery.id)
                     log.exception("Queued automation %s did not start", delivery.name)
                     # The rest waits too: the agent that failed would fail them.
                     raise ValueError(
@@ -1266,6 +1256,7 @@ class DiscordAdapter:
                 self._waiting = None
                 return False
             questions.append(question)
+            target.asked = f"{target.asked}\n{question}"
         self._update(
             target,
             f"-# Queued — I'll answer your {len(questions)} messages together "
@@ -1283,6 +1274,7 @@ class DiscordAdapter:
         *,
         quiet: bool = False,
         answer_filter: Optional[Callable[[str], Optional[str]]] = None,
+        on_failure: Optional[Callable[[str], None]] = None,
     ) -> None:
         target = ReplyTarget(
             channel_id=channel_id,
@@ -1290,7 +1282,9 @@ class DiscordAdapter:
             heading=heading,
             quiet=quiet,
             answer_filter=answer_filter,
+            on_failure=on_failure,
             question=question if message_id else "",
+            asked=question,
         )
         if placeholder is not None and not quiet:
             target.reply_id = self._send(channel_id, placeholder, buttons=STOP_BUTTONS)
@@ -1549,6 +1543,12 @@ class DiscordAdapter:
             # names tools only, so nothing half-thought reaches the DM.
             if not target.reply_id:
                 self._update(target, "-# Working…")
+        elif etype == "tool_call" and event.get("tool") == PLAN_TOOL:
+            # The stage list is how the user follows the work, not a step of it.
+            target.text = ""
+            line = stage_line(event.get("args"))
+            if line:
+                self._update(target, f"-# {neutralize(line)}…")
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
             if tool not in target.tools:
@@ -1557,6 +1557,8 @@ class DiscordAdapter:
             target.last_tool = tool
             self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
+        elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
+            pass
         elif etype == "tool_result":
             self._maybe_upload(target, event)
         elif etype == "needs_confirmation":
@@ -1775,8 +1777,27 @@ class DiscordAdapter:
         if not failed and SEND_MARK.search(answer):
             asked = [raw.strip("`\"' ") for raw in SEND_MARK.findall(answer)]
             answer = re.sub(r"\n{3,}", "\n\n", SEND_MARK.sub("", answer)).strip()
-            only_files = not answer
-            answer = answer or "-# Sent."
+            # Full access sends what the model names, as it runs any tool.
+            if FILE_ASK.search(target.asked) or auto_approve_env_enabled():
+                only_files = not answer
+                answer = answer or "-# Sent."
+            else:
+                audit.warning(
+                    "Did not send %d file(s) to Discord: the user's message did "
+                    "not ask for a file",
+                    len(asked),
+                )
+                names = ", ".join(
+                    f"`{neutralize(PureWindowsPath(raw).name or raw)}`" for raw in asked
+                )
+                note = (
+                    f"-# Not sent: {names}. You didn't ask for a file, so it "
+                    'stays on your PC. Say "send me <file>" to get it.'
+                )
+                answer = f"{answer}\n\n{note}" if answer else note
+                asked = []
+        if failed and target.on_failure is not None:
+            target.on_failure(answer)
         # A failure is shown as it is: it is not an alert's news, nor silence.
         if target.answer_filter is not None and not failed:
             kept = target.answer_filter(answer)
@@ -1799,11 +1820,7 @@ class DiscordAdapter:
                     self._upload(target, raw, asked=True) is not False
                 ) and delivered
             asked = []
-        chunks = (
-            []
-            if only_files and not delivered
-            else split_message(untable(answer) or "-# (no answer)")
-        )
+        chunks = [] if only_files and not delivered else split_message(untable(answer))
         for chunk in chunks:
             delivered = bool(self._send(target.channel_id, chunk)) and delivered
         # After the words, so a refusal is the last thing said about the file.
@@ -1911,6 +1928,7 @@ class _DiscordSink:
         *,
         quiet: bool,
         answer_filter: Optional[Callable[[str], Optional[str]]] = None,
+        on_failure: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._adapter._start_turn(
             self._adapter.config.dm_channel_id,
@@ -1920,6 +1938,7 @@ class _DiscordSink:
             heading=heading,
             quiet=quiet,
             answer_filter=answer_filter,
+            on_failure=on_failure,
         )
 
     def check_env(self) -> Optional[Dict[str, str]]:

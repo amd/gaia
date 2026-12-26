@@ -40,7 +40,7 @@
     display: flex; align-items: center; gap: 12px;
 }
 .memory-dashboard-header h1 {
-    font-size: 15px; font-weight: 500; font-family: var(--font-sans);
+    font-size: 15px; font-weight: var(--fw-title); font-family: var(--font-sans);
     color: var(--text-primary);
 }
 .memory-dashboard-header-actions {
@@ -68,7 +68,7 @@
 
 .mem-section-title {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-secondary);
@@ -102,7 +102,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-full);
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     letter-spacing: 0;
     font-family: var(--font-sans);
@@ -111,7 +111,7 @@
     display: inline-flex; align-items: center; gap: 5px;
     padding: 4px 10px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border-radius: var(--radius-md);
@@ -137,7 +137,7 @@
 .mem-range-tab {
     padding: 3px 10px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border: none;
@@ -150,7 +150,7 @@
     border-inline-start: 1px solid var(--border);
 }
 .mem-range-tab:hover { color: var(--text-primary); background: var(--bg-hover); }
-.mem-range-tab.active { background: var(--accent-fill); color: var(--accent-fill-text); }
+.mem-range-tab.active { background: var(--bg-active); color: var(--text-primary); }
 
 /* ── 1. Header Stat Cards ────────────────────────────────────── */
 .mem-stat-cards {
@@ -161,27 +161,19 @@
 }
 
 .mem-stat-card {
-    padding: 18px 20px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    transition: border-color var(--duration) var(--ease), transform var(--duration) var(--ease);
-}
-.mem-stat-card:hover {
-    border-color: var(--border);
-    transform: translateY(-1px);
+    min-width: 0;
 }
 
 .mem-stat-value {
     font-size: 28px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     font-family: var(--font-display);
     color: var(--text-primary);
     line-height: 1.1;
 }
 .mem-stat-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     margin-top: 4px;
     font-family: var(--font-sans);
@@ -200,11 +192,7 @@
     align-items: flex-end;
     gap: 2px;
     height: 120px;
-    padding: 0 2px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    padding: 14px 10px 28px;
+    padding: 14px 0 28px;
     position: relative;
     overflow: hidden;
 }
@@ -321,7 +309,7 @@
 .mem-category-pill {
     padding: 4px 11px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border-radius: var(--radius-full);
@@ -407,7 +395,7 @@
     text-align: start;
     padding: 8px 12px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -440,7 +428,7 @@
     display: inline-block;
     padding: 2px 8px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border-radius: var(--radius-full);
@@ -551,7 +539,7 @@
 .mem-row-action-btn.delete:hover,
 .mem-row-action-btn.delete.is-confirm { color: var(--danger); }
 .mem-row-action-btn.is-confirm { width: auto; padding: 0 6px; }
-.mem-row-delete-label { font-size: 11px; font-weight: 500; }
+.mem-row-delete-label { font-size: 11px; font-weight: var(--fw-text); }
 
 /* Pagination */
 .mem-pagination {
@@ -596,7 +584,7 @@
     text-align: start;
     padding: 8px 12px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -620,12 +608,12 @@
 }
 
 .mem-tool-name {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 
 .mem-success-rate {
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 .mem-success-rate.high { color: var(--accent-green); }
 .mem-success-rate.medium { color: var(--accent-yellow); }
@@ -692,34 +680,20 @@
     color: var(--text-primary);
 }
 
-/* Inline delete confirmation */
-.mem-delete-confirm {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
-.mem-delete-confirm-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--danger);
-    font-family: var(--font-sans);
-    white-space: nowrap;
-}
-
 .mem-conv-list {
-    display: flex; flex-direction: column; gap: 4px;
+    display: flex; flex-direction: column;
 }
 
 .mem-conv-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 14px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    transition: border-color var(--duration) var(--ease), background var(--duration) var(--ease);
+    padding-block: 10px;
+    border-block-start: 1px solid var(--border-light);
+    transition: background var(--duration) var(--ease);
     cursor: pointer;
 }
 .mem-conv-item:hover {
-    border-color: var(--border);
     background: var(--tint-subtle);
 }
 
@@ -729,7 +703,7 @@
 }
 .mem-conv-session-id {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: clip;
@@ -808,7 +782,7 @@
 }
 .mem-conv-turn-role {
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     margin-bottom: 4px;
@@ -832,13 +806,10 @@
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 10px 14px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
+    padding-block: 6px;
+    padding-inline-start: 12px;
     font-size: 13px;
-    transition: border-color var(--duration) var(--ease);
 }
-.mem-temporal-item:hover { border-color: var(--border); }
 .mem-temporal-item.overdue {
     border-inline-start: 3px solid var(--danger);
 }
@@ -937,7 +908,7 @@
 }
 .mem-inline-form-row label {
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -1007,7 +978,7 @@
 }
 .mem-detail-label {
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -1253,7 +1224,7 @@
 }
 .mem-setting-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 .mem-setting-desc {
@@ -1268,7 +1239,7 @@
     padding: 5px 12px;
     border-radius: 6px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     border: 1px solid var(--danger);
     color: var(--danger);
     background: transparent;
@@ -1311,7 +1282,7 @@
     border: none;
     background: none;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-muted);
     cursor: pointer;
@@ -1334,17 +1305,15 @@
     gap: 20px;
 }
 .mem-profile-card {
-    padding: 20px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
+    padding-block-start: 16px;
+    border-block-start: 1px solid var(--border-light);
     display: flex;
     flex-direction: column;
     gap: 10px;
 }
 .mem-profile-card-title {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-primary);
     display: flex;
@@ -1432,7 +1401,7 @@
 }
 .mem-review-header {
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -1498,7 +1467,7 @@
     flex-shrink: 0;
     font-size: 10px;
     font-family: var(--font-sans);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     padding: 2px 8px;
     border-radius: var(--radius-sm);
 }
@@ -1609,45 +1578,42 @@
 .mem-goals-tab { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
 
 .mem-goals-stats-row {
-    display: flex; gap: 10px; flex-wrap: wrap;
+    display: flex; gap: 6px 20px; flex-wrap: wrap;
 }
 .mem-goals-stat-pill {
     display: flex; align-items: center; gap: 6px;
-    padding: 5px 12px; border-radius: 20px;
-    font-size: 12px; font-weight: 500;
-    background: var(--bg-hover); border: 1px solid var(--border);
+    font-size: 12px; font-weight: var(--fw-text);
 }
-.mem-goals-stat-n { font-size: 16px; font-weight: 500; }
+.mem-goals-stat-pill::before {
+    content: ''; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--text-muted);
+}
+.mem-goals-stat-n { font-size: 16px; font-weight: var(--fw-title); }
 .mem-goals-stat-label { opacity: 0.7; text-transform: capitalize; }
 
 /* Status colors */
-.mem-goal-status-queued      { border-color: var(--accent-blue) !important; }
-.mem-goal-status-in-progress { border-color: var(--accent-yellow) !important; }
-.mem-goal-status-completed   { border-color: var(--accent-green) !important; }
-.mem-goal-status-failed      { border-color: var(--danger) !important; }
-.mem-goal-status-cancelled   { border-color: var(--border) !important; opacity: 0.6; }
+.mem-goal-status-queued::before      { background: var(--accent-blue); }
+.mem-goal-status-in-progress::before { background: var(--accent-yellow); }
+.mem-goal-status-completed::before   { background: var(--accent-green); }
+.mem-goal-status-failed::before      { background: var(--danger); }
+.mem-goal-status-cancelled   { opacity: 0.6; }
 
 /* Pending approval banner */
 .mem-goals-approval-banner {
     background: color-mix(in srgb, var(--accent-yellow) 10%, transparent);
-    border: 1px solid color-mix(in srgb, var(--accent-yellow) 40%, transparent);
     border-radius: var(--radius-lg);
     padding: 12px 14px;
     display: flex; flex-direction: column; gap: 10px;
 }
 .mem-goals-approval-title {
     display: flex; align-items: center; gap: 6px;
-    font-size: 12px; font-weight: 500; opacity: 0.85;
+    font-size: 12px; font-weight: var(--fw-text); opacity: 0.85;
 }
 .mem-goals-approval-item {
     display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-    padding: 8px 10px;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
 }
 .mem-goals-approval-text { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
-.mem-goals-approval-text strong { font-weight: 500; }
+.mem-goals-approval-text strong { font-weight: var(--fw-title); }
 .mem-goals-approval-text span { opacity: 0.7; font-size: 12px; }
 .mem-goals-approval-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
@@ -1698,16 +1664,15 @@
 textarea.mem-input { resize: vertical; }
 
 /* Goal cards */
-.mem-goals-list { display: flex; flex-direction: column; gap: 8px; }
+.mem-goals-list { display: flex; flex-direction: column; }
 
 .mem-goal-card {
-    border: 1px solid var(--border); border-radius: var(--radius-lg);
-    background: var(--bg-card); overflow: hidden;
-    transition: border-color var(--duration-fast) var(--ease);
+    border-block-start: 1px solid var(--border-light);
+    overflow: hidden;
 }
 .mem-goal-header {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 14px; cursor: pointer; user-select: none;
+    padding-block: 10px; cursor: pointer; user-select: none;
     gap: 8px;
 }
 .mem-goal-header:hover { background: var(--bg-hover); }
@@ -1724,11 +1689,11 @@ textarea.mem-input { resize: vertical; }
 .mem-goal-status-dot.status-failed      { background: var(--danger); }
 
 .mem-goal-title {
-    font-size: 13px; font-weight: 500;
+    font-size: 13px; font-weight: var(--fw-text);
     white-space: nowrap; overflow: hidden; text-overflow: clip; animation: fade-cut-inline both; animation-timeline: scroll(self inline);
 }
 .mem-goal-priority {
-    font-size: 11px; padding: 1px 6px; border-radius: 10px; font-weight: 500; flex-shrink: 0;
+    font-size: 11px; padding: 1px 6px; border-radius: 10px; font-weight: var(--fw-text); flex-shrink: 0;
 }
 .mem-priority-high   { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 .mem-priority-medium { background: color-mix(in srgb, var(--accent-yellow) 15%, transparent); }
@@ -1761,8 +1726,7 @@ textarea.mem-input { resize: vertical; }
 
 /* Goal body (expanded) */
 .mem-goal-body {
-    padding: 0 14px 12px;
-    border-top: 1px solid var(--border);
+    padding-block-end: 12px;
     display: flex; flex-direction: column; gap: 8px;
 }
 .mem-goal-desc { font-size: 12px; opacity: 0.7; margin: 8px 0 0; }
@@ -1797,7 +1761,7 @@ textarea.mem-input { resize: vertical; }
 .mem-tab-badge {
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 16px; height: 16px; padding: 0 4px;
-    border-radius: 8px; font-size: 10px; font-weight: 500;
+    border-radius: 8px; font-size: 10px; font-weight: var(--fw-text);
     background: var(--accent-yellow); color: var(--text-inverse);
     margin-inline-start: 2px;
 }
@@ -1826,7 +1790,7 @@ textarea.mem-input { resize: vertical; }
 /* ── About you: what GAIA knows about the user ─────────────────────── */
 .mem-about-title {
     font-size: 20px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
     margin: 4px 0 6px;
 }
@@ -1856,7 +1820,7 @@ textarea.mem-input { resize: vertical; }
 }
 .mem-about-group-title {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     letter-spacing: 0.5px;
     color: var(--text-muted);
     margin: 0 0 8px;
@@ -1865,18 +1829,13 @@ textarea.mem-input { resize: vertical; }
     list-style: none;
     margin: 0;
     padding: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-secondary);
 }
 .mem-about-item {
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    padding: 12px 14px;
-}
-.mem-about-item + .mem-about-item {
-    border-top: 1px solid var(--border);
+    padding-block: 12px;
+    border-block-start: 1px solid var(--border-light);
 }
 .mem-about-text {
     flex: 1;
@@ -1896,7 +1855,7 @@ textarea.mem-input { resize: vertical; }
     display: block;
     margin-top: 2px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 .mem-about-due.is-overdue { color: var(--danger); }
@@ -1910,7 +1869,6 @@ textarea.mem-input { resize: vertical; }
     align-items: center;
     gap: 4px;
     padding: 4px 8px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-secondary);
@@ -1929,7 +1887,6 @@ textarea.mem-input { resize: vertical; }
 .mem-about-btn-remove:hover,
 .mem-about-btn-remove:focus-visible {
     color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 .mem-about-edit {
     flex: 1;
@@ -1961,7 +1918,7 @@ textarea.mem-input { resize: vertical; }
     border: none;
     padding: 0;
     font: inherit;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--accent);
     cursor: pointer;
     white-space: nowrap;
@@ -2008,4 +1965,30 @@ textarea.mem-input { resize: vertical; }
     font-size: 14px;
     line-height: 1.5;
     color: var(--text-secondary);
+}
+
+/* A damaged memory file, and what its repair kept. */
+.mem-damaged {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    margin-block: 12px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.mem-damaged h3,
+.mem-damaged p {
+    margin: 0;
+}
+
+.mem-damaged-path {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.mem-damaged-error {
+    color: var(--danger);
 }

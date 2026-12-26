@@ -46,6 +46,9 @@ struct GAIA_API HttpResponse {
     std::string body;
     HttpHeaders headers;
 
+    /// True when the body stopped at HttpClientConfig::maxResponseBytes and the rest was not read.
+    bool truncated = false;
+
     bool ok() const { return status >= 200 && status < 300; }
 
     /// Case-insensitive header lookup. Returns `fallback` when absent.
@@ -69,6 +72,19 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 
 // ---- Error ----
 
+/// Why a request never got a response, when the transport can say.
+///
+/// Typed so a caller (a status ping, say) can tell a failed connection from a
+/// wrong address or a slow one without parsing what().
+enum class TransportFailure {
+    None,           // a response arrived, or the cause is not a transport one
+    BadAddress,     // the URL could not be parsed, or its address family is unsupported
+    ConnectFailed,  // no connection: refused, unresolved host, no route, or connect timeout
+    Timeout,        // no complete response: a read/write timeout or a mid-request reset
+    Dropped,        // a streamed reply whose connection closed before it was complete
+    EndedEarly,     // a streamed reply that ended cleanly, but before the model said it was finished
+};
+
 /// Thrown for every HTTP failure: connection refused, timeout, TLS
 /// unavailable, or a non-2xx status. There is no silent fallback — the client
 /// never returns an empty or default response when a request fails.
@@ -77,7 +93,9 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "");
+              std::string body = "", bool certificateRejected = false,
+              std::string retryAfter = "",
+              TransportFailure transport = TransportFailure::None);
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -89,10 +107,26 @@ public:
     /// buffer at most 512 bytes of it.
     const std::string& body() const noexcept { return body_; }
 
+    /// True when the server's TLS certificate failed verification (untrusted,
+    /// expired, self-signed, or for another host name). Sending the request
+    /// again can't change that.
+    bool certificateRejected() const noexcept { return certificateRejected_; }
+
+    /// The Retry-After header of the answer, when the server sent one (429,
+    /// 503); empty otherwise. Unparsed: it is seconds or an HTTP-date.
+    const std::string& retryAfter() const noexcept { return retryAfter_; }
+
+    /// Why no response arrived, typed. None when one did, or when the cause is
+    /// not a transport one (TLS, a non-2xx status, cancellation).
+    TransportFailure transport() const noexcept { return transport_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
+    bool        certificateRejected_;
+    std::string retryAfter_;
+    TransportFailure transport_;
 };
 
 // ---- Config ----
@@ -112,6 +146,11 @@ struct GAIA_API HttpClientConfig {
     /// Sent on every request; per-request headers of the same name win
     /// (matched case-insensitively).
     HttpHeaders defaultHeaders;
+
+    /// Send a base URL's user:password@ as `Authorization: Basic`, unless an
+    /// Authorization header is set. Off when the endpoint key travels in a named
+    /// header, so a request never carries two credentials.
+    bool urlSignIn = true;
 
     /// https only: verify the server certificate.
     bool verifyTls = true;
@@ -141,7 +180,8 @@ struct GAIA_API HttpClientConfig {
     std::map<std::string, std::string> hostAddresses;
 
     /// GET only: stop reading a response body at this many bytes and return what
-    /// arrived, so a huge or endless page can't fill memory. 0 reads it all.
+    /// arrived with HttpResponse::truncated set, so a huge or endless page can't
+    /// fill memory. 0 reads it all.
     std::size_t maxResponseBytes = 0;
 
     /// Asked about ten times a second while a request is in flight. Once it
@@ -233,6 +273,8 @@ public:
     /// Add or replace a header sent on every request.
     void setDefaultHeader(const std::string& name, const std::string& value);
     void removeDefaultHeader(const std::string& name);
+    /// See HttpClientConfig::urlSignIn.
+    void setUrlSignIn(bool enabled);
 
     bool debug() const;
     void setDebug(bool enabled);

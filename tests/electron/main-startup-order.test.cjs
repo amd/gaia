@@ -75,7 +75,7 @@ describe("backend port selection fails loudly", () => {
 
 describe("crash-loop safe mode (issue #938)", () => {
   test("safe mode is decided from the counter at the threshold", () => {
-    expect(MAIN).toContain("const _crashCount = readCount(() => os.homedir());");
+    expect(MAIN).toContain("const _crashCount = readCount(() => os.homedir(), app.getVersion());");
     expect(MAIN).toContain("const _inSafeMode = _crashCount >= SAFE_MODE_THRESHOLD;");
   });
 
@@ -176,7 +176,8 @@ describe("the window opens before anything slow", () => {
 
   test("a failed install is shown even after a start in the tray", () => {
     const body = functionBody("showInstallFailure");
-    expect(body).toContain("win.show()");
+    expect(body).toContain("bringWindowUp()");
+    expect(functionBody("bringWindowUp")).toContain("win.show()");
     expect(body).toContain("_fatalHandler(err)");
   });
 });

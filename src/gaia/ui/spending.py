@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Dict, List, Optional
 
+from gaia.llm.pricing import PRICES_AS_OF
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -31,7 +32,7 @@ ALLOWED_MONTH_SETTING = "cloud_spend_allowed_month"
 #: Share of the limit at which the UI warns.
 WARN_FRACTION = 0.8
 #: Where the prices come from, shown next to them.
-PRICE_SOURCE = "Fireworks AI list price, checked 2026-09-19"
+PRICE_SOURCE = f"Fireworks AI list price, checked {PRICES_AS_OF}"
 
 
 def current_month(now: Optional[dt.datetime] = None) -> str:
@@ -149,7 +150,7 @@ def get_limit(db) -> Optional[float]:
     except ValueError as e:
         raise ValueError(
             f"The saved monthly spending limit {raw!r} is not a number. Set it "
-            "again in Settings › Agent & model."
+            "again in Settings › Models › Model provider."
         ) from e
     return value
 
@@ -160,6 +161,13 @@ def set_limit(db, usd: Optional[float]) -> None:
             "A spending limit must be more than $0. Leave it empty for none."
         )
     db.set_setting(LIMIT_SETTING, None if usd is None else f"{usd:.2f}")
+
+
+def lowers_limit(current: Optional[float], usd: Optional[float]) -> bool:
+    """Whether setting the limit to *usd* keeps spending at or under *current*."""
+    if usd is None:
+        return current is None
+    return current is None or usd <= current
 
 
 def allow_this_month(db) -> None:
@@ -334,7 +342,7 @@ def limit_refusal(db, model_id: Optional[str]) -> Optional[str]:
         f"This month's cloud chats have cost about ${report['total_usd']:.2f} at "
         f"list price, which reaches your ${report['limit_usd']:.2f} monthly limit, "
         f"so GAIA stopped before sending this to {name}. To go on, raise the "
-        "limit or allow more this month in Settings › Agent & model, or pick a model "
+        "limit or allow more this month in Settings › Models › Model provider, or pick a model "
         "that runs on this PC."
     )
 

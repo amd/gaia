@@ -25,6 +25,8 @@ on:
     paths:
       - '.github/workflows/test_gaia_init_hw.yml'
       - '.github/actions/setup-venv/**'
+      - '.github/actions/gaiacpp-release/**'
+      - 'util/fetch_ci_gaiacpp.py'
       - 'setup.py'
       - 'pyproject.toml'
       - 'src/gaia/installer/**'
@@ -36,12 +38,18 @@ on:
       - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/llm/lemonade_choice.py'
       - 'src/gaia/version.py'
+      # The log check after the prompt, and what it imports to judge a run.
+      - 'util/check_npu_agent_chat.py'
+      - 'src/gaia/llm/model_device.py'
+      - 'src/gaia/ui/api_token.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_gaia_init_hw.yml'
       - '.github/actions/setup-venv/**'
+      - '.github/actions/gaiacpp-release/**'
+      - 'util/fetch_ci_gaiacpp.py'
       - 'setup.py'
       - 'pyproject.toml'
       - 'src/gaia/installer/**'
@@ -53,6 +61,10 @@ on:
       - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/llm/lemonade_choice.py'
       - 'src/gaia/version.py'
+      # The log check after the prompt, and what it imports to judge a run.
+      - 'util/check_npu_agent_chat.py'
+      - 'src/gaia/llm/model_device.py'
+      - 'src/gaia/ui/api_token.py'
 
 # The pool hands out one machine per job; a superseded run would hold hardware.
 concurrency:
@@ -63,14 +75,37 @@ permissions:
   contents: read
 
 jobs:
-  first-run:
-    name: gaia init --profile ${{ matrix.profile }} (cold)
-    # Same-repo PRs only: fork code must never run on the lab pool.
+  # main's version.py names a release that doesn't exist until it ships, so init
+  # takes the gaiacpp build_agents.yml built. Hosted: the wait holds no lab machine.
+  gaiacpp:
+    name: gaiacpp under test
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.draft == false ||
       contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/gaiacpp-release
+        with:
+          platforms: win-x64
+
+  first-run:
+    name: gaia init --profile ${{ matrix.profile }} (cold)
+    needs: gaiacpp
+    # Same-repo PRs only: fork code must never run on the lab pool.
+    if: >-
+      !cancelled() && needs.gaiacpp.result == 'success' &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.draft == false ||
+      contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))))
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
     timeout-minutes: 60
     strategy:
@@ -90,6 +125,11 @@ jobs:
           python-version: '3.12'
           install-package: '.[dev]'
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-release
+          path: ${{ runner.temp }}\gaiacpp-release
+
       - name: First run - gaia init, then one prompt
         shell: powershell
         env:
@@ -99,6 +139,8 @@ jobs:
           NO_PROXY: "localhost,127.0.0.1"
         run: |
           if (Test-Path $env:GAIA_HOME) { throw "GAIA_HOME $env:GAIA_HOME already exists - this run would not start cold." }
+          # Init still downloads, checks and installs gaiacpp; only the source differs.
+          $env:GAIA_GAIACPP_ASSETS_URL = 'file:///' + ((Join-Path $env:RUNNER_TEMP 'gaiacpp-release') -replace '\\', '/')
 
           & gaia init --profile ${{ matrix.profile }} --force-models --yes --verbose
           if ($LASTEXITCODE -ne 0) {
@@ -112,6 +154,17 @@ jobs:
           if ($out -notmatch "LLM Response:") {
               throw "gaia init succeeded but gaia llm --model ${{ matrix.model }} returned no response - init left a setup that cannot answer a prompt. The gaia llm output above has the error."
           }
+
+      # A prompt that answers can still hide a failure: #10089 shipped a
+      # Lemonade 400 and a traceback on every turn while the check stayed
+      # green. Read GAIA's and Lemonade's own logs, not just the answer.
+      - name: Check the run logs for server errors and tracebacks
+        shell: powershell
+        env:
+          GAIA_HOME: ${{ runner.temp }}\gaia_home
+        run: |
+          python util/check_npu_agent_chat.py --check-logs "$env:GAIA_HOME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Lemonade logs on failure
         if: failure()

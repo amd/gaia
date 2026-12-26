@@ -526,6 +526,7 @@ def test_stop_survivor_pid_raises_stop_failed_error(monkeypatch):
     assert str(ensured["pid"]) in str(exc_info.value)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no zombie processes")
 def test_stop_treats_an_unreaped_zombie_as_gone(monkeypatch):
     """A killed sidecar the OS has not reaped yet still has a pid, and
     ``psutil.pid_exists`` calls that alive — which would 500 an uninstall for a
@@ -593,6 +594,63 @@ def test_stop_idle_never_waits_on_an_agent_being_started_or_installed(monkeypatc
 
     assert result == [["toy-b"]]
     assert reg._managers["toy-a"][0].is_running
+
+
+def test_stop_idle_stops_nothing_once_a_turn_has_opened(monkeypatch):
+    """#8544: a relayed turn opened after the caller's busy check still wins."""
+    monkeypatch.setattr("gaia.daemon.sidecars.registry.pid_alive", lambda pid: False)
+    reg = _make_registry({"toy-a": _TOY_A})
+    reg.ensure("toy-a")
+    turns = []
+    reg.open_turn("toy-a", lambda: turns.append(1))
+
+    assert reg.stop_idle(busy=lambda: bool(turns)) == []
+    assert reg._managers["toy-a"][0].is_running
+    turns.clear()
+    assert reg.stop_idle(busy=lambda: bool(turns)) == ["toy-a"]
+
+
+def test_a_turn_opens_only_after_a_stop_in_progress_has_finished(monkeypatch):
+    """Under the agent's lock: the stop sees the turn, or ends before it opens."""
+    monkeypatch.setattr("gaia.daemon.sidecars.registry.pid_alive", lambda pid: False)
+    reg = _make_registry({"toy-a": _TOY_A})
+    reg.ensure("toy-a")
+    opened = threading.Event()
+    reg._managers["toy-a"][1].acquire()  # a stop is under way
+    try:
+        worker = threading.Thread(target=reg.open_turn, args=("toy-a", opened.set))
+        worker.start()
+        assert not opened.wait(0.3), "the turn opened while the agent was stopping"
+    finally:
+        reg._managers["toy-a"][1].release()
+    worker.join(timeout=5)
+    assert opened.is_set()
+
+
+def test_a_turn_does_not_wait_out_an_install(monkeypatch):
+    """A held lock (install, start) answers promptly instead of tying up a worker."""
+    from gaia.daemon.sidecars.errors import SidecarNotRunningError
+
+    monkeypatch.setattr("gaia.daemon.sidecars.registry.pid_alive", lambda pid: False)
+    reg = _make_registry({"toy-a": _TOY_A})
+    reg.ensure("toy-a")
+    opened = []
+    reg._managers["toy-a"][1].acquire()  # an install holds it
+    try:
+        with pytest.raises(SidecarNotRunningError, match="retry|again"):
+            reg.open_turn("toy-a", lambda: opened.append(1), timeout=0.2)
+    finally:
+        reg._managers["toy-a"][1].release()
+    assert opened == []
+    assert not reg._managers["toy-a"][1].locked()
+
+
+def test_open_turn_names_an_unknown_agent():
+    from gaia.daemon.sidecars.errors import UnknownAgentError
+
+    reg = _make_registry({"toy-a": _TOY_A})
+    with pytest.raises(UnknownAgentError):
+        reg.open_turn("nope", lambda: None)
 
 
 def test_stop_idle_reports_a_survivor_after_stopping_the_rest(monkeypatch):
@@ -1053,6 +1111,7 @@ def _fake_pid_status(monkeypatch, status):
     monkeypatch.setattr(psutil, "Process", _FakeProcess)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no zombie processes")
 def test_pid_alive_excludes_zombies(monkeypatch):
     # A zombie has exited and is only waiting to be reaped — not alive.
     import psutil

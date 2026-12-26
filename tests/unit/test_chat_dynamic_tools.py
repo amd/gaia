@@ -44,6 +44,7 @@ from gaiapy.chat_agent import (  # noqa: E402
 )
 
 from gaia.agents.base.agent import Agent  # noqa: E402
+from gaia.agents.base.model_features import COMPACT  # noqa: E402
 from gaia.agents.base.tool_loader import ToolLoader  # noqa: E402
 from gaia.eval.tool_cost import build_doc_agent_skeleton  # noqa: E402
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT  # noqa: E402
@@ -355,6 +356,66 @@ class TestSelectToolsForTurn:
         a = _selecting_agent(["core_tool", "read_file"], {"read_file": 0.39})
         assert a._select_tools_for_turn("did my landlord email me?") == ["core_tool"]
 
+    MAIL_NAMES = [
+        "core_tool",
+        "check_mailbox_access",
+        "list_inbox",
+        "search_email",
+        "read_email",
+        "read_file",
+    ]
+
+    def _retrieval_agent(self, usable):
+        a = _selecting_agent(self.MAIL_NAMES)
+        a.tool_loader = ToolLoader(
+            frozenset({"core_tool"}),
+            [],
+            lambda _t: np.zeros(len(self.MAIL_NAMES) + 1, dtype=np.float32),
+            mode="retrieval",
+        )
+        a._mailbox_states = lambda: [{"provider": "google", "usable": usable}]
+        return a
+
+    def test_a_connected_mailbox_offers_mail_for_a_digest(self):
+        """'This week's digest' never says email; the inbox must still be readable."""
+        a = self._retrieval_agent(usable=True)
+        offered = a._select_tools_for_turn("summarize this week's ops status digest")
+        assert set(self.MAIL_NAMES[1:5]) <= set(offered)
+        assert "read_file" not in offered
+
+    def test_no_usable_mailbox_leaves_mail_off_the_list(self):
+        a = self._retrieval_agent(usable=False)
+        assert a._select_tools_for_turn("are all my invoices paid up?") == ["core_tool"]
+
+    def test_an_unreadable_keyring_does_not_fail_the_turn(self):
+        from gaia.connectors.errors import ConnectorsError
+
+        a = self._retrieval_agent(usable=True)
+
+        def broken():
+            raise ConnectorsError("Keyring get_password failed")
+
+        a._mailbox_states = broken
+        assert a._select_tools_for_turn("my invoices") == ["core_tool"]
+
+    def test_jump_mode_does_not_jump_for_a_connected_mailbox(self):
+        a = _selecting_agent(self.MAIL_NAMES)
+        a._mailbox_states = MagicMock(return_value=[{"usable": True}])
+        assert a._select_tools_for_turn("hello") == ["core_tool"]
+        a._mailbox_states.assert_not_called()
+
+    def test_a_profile_without_mail_tools_never_reads_the_mailbox(self):
+        a = _selecting_agent(["core_tool", "read_file"])
+        a.tool_loader = ToolLoader(
+            frozenset({"core_tool"}),
+            [],
+            lambda _t: np.zeros(3, dtype=np.float32),
+            mode="retrieval",
+        )
+        a._mailbox_states = MagicMock()
+        assert a._select_tools_for_turn("my invoices") == ["core_tool"]
+        a._mailbox_states.assert_not_called()
+
     def test_the_message_names_tools_by_the_current_turn_only(self):
         a = _selecting_agent(self.NAMES)
         a._select_tools_for_turn("hello")
@@ -600,13 +661,13 @@ class _SearchEmbedder:
 def searching():
     """Builds a doc skeleton on its core list, whose search answers from *scores*."""
 
-    def build(scores, skills=None):
+    def build(scores, skills=None, mode="jump"):
         agent = build_doc_agent_skeleton(
             profile="doc", deterministic=True, dynamic_tools=True
         )
         embed = _SearchEmbedder(scores)
         agent.tool_loader = ToolLoader(
-            core_tools=agent.tool_loader._core, bundles=[], embed_fn=embed
+            core_tools=agent.tool_loader._core, bundles=[], embed_fn=embed, mode=mode
         )
         agent._hosted_native_tool_caller = lambda: False
         agent._tool_docs_sent = set()
@@ -771,6 +832,19 @@ def test_nothing_matching_says_so_and_stays_put(searching):
     assert agent.tool_loader.jumped is False
 
 
+def test_nothing_matching_on_a_compact_model_names_the_missing_skill_library(
+    searching,
+):
+    agent, _ = searching({"read_file": 0.05})
+    agent.model_features = COMPACT
+
+    message = _search(agent)["message"]
+
+    assert message.startswith("Nothing matches.")
+    assert "can't find or install skills" in message
+    assert "larger model" in message
+
+
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
 def test_a_blank_query_is_refused_and_not_counted(searching, blank):
     agent, embed = searching({"read_file": 0.9})
@@ -928,3 +1002,150 @@ def test_no_skills_are_found_once_load_skill_is_withheld(searching):
     agent._denied_tool_patterns = ("load_skill",)
 
     assert _search(agent)["skills"] == []
+
+
+# ── retrieval mode: the list grows by what each turn needs ────────────────
+
+_RETRIEVAL_NAMES = [
+    "core_tool",
+    "find_files",
+    "index_document",
+    "spare_tool",
+    "analyze_image",
+    "search_web_extra",
+]
+
+
+def _retrieving_agent(scores=None, names=_RETRIEVAL_NAMES, **attrs):
+    """``_selecting_agent`` on a retrieval-mode loader with the flagship's triggers."""
+    from gaiapy.tool_bundles import FULL_TRIGGERS
+
+    a = _selecting_agent(names, scores, **attrs)
+    old = a.tool_loader
+    a.tool_loader = ToolLoader(
+        frozenset(names[:1]),
+        [],
+        old._embed_fn,
+        mode="retrieval",
+        triggers=FULL_TRIGGERS,
+    )
+    return a
+
+
+@pytest.mark.usefixtures("registry_property")
+class TestRetrievalTurns:
+    def test_a_library_question_keeps_the_indexing_tools(self):
+        """The prompt says to index a library document first; the tool must be there."""
+        a = _retrieving_agent(library_documents=["C:/docs/lease.pdf"])
+        offered = a._select_tools_for_turn("what does my lease say about pets?")
+        assert {"index_document", "find_files"} <= set(offered)
+        assert a.tool_loader.jumped is False
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            {"attached_documents": ["C:/docs/a.pdf"]},
+            {"rag_documents": ["C:/docs/a.pdf"]},
+            {"rag": SimpleNamespace(indexed_files={"C:/docs/a.pdf"})},
+        ],
+        ids=["attached", "rag_documents", "indexed"],
+    )
+    def test_any_document_in_the_chat_keeps_the_indexing_tools(self, attrs):
+        a = _retrieving_agent(**attrs)
+        assert "index_document" in a._select_tools_for_turn("and the deposit?")
+
+    def test_a_chat_without_documents_does_not_carry_them(self):
+        a = _retrieving_agent(rag=SimpleNamespace(indexed_files=set()))
+        assert a._select_tools_for_turn("what is 15% of 200?") == ["core_tool"]
+
+    def test_a_question_about_a_document_brings_them_without_a_library(self):
+        a = _retrieving_agent()
+        offered = a._select_tools_for_turn("what does the employee handbook say?")
+        assert {"index_document", "find_files"} <= set(offered)
+
+    def test_jump_mode_leaves_a_library_session_on_its_start_list(self):
+        a = _selecting_agent(_RETRIEVAL_NAMES, library_documents=["C:/docs/lease.pdf"])
+        assert a._select_tools_for_turn("hello") == ["core_tool"]
+        assert a.tool_loader.jumped is False
+
+    def test_a_named_tool_is_added_without_a_jump(self):
+        a = _retrieving_agent()
+        assert a._select_tools_for_turn("call spare_tool now") == [
+            "core_tool",
+            "spare_tool",
+        ]
+        assert a.tool_loader.jumped is False
+        assert a._conversation_request_kwargs() == {}
+
+    @pytest.mark.parametrize(
+        "text",
+        ["can you help me with this?", "what about the other one?", "ok do it"],
+    )
+    def test_an_ambiguous_request_stays_on_core(self, text):
+        a = _retrieving_agent({"spare_tool": 0.2, "analyze_image": 0.3})
+        assert a._select_tools_for_turn(text) == ["core_tool"]
+
+    def test_a_follow_up_on_another_topic_adds_its_tools_and_keeps_the_old(self):
+        a = _retrieving_agent()
+        first = a._select_tools_for_turn("what is in bakery.png?")
+        assert "analyze_image" in first
+        second = a._select_tools_for_turn("now call spare_tool")
+        assert second[: len(first)] == first
+        assert "spare_tool" in second
+        assert a.tool_loader.jumped is False
+
+    def test_a_recalled_procedures_tool_is_added_without_a_jump(self):
+        a = _retrieving_agent()
+        a._recalled_skill_tools = lambda: ["spare_tool"]
+        assert "spare_tool" in a._select_tools_for_turn("do the usual")
+        assert a.tool_loader.jumped is False
+
+    def test_a_loaded_skills_own_tool_joins(self):
+        a = _retrieving_agent()
+        a._loaded_skill_tools = lambda: ["search_web_extra"]
+        assert "search_web_extra" in a._select_tools_for_turn("hello")
+        assert a.tool_loader.jumped is False
+
+    def test_a_reopened_chat_does_not_jump(self):
+        a = _retrieving_agent(conversation_history=[{"role": "user", "content": "hi"}])
+        assert a._select_tools_for_turn("thanks") == ["core_tool"]
+        assert a.tool_loader.jumped is False
+
+    def test_a_dead_embedder_offers_every_tool_and_says_so(self, caplog):
+        a = _retrieving_agent()
+
+        def boom(_text):
+            raise ConnectionError("embedder down")
+
+        a.tool_loader._embed_fn = boom
+        with caplog.at_level(logging.WARNING, logger="gaia.agents.base.tool_loader"):
+            assert a._select_tools_for_turn("hello") is None
+        assert a.tool_loader.session_disabled is True
+        assert "all tools will be shown" in caplog.text
+        assert a._conversation_request_kwargs() == {"id_slot": FULL_TOOLS_SLOT}
+
+    def test_retrieval_never_releases_a_slot_it_never_primed(self):
+        a = _retrieving_agent()
+        a._released_slots = set()
+        a._local_loader = lambda: True
+        a.chat = MagicMock()
+        a.chat.llm_client._backend.slot_count.return_value = 4
+        a._before_model_call([{"role": "user", "content": "x" * 200_000}])
+        a.chat.send_messages.assert_not_called()
+
+        a.tool_loader = ToolLoader(frozenset({"core_tool"}), [], lambda _t: None)
+        a._before_model_call([{"role": "user", "content": "x" * 200_000}])
+        assert a.chat.send_messages.call_args.kwargs["id_slot"] == FULL_TOOLS_SLOT
+
+
+def test_a_search_hit_off_the_list_is_added_without_a_jump(searching):
+    """A tool retrieval missed is still reachable: search_tools puts it on."""
+    agent, _ = searching({"analyze_data_file": 0.9}, mode="retrieval")
+    assert "analyze_data_file" not in agent._active_tool_filter
+
+    result = _search(agent)
+
+    assert result["tools"] == ["analyze_data_file"]
+    assert "analyze_data_file" in agent._active_tool_filter
+    assert agent.tool_loader.jumped is False
+    assert agent._active_tool_filter != list(agent._tools_registry)

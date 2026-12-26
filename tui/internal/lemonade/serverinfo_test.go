@@ -91,6 +91,22 @@ func TestCloudModelIsRemoteNotALocalBackend(t *testing.T) {
 	}
 }
 
+func TestLoomModelReadsItsBundleWindow(t *testing.T) {
+	h := decodeHealth(t, `{"all_models_loaded":[{"model_name":"Qwen4-35B-A3B-Loom","type":"llm","recipe":"loom","device":"gpu","max_context_window":1048576,"recipe_options":{"loom_args":""}}]}`)
+
+	if chat := describeServer("http://localhost:1/api/v1", 0, h, sysInfoReply{}, "").Chat; chat.CtxSize != 1048576 {
+		t.Fatalf("loom chat = %+v, want CtxSize 1048576", chat)
+	}
+}
+
+func TestLlamacppCeilingIsNotItsWindow(t *testing.T) {
+	h := decodeHealth(t, `{"all_models_loaded":[{"model_name":"Qwen4-35B-A3B-GGUF","type":"llm","recipe":"llamacpp","max_context_window":262144,"recipe_options":{}}]}`)
+
+	if chat := describeServer("http://localhost:1/api/v1", 0, h, sysInfoReply{}, "").Chat; chat.CtxSize != 0 {
+		t.Fatalf("llamacpp chat = %+v, want CtxSize 0 (unreported)", chat)
+	}
+}
+
 func TestNPUModelAndRemoteServer(t *testing.T) {
 	h := decodeHealth(t, `{"all_models_loaded":[{"model_name":"gemma4-it-e2b-FLM","recipe":"flm","device":"npu"}]}`)
 	info := describeServer("https://lemonade.example.com/api/v1", 0, h, sysInfoReply{}, "")

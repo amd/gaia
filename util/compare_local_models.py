@@ -19,10 +19,10 @@ never downloaded.
 
 Usage::
 
-    python util/compare_local_models.py                     # Qwen3.6 35B vs Flash
+    python util/compare_local_models.py                     # Qwen4 35B vs Flash
     python util/compare_local_models.py --tasks core        # plus agent quality
-    python util/compare_local_models.py --models Qwen3.6-35B-A3B-GGUF \\
-        Qwen3.6-35B-A3B-MTP-GGUF                            # plain vs MTP decode
+    python util/compare_local_models.py --models Qwen4-35B-A3B-GGUF \\
+        Qwen3.6-35B-A3B-GGUF                                # Qwen4 vs the retired default
 """
 
 import argparse

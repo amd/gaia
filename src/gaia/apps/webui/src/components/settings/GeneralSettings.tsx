@@ -44,6 +44,8 @@ export function GeneralSettings() {
     const setPalette = useChatStore((s) => s.setPalette);
     const custom = useChatStore((s) => s.customColors);
     const setCustom = useChatStore((s) => s.setCustomColors);
+    const chatIcons = useChatStore((s) => s.chatIcons);
+    const setChatIcons = useChatStore((s) => s.setChatIcons);
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
     const pick = (key: keyof CustomColors) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -66,7 +68,6 @@ export function GeneralSettings() {
                         </option>
                     ))}
                 </select>
-                <span className="settings-hint">{t('settings.languageHint')}</span>
             </div>
             <div className="settings-field">
                 <span className="settings-label" id="appearance-label">{t('settings.appearance')}</span>
@@ -84,6 +85,22 @@ export function GeneralSettings() {
                         </button>
                     ))}
                 </RadioGroup>
+            </div>
+            <div className="settings-field">
+                <label className="setting-row">
+                    <span>{t('settings.chatIcons')}</span>
+                    <span className="toggle-switch">
+                        <input
+                            type="checkbox"
+                            checked={chatIcons}
+                            onChange={(e) => setChatIcons(e.target.checked)}
+                            aria-label={t('settings.chatIcons')}
+                            aria-describedby="chat-icons-hint"
+                        />
+                        <span className="toggle-track" />
+                    </span>
+                </label>
+                <span className="settings-hint" id="chat-icons-hint">{t('settings.chatIconsHint')}</span>
             </div>
             <div className="settings-field">
                 <label className="setting-row">
@@ -146,13 +163,12 @@ export function GeneralSettings() {
                             <span>{t('settings.colors.base')}<small>{t('settings.colors.baseHint')}</small></span>
                         </label>
                         <button type="button" className="btn-secondary" onClick={() => setCustom(DEFAULT_CUSTOM)}>{t('settings.colors.reset')}</button>
-                        <p className="settings-hint">{t('settings.colors.hint')}</p>
                     </div>
                 )}
             </SettingsDisclosure>
             <DesktopAppSettings />
             <UpdatesSection />
-            <SettingsDisclosure title={t('settings.shortcuts')}>
+            <SettingsDisclosure title={t('settings.shortcuts')} targetId="shortcuts">
                 <dl className="shortcut-list">
                     {visibleShortcuts().map(({ label, keys }) => (
                         <div key={label} className="shortcut-row">

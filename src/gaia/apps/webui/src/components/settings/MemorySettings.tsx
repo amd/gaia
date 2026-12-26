@@ -8,7 +8,9 @@ import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
+import { ChatSummarySetting } from './ChatSummarySetting';
 import { EmbedderSetting } from './EmbedderSetting';
+import { pageLabel } from './settingsGroups';
 
 /** Memory on/off and the way into the Memory dashboard. */
 export function MemorySettings() {
@@ -55,8 +57,8 @@ export function MemorySettings() {
             {isFastAgent && (
                 <div className="settings-notice" role="status">
                     <p>{t('settings.memory.fastAgentNotice')}</p>
-                    <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
-                        {t.compose((say) => say('mem.store.change', { tab: say('settings.section.model') }))}
+                    <button type="button" className="btn-secondary" onClick={() => openSettings('agent')}>
+                        {t.compose((say) => say('mem.store.change', { tab: say(pageLabel('agent')) }))}
                     </button>
                 </div>
             )}
@@ -94,6 +96,7 @@ export function MemorySettings() {
                     </button>
                 </div>
             </section>
+            {!isFastAgent && <ChatSummarySetting />}
             {!isFastAgent && (
                 <section className="settings-card" aria-label={t('settings.memory.embedder.label')}>
                     <EmbedderSetting />

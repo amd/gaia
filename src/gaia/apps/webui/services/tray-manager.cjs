@@ -26,6 +26,7 @@ const { drawStateIcon, drawOverlayIcon, STATES } = require("./tray-icons.cjs");
 const { validateActivity, deriveTrayView, buildMenuTemplate } = require("./tray-state.cjs");
 const { backendJson, fetchWorkInProgress } = require("./quit-guard.cjs");
 const { desktopExecArg } = require("./appimage-launcher.cjs");
+const { usableZoomLevel } = require("./window-zoom.cjs");
 
 /** Why the model can't be freed right now, from the backend's work list; null when it can. */
 function describeBusy(work) {
@@ -63,6 +64,9 @@ const DEFAULT_CONFIG = {
   // Whether the user has set the sign-in switch; until then the OS decides it.
   choices: {
     startOnLogin: false,
+  },
+  window: {
+    zoomLevel: 0,
   },
 };
 
@@ -303,6 +307,11 @@ class TrayManager {
     this._render();
   }
 
+  /** @returns {boolean} Whether the window last reported an answer being written. */
+  get answerRunning() {
+    return Boolean(this._activity && this._activity.running.length);
+  }
+
   /** Mark the GAIA service process as running or exited. */
   setBackendAlive(alive) {
     this._backendAlive = Boolean(alive);
@@ -367,6 +376,17 @@ class TrayManager {
   /** The saved config plus the tray host, which Settings needs and nothing saves. */
   _configReply() {
     return { ...this.config, host: this.trayHost };
+  }
+
+  /** @returns {number} The window's last used zoom, as an Electron zoom level. */
+  get zoomLevel() {
+    return this.config.window.zoomLevel;
+  }
+
+  /** Kept for this run even when saving throws, so a restarted backend doesn't undo it. */
+  setZoomLevel(zoomLevel) {
+    this.config = { ...this.config, window: { ...this.config.window, zoomLevel } };
+    this._saveConfig(this.config);
   }
 
   /** @returns {boolean} Whether app should start on login. */
@@ -449,6 +469,7 @@ class TrayManager {
         this._view.recent,
         this._view.canFreeMemory,
         this._view.freeMemoryHint,
+        this._view.setupRunning,
       ]);
       if (menuKey !== this._menuKey) {
         this._menuKey = menuKey;
@@ -698,6 +719,7 @@ class TrayManager {
         agents: {},
         notices: { ...DEFAULT_CONFIG.notices },
         choices: { ...DEFAULT_CONFIG.choices },
+        window: { ...DEFAULT_CONFIG.window },
       };
     }
 
@@ -746,7 +768,24 @@ class TrayManager {
       agents,
       notices,
       choices,
+      window: this._loadWindow(loaded.window),
     };
+  }
+
+  _loadWindow(stored) {
+    if (stored === undefined) return { ...DEFAULT_CONFIG.window };
+    if (!isPlainObject(stored)) {
+      console.warn(`[tray] Ignoring invalid window section in ${CONFIG_PATH}; using defaults`);
+      return { ...DEFAULT_CONFIG.window };
+    }
+    if (!("zoomLevel" in stored)) return { ...DEFAULT_CONFIG.window, ...stored };
+    const zoomLevel = usableZoomLevel(stored.zoomLevel);
+    if (zoomLevel !== stored.zoomLevel) {
+      console.warn(
+        `[tray] Unusable window.zoomLevel in ${CONFIG_PATH}; using ${zoomLevel ?? DEFAULT_CONFIG.window.zoomLevel}`
+      );
+    }
+    return { ...stored, zoomLevel: zoomLevel ?? DEFAULT_CONFIG.window.zoomLevel };
   }
 
   _saveConfig(config) {
@@ -841,6 +880,7 @@ class TrayManager {
     // A dev build's exe is electron itself; never touch the installed app's entry.
     if (!app.isPackaged) return;
     const osOn = this._loginItemOn();
+    if (osOn) this._repointLinuxAutostart();
     const wanted = this.config.tray.startOnLogin;
     if (osOn === wanted) return;
     if (this.config.choices.startOnLogin && !wanted) {
@@ -917,11 +957,29 @@ class TrayManager {
     return path.join(configHome, "autostart", LINUX_AUTOSTART_FILE);
   }
 
+  /** An update can rename the executable; point an existing Linux entry at this one. */
+  _repointLinuxAutostart() {
+    if (process.platform !== "linux") return;
+    const exec = `Exec=${desktopExecArg(this._linuxAutostartExe())}`;
+    try {
+      const entry = fs.readFileSync(this._linuxAutostartFile(), "utf8");
+      if (entry.split("\n").includes(exec)) return;
+      this._applyLinuxAutostart(true);
+      console.log(`[tray] Pointed the autostart entry at ${this._linuxAutostartExe()}`);
+    } catch (err) {
+      console.error(`[tray] Could not update the autostart entry to this executable: ${err.message}`);
+    }
+  }
+
+  _linuxAutostartExe() {
+    // An AppImage's exe is a temporary mount; APPIMAGE is the file the user runs.
+    return process.env.APPIMAGE || app.getPath("exe");
+  }
+
   /** Electron has no login items on Linux; desktops read XDG autostart entries. */
   _applyLinuxAutostart(enabled) {
     const file = this._linuxAutostartFile();
-    // An AppImage's exe is a temporary mount; APPIMAGE is the file the user runs.
-    const exe = process.env.APPIMAGE || app.getPath("exe");
+    const exe = this._linuxAutostartExe();
     try {
       if (enabled) {
         fs.mkdirSync(path.dirname(file), { recursive: true });

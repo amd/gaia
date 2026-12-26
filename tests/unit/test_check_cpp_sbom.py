@@ -234,6 +234,28 @@ def test_root_version_must_match_project(cpp_tree):
     assert any("project VERSION '0.1.0'" in e for e in errors), errors
 
 
+def _use_release_version(cpp_tree):
+    cmake = cpp_tree / "CMakeLists.txt"
+    text = cmake.read_text(encoding="utf-8")
+    cmake.write_text(
+        text.replace("VERSION 0.1.0", "VERSION ${GAIA_RELEASE_VERSION}"),
+        encoding="utf-8",
+    )
+
+
+def test_release_version_root_carries_no_version(cpp_tree):
+    _use_release_version(cpp_tree)
+    packages = _good_packages()
+    del packages[0]["versionInfo"]
+    assert _errors(cpp_tree, _sbom(packages)) == []
+
+
+def test_release_version_root_with_a_version_fails(cpp_tree):
+    _use_release_version(cpp_tree)
+    errors = _errors(cpp_tree, _sbom(_good_packages()))
+    assert any("Remove versionInfo" in e for e in errors), errors
+
+
 def test_wrong_spdx_version_and_dangling_relationship_fail(cpp_tree):
     doc = _sbom(_good_packages())
     doc["spdxVersion"] = "SPDX-2.2"

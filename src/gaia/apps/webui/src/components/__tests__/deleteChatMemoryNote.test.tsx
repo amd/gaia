@@ -13,6 +13,7 @@ import type { Session } from '../../types';
 
 vi.mock('../../services/api');
 vi.mock('../settings/UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../settings/ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
 
 const EN_NOTE = 'This also removes it from Memory. What GAIA learned about you stays in About you.';
 const AR_NOTE = 'يزيلها هذا من الذاكرة أيضًا. يبقى ما تعلّمه GAIA عنك في «About you».';
@@ -60,45 +61,63 @@ afterEach(() => {
 });
 
 describe('deleting a chat says what happens to Memory', () => {
-    it('adds the Memory line to the desktop confirm step, and not before it', () => {
+    it('puts the Memory line on the desktop delete button, where the click starts the pending delete', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         const del = screen.getByRole('button', { name: 'Delete Trip plan' });
-        expect(plain(del.getAttribute('title'))).not.toContain(EN_NOTE);
+        expect(plain(del.getAttribute('title'))).toBe(`Delete\n${EN_NOTE}`);
         fireEvent.click(del);
-        const confirm = screen.getByRole('button', { name: 'Confirm delete Trip plan' });
-        expect(plain(confirm.getAttribute('title'))).toBe(`Click again to delete\n${EN_NOTE}`);
+        expect(screen.queryByText('Trip plan')).not.toBeInTheDocument();
+        expect(screen.getByText('Chat deleted')).toBeInTheDocument();
         expect(api.deleteSession).not.toHaveBeenCalled();
     });
 
-    it('keeps the Memory line when the confirm also warns about unsent messages', () => {
+    it('keeps the Memory line on the button when the chat also holds unsent messages', () => {
         useChatStore.setState({ messageQueues: { a: [{ id: 'q1', text: 'hi', state: 'queued' }] } as never });
         render(<Sidebar onNewChat={vi.fn()} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Delete Trip plan' }));
-        const title = plain(screen.getByRole('button', { name: /Confirm delete Trip plan/ }).getAttribute('title'));
-        expect(title).toBe(`Click again to delete this chat and its 1 unsent message\n${EN_NOTE}`);
+        const title = plain(screen.getByRole('button', { name: 'Delete Trip plan' }).getAttribute('title'));
+        expect(title).toBe(`Delete\n${EN_NOTE}`);
     });
 
-    it('shows the Memory line in the phone menu only on the confirm step', () => {
+    it('shows the Memory line in the phone menu, and deletes on one tap', () => {
         setPhone(true);
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'More actions for Trip plan' }));
         const menu = screen.getByRole('dialog', { name: 'Chat actions' });
-        expect(within(menu).queryByText(EN_NOTE)).toBeNull();
-        fireEvent.click(within(menu).getByRole('button', { name: 'Delete' }));
         expect(within(menu).getByText(EN_NOTE)).toBeInTheDocument();
+        fireEvent.click(within(menu).getByRole('button', { name: 'Delete' }));
+        expect(screen.queryByText('Trip plan')).not.toBeInTheDocument();
+        expect(screen.getByText('Chat deleted')).toBeInTheDocument();
+        expect(api.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it('shows the Memory line in the right-click menu too', () => {
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Trip plan' }), { clientX: 80, clientY: 160 });
+        const menu = screen.getByRole('menu', { name: 'Chat actions' });
+        expect(within(menu).getByText(EN_NOTE)).toBeInTheDocument();
+    });
+
+    it('shows the Memory line in the phone menu in Arabic', () => {
+        setPhone(true);
+        act(() => useChatStore.getState().setLocale('ar'));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(document.querySelector('.sb-row-more')!);
+        const menu = screen.getByRole('dialog');
+        expect(within(menu).getByText(new RegExp(AR_NOTE.slice(0, 12)))).toBeInTheDocument();
     });
 
     it('says it in Arabic, with the English after it', () => {
         act(() => useChatStore.getState().setLocale('ar'));
         render(<Sidebar onNewChat={vi.fn()} />);
         const del = document.querySelector('.sb-row-delete')!;
-        fireEvent.click(del);
-        const title = plain(document.querySelector('.sb-row-delete')!.getAttribute('title'));
+        const title = plain(del.getAttribute('title'));
         expect(title).toContain(AR_NOTE);
         expect(title).toContain(`(${EN_NOTE})`);
+        fireEvent.click(del);
+        expect(screen.getByText(/حُذفت المحادثة/)).toBeInTheDocument();
     });
 
-    it('says it in the Settings > Privacy delete-all warning, in both languages', () => {
+    it('says it in the Settings > Safety and privacy delete-all warning, in both languages', () => {
         const { unmount } = render(<PrivacySettings />);
         expect(plain(document.querySelector('.danger-warning')?.textContent)).toBe(EN_ALL);
         unmount();

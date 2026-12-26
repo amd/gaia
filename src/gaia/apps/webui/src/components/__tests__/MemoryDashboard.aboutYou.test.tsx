@@ -125,6 +125,96 @@ describe('What GAIA knows about you', () => {
         ));
     });
 
+    it('drops every copy the server forgot, not just the clicked row', async () => {
+        const first = row({ id: 'b1', content: 'Blood type is O negative', sensitive: true });
+        const second = row({ id: 'b2', content: 'Blood type is O negative (O-)', sensitive: true });
+        mockedApi.getKnowledge.mockResolvedValue({ items: [first, second, CALGARY], total: 3, offset: 0, limit: 200 });
+        mockedApi.deleteKnowledge.mockResolvedValue({
+            status: 'deleted', knowledge_id: 'b1', knowledge_ids: ['b1', 'b2'], sensitive: true,
+        });
+        await renderAbout();
+        expect(screen.getAllByRole('button', { name: /^Forget:/ })).toHaveLength(3);
+
+        fireEvent.click(screen.getAllByRole('button', { name: /^Forget: .*sensitive memory/i })[0]);
+
+        await screen.findByText(/Forgotten: a sensitive memory/);
+        expect(mockedApi.deleteKnowledge).toHaveBeenCalledTimes(1);
+        expect(mockedApi.deleteKnowledge).toHaveBeenCalledWith('b1');
+        expect(screen.getAllByRole('button', { name: /^Forget:/ })).toHaveLength(1);
+        expect(screen.getByText('Lives in Calgary')).toBeInTheDocument();
+    });
+
+    it('offers no undo after forgetting a sensitive memory', async () => {
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', knowledge_id: 'k5', sensitive: true });
+        await renderAbout();
+
+        fireEvent.click(screen.getByRole('button', { name: /^Forget: .*sensitive memory/i }));
+
+        await screen.findByText(/Forgotten: a sensitive memory/);
+        expect(screen.queryByRole('button', { name: /Undo/ })).not.toBeInTheDocument();
+        expect(mockedApi.createKnowledge).not.toHaveBeenCalled();
+    });
+
+    it('treats a plain row as sensitive when a copy forgotten with it was', async () => {
+        // The clicked row is shown in plain text; the server says a hidden copy went too.
+        mockedApi.deleteKnowledge.mockResolvedValue({
+            status: 'deleted', knowledge_id: 'k2', knowledge_ids: ['k2', 'elsewhere'], sensitive: true,
+        });
+        await renderAbout();
+
+        fireEvent.click(within(itemRow('Lives in Calgary')).getByRole('button', { name: /Forget/ }));
+
+        const forgotten = (await screen.findByText(/Forgotten: a sensitive memory/)).closest('[role="status"]')!;
+        expect(forgotten).not.toHaveTextContent('Lives in Calgary');
+        expect(screen.queryByRole('button', { name: /Undo/ })).not.toBeInTheDocument();
+    });
+
+    it('says how many entries a forget removed, and undo restores every one', async () => {
+        // rc18 round 4: the note went with the fact, the banner named one row and Undo restored one.
+        const fact = row({ id: 'd1', content: 'My dog is called Biscuit', source: 'user' });
+        const note = row({ id: 'd2', category: 'note', content: 'My dog is called Biscuit (a beagle)', source: 'user' });
+        mockedApi.getKnowledge.mockResolvedValue({ items: [fact, note, CALGARY], total: 3, offset: 0, limit: 200 });
+        mockedApi.deleteKnowledge.mockResolvedValue({
+            status: 'deleted', knowledge_id: 'd1', knowledge_ids: ['d1', 'd2'], sensitive: false,
+            copies: [{ content: note.content, category: 'note', domain: null, context: 'global', entity: null, due_at: null }],
+        });
+        await renderAbout();
+
+        fireEvent.click(within(itemRow('My dog is called Biscuit')).getByRole('button', { name: /Forget/ }));
+
+        const forgotten = (await screen.findByText(/Forgotten:/)).closest('[role="status"]')!;
+        expect(forgotten).toHaveTextContent('My dog is called Biscuit');
+        expect(forgotten).toHaveTextContent('2 in all');
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+
+        await waitFor(() => expect(mockedApi.createKnowledge).toHaveBeenCalledTimes(2));
+        expect(mockedApi.createKnowledge).toHaveBeenNthCalledWith(1, expect.objectContaining(
+            { content: 'My dog is called Biscuit', category: 'fact', sensitive: false },
+        ));
+        expect(mockedApi.createKnowledge).toHaveBeenNthCalledWith(2, expect.objectContaining(
+            { content: 'My dog is called Biscuit (a beagle)', category: 'note', sensitive: false },
+        ));
+        await waitFor(() => expect(screen.queryByText(/Forgotten:/)).not.toBeInTheDocument());
+    });
+
+    it('says how many entries held a sensitive memory, without showing it', async () => {
+        const first = row({ id: 'b1', content: 'Takes 20mg of fluoxetine every morning', sensitive: true });
+        mockedApi.getKnowledge.mockResolvedValue({ items: [first, CALGARY], total: 2, offset: 0, limit: 200 });
+        // Two of the three rows were on a page not loaded yet.
+        mockedApi.deleteKnowledge.mockResolvedValue({
+            status: 'deleted', knowledge_id: 'b1', knowledge_ids: ['b1', 'b2', 'b3'], sensitive: true,
+        });
+        await renderAbout();
+
+        fireEvent.click(screen.getByRole('button', { name: /^Forget: .*sensitive memory/i }));
+
+        const forgotten = (await screen.findByText(/Forgotten: a sensitive memory/)).closest('[role="status"]')!;
+        expect(forgotten).toHaveTextContent('saved in 3 entries');
+        expect(forgotten).not.toHaveTextContent('fluoxetine');
+        expect(screen.queryByRole('button', { name: /Undo/ })).not.toBeInTheDocument();
+    });
+
     it('keeps a forgotten item gone when an older load lands afterwards', async () => {
         // The first About load answers at once; the second (from the page's
         // Refresh) is held until after the forget, then returns the old list.
@@ -253,6 +343,34 @@ describe('What GAIA knows about you', () => {
         render(<MemoryDashboard />);
 
         expect(await screen.findByText(/Couldn't load your memories/)).toBeInTheDocument();
+    });
+
+    it('names a damaged memory file and repairs it on a click, not a retry', async () => {
+        const PATH = 'C:\\Users\\you\\.gaia\\memory.db';
+        const KEPT = 'C:\\Users\\you\\.gaia\\memory.damaged-20261221-131500.db';
+        const working = mockedApi.getKnowledge.getMockImplementation()!;
+        mockedApi.getKnowledge.mockRejectedValue(new Error('Server error. Please try again.'));
+        mockedApi.getMemoryHealth.mockResolvedValue({ damaged: true, path: PATH, reason: 'file is not a database' });
+        mockedApi.repairMemory.mockRejectedValueOnce(new Error('A reply is running.')).mockImplementation(async () => {
+            mockedApi.getKnowledge.mockImplementation(working);
+            mockedApi.getMemoryHealth.mockResolvedValue({ damaged: false, path: null, reason: null });
+            return { kept_at: KEPT, memories: 3 };
+        });
+        render(<MemoryDashboard />);
+
+        expect(await screen.findByText("GAIA's memory file is damaged")).toBeInTheDocument();
+        expect(screen.getByText(PATH)).toBeInTheDocument();
+        expect(screen.queryByText(/Couldn't load your memories/)).toBeNull();
+        expect(mockedApi.repairMemory).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Repair memory' }));
+        expect(await screen.findByText('A reply is running.')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Repair memory' }));
+
+        expect(await screen.findByText('Memories recovered: 3. Some may be missing.')).toBeInTheDocument();
+        expect(screen.getByText(KEPT)).toBeInTheDocument();
+        expect(await screen.findByText('Lives in Calgary')).toBeInTheDocument();
+        expect(screen.queryByText("GAIA's memory file is damaged")).toBeNull();
     });
 
     it('says how many there are past the first page and shows the rest on request', async () => {
@@ -423,6 +541,52 @@ describe('Profile saves refresh the other views (#4814)', () => {
         expect(screen.getByRole('checkbox', { name: /Uses VS Code/ })).not.toBeChecked();
         fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
         expect(screen.getByRole('checkbox', { name: /Uses VS Code/ })).toBeChecked();
+    });
+});
+
+describe('Profile scan away from the PC', () => {
+    it('says the scan is PC-only and locks Start scan, not "connection error"', async () => {
+        const es: { onerror?: () => void; close: () => void } = { close: vi.fn() };
+        mockedApi.openDiscoveryStream.mockImplementation(() => es as unknown as EventSource);
+        mockedApi.streamRefusedAsPcOnly.mockResolvedValue(true);
+        await renderAbout();
+        fireEvent.click(screen.getByRole('tab', { name: /Profile setup/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Start scan' }));
+
+        act(() => es.onerror!());
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(/only that PC can run them/);
+        expect(screen.queryByText(/Connection error/)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Start scan' })).toBeDisabled();
+    });
+
+    it('keeps the connection error when the stream failed for another reason', async () => {
+        const es: { onerror?: () => void; close: () => void } = { close: vi.fn() };
+        mockedApi.openDiscoveryStream.mockImplementation(() => es as unknown as EventSource);
+        mockedApi.streamRefusedAsPcOnly.mockResolvedValue(false);
+        await renderAbout();
+        fireEvent.click(screen.getByRole('tab', { name: /Profile setup/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Start scan' }));
+
+        act(() => es.onerror!());
+
+        expect(await screen.findByText(/Connection error/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Start scan' })).toBeEnabled();
+    });
+
+    it("doesn't re-request a stream that had opened, so a dropped scan on the PC never restarts", async () => {
+        const es: { onopen?: () => void; onerror?: () => void; close: () => void } = { close: vi.fn() };
+        mockedApi.openDiscoveryStream.mockImplementation(() => es as unknown as EventSource);
+        mockedApi.streamRefusedAsPcOnly.mockClear();
+        await renderAbout();
+        fireEvent.click(screen.getByRole('tab', { name: /Profile setup/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Start scan' }));
+
+        act(() => es.onopen!());
+        act(() => es.onerror!());
+
+        expect(await screen.findByText(/Connection error/)).toBeInTheDocument();
+        expect(mockedApi.streamRefusedAsPcOnly).not.toHaveBeenCalled();
     });
 });
 

@@ -22,6 +22,7 @@ import (
 var (
 	_ ToolPermissionResponder = (*SubprocessClient)(nil)
 	_ FullAccessSetter        = (*SubprocessClient)(nil)
+	_ WorkspaceSetter         = (*SubprocessClient)(nil)
 	_ AgentCanceler           = (*SubprocessClient)(nil)
 	_ LocalAgentStopper       = (*SubprocessClient)(nil)
 	_ CapabilityReporter      = (*SubprocessClient)(nil)
@@ -239,6 +240,8 @@ type SubprocessClient struct {
 	// acceptEdits is the session's "accept edits" mode, carried into a
 	// respawned child's argv the same way fullAccess is.
 	acceptEdits bool
+	// workspace is the session's workspace mode, carried the same way.
+	workspace bool
 	// respawned records that the child now backing this client is a REPLACEMENT
 	// for one that was killed. Read and cleared by the next Send, which reports
 	// it: the replacement has no loaded skills, no "always" grants and no prompt
@@ -266,6 +269,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 		exitGrace: agentExitGrace,
 	}
 	c.fullAccess = c.FullAccessAtLaunch()
+	c.workspace = c.WorkspaceAtLaunch()
 	return c
 }
 
@@ -280,7 +284,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	out := make([]string, 0, len(s.args)+1)
 	for _, a := range s.args {
-		if a == FullAccessFlag || a == AcceptEditsFlag {
+		if a == FullAccessFlag || a == AcceptEditsFlag || a == WorkspaceFlag {
 			continue
 		}
 		out = append(out, a)
@@ -290,6 +294,9 @@ func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	}
 	if s.acceptEdits {
 		out = append(out, AcceptEditsFlag)
+	}
+	if s.workspace {
+		out = append(out, WorkspaceFlag)
 	}
 	return out
 }
@@ -658,26 +665,29 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 		// non-zero one. The next Send respawns.
 		state := st.proc.reap()
 		s.discard(st.proc, nil)
-		if state != nil && !state.Success() {
-			stderrContent := st.stderr.String()
+		// A canonical turn always ends with a terminal event, so one that did not
+		// was cut short whatever the exit code says.
+		if state != nil && (!state.Success() || s.canonical) {
+			output := strings.TrimSpace(st.stderr.String())
 			msg := describeAgentExit(state.ExitCode())
-			// Labelled: unlabelled, this process's old "Loading model" lines read
-			// as what the restart was doing.
-			if stderrContent != "" {
-				msg += "\n" + exitedOutputLabel + "\n" + stderrContent
+			if output != "" {
+				path, err := saveExitLog(filepath.Base(s.path), state.ExitCode(), output)
+				if err != nil {
+					msg += fmt.Sprintf(" Its log could not be saved: %v.", err)
+				} else {
+					msg += " Its log: " + path
+				}
 			}
 			emit(event.AgentErrorEvent{
 				Type:    "agent_error",
 				Content: msg,
+				Output:  output,
 			})
 		}
 	}()
 
 	return ch, nil
 }
-
-// exitedOutputLabel heads the tail of the stderr a dead child wrote.
-const exitedOutputLabel = "Output from the process that exited:"
 
 // isTerminalEvent reports whether evt ends a turn in either dialect.
 func isTerminalEvent(evt interface{}) bool {
@@ -704,8 +714,11 @@ const windowsTerminated = 4294967295
 // child on the following Send, so recovery needs no action — and a user staring
 // at an error box has no way to know that unless it says so.
 func describeAgentExit(code int) string {
-	if code == windowsTerminated || code == -1 {
+	switch code {
+	case windowsTerminated, -1:
 		return "The agent process was stopped. Your next message will start it again."
+	case 0:
+		return "The agent process ended before it finished. Your next message will start it again."
 	}
 	return fmt.Sprintf(
 		"The agent process exited unexpectedly (code %d). "+
@@ -897,6 +910,45 @@ func (s *SubprocessClient) AgentStarted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.started
+}
+
+// SetWorkspace turns workspace mode on or off for the session. Recorded on the
+// client like SetAcceptEdits, so a respawned child comes back in the same mode.
+func (s *SubprocessClient) SetWorkspace(enabled bool) error {
+	s.mu.Lock()
+	started := s.started
+	if !enabled || !started {
+		s.workspace = enabled
+	}
+	s.mu.Unlock()
+	if !started {
+		return nil
+	}
+	if err := s.writeControl(map[string]interface{}{
+		controlKey: "workspace",
+		"enabled":  enabled,
+	}); err != nil {
+		return err
+	}
+	if enabled {
+		s.mu.Lock()
+		s.workspace = true
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// WorkspaceAtLaunch reports whether the child was spawned in workspace mode,
+// for a folder the user trusted, so the UI says so from the first frame.
+func (s *SubprocessClient) WorkspaceAtLaunch() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.args {
+		if a == WorkspaceFlag {
+			return true
+		}
+	}
+	return false
 }
 
 // FullAccessAtLaunch reports whether the child was spawned with full access already on,

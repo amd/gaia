@@ -166,14 +166,14 @@ func showImageSettings(base, chatModel string, api setupapi.API) tea.Msg {
 // gaiacpp reads neither, so the note stays for it.
 var forcedFeatureTier = func() string {
 	agent, err := preflight.ReadFlagshipAgent()
-	if err != nil || agent.Choice == preflight.FlagshipAgentNative || !preflight.ReadDeveloperMode().Enabled {
+	if err != nil || agent.Effective() == preflight.FlagshipAgentNative || !preflight.ReadDeveloperMode().Enabled {
 		return ""
 	}
 	return preflight.ReadFeatureTier().Tier
 }
 
 // chatModelImageNote warns when the chat model is too small to be offered
-// image creation, as Settings › Image creation does. An unreadable setup
+// image creation, as Settings › Models › Image creation does. An unreadable setup
 // catalog leaves the note out; the settings still show and save.
 func chatModelImageNote(api setupapi.API, chatModel string) string {
 	// The Developer screen can force every tool onto a small model.

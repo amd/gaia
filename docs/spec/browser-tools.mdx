@@ -525,7 +525,7 @@ def _validate_host_ip(hostname: str) -> None:
 - DNS resolution happens BEFORE connection — resolved IP is validated
 - Blocks all RFC 1918 private ranges (`10.x`, `172.16-31.x`, `192.168.x`)
 - Blocks loopback (`127.0.0.0/8`), link-local (`169.254.x.x` — AWS/Azure/GCP metadata)
-- Blocks IPv6 private (`fc00::/7`), link-local (`fe80::/10`), mapped (`::ffff:127.0.0.1`)
+- Blocks IPv6 private (`fc00::/7`), deprecated site-local (`fec0::/10`), link-local (`fe80::/10`), mapped (`::ffff:127.0.0.1`), 6to4 (`2002::/16`) carrying a blocked IPv4 address, and all of NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`)
 - Redirects are followed manually (max 5 hops), each hop re-validated
 - Prevents DNS rebinding by checking resolved IP, not hostname
 
@@ -674,23 +674,28 @@ def extract_text(self, soup: BeautifulSoup, max_length: int = 5000) -> str:
     """Extract readable text, preserving structure.
 
     Strategy:
-    1. Remove script, style, nav, footer, aside tags
-    2. Preserve heading hierarchy (h1-h6 → underlined text)
-    3. Preserve list structure (ul/ol → bulleted/numbered)
-    4. Preserve paragraph breaks
-    5. Collapse whitespace
+    1. Remove scripts, navigation and form controls (a form's text stays)
+    2. Mark headings (h1-h2 underlined, h3-h6 as ###)
+    3. Bullet list items; put each paragraph and <br> on its own line
+    4. Read table rows as "cell | cell"; a layout table is read as a page
+    5. Keep <pre> as written; collapse whitespace elsewhere
     6. Truncate to max_length with word boundary
     """
 ```
+
+Inline tags such as `<a>` and `<b>` never add or remove a space, and nested
+blocks are read once. The same rules, in `gaia.utils.html_text`, read link text,
+table cells and search titles and snippets.
 
 ### 12.2 Tags Removed Before Extraction
 
 ```python
 REMOVE_TAGS = [
     "script", "style", "nav", "footer", "aside", "header",
-    "noscript", "iframe", "svg", "form", "button", "input",
-    "select", "textarea", "meta", "link",
+    "noscript", "iframe", "svg", "button", "input", "select",
+    "datalist", "textarea", "meta", "link",
 ]
+REMOVE_ROLES = ["navigation", "search"]
 ```
 
 ### 12.3 Table Extraction

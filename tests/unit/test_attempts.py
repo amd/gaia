@@ -576,11 +576,14 @@ def test_attempt_that_prints_no_result_is_an_error_record(tmp_path, monkeypatch)
     assert seen["input"].startswith("the task")
     assert "take no action outside this folder" in seen["input"]
     assert not any("the task" in a for a in seen["argv"])
-    assert seen["argv"][:5] == [
+    # Attempts are the Python agent's; plain `gaia -p` would start gaiacpp.
+    assert seen["argv"][:7] == [
         sys.executable,
         "-c",
         attempts._CHILD_MAIN,
         "-p",
+        "--harness",
+        "gaiapy",
         "--output-format",
     ]
     assert seen["argv"][-1] == "--full-access" and seen["cwd"] == tmp_path
@@ -793,6 +796,10 @@ _needs_windows = pytest.mark.skipif(
 def test_the_real_child_reads_the_exact_prompt(tmp_path, monkeypatch, prompt):
     # Stdin is a file there: a console call that shared it once read it to EOF.
     monkeypatch.setattr(attempts, "_CHILD_MAIN", _ECHO_PROMPT + attempts._CHILD_MAIN)
+    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
+    config = tmp_path / "config.json"
+    config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(config))
     record = attempts._run_attempt(prompt, tmp_path, [])
     assert record == {"result": (prompt + attempts.ATTEMPT_INSTRUCTIONS).strip()}
 

@@ -20,6 +20,8 @@
 "use strict";
 
 const childProcess = require("child_process");
+const fs = require("fs");
+const path = require("path");
 
 const DEFAULT_GRACE_MS = 3000;
 const DEFAULT_FORCE_WAIT_MS = 1000;
@@ -91,7 +93,11 @@ function parseWindowsTable(stdout) {
  * Rejects with what failed and which command ran; never returns an empty
  * table in place of an error.
  */
-function listProcesses({ platform = process.platform, execFile = childProcess.execFile } = {}) {
+function listProcesses({
+  platform = process.platform,
+  execFile = childProcess.execFile,
+  tableTimeoutMs = listTimeoutMs(platform),
+} = {}) {
   const [cmd, args, parse] =
     platform === "win32"
       ? [
@@ -109,7 +115,7 @@ function listProcesses({ platform = process.platform, execFile = childProcess.ex
     execFile(
       cmd,
       args,
-      { windowsHide: true, timeout: listTimeoutMs(platform), maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, timeout: tableTimeoutMs, maxBuffer: 32 * 1024 * 1024 },
       (err, stdout) => {
         if (err) {
           reject(new Error(`could not read the process table with ${cmd}: ${err.message}`, { cause: err }));
@@ -165,6 +171,7 @@ async function listDescendants(rootPid, opts = {}) {
   return descendantsFromTable(table, rootPid);
 }
 
+/** True while `pid` is a running process, this account's or another's. */
 function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -192,6 +199,8 @@ function rootAlive(proc, pid) {
  *   Prefer the ChildProcess: its exitCode is set before the pid can be
  *   reused, so a finished child is never signalled.
  * @param {object} [opts]
+ * @param {number} [opts.tableTimeoutMs] Longest one read of the process table
+ *   may take, for a caller with no quit deadline to meet.
  * @param {{pid:number, command:string}[]} [opts.knownDescendants]
  *   Descendants snapshotted earlier, while the root was still alive. Needed
  *   on Linux and macOS when the root may already have exited: its children
@@ -386,7 +395,18 @@ async function killProcessTree(target, opts = {}) {
   return finish(survivors, !unknownTree && !tableError && survivors.length === 0);
 }
 
+/** System32's taskkill by absolute path; a bare name would search the working folder first. */
+function taskkillExe(env = process.env, exists = fs.existsSync) {
+  const root = env.SystemRoot || env.SYSTEMROOT;
+  if (!root) throw new Error("SystemRoot is not set, so taskkill.exe cannot be located.");
+  const exe = path.win32.join(root, "System32", "taskkill.exe");
+  if (!exists(exe)) throw new Error(`taskkill.exe not found at ${exe}`);
+  return exe;
+}
+
 module.exports = {
+  taskkillExe,
+  pidAlive,
   listTimeoutMs,
   worstCaseKillMs,
   killProcessTree,

@@ -23,14 +23,6 @@ DEFAULT = "No documents are currently indexed."
 SCOPED = "Nothing is attached to this chat."
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _Host(Agent, RAGToolsMixin):
     def __init__(self, rag, **kwargs):
         self.rag = rag

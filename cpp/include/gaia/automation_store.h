@@ -4,7 +4,7 @@
 // AutomationStore: scheduled reminders, summaries, alerts and triggers stored in
 // $GAIA_HOME/automations/automations.json. Shares the exact JSON store, locking
 // protocol and schema used by Python's gaia.automations.store, the daemon
-// scheduler and Settings > Automations.
+// scheduler and Settings > Abilities > Automations.
 
 #pragma once
 
@@ -39,20 +39,27 @@ struct GAIA_API Automation {
     bool checked = false;
     std::int64_t failures = 0;
     std::string lastAlert;
+    std::string sessionId;  // the GAIA app chat it was asked for in; its messages land there
 
     bool repeats() const { return everySeconds > 0; }
 };
 
-/// The approval card's note on a reminder while Discord isn't paired; the Agent UI
-/// translates it by this exact text (webui components/riskNote.ts).
-inline constexpr const char* kUndeliveredNote =
-    "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+/// The approval card's note on an automation asked for in a terminal while Discord isn't paired.
+inline constexpr const char* kDesktopAppOnlyNote =
+    "This shows up in the GAIA desktop app, not in this terminal. If the app is closed, it shows the next time you open it.";
+
+/// The same card's note when nothing here can deliver it: no GAIA app has used this data folder.
+inline constexpr const char* kNothingDeliversNote =
+    "Nothing here can deliver this yet: the GAIA desktop app has never been opened with this data folder, and "
+    "Discord isn't connected. It is saved, and waits until the GAIA desktop app is opened.";
 
 class GAIA_API AutomationStore {
 public:
     static constexpr int kMaxAutomations = 25;
     static constexpr std::int64_t kMinIntervalSeconds = 5 * 60;
     static constexpr std::int64_t kMaxDelaySeconds = 366LL * 86400LL;
+    /// The most of a `prompt` or `check` an approval card shows; the rest is counted.
+    static constexpr size_t kConfirmShownBytes = 300;
     static constexpr int kCheckTimeoutSeconds = 60;
     static constexpr size_t kMaxCheckOutputChars = 4000;
 
@@ -73,6 +80,7 @@ public:
         bool alert = false;
         std::string quiet;
         std::string days;
+        std::string sessionId;
     };
 
     struct EditRequest {
@@ -108,6 +116,9 @@ public:
     /// Parses "weekdays", "weekends", "mon-fri", "mon,wed,fri" into canonical "mon,tue,...".
     static std::string parseDays(const std::string& text);
 
+    /// The first slot from `slot` on that falls on one of `days` (canonical; empty means every day).
+    static double onAllowedDay(double slot, std::int64_t every, const std::string& days);
+
     /// Validates a trigger's read-only check command; throws std::invalid_argument on refusal.
     static void validateCheckCommand(const std::string& command);
 
@@ -119,11 +130,16 @@ public:
     /// Override how trigger trial checks run (used in unit tests).
     void setCheckRunner(CheckRunner runner);
 
+    /// The GAIA app chat the tools run in, saved with each automation they create; "" outside the app.
+    void setChatSession(std::string sessionId) { chatSession_ = std::move(sessionId); }
+
     static std::string formatInterval(std::int64_t seconds);
     static std::string formatLocalTime(double epoch);
     static std::string formatShortWhen(double epoch, double nowEpoch);
 
     /// Plain-language approval summary for sidecar confirmation cards; empty for non-automation tools.
+    /// It shows what the automation will run (`prompt`, `check`, clipped to kConfirmShownBytes), and
+    /// every model-supplied part goes through visible(), so hidden characters read as [U+XXXX].
     static std::string confirmSummary(const std::string& tool, const json& args);
 
     /// confirmSummary, with an automation id in `ref` shown as that automation's name.
@@ -144,12 +160,16 @@ public:
     /// pause_automation, resume_automation, remove_automation.
     void registerTools(ToolRegistry& registry);
 
-    /// Whether anything can deliver an automation now: Discord is paired.
-    bool delivers() const;
+    /// Whether automations also reach the user's Discord DM: Discord is paired.
+    bool reachesDiscord() const;
+
+    /// Whether GAIA's desktop app is installed for, or has ever used, this data folder.
+    bool reachesDesktopApp() const;
 
 private:
     std::string resolvePath() const;
     bool discordPaired(const std::string& storePath) const;
+    static bool desktopAppUsed(const std::string& storePath);
     CheckResult executeTrialCheck(const std::string& command) const;
     static void dropWaitingFor(const std::string& storePath, const std::string& automationId);
     static std::optional<Automation> dropWaitingById(const std::string& storePath, const std::string& deliveryId);
@@ -157,6 +177,7 @@ private:
 
     std::string path_;
     CheckRunner checkRunner_;
+    std::string chatSession_;
 };
 
 }  // namespace gaia

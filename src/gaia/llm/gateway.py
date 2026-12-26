@@ -1126,16 +1126,22 @@ class GatewayManager:
         on the credential store can bound the read.
 
         Raises:
-            GatewayError: GAIA uses the user's own server and its gateway
-                provider isn't working; GAIA hands that server no token.
+            GatewayError: GAIA uses the user's own server, its gateway
+                provider isn't working, and the user hasn't let GAIA set it up
+                there; GAIA hands that server no token.
         """
-        from gaia.llm.lemonade_choice import is_users_server
+        from gaia.llm.lemonade_choice import (
+            is_users_server,
+            provider_allowed_on_users_server,
+        )
 
         if cloud_blocked():
             raise GatewayBlockedError(local_only_key_message("AMD LLM Gateway"))
         status = self.status()
-        if is_users_server(self.base_url) and not (
-            status.authenticated and status.models_discovered
+        if (
+            is_users_server(self.base_url)
+            and not provider_allowed_on_users_server(GATEWAY_PROVIDER)
+            and not (status.authenticated and status.models_discovered)
         ):
             from gaia.llm.cloud_keys import users_server_provider_message
 

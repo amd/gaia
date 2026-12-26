@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { Check, ChevronDown, Loader2 } from 'lucide-react';
-import { useT, type Translate } from '../../i18n/useT';
-import { RECOMMENDED_NOTES, isDownloading } from '../modelMeta';
+import { useT } from '../../i18n/useT';
+import { measuredText, modelFacts, RANK_NOTES } from '../../utils/modelList.core';
+import { isDownloading } from '../modelMeta';
 import { NpuNotReady } from '../setup/NpuNotReady';
+import { ExperimentalWarning } from '../ExperimentalTag';
 import { SupportTag } from '../SupportTag';
 import { formatPrice } from './cloudPrice';
 import type { ProviderModel } from '../../types';
@@ -24,32 +26,11 @@ interface Props {
     onNpuRecheck?: () => void;
 }
 
-// "1M" reads at a glance; "1,048,576" has to be counted.
-const compactCount = (n: number): string =>
-    new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 0 }).format(n);
-
-// The backend's recommendation evidence (gaia/llm/recommended_models.py), in English.
-const EVIDENCE = /^(\d+\/\d+) tasks · quality ([\d.]+\/5) · (\$[\d.]+) per (\d+)-task run$/;
-
-/** "Measured: …" in the chosen language; evidence worded differently from ours shows as sent. */
-function measuredText(t: Translate, evidence: string): string {
-    const parts = EVIDENCE.exec(evidence);
-    return t.compose((say) => say('settings.model.measured', {
-        evidence: parts ? say('settings.model.evidence', { tasks: parts[1], quality: parts[2], cost: parts[3], n: parts[4] }) : evidence,
-    }));
-}
-
 /** One model: its name and chips, with the long facts one click away. */
 export function ModelRow({ model: m, label, current, remote, busy, onUse, onDownload, onAskRemove, onNpuRecheck }: Props) {
     const t = useT();
     const progress = isDownloading(m) ? m.download_progress : null;
-    const placement = m.placement?.label;
-    const facts = t.compose((say) => [
-        placement && (m.placement?.source === 'expected' ? say('settings.model.expected', { label: placement }) : placement),
-        m.size_gb ? say(m.downloaded ? 'settings.model.sizeOnDisk' : 'settings.model.sizeDownload', { size: `${m.size_gb} GB` }) : null,
-        m.tokens_per_second ? say('settings.model.speed', { speed: `${Math.round(m.tokens_per_second)} tok/s` }) : null,
-        !m.placement && m.context_length ? say('settings.model.contextTokens', { size: compactCount(m.context_length) }) : null,
-    ].filter(Boolean).join(' · '));
+    const facts = modelFacts(t, m);
     const hasDetails = !!(m.display_name || facts || m.evidence || (m.custom && m.source_url));
 
     return (
@@ -58,11 +39,11 @@ export function ModelRow({ model: m, label, current, remote, busy, onUse, onDown
                 <bdi className="model-row-name" title={m.id}>{label}</bdi>
                 <div className="model-chips">
                     {m.placement?.device && <span className="model-badge is-device">{m.placement.device.toUpperCase()}</span>}
-                    {m.rank && <span className="model-badge is-rank"><bdi dir="ltr">#{m.rank}</bdi> {m.note && (RECOMMENDED_NOTES[m.note] ? t(RECOMMENDED_NOTES[m.note]) : <bdi>{m.note}</bdi>)}</span>}
+                    {m.rank && <span className="model-badge is-rank"><bdi dir="ltr">#{m.rank}</bdi> {m.note && (RANK_NOTES[m.note] ? t(RANK_NOTES[m.note]) : <bdi>{m.note}</bdi>)}</span>}
                     {m.state === 'loaded' && <span className="model-badge is-loaded">{t('settings.model.loaded')}</span>}
                     {m.fits === true && m.available !== false && !m.tight && <span className="model-badge is-fit">{t('settings.model.fits')}</span>}
                     {m.fits === true && m.available !== false && m.tight && <span className="model-badge is-tight" title={t('setup.models.warn.tight')}>{t('settings.model.tight')}</span>}
-                    {!remote && <SupportTag support={m.support} />}
+                    {!remote && <SupportTag support={m.support} experimental={!!m.experimental} backendUntested={!!m.backend_untested} />}
                     {m.custom && <span className="model-badge is-custom">{t('settings.model.custom')}</span>}
                     {!!m.size_gb && <bdi dir="ltr" className="model-badge is-size">{m.size_gb} GB</bdi>}
                     {hasDetails && (
@@ -77,9 +58,8 @@ export function ModelRow({ model: m, label, current, remote, busy, onUse, onDown
                         </details>
                     )}
                 </div>
-                {remote && (
-                    <span className={`model-row-meta${m.price ? '' : ' is-unknown-price'}`}>{formatPrice(m.price, t)}</span>
-                )}
+                {remote && m.price && <span className="model-row-meta">{formatPrice(m.price, t)}</span>}
+                <ExperimentalWarning show={!remote && !!m.experimental} className="model-row-meta is-warning" />
                 {m.placement?.warning && <span className="model-row-meta is-warning" role="alert"><bdi>{m.placement.warning}</bdi></span>}
                 {m.npu_problems?.length ? (
                     <NpuNotReady problems={m.npu_problems} disabled={busy !== null} onRecheck={onNpuRecheck} id={`npu-problems-${m.id}`} />

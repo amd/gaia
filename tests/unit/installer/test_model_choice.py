@@ -19,8 +19,9 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.model_fit import MachineCapacity
 
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 FLM = "gemma4-it-e2b-FLM"
+LOOM = "Qwen4-35B-A3B-Loom"
 
 
 # Looked up through ``gaia.config`` at call time: another test may reload that
@@ -74,7 +75,47 @@ def test_skipping_the_embedder_names_documents_and_memory():
     ],
 )
 def test_only_chat_capable_lemonade_models_can_be_the_chat_model(entry, chat):
-    assert mc.is_chat_catalog_entry(entry) is chat
+    assert mc.is_chat_catalog_entry(entry, experimental=False) is chat
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"id": "Whisper-Base", "recipe": "whispercpp", "labels": ["audio"]},
+        {"id": "kokoro-v1", "recipe": "kokoro", "labels": ["tts"]},
+        {"id": "SDXL-Turbo", "recipe": "sd-cpp", "labels": ["image"]},
+        {"id": "omni", "recipe": "collection.omni", "labels": ["chat"]},
+    ],
+)
+def test_experimental_backends_never_make_a_speech_image_or_collection_model_chat(
+    entry,
+):
+    assert mc.is_chat_catalog_entry(entry, experimental=True) is False
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"id": "Qwen3-8B-Loom", "recipe": "loom", "labels": ["chat"]},
+        {"id": "Llama-3.2-3B-gufo", "recipe": "gufo", "labels": []},
+    ],
+)
+def test_untested_engine_models_are_chat_models_only_with_experimental_backends(
+    entry,
+):
+    assert mc.is_chat_catalog_entry(entry, experimental=False) is False
+    assert mc.is_chat_catalog_entry(entry, experimental=True) is True
+
+
+def test_only_proven_npu_builds_or_the_users_own_are_offered():
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
+
+    assert mc.withheld_npu_build(FLM, ()) is True
+    assert mc.withheld_npu_build(FLM, [FLM.lower()]) is False
+    for model_id in NPU_OFFERED_MODELS:
+        assert mc.withheld_npu_build(model_id, ()) is False
+    # Only NPU builds: any other model passes through to the other checks.
+    assert mc.withheld_npu_build(QWEN, ()) is False
 
 
 # ── the skip list ──────────────────────────────────────────────────────────
@@ -128,6 +169,18 @@ def test_fit_gives_the_numbers_behind_the_verdict():
     # Rounded to 0.1, as capacity_gb is, so the sentence and the number agree.
     assert f"this PC has {fit['capacity_gb']:.1f} GB" in fit["fit_reason"]
     assert f"needs about {fit['need_gb']:.1f} GB" in fit["fit_reason"]
+
+
+def test_a_loom_model_is_charged_what_it_holds_not_its_download():
+    """A 38.2 GB Loom download holds ~49 GB running."""
+    pool = MachineCapacity(45, "AMD iGPU", None)
+    other = "Some-35B-Loom"
+    assert mc.memory_fit(other, 38.2, pool, "llamacpp")["fits"] is True
+    fit = mc.memory_fit(other, 38.2, pool, "loom")
+    assert fit["fits"] is False and fit["fit_code"] == mc.FIT_MEMORY
+    assert fit["need_gb"] > round(48 * GB_PER_GIB, 1)
+    # GAIA's own Loom model is charged the same, from its MODELS entry.
+    assert mc.memory_fit(LOOM, 38.2, pool)["need_gb"] == fit["need_gb"]
 
 
 def test_fit_ignores_disk_a_downloaded_model_no_longer_needs():
@@ -206,6 +259,11 @@ def test_a_remote_server_that_does_not_say_is_unknown():
         ("Insufficient disk space in Lemonade's model cache", "disk_full"),
         ("Connection reset by peer", "network"),
         ("Read timed out", "network"),
+        # curl's own failures from Lemonade's pull: no server reached at all.
+        ("Download failed for x: CURL error: Unsupported protocol", "network"),
+        ("CURL error: Could not resolve host: huggingface.co", "network"),
+        ("SSL certificate problem: unable to get local issuer certificate", "network"),
+        ("HTTP 503 Service Unavailable", "network"),
         ("checkpoint not found on Hugging Face", "lemonade"),
         (
             "Failed to create directory 'C:\\Users\\you\\.cache\\huggingface\\hub\\models--x': "
@@ -277,11 +335,63 @@ def test_keep_trying_gives_up_after_two_minutes():
     assert len(client.calls) == 1 + 120 // 5
 
 
+def test_keep_trying_reports_only_the_failure_it_gives_up_on():
+    seen, clock = [], _Clock()
+    client = _FlakyClient(["Connection reset"] * 1000)
+    assert not mc.pull_model(
+        client, QWEN, seen.append, keep_trying_s=120, sleep=clock.sleep, clock=clock
+    )
+    assert [e["event"] for e in seen] == ["error"]
+
+
+def test_keep_trying_a_retried_failure_is_never_shown_once_it_downloads():
+    seen, clock = [], _Clock()
+    client = _FlakyClient(["Connection reset"] * 3)
+    assert mc.pull_model(
+        client, QWEN, seen.append, keep_trying_s=120, sleep=clock.sleep, clock=clock
+    )
+    assert seen == []
+
+
+def test_a_shared_budget_waits_once_for_a_network_that_stays_down():
+    clock, budget = _Clock(), mc.RetryBudget(120)
+    first = _FlakyClient(["Connection reset"] * 1000)
+    assert not mc.pull_model(
+        first, QWEN, lambda e: None, sleep=clock.sleep, clock=clock, budget=budget
+    )
+    second = _FlakyClient(["Connection reset"] * 1000)
+    assert not mc.pull_model(
+        second, QWEN, lambda e: None, sleep=pytest.fail, clock=clock, budget=budget
+    )
+    assert clock.now == pytest.approx(120)
+    assert len(second.calls) == 1
+
+
 def test_keep_trying_never_retries_a_full_disk():
     client = _FlakyClient(["No space left on device"])
     assert not mc.pull_model(
         client, QWEN, lambda e: None, keep_trying_s=120, sleep=pytest.fail
     )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "SSL certificate problem: unable to get local issuer certificate",
+        "CURL error: Unsupported protocol",
+        "Proxy error: 407 authentication required",
+    ],
+)
+def test_keep_trying_never_waits_on_an_error_time_cannot_clear(message):
+    client = _FlakyClient([message])
+    assert not mc.pull_model(
+        client, QWEN, lambda e: None, keep_trying_s=120, sleep=pytest.fail
+    )
+    assert len(client.calls) == 1
+
+
+def test_a_model_name_containing_proxy_text_is_not_a_network_error():
+    assert mc.error_kind("checkpoint reverse-proxyless/model not found") == "lemonade"
 
 
 class _SilentRaiser:

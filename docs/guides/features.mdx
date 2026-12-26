@@ -36,9 +36,10 @@ On Windows, installed RAM includes memory handed to an integrated GPU. Elsewhere
 it is the RAM the OS can use, so on Linux a large BIOS GPU carve-out is not
 counted. For testing, `GAIA_HARNESS_RAM_GB` replaces the reading.
 
-The first time GAIA picks less than Full, the app and the terminal app say so
-once, name what is off, and offer to turn everything on. An update that moves a
-PC to Light or Balanced shows the same notice.
+When an earlier launch ran Full and Automatic now picks Light or Balanced,
+the app and the terminal app show a one-time notice, name what is off, and offer
+to turn everything on. A first launch on Light or Balanced does not show this
+notice; check Settings › Abilities › Features or `/features` to see which parts are off.
 
 Whichever mode you choose, the one GAIA would pick is marked **Recommended**
 in Settings, with the reason, and `/features` in the terminal app names it.
@@ -47,7 +48,7 @@ in Settings, with the reason, and `/features` in the terminal app names it.
 
 <Tabs>
   <Tab title="Agent UI">
-    Open **Settings › Features**, pick **Automatic**, **Light**, **Balanced** or
+    Open **Settings › Abilities › Features**, pick **Automatic**, **Light**, **Balanced** or
     **Full**, or open **Customize** to switch a part. The page says what each
     part does and about how much memory turning it off saves.
   </Tab>
@@ -93,6 +94,18 @@ A part that one agent doesn't have is marked in Settings. Which parts each mode
 turns on is `modes` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
 
+### Small chat models
+
+A small chat model (Gemma 4 E4B, and Qwen3.5 4B or 2B) never gets some parts,
+whatever the mode: helper agents on the native agent, and creating pictures on
+the Python agent (music, sound and read-aloud still work). Settings › Abilities ›
+Features says so on those parts, "Not offered on Qwen3.5 2B", and shows Helper agents
+off, since switching it on would change nothing. A larger chat model gets them.
+The list is `model_limits` in
+[`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json);
+the full set of tools a small model goes without is in the
+[GAIA agent guide](/guides/gaia).
+
 ### Image reading
 
 With image reading off, chat runs on a **text-only build** of the same model:
@@ -102,7 +115,7 @@ Nothing extra is downloaded. It exists for Qwen3.5 2B and 4B, and saves about
 has registered the text-only build; until then chat stays on the normal build
 and Settings says why. Turning image reading back on moves chat back.
 
-Models with no text-only build (Gemma, Qwen3.6) save no memory when it is off,
+Models with no text-only build (Gemma, Qwen4) save no memory when it is off,
 but GAIA still stops reading images.
 
 ### Document search
@@ -120,8 +133,8 @@ About 1.1 GB less.
 ### The native agent
 
 [gaiacpp](/cpp/gaia-agent) gets launch flags for parts that are off:
-`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills` and
-`--max-helpers 0`.
+`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills`,
+`--max-helpers 0` and `--no-full-model-server`.
 
 A gaiacpp older than GAIA does not know the newer flags and would refuse to
 start on them, so GAIA passes only the flags its `--help` lists and logs which

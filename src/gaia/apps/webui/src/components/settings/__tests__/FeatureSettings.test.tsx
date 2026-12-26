@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Features: Automatic, pick a mode, switch parts, reset, and the refusals. */
+/** Settings › Abilities: Automatic, pick a mode, switch parts, reset, and the refusals. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -325,10 +325,12 @@ describe('FeatureSettings', () => {
             .map((row) => row.getAttribute('data-part'));
         // Document search works on both agents.
         expect(noted).toEqual(['media']);
-        // Only Full-featured's memory shares the search model.
+        // Only Full-featured uses the embedding search model; Fast and light searches by words.
         expect(container.querySelector('[data-part="memory"]')).not.toHaveTextContent('frees the search model');
-        // So here turning Document search off frees it, Memory or not.
-        expect(container.querySelector('[data-part="document_search"]')).toHaveTextContent('Turning it off frees the search model: 0.8 GB');
+        const docs = container.querySelector('[data-part="document_search"]');
+        expect(docs).toHaveTextContent('search them by words');
+        expect(docs).not.toHaveTextContent('by meaning');
+        expect(docs).not.toHaveTextContent('frees the search model');
     });
 
     it('on Full-featured, Helper agents is the part that does nothing', async () => {
@@ -339,6 +341,69 @@ describe('FeatureSettings', () => {
             .map((row) => row.getAttribute('data-part'));
         expect(noted).toEqual(['helpers']);
         expect(container.querySelector('[data-part="memory"]')).toHaveTextContent('With Document search off too, this frees the search model: 0.8 GB');
+    });
+
+    // #10120: the expected set comes from the backend's own capability data
+    // (applies_to), so a new part or a changed agent list is covered without
+    // editing this test, and both agents run every time.
+    it.each(['gaiapy', 'gaiacpp'] as const)(
+        'marks exactly the parts %s cannot do, as its capability data says',
+        async (agent) => {
+            const view = harnessView('full', {}, { harness: agent });
+            mockedApi.getHarness.mockResolvedValue(view);
+            const { container } = render(<FeatureSettings />);
+            await screen.findByRole('radio', { name: /^Full/ });
+            const expected = Object.entries(view.applies_to)
+                .filter(([, agents]) => !agents.includes(agent))
+                .map(([part]) => part)
+                .sort();
+            const noted = [...container.querySelectorAll('[data-part]')]
+                .filter((row) => row.textContent?.includes('Does nothing for'))
+                .map((row) => row.getAttribute('data-part') as string)
+                .sort();
+            expect(noted).toEqual(expected);
+        },
+    );
+
+    // #11256: Full on a small chat model must not look like everything runs.
+    it('on Full with a small model, helpers show off with why, and the switch cannot turn them on', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, {
+            harness: 'gaiacpp', chat_model: 'Qwen3.5 2B', not_offered: { helpers: 'all' },
+        }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(screen.getByTestId('features-model-limits')).toHaveTextContent(
+            'Some parts never run on Qwen3.5 2B, whatever you pick here, because it is a small model.',
+        );
+        const helpers = toggle('Helper agents');
+        expect(helpers).not.toBeChecked();
+        expect(helpers).toBeDisabled();
+        expect(container.querySelector('[data-part="helpers"]')).toHaveTextContent('Not offered on Qwen3.5 2B. A larger chat model gets it.');
+        expect(helpers.getAttribute('aria-describedby')).toContain('features-part-helpers-limit');
+        fireEvent.click(helpers);
+        expect(mockedApi.updateHarness).not.toHaveBeenCalled();
+        // Every other part stays as the mode has it.
+        expect(toggle('Memory')).toBeChecked();
+        expect(toggle('Memory')).toBeEnabled();
+    });
+
+    it('on Full-featured with a small model, pictures are named as not offered but the rest of the part works', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, {
+            chat_model: 'Gemma 4 E4B', not_offered: { media: 'pictures' },
+        }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        const media = toggle('Pictures and sound');
+        expect(media).toBeChecked();
+        expect(media).toBeEnabled();
+        expect(container.querySelector('[data-part="media"]')).toHaveTextContent("Creating pictures isn't offered on Gemma 4 E4B.");
+    });
+
+    it('says nothing about the model when it gets every part', async () => {
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(screen.queryByTestId('features-model-limits')).toBeNull();
+        expect(screen.queryByText(/Not offered on/)).toBeNull();
     });
 
     it('says when some memory waits for a restart, without the server sentences', async () => {
@@ -519,7 +584,7 @@ describe('FeatureSettings: Image reading and Document search', () => {
         fireEvent.click(toggle('Image reading'));
         await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'full', overrides: { image_reading: false } }));
         expect(await screen.findByText('Chat model is now Qwen3.5 4B Text.')).toBeInTheDocument();
-        // The model chip and pickers re-read it, as after a switch in Settings › Model.
+        // The model chip and pickers re-read it, as after a switch in Settings › Models › Model provider.
         expect(syncModelAfterSettingChange).toHaveBeenCalledExactlyOnceWith('Qwen3.5-4B-GGUF');
     });
 

@@ -12,10 +12,12 @@ and the real shell policy; the other tools are probes and nothing is fetched.
 from __future__ import annotations
 
 import os
+import sys
 from unittest.mock import patch
 
 import pytest
 
+from gaia import program_lookup
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.console import (
     SilentConsole,
@@ -112,6 +114,12 @@ class _Agent(Agent, ShellToolsMixin):
         def run_python(code: str) -> dict:
             """Probe Python runner."""
             agent.ran.append(("run_python", code))
+            return {"status": "success"}
+
+        @tool
+        def execute_python_file(file_path: str, args: str = "") -> dict:
+            """Probe script runner."""
+            agent.ran.append(("execute_python_file", file_path))
             return {"status": "success"}
 
     def _create_console(self):
@@ -324,7 +332,16 @@ def _python_c(code: str) -> str:
     ],
 )
 @pytest.mark.parametrize("reroute", _PY_DELETES)
-def test_a_delete_refused_unattended_stays_off_python(_isolated, command, reroute):
+def test_a_delete_refused_unattended_stays_off_python(
+    _isolated, command, reroute, monkeypatch
+):
+    # Reach the delete policy even when this host only provides python3.
+    resolve = program_lookup.resolve
+    monkeypatch.setattr(
+        program_lookup,
+        "resolve",
+        lambda name: sys.executable if name == "python" else resolve(name),
+    )
     (_isolated / "victim").mkdir()
     agent = _unattended(_isolated)
 
@@ -394,6 +411,33 @@ def test_the_refusal_leads_with_the_auto_approved_routes(_isolated):
     assert "turn on full access" not in error
     added = error.split("not a refusal. Finish the task with ", 1)[1]
     assert added.count(".") == 1
+
+
+def test_a_script_run_by_absolute_path_is_routed_to_execute_python_file(
+    _isolated, monkeypatch
+):
+    """#10217: a script in the folder, named by full path, still gets a route.
+
+    The python policy asks once for any absolute operand, which an unattended
+    run cannot answer; the refusal must name the tool that runs it unasked.
+    """
+    from gaia.security import PathValidator
+    from tests.unit.test_shell_prompt_instead_of_refuse import _python
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    script = _isolated / "tools" / "convert_units.py"
+    script.parent.mkdir()
+    script.write_text("print('22.2')\n")
+    agent = _unattended(_isolated)
+    agent.path_validator = PathValidator(allowed_paths=[str(_isolated)])
+
+    refused = _shell(agent, f"{_python()} {script.resolve()} 72 --from f --to c")
+
+    error = refused["error"]
+    assert refused[UNATTENDED_REFUSAL] is True
+    assert "Nobody said no: this is not a refusal" in error
+    assert "Finish the task with execute_python_file" in error
+    assert agent.ran == []
 
 
 def test_a_host_with_no_console_leads_with_the_route(_isolated):

@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: MIT
 """Agent UI installs must match the npm version Dependabot uses.
 
-Dependabot writes `src/gaia/apps/webui/package-lock.json` with npm 11. Most
-workflows that install that lockfile pin Node 22, whose bundled npm is 10, so
-those steps now install with npm 11 while keeping Node and npm caching as they
-were. The one Node 24 install is left bare because Node 24 already ships npm 11.
+Dependabot writes `src/gaia/apps/webui/package-lock.json` with npm 11.
+Workflows run Node >=26.15.1 <27 (bundled npm 11). Non-publish jobs keep
+`npx -y npm@11` (`build-installers.yml` pins `npm@11.21.3`), and the two
+publish jobs keep bare `npm ci --omit=dev --ignore-scripts`. The hardware setup
+job uses bare `npm ci` too: on Windows, npm 11.21.3's `npx npm@11` can't start the
+npm bundled with Node. GitHub's Windows runners set a separate npm prefix, so there
+npx installs its own copy and works.
 The headless installer journeys install the same lockfile from shell and
 PowerShell scripts, so they are pinned here too.
 """
@@ -35,51 +38,108 @@ CASES = [
     (
         ".github/workflows/build-installers.yml",
         "build",
-        "22",
-        "npx -y npm@11 ci",
+        ">=26.15.1 <27",
+        "npx -y npm@11.21.3 ci",
         CACHE_PATH,
     ),
     (
         ".github/workflows/build_core.yml",
         "freeze",
-        "22",
+        ">=26.15.1 <27",
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
-    (".github/workflows/publish.yml", "build-npm", "22", "npx -y npm@11 ci", None),
-    (".github/workflows/publish.yml", "publish-npm", "24", "npm ci --omit=dev", None),
+    # Re-runs a failed Vitest test on its own commit; no cache, like a release build.
+    (
+        ".github/workflows/flaky_rerun.yml",
+        "rerun-vitest",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        None,
+    ),
+    (
+        ".github/workflows/publish.yml",
+        "build-npm",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        None,
+    ),
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm",
+        ">=26.15.1 <27",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm-rc",
+        ">=26.15.1 <27",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
+    # The phone app type-checks against the Agent UI's source; it installs its own lockfile too.
+    (
+        ".github/workflows/test_mobile.yml",
+        "test-phone-app",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        None,
+    ),
     (
         ".github/workflows/pypi.yml",
         "build",
-        "22",
+        ">=26.15.1 <27",
         "npx -y npm@11 ci --ignore-scripts",
         None,
     ),
     (
         ".github/workflows/release_train_dryrun.yml",
         "core-dist",
-        "22",
+        ">=26.15.1 <27",
         "npx -y npm@11 ci",
         None,
+    ),
+    # The generated-files check needs the webui dev dependency behind gen-api-types.
+    (
+        ".github/workflows/generated_files.yml",
+        "check",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
     ),
     (
         ".github/workflows/test_electron.yml",
         "test-webui-vitest",
-        "22",
+        ">=26.15.1 <27",
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
     (
         ".github/workflows/test_electron.yml",
         "test-sigterm-quit",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
+    ),
+    (
+        ".github/workflows/test_electron.yml",
+        "test-covered-window",
         "22",
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
     (
+        ".github/workflows/test_agent_ui_setup_hw.yml",
+        "setup",
+        ">=26.15.1 <27",
+        "npm ci --ignore-scripts",
+        None,
+    ),
+    (
         ".github/workflows/test_setup_journey.yml",
         "journey",
-        "22",
+        ">=26.15.1 <27",
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
@@ -92,14 +152,14 @@ JOURNEY_CASES = [
         "windows",
         "installer/headless/windows-journey.ps1",
         "& npx -y npm@11 ci --ignore-scripts",
-        "22",
+        ">=26.15.1 <27",
     ),
     (
         ".github/workflows/test_installers_headless.yml",
         "posix",
         "installer/headless/posix-journey.sh",
         "npx -y npm@11 ci --ignore-scripts",
-        "22",
+        ">=26.15.1 <27",
     ),
 ]
 
@@ -168,8 +228,14 @@ def test_agent_ui_install_matches_dependabot_npm(
         assert setup["with"]["cache"] in ("npm", RELEASE_GATED_NPM)
         assert setup["with"]["cache-dependency-path"] == cache_path
 
+    default_wd = ((job.get("defaults") or {}).get("run") or {}).get(
+        "working-directory", ""
+    )
     installs = [
-        lines for step in job["steps"] if (lines := _npm_ci_lines(step.get("run")))
+        lines
+        for step in job["steps"]
+        if (step.get("working-directory") or default_wd) == TARGET
+        and (lines := _npm_ci_lines(step.get("run")))
     ]
     assert installs == [[command]]
 

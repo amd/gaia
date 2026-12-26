@@ -11,8 +11,8 @@
 # into a single bundle for downstream publishing (R2 / PyPI are handled by other
 # Agent Hub issues — this workflow only produces and uploads the artifacts).
 #
-# Static triplets: Windows uses the built-in x64-windows-static; Linux/macOS use
-# the overlay triplets in cpp/triplets/ (no built-in *-static there).
+# Static triplets: every leg uses an overlay in cpp/triplets/. They build
+# dependencies Release-only, since nothing here ships a debug binary.
 # Manifests + the packaging script: cpp/agents/, cpp/packaging/package_agents.py
 # Issue: https://github.com/amd/gaia/issues/1094
 
@@ -24,21 +24,47 @@ on:
     tags: [ 'v*' ]
     paths:
       - 'cpp/**'
+      # gaiacpp stamps this version; lanes that install main's build check it.
+      - 'src/gaia/version.py'
       - 'util/check_glibc_floor.py'
+      - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaia_p_other_model_server.py'
+      - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_gaiacpp_undo_contract.py'
       - 'tests/integration/harness_contract/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
+      # The suite reads the Agent UI's title prompt from here.
+      - 'src/gaia/ui/_chat_helpers.py'
+      # The host restores the undo record gaiacpp writes.
+      - 'src/gaia/agents/base/file_snapshots.py'
+      - 'src/gaia/ui/routers/changes.py'
+      # `gaia -p` hands gaiacpp its switches from here.
+      - 'src/gaia/harness_cli.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'cpp/**'
       - 'util/check_glibc_floor.py'
+      - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaia_p_other_model_server.py'
+      - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_gaiacpp_undo_contract.py'
       - 'tests/integration/harness_contract/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
+      # The suite reads the Agent UI's title prompt from here.
+      - 'src/gaia/ui/_chat_helpers.py'
+      # The host restores the undo record gaiacpp writes.
+      - 'src/gaia/agents/base/file_snapshots.py'
+      - 'src/gaia/ui/routers/changes.py'
+      # `gaia -p` hands gaiacpp its switches from here.
+      - 'src/gaia/harness_cli.py'
   merge_group:
   workflow_dispatch:
   # publish.yml builds the release's gaiacpp here and attaches it to the GitHub
@@ -135,7 +161,18 @@ jobs:
           key: fetchcontent-agents-${{ matrix.os }}-${{ matrix.platform }}-${{ hashFiles('cpp/CMakeLists.txt') }}
           restore-keys: fetchcontent-agents-${{ matrix.os }}-${{ matrix.platform }}-
 
+      # A triplet pinned in cpp/prebuilt/openssl.json is downloaded and checked
+      # against its SHA-256; one with no pin is built from source below.
+      - name: Fetch the pinned OpenSSL (${{ matrix.triplet }})
+        id: openssl
+        shell: bash
+        run: |
+          set -euo pipefail
+          python util/openssl_prebuilt.py fetch --triplet "${{ matrix.triplet }}" \
+            --dest "${RUNNER_TEMP}/openssl-prebuilt"
+
       - name: Install static OpenSSL via vcpkg (${{ matrix.triplet }})
+        if: steps.openssl.outputs.installed_dir == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -143,8 +180,7 @@ jobs:
             echo "::error::VCPKG_INSTALLATION_ROOT is not set on this runner"
             exit 1
           fi
-          # Linux/macOS have no built-in *-static triplet; cpp/triplets supplies
-          # them as overlays (Windows still uses its built-in x64-windows-static).
+          # cpp/triplets supplies each leg's static triplet as an overlay.
           "${VCPKG_INSTALLATION_ROOT}/vcpkg" install "openssl:${{ matrix.triplet }}" \
             --overlay-triplets="${GITHUB_WORKSPACE}/cpp/triplets"
 
@@ -152,10 +188,12 @@ jobs:
         shell: bash
         env:
           GAIACPP_VERSION: ${{ inputs.version }}
+          OPENSSL_INSTALLED: ${{ steps.openssl.outputs.installed_dir }}
         run: |
           set -euo pipefail
           # A release stamps its own version; any other build keeps the project's.
           cmake -B cpp/build -S cpp ${GAIACPP_VERSION:+"-DGAIACPP_VERSION=${GAIACPP_VERSION}"} \
+            ${OPENSSL_INSTALLED:+"-DVCPKG_INSTALLED_DIR=${OPENSSL_INSTALLED}"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DGAIA_BUILD_TESTS=OFF \
@@ -166,7 +204,21 @@ jobs:
             -DVCPKG_MANIFEST_MODE=OFF \
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} \
             -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/cpp/triplets" \
-            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
+            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" \
+            | tee cpp-configure.log
+          # OpenSSL is optional to CMake, so a release must refuse to ship without it.
+          grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaiacpp would ship without HTTPS"; exit 1; }
+          if [ -n "${OPENSSL_INSTALLED}" ]; then
+            found=$(sed -n 's/^OPENSSL_INCLUDE_DIR:[A-Z]*=//p' cpp/build/CMakeCache.txt)
+            pinned="${OPENSSL_INSTALLED}"
+            # Compare as forward-slash, lower-case paths: Windows mixes both.
+            found=$(printf '%s' "${found//\\//}" | tr '[:upper:]' '[:lower:]')
+            pinned=$(printf '%s' "${pinned//\\//}" | tr '[:upper:]' '[:lower:]')
+            case "${found}" in
+              "${pinned}"/*) echo "OpenSSL from the pinned archive: ${found}" ;;
+              *) echo "::error::CMake found OpenSSL at '${found}', not in the pinned archive at '${OPENSSL_INSTALLED}'"; exit 1 ;;
+            esac
+          fi
 
       - name: Build (Release)
         run: cmake --build cpp/build --config Release --parallel
@@ -221,6 +273,8 @@ jobs:
       # model server's address: they find GAIA's own from ~/.gaia. Linux on a
       # pull request; every platform once the commit is on main. A release
       # build called from publish.yml skips it, so it never holds a release.
+      # The memory contract adds a few seconds: memory across chats, on gaiacpp.
+      # So does the undo contract: what a gaiacpp turn changed, put back by the host.
       - name: Harness contract suite
         if: >-
           !inputs.version &&
@@ -238,7 +292,10 @@ jobs:
           # source as the daemon's sidecar, as it does behind the apps.
           uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
-            tests/integration/test_harness_surface_contract.py -q --timeout=300
+            tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_gaia_p_other_model_server.py \
+            tests/integration/test_gaiacpp_memory_contract.py \
+            tests/integration/test_gaiacpp_undo_contract.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-
@@ -312,7 +369,7 @@ jobs:
     name: Consolidate release bundle
     runs-on: ubuntu-latest
     needs: [build]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     timeout-minutes: 30
     permissions:
       contents: read

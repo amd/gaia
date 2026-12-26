@@ -7,10 +7,12 @@
 #
 # Flow:
 #   validate → build (pypi + npm + desktop installers + terminal installers,
-#              parallel; the Windows setup follows the desktop and terminal builds)
+#              parallel; the Windows setup follows the desktop and terminal builds;
+#              all of them pack the one frozen core this run built and checked)
 #            → ci-green (the tagged commit passed CI; parallel with the builds;
 #              on an RC it only reports, see the job)
-#     → approve (single manual gate for a final; none for an RC)
+#     → approve (single manual gate for a final; an RC publishes before its
+#       installers, see below)
 #       → publish (pypi + npm, parallel)
 #         → post-publish smoke test (PyPI install verification)
 #         → github release (sigstore + desktop installers + Windows setup)
@@ -27,8 +29,17 @@
 #
 # Release candidates: a `vX.Y.Z-rcN` tag runs the same pipeline with these
 # differences (a `vX.Y.Z` final is untouched by them):
-#   • no human approval: approve-publish runs in the reviewer-less "publish-rc"
-#     environment, and stops if a newer tag of the same X.Y.Z exists
+#   • no human approval: approve-publish-rc runs in the reviewer-less
+#     "publish-rc" environment, and stops if a newer tag of the same X.Y.Z exists
+#   • it publishes in two steps, so testers get it in about 20 minutes. Once the
+#     core passed its real-engine check and the PyPI, npm, gaiacpp and flagship
+#     builds passed, approve-publish-rc → publish-pypi-rc / publish-npm-rc →
+#     post-publish-smoke-rc → github-release-rc publish them and create the
+#     pre-release, with notes saying the installers follow. The installers
+#     still build and test as for a final; github-release then attaches them
+#     to that same pre-release and writes its full notes, and every check
+#     after it runs as before. An installer that fails turns the run red with
+#     the packages already out
 #   • version.py must say X.Y.Z; each build stamps X.Y.ZrcN (PyPI) and
 #     X.Y.Z-rc.N (npm, Electron) from the tag — util/release_tag.py
 #   • npm publishes under the `next` dist-tag, so `latest` does not move
@@ -39,6 +50,10 @@
 #     (rc-flagship) and attached to the pre-release with gaia-agent-release.json,
 #     which an RC core installs it from; the hub's flagship is never used by an
 #     RC, and the RC's installers wrap this freeze rather than the lock's build
+#   • by request only, an RC may publish short of a terminal installer that did
+#     not build: `[allow missing installers]` in its annotated tag message, or
+#     the allow_missing_installers input of a dispatch on the tag. Its notes
+#     name each missing one; a final ignores the request
 #
 # Environment setup (one-time, in GitHub repo settings):
 #   1. Create a "publish" environment with required reviewers.
@@ -57,10 +72,20 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      allow_missing_installers:
+        description: >-
+          Release candidates only: publish even if a terminal installer
+          (.pkg/.deb/.rpm) did not build. The notes name each missing one. A
+          final ignores this.
+        type: boolean
+        default: false
 
 # One group per tag, never cancelled: a new tag must not kill a release that may
-# be mid-publish. An older RC that a newer tag supersedes stops itself before
-# publishing (approve-publish), and a re-run of the same tag waits its turn.
+# be mid-publish. A newer RC cancels an older RC's run that has not begun to
+# publish (cancel-superseded-rcs); one that has is left to finish, and an older
+# RC still stops itself before publishing (approve-publish-rc). A re-run of the
+# same tag waits its turn.
 concurrency:
   group: publish-release-${{ github.ref }}
   cancel-in-progress: false
@@ -90,6 +115,8 @@ jobs:
       pep440_version: ${{ steps.tag.outputs.PEP440_VERSION }}
       npm_version: ${{ steps.tag.outputs.NPM_VERSION }}
       notes_tag: ${{ steps.tag.outputs.NOTES_TAG }}
+      allow_missing_installers: ${{ steps.override.outputs.allow_missing_installers }}
+      intel_mac_package: ${{ steps.intel.outputs.package }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,7 +128,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Extract tag info
         id: tag
@@ -121,6 +148,27 @@ jobs:
           CLASSIFIED="$(python3 util/release_tag.py classify "$TAG_NAME")"
           echo "$CLASSIFIED"
           echo "$CLASSIFIED" >> "$GITHUB_OUTPUT"
+
+      # true only for an RC that asked: `[allow missing installers]` in its
+      # annotated tag message, or the dispatch input. Always false for a final.
+      - name: Read the missing-installers override
+        id: override
+        env:
+          ALLOW_MISSING_INSTALLERS_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_missing_installers || false }}
+        run: python3 util/release_installer_override.py
+
+      # An RC wraps its own Intel agent; a final only one its flagship lock pins.
+      - name: Does this release ship an Intel Mac package
+        id: intel
+        env:
+          IS_RC: ${{ steps.tag.outputs.IS_RC }}
+        run: |
+          set -euo pipefail
+          if [ "${IS_RC}" = "true" ]; then
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 -c "import sys; sys.path.insert(0, 'installer/tui'); import fetch_gaiapy as f; print('package=' + ('true' if f.platform_has_sidecar('darwin-x64') else 'false'))" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify tag is on main
         run: |
@@ -258,16 +306,15 @@ jobs:
       - name: Build distributions
         run: |
           rm -rf dist/ build/ *.egg-info
-          python -m pip install build
-          python -m build
+          # Hash-pinned tools and build backend: these bytes are what PyPI gets.
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
+          python -m build --no-isolation
       - name: Verify wheel ships frontend assets
         run: |
           WHL=$(ls dist/*.whl | head -1)
           python util/verify_wheel_dist.py --wheel "$WHL"
       - name: Verify with twine
-        run: |
-          python -m pip install twine
-          twine check dist/*
+        run: twine check dist/*
       - name: Upload distributions
         uses: actions/upload-artifact@v7
         with:
@@ -287,7 +334,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       # Before the build: the bundle's __APP_VERSION__ is read from version.py.
       - name: Stamp the release-candidate version
@@ -299,7 +346,6 @@ jobs:
         # No silent fallback: if package-lock.json is broken, we want the
         # build to fail loudly here rather than ship a wheel with an
         # unexpected dependency tree (see CLAUDE.md "No Silent Fallbacks").
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
@@ -373,9 +419,11 @@ jobs:
         # extras declare, so `pip install -e ".[dev]"` cannot even collect these
         # tests. That is what the old `|| pip install -e .` fallback was papering
         # over -- it dropped pytest itself, and the pytest failure was swallowed
-        # in turn.
+        # in turn. [rag] and the flagship package: folder indexing and whole-turn
+        # tests need them, and test_unit.yml installs both.
         run: |
-          pip install -e ".[dev,api]"
+          pip install -e ".[dev,api,rag]"
+          pip install -e hub/agents/gaia/python
           python -m pytest tests/unit/chat/ui/ -x --tb=short
 
       - name: Upload built frontend
@@ -393,15 +441,14 @@ jobs:
   # We pass publish_to_release=false so build-installers does NOT create its
   # own draft release — publish.yml's github-release job is the single
   # source of truth for what gets published, gated on the approval step.
-  # An RC waits for rc-flagship: its frozen core's real-engine check installs
-  # that build, since the pre-release it would read is what this run publishes.
+  # It packs the cores this run froze once (core) and checked (core-check).
   build-desktop-installers:
     name: Build Desktop Installers
-    needs: [validate, rc-flagship]
+    needs: [validate, core-check]
     if: >-
       !cancelled() &&
       needs.validate.result == 'success' &&
-      (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
+      needs.core-check.result == 'success'
     permissions:
       contents: write   # build-installers uploads workflow artifacts
       id-token: write   # for SignPath OIDC (Phase H — opt-in via secret)
@@ -411,6 +458,37 @@ jobs:
       tag: ${{ needs.validate.outputs.tag_name }}
       publish_to_release: false
       skip_source_tests: ${{ needs.validate.outputs.is_rc == 'true' }}
+      core_from_run: true
+
+  # ── The frozen GAIA core, once per release ──────────────────────────
+  # The desktop app, the terminal packages and the Windows setup all ship the
+  # same frozen `gaia`, so it is frozen once per platform as the run starts.
+  # linux-arm64 is in no package; install.sh fetches it from the release.
+  core:
+    name: GAIA core
+    needs: validate
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 linux-x64 linux-arm64'
+      tag: ${{ needs.validate.outputs.tag_name }}
+      stage: freeze
+
+  # Each core sets up a real Lemonade and answers one chat turn before anything
+  # packs it. An RC waits for rc-flagship here, not before the freeze: the check
+  # installs that build, since the pre-release it would read is what this run
+  # publishes.
+  core-check:
+    name: GAIA core on a real engine
+    needs: [validate, core, rc-flagship]
+    if: >-
+      !cancelled() &&
+      needs.core.result == 'success' &&
+      (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 linux-x64 linux-arm64'
+      tag: ${{ needs.validate.outputs.tag_name }}
+      stage: check
       flagship: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || '' }}
 
   # ── Release candidate: the flagship agent from this commit ──────────
@@ -426,6 +504,25 @@ jobs:
       needs.validate.result == 'success' &&
       needs.validate.outputs.is_rc == 'true'
     uses: ./.github/workflows/build_gaiapy.yml
+    with:
+      # darwin-x64 freezes in rc-flagship-intel, which nothing that publishes waits for.
+      platforms: 'win32-x64 darwin-arm64 linux-x64'
+
+  # ── Intel Mac (darwin-x64): built beside the release, never waited for ──
+  # Its runner has hung for 48 minutes with no log and held a whole release.
+  # These jobs run in parallel with the rest, nothing up to and including
+  # 'GitHub Release' needs them, and github-release-intel attaches what they
+  # delivered to the published release, or says in its notes what they did not.
+  rc-flagship-intel:
+    name: Flagship agent, Intel Mac (release candidate)
+    needs: validate
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.is_rc == 'true'
+    uses: ./.github/workflows/build_gaiapy.yml
+    with:
+      platforms: darwin-x64
 
   # ── gaiacpp: the agent as one native binary ─────────────────────────
   # Built, smoke-tested on each platform and stamped with this release's
@@ -474,27 +571,55 @@ jobs:
         run: |
           python3 util/check_release_ci.py --repo "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" --tag "${TAG_NAME}"
 
+  # ── A newer RC stops the older RC runs of its release ──────────────
+  # Their builds would run another half hour for a candidate nobody installs.
+  # Only runs that have not begun to publish; nothing waits on this job.
+  cancel-superseded-rcs:
+    name: Cancel superseded RC runs
+    needs: validate
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.is_rc == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: util
+      - name: Cancel the older RC runs of this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+        run: |
+          python3 util/cancel_superseded_rc.py --repo "${GITHUB_REPOSITORY}" \
+            --tag "${TAG_NAME}" --run-id "${GITHUB_RUN_ID}"
+
   # ── Stage 3: Approve (single manual gate, finals only) ──────────────
-  # All builds, and for a final CI too, must pass before anything publishes. A
-  # final waits for a reviewer in the "publish" environment; an RC runs in
-  # "publish-rc", which has none. pypi and npm keep their own environments: the
-  # trusted publishers are bound to those names.
+  # All builds and CI must pass before a final publishes anything, and it waits
+  # for a reviewer in the "publish" environment. An RC never runs this job: it
+  # publishes through approve-publish-rc, which waits for no installer. pypi and
+  # npm keep their own environments: the trusted publishers are bound to those
+  # names, not to a job.
 
   approve-publish:
     name: Approve Publishing
-    needs: [validate, build-pypi, build-npm, build-desktop-installers, build-gaiacpp, rc-flagship, tui-installers-complete, windows-setup, ci-green]
+    needs: [validate, build-pypi, build-npm, build-desktop-installers, build-gaiacpp, tui-installers-complete, windows-setup, ci-green]
     if: >-
       !cancelled() &&
+      needs.validate.outputs.is_rc != 'true' &&
       needs.build-pypi.result == 'success' &&
       needs.build-npm.result == 'success' &&
       needs.build-desktop-installers.result == 'success' &&
       needs.build-gaiacpp.result == 'success' &&
-      (needs.validate.outputs.is_rc == 'true' || needs.ci-green.result == 'success') &&
+      needs.ci-green.result == 'success' &&
       needs.tui-installers-complete.result == 'success' &&
-      (needs.validate.outputs.is_rc == 'true' || needs.windows-setup.outputs.ok == 'true') &&
-      (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
+      needs.windows-setup.outputs.ok == 'true'
     runs-on: ubuntu-latest
-    environment: ${{ needs.validate.outputs.is_rc == 'true' && 'publish-rc' || 'publish' }}
+    environment: publish
     steps:
       - run: |
           echo "=== Build Results ==="
@@ -502,7 +627,6 @@ jobs:
           echo "  npm:                ${{ needs.build-npm.result }}"
           echo "  Desktop Installers: ${{ needs.build-desktop-installers.result }}"
           echo "  gaiacpp binaries:   ${{ needs.build-gaiacpp.result }}"
-          echo "  RC flagship agent:  ${{ needs.rc-flagship.result }}"
           echo "  Terminal pkgs:      ${{ needs.tui-installers-complete.result }}"
           echo "  Windows setup ok:   ${{ needs.windows-setup.outputs.ok }}"
           echo "  CI on this commit:  ${{ needs.ci-green.result }}"
@@ -515,8 +639,10 @@ jobs:
           python-version: '3.12'
 
       # After the approval, immediately before the first publish: an RC whose
-      # newer sibling was tagged while it built must not overwrite `next`.
-      - name: Stop if a newer tag of this release exists
+      # newer sibling was tagged while it built must not overwrite `next`
+      # (approve-publish-rc runs this step too).
+      - &newer-tag-check
+        name: Stop if a newer tag of this release exists
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
           NOTES_TAG: ${{ needs.validate.outputs.notes_tag }}
@@ -556,7 +682,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    steps:
+    steps: &publish-pypi-steps
       - uses: actions/checkout@v7
       - name: Download distributions
         uses: actions/download-artifact@v8
@@ -586,14 +712,12 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    steps:
+    steps: &publish-npm-steps
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          # Node 24 ships with npm 11+ which supports OIDC trusted publishing.
-          # Node 22 ships with npm 10.x which does NOT — and `npm install -g
-          # npm@latest` on Node 22 runners corrupts npm's own dependencies.
-          node-version: '24'
+          # Node 26 ships npm 11.21.3 (>= 11.5.1 required for OIDC trusted publishing).
+          node-version: '>=26.15.1 <27'
       - name: Download validated build
         uses: actions/download-artifact@v8
         with:
@@ -610,8 +734,9 @@ jobs:
         # lockfile is stale, fail here rather than publish a divergent tree.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
+          # --ignore-scripts: node_modules is not published, and this job can publish.
           for attempt in 1 2 3; do
-            npm ci --omit=dev && break
+            npm ci --omit=dev --ignore-scripts && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))
@@ -657,7 +782,7 @@ jobs:
       needs.publish-pypi.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
+    steps: &post-publish-smoke-steps
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -708,6 +833,85 @@ jobs:
             echo "ERROR: installed version ($IMPORT_VERSION) != tag ($TAG_VERSION)"
             exit 1
           fi
+
+  # ── Release candidate, first step: the packages, without the installers ──
+  # The same publish jobs as a final's, steps shared by YAML anchor, behind an
+  # approval that waits only for what they publish: PyPI, npm, the core after
+  # its real-engine check, gaiacpp, the flagship and the terminal binaries.
+  # GitHub starts a job only once every job it needs has finished, so a final's
+  # approve-publish, which needs the installers, cannot sit on this path.
+  approve-publish-rc:
+    name: Approve Publishing (release candidate)
+    needs: [validate, build-pypi, build-npm, build-gaiacpp, rc-flagship, core-check, build-tui]
+    if: >-
+      !cancelled() &&
+      needs.validate.outputs.is_rc == 'true' &&
+      needs.build-pypi.result == 'success' &&
+      needs.build-npm.result == 'success' &&
+      needs.build-gaiacpp.result == 'success' &&
+      needs.rc-flagship.result == 'success' &&
+      needs.core-check.result == 'success' &&
+      needs.build-tui.result == 'success'
+    runs-on: ubuntu-latest
+    environment: publish-rc
+    steps:
+      - run: |
+          echo "=== Build Results ==="
+          echo "  PyPI:               ${{ needs.build-pypi.result }}"
+          echo "  npm:                ${{ needs.build-npm.result }}"
+          echo "  gaiacpp binaries:   ${{ needs.build-gaiacpp.result }}"
+          echo "  RC flagship agent:  ${{ needs.rc-flagship.result }}"
+          echo "  Core, real engine:  ${{ needs.core-check.result }}"
+          echo "  Terminal binaries:  ${{ needs.build-tui.result }}"
+          echo ""
+          echo "The installers are still building; github-release attaches them."
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - *newer-tag-check
+
+  publish-pypi-rc:
+    name: Publish to PyPI (release candidate)
+    needs: [validate, approve-publish-rc]
+    if: >-
+      !cancelled() &&
+      needs.approve-publish-rc.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/amd-gaia
+    permissions:
+      id-token: write
+      contents: read
+    steps: *publish-pypi-steps
+
+  publish-npm-rc:
+    name: Publish to npm (release candidate)
+    needs: [validate, approve-publish-rc]
+    if: >-
+      !cancelled() &&
+      needs.approve-publish-rc.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@amd-gaia/agent-ui
+    permissions:
+      contents: read
+      id-token: write
+    steps: *publish-npm-steps
+
+  post-publish-smoke-rc:
+    name: Post-Publish Smoke Test (release candidate)
+    needs: [validate, publish-pypi-rc]
+    if: >-
+      !cancelled() &&
+      needs.publish-pypi-rc.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps: *post-publish-smoke-steps
 
   # ── Stage 5: GitHub Release ─────────────────────────────────────────
 
@@ -830,12 +1034,13 @@ jobs:
   # terminal UI runs the native agent; build-gaiacpp must have passed first.
   tui-installers:
     name: Terminal installers
-    needs: [validate, rc-flagship, tui-binaries, build-gaiacpp]
+    needs: [validate, rc-flagship, tui-binaries, build-gaiacpp, core-check]
     if: >-
       !cancelled() &&
       needs.validate.result == 'success' &&
       needs.tui-binaries.outputs.binaries_ok == 'true' &&
       needs.build-gaiacpp.result == 'success' &&
+      needs.core-check.result == 'success' &&
       (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
     uses: ./.github/workflows/tui_installers.yml
     with:
@@ -844,13 +1049,55 @@ jobs:
       build_binaries: false
       gaiacpp: artifact
       gaiacpp_tag: ${{ needs.validate.outputs.tag_name }}
+      # darwin-x64 builds in tui-installers-intel, which nothing that publishes waits for.
+      platforms: 'darwin-arm64 linux-x64'
+      # The cores this run froze once and checked (core, core-check).
+      core_from_run: true
+
+  # The Intel Mac package: its own frozen core and smoke test, around this
+  # run's Intel agent (an RC) or the one the lock pins (a final, when it pins one).
+  tui-installers-intel:
+    name: Terminal installers (Intel Mac)
+    needs: [validate, rc-flagship-intel, tui-binaries, build-gaiacpp]
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.intel_mac_package == 'true' &&
+      needs.tui-binaries.outputs.binaries_ok == 'true' &&
+      needs.build-gaiacpp.result == 'success' &&
+      (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship-intel.result == 'success')
+    uses: ./.github/workflows/tui_installers.yml
+    with:
+      version: ${{ needs.validate.outputs.npm_version }}
+      sidecar: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}
+      build_binaries: false
+      gaiacpp: artifact
+      gaiacpp_tag: ${{ needs.validate.outputs.tag_name }}
+      platforms: darwin-x64
+
+  # A final whose lock pins no Intel agent ships no Intel package, but install.sh
+  # still needs the Intel Mac core, so it freezes alone.
+  core-intel:
+    name: Intel Mac core (no package)
+    needs: validate
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.intel_mac_package != 'true'
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: darwin-x64
+      version: ${{ needs.validate.outputs.npm_version }}
+      artifact_prefix: tui-
 
   # installers_ok means every leg that ran passed its clean-runner install. It
-  # does not mean every package exists: tui_installers.yml builds no Intel .pkg
-  # when there is no darwin-x64 agent to wrap. This checks the files by name
-  # BEFORE anything publishes, so a release never ships short of one. An RC
-  # needs all four; a final needs one per platform its flagship lock has an
-  # agent for, which is the set publish-args names.
+  # does not mean every package exists, so this checks the files by name BEFORE
+  # anything publishes, and a release never ships short of one. The Intel Mac
+  # package is not among them: it attaches later (github-release-intel). An RC
+  # needs the other three; a final needs one per platform its flagship lock has
+  # an agent for, which is the set publish-args names. An RC that opted in
+  # (validate's allow_missing_installers) passes short of some, with a warning;
+  # `missing` names them for the notes, the attach and release-assets-complete.
   tui-installers-complete:
     name: Terminal installers complete
     needs: [validate, tui-installers]
@@ -858,7 +1105,10 @@ jobs:
       !cancelled() &&
       needs.tui-installers.outputs.installers_ok == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The macOS and Linux installers are about 850 MB.
+    timeout-minutes: 60
+    outputs:
+      missing: ${{ steps.present.outputs.missing }}
     steps:
       - uses: actions/checkout@v7
 
@@ -866,46 +1116,59 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Not tui-installers-macos-intel, which may or may not have landed yet.
       - uses: actions/download-artifact@v8
         with:
-          pattern: tui-installers-*
+          pattern: tui-installers-{macos,linux}
           merge-multiple: true
           path: dist
 
       - name: Every terminal installer is present
+        id: present
         env:
           VERSION: ${{ needs.validate.outputs.npm_version }}
           IS_RC: ${{ needs.validate.outputs.is_rc }}
+          ALLOW_MISSING: ${{ needs.validate.outputs.allow_missing_installers }}
         run: |
           set -euo pipefail
           if [ "${IS_RC}" != "true" ]; then
             if ! python3 installer/tui/artifacts.py publish-args \
-                --version "${VERSION}" --dir dist --exclude-platform win-x64; then
+                --version "${VERSION}" --dir dist --exclude-platform win-x64 --exclude-platform darwin-x64; then
               echo "::error::the release built no installer named above, so nothing publishes. Fix the 'Terminal installers' leg and 'Re-run failed jobs'."
               exit 1
             fi
             exit 0
           fi
           missing=()
-          for platform in darwin-arm64 darwin-x64 linux-x64; do
+          for platform in darwin-arm64 linux-x64; do
             while IFS= read -r f; do
               if [ -s "dist/${f}" ]; then ls -l "dist/${f}"; else missing+=("${f}"); fi
             done < <(python3 installer/tui/artifacts.py names --version "${VERSION}" --platform "${platform}")
           done
-          if [ "${#missing[@]}" -ne 0 ]; then
-            echo "::error::the release candidate built no ${missing[*]}, so nothing publishes. A missing darwin-x64 .pkg means the best-effort Intel agent leg in 'Flagship agent (release candidate)' did not build. Fix it and 'Re-run failed jobs'."
-            exit 1
+          if [ "${#missing[@]}" -eq 0 ]; then
+            exit 0
           fi
+          if [ "${ALLOW_MISSING:-}" = "true" ]; then
+            echo "::warning::the release candidate built no ${missing[*]}. It publishes without them, as its tag asked ([allow missing installers]); its release notes name them."
+            echo "**Published without:** ${missing[*]} ([allow missing installers])" >> "${GITHUB_STEP_SUMMARY}"
+            echo "missing=${missing[*]}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "::error::the release candidate built no ${missing[*]}, so nothing publishes. Fix the 'Terminal installers' leg and 'Re-run failed jobs', or, if the runner rather than the code failed, tag the next RC with [allow missing installers] in its message."
+          exit 1
 
   # Embeds THIS run's desktop app setup (same commit, same tag), never a
   # published one, and the same flagship agent and gaiacpp the terminal
   # installers wrap.
+  # Not after build-desktop-installers: it waits for that workflow's Windows
+  # build job alone (agent_ui_after_job), not its Linux and macOS smoke tests.
+  # A final still needs every one of them before approve-publish.
   windows-setup:
     name: Windows setup
-    needs: [validate, build-desktop-installers, tui-binaries, rc-flagship, build-gaiacpp]
+    needs: [validate, core-check, tui-binaries, rc-flagship, build-gaiacpp]
     if: >-
       !cancelled() &&
-      needs.build-desktop-installers.result == 'success' &&
+      needs.core-check.result == 'success' &&
       needs.tui-binaries.outputs.binaries_ok == 'true' &&
       needs.tui-binaries.outputs.gaiacpp_ok == 'true' &&
       (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
@@ -917,7 +1180,10 @@ jobs:
       version: ${{ needs.validate.outputs.npm_version }}
       sidecar: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}
       agent_ui_artifact: windows-installer
+      agent_ui_after_job: Build windows installer
       gaiacpp: artifact
+      # The core this run froze once and real-engine checked.
+      core_artifact: gaia-core-win32-x64
 
   # A final does not publish without the setup: its notes promise it. An RC
   # ships without it and its notes say so; this job turns the run red so that
@@ -947,11 +1213,15 @@ jobs:
     # platform until the next release.
     # tui-installers-complete is required too, though approve-publish already
     # was: a release whose terminal packages did not install is not one to ship.
-    needs: [validate, post-publish-smoke, publish-npm, build-desktop-installers, build-tui, build-gaiacpp, windows-setup, rc-flagship, tui-installers-complete]
+    # An RC's pre-release already exists (github-release-rc): this run adds the
+    # installers to it and replaces its notes. The helper uploads only what the
+    # release lacks, so the files github-release-rc attached stay as they are.
+    needs: [validate, post-publish-smoke, publish-npm, github-release-rc, build-desktop-installers, build-tui, build-gaiacpp, windows-setup, rc-flagship, tui-installers-complete]
     if: >-
       !cancelled() &&
-      needs.post-publish-smoke.result == 'success' &&
-      needs.publish-npm.result == 'success' &&
+      (needs.validate.outputs.is_rc == 'true' || needs.post-publish-smoke.result == 'success') &&
+      (needs.validate.outputs.is_rc == 'true' || needs.publish-npm.result == 'success') &&
+      (needs.validate.outputs.is_rc != 'true' || needs.github-release-rc.result == 'success') &&
       needs.build-desktop-installers.result == 'success' &&
       needs.build-tui.result == 'success' &&
       needs.build-gaiacpp.result == 'success' &&
@@ -965,13 +1235,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download Python distributions
+      - &release-dists
+        name: Download Python distributions
         uses: actions/download-artifact@v8
         with:
           name: python-package-distributions
           path: dist/
 
-      - name: Sign with Sigstore
+      - &release-sign
+        name: Sign with Sigstore
         uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
         with:
           inputs: >-
@@ -1033,6 +1305,7 @@ jobs:
           PEP440_VERSION: ${{ needs.validate.outputs.pep440_version }}
           NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
           WINDOWS_SETUP_OK: ${{ needs.windows-setup.outputs.ok }}
+          MISSING_INSTALLERS: ${{ needs.tui-installers-complete.outputs.missing }}
         run: |
           PKG_VERSION="$(installer/tui/linux/build-packages.sh --version "${NPM_VERSION}" --print-package-version)" || exit 1
           NOTES_FILE="docs/releases/${NOTES_TAG}.mdx"
@@ -1068,14 +1341,23 @@ jobs:
 
           The terminal on its own:
 
-          - **macOS** — `gaia-@NPM_VERSION@-darwin-arm64.pkg` (Apple Silicon) or `gaia-@NPM_VERSION@-darwin-x64.pkg` (Intel)
+          - **macOS** — `gaia-@NPM_VERSION@-darwin-arm64.pkg` (Apple Silicon) or `gaia-@NPM_VERSION@-darwin-x64.pkg` (Intel, attached shortly after the rest; a note at the end says so if it is not)
           - **Linux** — `gaia_@NPM_VERSION@_amd64.deb` (Debian/Ubuntu) or `gaia-@NPM_VERSION@.x86_64.rpm` (Fedora/RHEL/SUSE). They install as version `@PKG_VERSION@`, so the final release upgrades over them
+          EOF
+          # Set only when the tag allowed this RC to publish short of them.
+          if [ -n "${MISSING_INSTALLERS}" ]; then
+            read -ra gone <<< "${MISSING_INSTALLERS}"
+            names="$(printf '`%s`, ' "${gone[@]}")"
+            echo "- **Not attached:** ${names%, }. They failed to build for this candidate, which was published without them." >> RELEASE_BODY.md
+          fi
+
+          cat >> RELEASE_BODY.md << 'EOF'
 
           Installer checksums are in `gaia-installers-SHA256SUMS.txt`. The terminal hub is also attached as standalone binaries (`gaia-cli-<os>-<arch>`, checksums in `gaia-tui-SHA256SUMS.txt`).
 
           The GAIA agent itself is attached as `gaia-agent-<os>-<arch>`, built from this candidate's commit. This candidate's `gaia init` and `gaia hub install gaia` install it from here rather than from the Agent Hub, and say so if it is missing.
 
-          On Windows x64, Linux x64 and Apple Silicon, the terminal installers and the one-line installer also put `gaiacpp`, the native GAIA agent attached as `gaiacpp-<os>-<arch>`, beside `gaia-cli`. The terminal runs `gaia-agent` until you switch with `/agent gaiacpp`; elsewhere it always runs `gaia-agent`.
+          On Windows x64, Linux x64 and Apple Silicon, the terminal installers and the one-line installer also put `gaiacpp`, the native GAIA agent attached as `gaiacpp-<os>-<arch>`, beside `gaia-cli`. The terminal runs `gaiacpp` unless you switch with `/agent gaiapy`; elsewhere it always runs `gaia-agent`.
 
           ### One-line installer
 
@@ -1118,7 +1400,8 @@ jobs:
       # cannot obtain.
       # build-tui's six artifacts only. The run also holds the tui-binaries job's
       # `tui-binaries`, which is the setup's input, not a release asset.
-      - name: Download TUI binaries
+      - &release-tui
+        name: Download TUI binaries
         uses: actions/download-artifact@v8
         with:
           pattern: tui-{linux,darwin,windows}-*
@@ -1135,7 +1418,8 @@ jobs:
       # updates to a release that carries that name. The checksum file keeps
       # its name for the same reason, since every install finds the newest
       # release through it.
-      - name: Checksum TUI binaries
+      - &release-tui-sums
+        name: Checksum TUI binaries
         run: |
           set -euo pipefail
           cd release-assets
@@ -1157,23 +1441,25 @@ jobs:
           cat gaia-tui-SHA256SUMS.txt
 
       # The frozen gaia install.sh and install.ps1 fetch, so the one-line install
-      # needs no Python or PyPI either. This run froze it for the desktop
-      # installers (gaia-core-*) and the terminal packages (tui-gaia-core-*,
-      # which alone has the best-effort Intel Mac and Linux Arm builds).
-      - name: Download the gaia core builds
+      # needs no Python or PyPI either. This run froze it once (gaia-core-*,
+      # the `core` job, with the best-effort Linux Arm build). The Intel Mac
+      # one (tui-gaia-core-darwin-x64) attaches later, in github-release-intel.
+      - &release-core
+        name: Download the gaia core builds
         uses: actions/download-artifact@v8
         with:
           pattern: '*gaia-core-*'
           path: core-builds
 
-      - name: Attach and checksum the gaia core
+      - &release-core-sums
+        name: Attach and checksum the gaia core
         run: |
           set -euo pipefail
           attached=()
-          for p in win32-x64 darwin-arm64 linux-x64 darwin-x64 linux-arm64; do
+          for p in win32-x64 darwin-arm64 linux-x64 linux-arm64; do
             f="$(find core-builds -name "gaia-core-${p}.tar.gz" | head -n1)"
             if [ -z "${f}" ]; then
-              if [ "${p}" = darwin-x64 ] || [ "${p}" = linux-arm64 ]; then
+              if [ "${p}" = linux-arm64 ]; then
                 echo "::warning::no ${p} gaia core this release (a best-effort build): install.sh there has nothing to fetch."
                 continue
               fi
@@ -1187,13 +1473,15 @@ jobs:
 
       # The bundle build-gaiacpp's release-bundle job merged: one archive per
       # platform and the pin file naming each by SHA-256.
-      - name: Download the gaiacpp bundle
+      - &release-gaiacpp
+        name: Download the gaiacpp bundle
         uses: actions/download-artifact@v8
         with:
           name: gaia-cpp-agents-${{ github.ref_name }}
           path: gaiacpp-bundle
 
-      - name: Attach and checksum gaiacpp
+      - &release-gaiacpp-sums
+        name: Attach and checksum gaiacpp
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
           NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
@@ -1204,7 +1492,8 @@ jobs:
 
       # The three binaries above as one MCP bundle, and the MCP Registry entry
       # that names it; a maintainer publishes that entry with mcp-publisher.
-      - name: Pack gaiacpp as an MCP bundle
+      - &release-mcpb
+        name: Pack gaiacpp as an MCP bundle
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
           NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
@@ -1236,14 +1525,17 @@ jobs:
 
       # The RC core installs its flagship from these (gaia.hub.prerelease), so a
       # pre-release without them would leave every tester with no agent.
-      - name: Download the flagship agent builds (release candidate)
+      # The Intel Mac agent attaches later, in github-release-intel.
+      - &release-flagship
+        name: Download the flagship agent builds (release candidate)
         if: needs.validate.outputs.is_rc == 'true'
         uses: actions/download-artifact@v8
         with:
-          pattern: gaia-agent-*
+          pattern: gaia-agent-{win32-x64,darwin-arm64,linux-x64}
           path: flagship
 
-      - name: Attach the flagship agent (release candidate)
+      - &release-flagship-attach
+        name: Attach the flagship agent (release candidate)
         if: needs.validate.outputs.is_rc == 'true'
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
@@ -1303,7 +1595,7 @@ jobs:
       - name: Check the update manifests name only attached files
         run: |
           set -euo pipefail
-          python -m pip install --quiet pyyaml
+          python -m pip install --quiet --require-hashes -r util/requirements-release-tools.txt
           python util/check_release_assets.py --dir release-assets
 
       # Create the release as a draft, upload assets idempotently, then publish
@@ -1311,7 +1603,8 @@ jobs:
       # eval and benchmark workflows; the helper waits for the reported reset and
       # resumes from the release's existing assets instead of restarting the
       # whole release or failing after PyPI/npm have already published.
-      - name: Create GitHub Release with bounded rate-limit retry
+      - &release-create
+        name: Create GitHub Release with bounded rate-limit retry
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1339,6 +1632,94 @@ jobs:
           fi
           python3 util/github_release_retry.py "${args[@]}"
 
+  # ── Release candidate, first step: the pre-release ──────────────────
+  # Runs before github-release, though written after it: an alias must follow
+  # its anchor. Everything github-release attaches but the installers, with the
+  # same steps (YAML anchors), and short notes saying the installers follow. github-release
+  # adds them to this pre-release once they pass, and writes the full notes.
+  github-release-rc:
+    name: GitHub Release (release candidate, before the installers)
+    needs: [validate, post-publish-smoke-rc, publish-npm-rc, build-tui, build-gaiacpp, rc-flagship]
+    if: >-
+      !cancelled() &&
+      needs.validate.outputs.is_rc == 'true' &&
+      needs.post-publish-smoke-rc.result == 'success' &&
+      needs.publish-npm-rc.result == 'success' &&
+      needs.build-tui.result == 'success' &&
+      needs.build-gaiacpp.result == 'success' &&
+      needs.rc-flagship.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - *release-dists
+      - *release-sign
+
+      - name: Write the first notes (release candidate)
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          NOTES_TAG: ${{ needs.validate.outputs.notes_tag }}
+          PEP440_VERSION: ${{ needs.validate.outputs.pep440_version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cat > RELEASE_BODY.md << 'EOF'
+          > [!IMPORTANT]
+          > **Release candidate for @NOTES_TAG@.** A pre-release for testing before the final ships. Installers and package managers keep offering the last final release unless you ask for this one.
+
+          > [!NOTE]
+          > **The installers are still being built and tested.** The desktop app, the terminal packages and the Windows setup are added to this release as soon as they pass, usually within 25 minutes, and these notes are then replaced with the full ones. If they have not appeared by then, they failed for this candidate: see [the release run](@RUN_URL@).
+
+          ## Installing this release candidate now
+
+          ### One-line installer
+
+          Installs this candidate's Python CLI, terminal and GAIA agent together:
+
+          ```bash
+          curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=@TAG_NAME@ sh
+          ```
+
+          ```powershell
+          $env:GAIA_RELEASE_TAG = "@TAG_NAME@"; irm https://amd-gaia.ai/install.ps1 | iex
+          ```
+
+          ### Python CLI
+
+          ```bash
+          pip install --pre amd-gaia            # newest pre-release
+          pip install amd-gaia==@PEP440_VERSION@     # exactly this one
+          ```
+
+          ### npm
+
+          ```bash
+          npm install -g @amd-gaia/agent-ui@next
+          ```
+
+          Found a problem? [Open an issue](https://github.com/amd/gaia/issues/new) and mention `@TAG_NAME@`.
+          EOF
+          sed -i \
+            -e "s/@NOTES_TAG@/${NOTES_TAG}/g" \
+            -e "s/@TAG_NAME@/${TAG_NAME}/g" \
+            -e "s/@PEP440_VERSION@/${PEP440_VERSION}/g" \
+            -e "s#@RUN_URL@#${RUN_URL}#g" \
+            RELEASE_BODY.md
+          cat RELEASE_BODY.md
+
+      - *release-tui
+      - *release-tui-sums
+      - *release-core
+      - *release-core-sums
+      - *release-gaiacpp
+      - *release-gaiacpp-sums
+      - *release-mcpb
+      - *release-flagship
+      - *release-flagship-attach
+      - *release-create
+
   # ── Attach the terminal installers ─────────────────────────────────
   # The macOS .pkg and Linux .deb/.rpm, plus gaia-installers-SHA256SUMS.txt
   # covering them and the Windows setup github-release attached. The website
@@ -1347,9 +1728,9 @@ jobs:
   #
   # No environment: the GitHub release already exists and nothing here touches
   # R2, so a final attaches its installers without a second approval. Every
-  # package is required: approve-publish already refused to publish unless they
-  # installed cleanly (tui-installers-complete), so a missing file here is a
-  # broken run, and this job fails naming it. --clobber makes a re-run replace,
+  # package but the Intel Mac one (github-release-intel) is required:
+  # approve-publish already refused to publish unless they installed cleanly
+  # (tui-installers-complete), so a missing file here is a broken run, and this job fails naming it. --clobber makes a re-run replace,
   # not fail.
   github-release-installers:
     name: Attach terminal installers
@@ -1370,9 +1751,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Not tui-installers-macos-intel, which may or may not have landed yet.
       - uses: actions/download-artifact@v8
         with:
-          pattern: tui-installers-*
+          pattern: tui-installers-{macos,linux}
           merge-multiple: true
           path: dist
 
@@ -1383,24 +1765,32 @@ jobs:
           name: windows-setup
           path: dist
 
-      # An RC needs all four packages, around the agent its own run froze. A
-      # final needs one per platform its flagship lock has an agent for, which
-      # is what publish-args names.
+      # An RC needs the three packages but Intel Mac's, around the agent its
+      # own run froze, less any its tag allowed to be missing
+      # (tui-installers-complete names them). A final needs one per platform
+      # its flagship lock has an agent for, which is what publish-args names.
       - name: List the installers and write their checksums
         env:
           VERSION: ${{ needs.validate.outputs.npm_version }}
           IS_RC: ${{ needs.validate.outputs.is_rc }}
           WINDOWS_SETUP_OK: ${{ needs.windows-setup.outputs.ok }}
+          MISSING_INSTALLERS: ${{ needs.tui-installers-complete.outputs.missing }}
         run: |
           set -euo pipefail
           : > files.txt
           if [ "${IS_RC}" = "true" ]; then
-            for platform in darwin-arm64 darwin-x64 linux-x64; do
-              python3 installer/tui/artifacts.py names --version "${VERSION}" --platform "${platform}" >> files.txt
+            read -ra gone <<< "${MISSING_INSTALLERS:-}"
+            for platform in darwin-arm64 linux-x64; do
+              while IFS= read -r f; do
+                for g in "${gone[@]}"; do
+                  [ "${f}" != "${g}" ] || continue 2
+                done
+                printf '%s\n' "${f}" >> files.txt
+              done < <(python3 installer/tui/artifacts.py names --version "${VERSION}" --platform "${platform}")
             done
           else
             python3 installer/tui/artifacts.py publish-args \
-              --version "${VERSION}" --dir dist --exclude-platform win-x64 > specs.txt
+              --version "${VERSION}" --dir dist --exclude-platform win-x64 --exclude-platform darwin-x64 > specs.txt
             while IFS= read -r spec; do
               [ -n "${spec}" ] || continue
               path="${spec%=*}"
@@ -1411,6 +1801,11 @@ jobs:
             echo "::error::installer/tui/artifacts.py named no terminal installers to attach. Nothing was attached."
             exit 1
           fi
+          # The one-line installers are release assets now: the updater checks
+          # them against this checksum file before running them, so they must be
+          # published here, checksummed, with the packages they fetch.
+          cp installer/scripts/install.sh installer/scripts/install.ps1 dist/
+          printf '%s\n' install.sh install.ps1 >> files.txt
           cp files.txt summed.txt
           if [ "${WINDOWS_SETUP_OK}" = "true" ]; then
             python3 installer/tui/artifacts.py names --version "${VERSION}" --platform win-x64 >> summed.txt
@@ -1439,12 +1834,124 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" --clobber
           echo "✓ attached ${#files[@]} terminal installers and their checksums to ${TAG}"
 
+  # ── Attach the Intel Mac files, once the release is out ─────────────
+  # Nothing that publishes waits for darwin-x64, so this adds what its builds
+  # delivered to the published release, each with its checksum, and says in the
+  # notes what they did not. Its gh calls may wait up to an hour for the shared
+  # API budget, so a later release-assets-complete sees the final state.
+  # A failed Intel build still turns the run red, after the release is out;
+  # 'Re-run failed jobs' rebuilds it and re-runs this, which then also drops the
+  # note.
+  github-release-intel:
+    name: Attach Intel Mac assets
+    needs: [validate, github-release, github-release-installers, rc-flagship-intel, core-intel, tui-installers-intel]
+    if: >-
+      !cancelled() &&
+      needs.github-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      contents: write
+      actions: write   # redeploy the website once the Intel files are attached
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # A package that passed its smoke test was built from this core, so both
+      # must download.
+      - name: Download the Intel Mac core and package
+        if: needs.tui-installers-intel.outputs.installers_ok == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: '{tui-gaia-core-darwin-x64,tui-installers-macos-intel}'
+          path: intel
+
+      # Otherwise the core may still have frozen before the package failed. No
+      # artifact means no core, which the notes then name.
+      - name: Download the Intel Mac core, if it froze
+        if: needs.tui-installers-intel.outputs.installers_ok != 'true'
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: tui-gaia-core-darwin-x64
+          path: intel/tui-gaia-core-darwin-x64
+
+      # All four: the RC manifest is rewritten from every platform's build.
+      - name: Download the flagship agent builds (release candidate)
+        if: needs.validate.outputs.is_rc == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: gaia-agent-*
+          path: intel/flagship
+
+      - name: Read the release's checksums and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag_name }}
+          INSTALLERS_ATTACHED: ${{ needs.github-release-installers.result == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p intel/current
+          gh_() { python3 util/gh_retry.py --max-wait-seconds 3600 -- gh "$@"; }
+          gh_ release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq .body > intel/current/body.md
+          gh_ release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir intel/current --pattern gaia-core-SHA256SUMS.txt
+          if [ "${INSTALLERS_ATTACHED}" = "true" ]; then
+            gh_ release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir intel/current --pattern gaia-installers-SHA256SUMS.txt
+          fi
+
+      - name: Prepare the Intel Mac assets
+        id: prepare
+        env:
+          TAG: ${{ needs.validate.outputs.tag_name }}
+          VERSION: ${{ needs.validate.outputs.npm_version }}
+          IS_RC: ${{ needs.validate.outputs.is_rc }}
+          PACKAGE: ${{ needs.validate.outputs.intel_mac_package }}
+          INSTALLERS_ATTACHED: ${{ needs.github-release-installers.result == 'success' }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${IS_RC}" = "true" ]; then
+            args+=(--flagship-dir intel/flagship)
+          fi
+          python3 util/intel_mac_release_assets.py --tag "${TAG}" --version "${VERSION}" \
+            --commit "${GITHUB_SHA}" --package "${PACKAGE}" \
+            --installers-attached "${INSTALLERS_ATTACHED}" \
+            --core-dir intel/tui-gaia-core-darwin-x64 \
+            --pkg-dir intel/tui-installers-macos-intel --current intel/current \
+            --out intel/attach "${args[@]}"
+
+      - name: Attach them and update the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag_name }}
+          UPLOADS: ${{ steps.prepare.outputs.uploads }}
+          NOTES: ${{ steps.prepare.outputs.notes }}
+        run: |
+          set -euo pipefail
+          gh_() { python3 util/gh_retry.py --max-wait-seconds 3600 -- gh "$@"; }
+          if [ "${UPLOADS}" = "true" ]; then
+            mapfile -t files < intel/attach/upload.txt
+            gh_ release upload "${TAG}" "${files[@]/#/intel/attach/}" --repo "${GITHUB_REPOSITORY}" --clobber
+            echo "attached ${files[*]} to ${TAG}"
+          fi
+          if [ "${NOTES}" = "true" ]; then
+            gh_ release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file intel/attach/body.md
+            echo "updated the Intel Mac note in ${TAG}'s release notes"
+          fi
+          if [ "${UPLOADS}" = "true" ]; then
+            gh_ workflow run deploy_website.yml --repo "${GITHUB_REPOSITORY}" --ref main
+          fi
+
   # Reads the published release, not job results: v0.25.3 went out with a green
   # run because the job that should have attached its installers failed in
   # another workflow. Runs even when the attach failed, to name what is missing.
+  # After the Intel Mac attach, so it checks those files when they are there.
   release-assets-complete:
     name: Release carries every installer
-    needs: [validate, github-release, github-release-installers, windows-setup]
+    needs: [validate, github-release, github-release-installers, github-release-intel, windows-setup, tui-installers-complete]
     if: >-
       !cancelled() &&
       needs.github-release.result == 'success'
@@ -1463,15 +1970,60 @@ jobs:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
           IS_RC: ${{ needs.validate.outputs.is_rc }}
           WINDOWS_SETUP_OK: ${{ needs.windows-setup.outputs.ok }}
+          MISSING_INSTALLERS: ${{ needs.tui-installers-complete.outputs.missing }}
         run: |
           set -euo pipefail
           args=()
           if [ "${IS_RC}" = "true" ] && [ "${WINDOWS_SETUP_OK}" != "true" ]; then
             args+=(--skip-windows-setup)
           fi
+          # Only what the tag allowed and tui-installers-complete found missing.
+          read -ra gone <<< "${MISSING_INSTALLERS:-}"
+          for f in "${gone[@]}"; do
+            args+=(--allow-missing "${f}")
+          done
           python3 -m pip install --quiet pyyaml
           python3 util/gh_retry.py --max-wait-seconds 3600 -- \
             python3 util/check_release_assets.py --repo "${GITHUB_REPOSITORY}" --tag "${TAG_NAME}" "${args[@]}"
+
+  # ── How long the release took (#6611) ───────────────────────────────
+  # Report only, like verified-build-report: minutes from the tag's run starting
+  # to each release job finishing, so a slower release shows before it becomes
+  # the norm. An RC reports its first pre-release and the installers' attach.
+  release-timing:
+    name: Time from tag to release
+    needs: [validate, github-release-rc, github-release]
+    if: >-
+      !cancelled() &&
+      (needs.github-release-rc.result == 'success' || needs.github-release.result == 'success')
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read   # this run's jobs
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: util
+      - name: Report the time from the tag to each release job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh_() { python3 util/gh_retry.py --max-wait-seconds 3600 -- gh "$@"; }
+          created="$(gh_ api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)"
+          start="$(date -u -d "${created}" +%s)"
+          gh_ api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "success") | select(.name | startswith("GitHub Release")) | [.name, .completed_at] | @tsv' \
+            > release-jobs.tsv
+          {
+            echo "| Release job | Minutes after the tag |"
+            echo "|---|---|"
+            while IFS=$'\t' read -r name done_at; do
+              echo "| ${name} | $(( ($(date -u -d "${done_at}" +%s) - start) / 60 )) |"
+            done < release-jobs.tsv
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ── Published vs verified (#6611) ───────────────────────────────────
   # Report only. Each asset on the release against the SHA-256 the release-train

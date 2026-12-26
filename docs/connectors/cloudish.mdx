@@ -1,0 +1,157 @@
+---
+title: "Cloudish"
+icon: "cloud"
+description: "Deploy a project to Cloudish hosting, then check its status and logs. 'Deploy this app ./folder/app to cloudish', 'give me the logs of this app'"
+---
+
+<Info>
+  **Connector ID:** `mcp-cloudish` · **Type:** `mcp_server` · **Catalog entry:** [`src/gaia/connectors/catalog/mcp_servers.py`](https://github.com/amd/gaia/blob/main/src/gaia/connectors/catalog/mcp_servers.py)
+</Info>
+
+## What you'll need
+
+The Cloudish connector is an **MCP server** — GAIA spawns the
+[`cloudish-mcp`](https://www.npmjs.com/package/cloudish-mcp) process on
+demand and routes tool calls through it. It needs Node.js with `npx`.
+
+It needs one **Cloudish API key** (starts with `cld_`). Paste a key you
+already have, or let GAIA create one in the connector's form. Either way the
+key is stored in your OS keyring and passed to the server as
+`CLOUDISH_API_KEY` at launch — GAIA never writes it to a file, and the model
+never sees it.
+
+The connector is opt-in. Until you connect it and activate it for an
+agent, nothing about Cloudish reaches the model.
+
+## Step 1 — Connect it
+
+1. Launch the Agent UI: `gaia chat --ui`.
+2. **Settings** (gear) → **Connectors** → click the **Cloudish** tile.
+3. Click **Generate a new key** to create one, or paste a key you already
+   have and click **Save**. GAIA stores it in your OS keyring.
+
+A generated key is shown once, right in the form — copy it if you want to
+use it on another computer, because GAIA cannot show it again. The CLI takes
+a pasted key:
+
+```bash
+gaia connectors configure mcp-cloudish --set CLOUDISH_API_KEY=cld_...
+```
+
+## Step 2 — Grant and activate it for an agent
+
+MCP connectors need both a grant and an activation before their tools
+appear in an agent's prompt:
+
+```bash
+gaia connectors grants grant mcp-cloudish installed:gaia --scopes use
+gaia connectors activations activate mcp-cloudish installed:gaia
+```
+
+In the UI, the tile's **GAIA can use Cloudish in chat** switch does both
+at once. Nothing happens until you turn it on.
+
+## How to use it
+
+Once the connector is on, the whole loop is asking in plain language:
+
+1. **Turn the switch on** (the tile's "GAIA can use Cloudish in chat").
+2. **Ask** — e.g. *"turn the app in `./my-app` into a container and deploy
+   it"*, or *"deploy this image: `ghcr.io/you/app:tag`"*. The agent writes
+   (or uses) the `Dockerfile`, calls `deploy`, and Cloudish builds and runs
+   the container server-side — no Docker needed on your machine.
+3. **Get its URL** — after the build, `status` returns the app's public URL
+   as `project.subdomain.url`. It is a token subdomain
+   (`https://<token>.cloudish.app/`), not the app or owner name, and the
+   first request to it starts the app.
+4. **Check it** — *"what's the status?"* / *"show me the logs"* run
+   read-only, without a prompt.
+
+## What the agent can do
+
+| Tool | What it does |
+|---|---|
+| `deploy` | Creates or updates a project from a local folder (a `Dockerfile` at its root) or a prebuilt image. With `volumeEnabled` it attaches a persistent volume (default 5 GB at `/data`) so a database or uploads survive restarts. |
+| `status` | The project's state, URL, app state and resources, by name. |
+| `logs` | Build status and logs by build id, or live container logs by name. |
+| `claim_link` | A fresh link to add credits to the key in use. Returns the link, never the key. |
+
+Deploying writes to your Cloudish account, so GAIA asks for approval
+before it runs. `status`, `logs` and `claim_link` are read-only and run
+without a prompt.
+
+### Persistent storage
+
+`deploy` with `volumeEnabled` attaches a volume; `volumeSizeGb` sets its
+size (default 5) and `volumeMountPath` the mount point (default `/data`).
+The app must write its database or uploads under that path to keep them
+across restarts. A volume app runs as a single replica, since a second
+copy would have no storage of its own.
+
+### Who can open a deployed app
+
+A deploy is **open by default**: anyone with the app's URL can reach it.
+When you don't want the link to be enough, ask GAIA to deploy it privately
+(`access: "private"`, owner only), or to make it `public` (open and listed).
+
+### Your key
+
+The key lives in your OS keyring; `~/.gaia/mcp_servers.json` holds only a
+`$keyring` reference. GAIA passes it to `cloudish-mcp` as
+`CLOUDISH_API_KEY` at launch, and never writes it to a file.
+
+Generating a key calls `cloudish.ai` from GAIA's backend, so it needs
+network access. Connector setup is not covered by
+[Local only](/reference/cli#local-only), as with the other MCP connectors.
+
+A generated key is shown once and cannot be retrieved later. If you need it
+on another machine, copy it from that one-time reveal and paste it in the
+same form there. A new key is a new Cloudish owner, so projects under the
+old key are not updated: **Disconnect** first if you mean to switch keys.
+
+The key never enters the model's context — `claim_link` returns only a URL.
+
+### Folder deploys stay local
+
+`deploy` with a folder reads it in the `cloudish-mcp` process, packs the
+build context, and uploads it directly. The files never pass through the
+model or the chat transcript.
+
+Hidden files, credential-shaped files (`.env`, `*.pem`, `id_rsa`, …),
+`node_modules`, `venv`, `dist` and `build` are left out. A symlink is
+followed only when its target is inside the folder. The folder must be
+under GAIA's working directory or your home directory.
+
+Anything larger than a small app belongs on the HTTP API; the connector
+is for the deploy-and-check loop, not for arbitrary file transfer.
+
+## Common issues
+
+### `npx: command not found`
+
+The Cloudish server is a Node package launched via `npx`. Install Node.js
+20 or newer and make sure `npx` is on `PATH`, then restart GAIA.
+
+### The deploy fails with "no credits left"
+
+The key's free grant is spent. Ask GAIA for the claim link (*"give me the
+Cloudish claim link"*) and add credits there, or paste a funded key in the
+connector form (Disconnect first, then Save).
+
+### The key is no longer accepted
+
+The key was revoked or replaced. Click **Disconnect** on the tile and paste
+the current key — or **Generate a new key**. Regenerating creates a new
+Cloudish owner, so projects made with the old key stay under it.
+
+### "it is outside the working folder and your home directory"
+
+`deploy` refuses to read a folder outside the working directory and your
+home directory. Move the project, or set `CLOUDISH_ALLOWED_FOLDERS` for
+the `cloudish-mcp` process. This is the guard that keeps a prompt
+injection from uploading an unrelated directory.
+
+### "has no Dockerfile at its root"
+
+A source deploy needs a `Dockerfile` at the top of the folder. Add one,
+or deploy a prebuilt image instead.
