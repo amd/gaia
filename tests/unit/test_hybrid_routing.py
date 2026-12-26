@@ -6,6 +6,7 @@ import itertools
 import json
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -14,6 +15,7 @@ from gaia.llm import hybrid
 from gaia.llm.hybrid import (
     CHEAP_KINDS,
     CLASSIFIER_SYSTEM_PROMPT,
+    DEFAULT_CHEAP_MODEL,
     DEFAULT_POLICY,
     KINDS,
     MAX_REQUEST_CHARS,
@@ -27,6 +29,7 @@ from gaia.llm.hybrid import (
     prepare_request,
     runs_cheap,
 )
+from gaia.llm.lemonade_client import LemonadeClient
 from gaia.llm.surface_hints import surface_wording
 
 CHEAP = "amd.Cheap"
@@ -281,6 +284,59 @@ def test_classifier_call_shape():
     assert user["role"] == "user"
     assert user["content"] == "REQUEST:\n<<<\nSummarise this note.\n>>>"
     assert route.model == CHEAP and route.classified and not route.sticky
+
+
+@pytest.mark.allow_network  # the fake server is on loopback
+@pytest.mark.parametrize(
+    "model, switch, limit",
+    [
+        ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}, 200),
+        ("Qwen3.5-2B-GGUF", {"enable_thinking": False}, 200),
+        ("gpt-oss-20b-GGUF", {"reasoning_effort": "low"}, 272),
+        ("Muse-Glimmer-30B-GGUF", {"reasoning_strength": "low"}, 560),
+        (DEFAULT_CHEAP_MODEL, {"enable_thinking": False}, 200),
+        ("my-own-model", None, 200),
+        (CHEAP, None, 200),
+    ],
+)
+def test_the_label_request_asks_for_the_least_thinking(
+    model, switch, limit, monkeypatch
+):
+    sent = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            sent.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            message = {"role": "assistant", "content": _label()}
+            choice = {"index": 0, "finish_reason": "stop", "message": message}
+            out = json.dumps({"id": "1", "choices": [choice]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(LemonadeClient, "_ensure_model_loaded", lambda *a, **k: None)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        route = HybridRouter(
+            HybridSettings(
+                cheap_model=model, strong_model=STRONG, classifier_model=model
+            )
+        ).decide(
+            "Write a haiku.", base_url=f"http://127.0.0.1:{server.server_port}/api/v1"
+        )
+        server.shutdown()
+
+    assert route.model == model and route.classified
+    (body,) = sent
+    assert body.get("chat_template_kwargs") == switch
+    assert limit in (body.get("max_tokens"), body.get("max_completion_tokens"))
 
 
 def test_classifier_prompt_keeps_the_validated_wording():
@@ -1101,6 +1157,20 @@ def test_json_mode_rejected_retries_once_in_plain_text(error):
     assert "response_format" not in second
     assert second["messages"] == first["messages"]
     assert "tools" not in second
+
+
+def test_plain_text_retry_keeps_the_model_specific_reasoning_budget():
+    client = _JsonModeRejected(_label(), _http_error(400))
+    settings = HybridSettings(classifier_model="Muse-Glimmer-30B-GGUF")
+    router = HybridRouter(settings, client_factory=lambda model, base_url: client)
+    route = router.decide("Summarise this note.")
+    assert route.classified and route.classifier_format == "plain"
+    first, second = client.calls
+    assert first["response_format"] == {"type": "json_object"}
+    assert "response_format" not in second
+    for call in client.calls:
+        assert call["chat_template_kwargs"] == {"reasoning_strength": "low"}
+        assert call["max_tokens"] == 560
 
 
 def test_the_working_format_is_remembered_for_the_process():

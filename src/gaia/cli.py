@@ -7581,14 +7581,16 @@ def _claude_route_sends_another_token(token):
         claude_token, source = resolve_gateway_token_with_source()
     except GatewayError as e:
         print(
-            f"⚠️  Claude gateway models (amd.Claude-*) send the token from GAIA, "
+            f"⚠️  `gaia prompt`, `gaia talk` and the Python SDK send Claude gateway "
+            f"models (amd.Claude-*) the token from GAIA, "
             f"not Lemonade, and GAIA has none: {_cli_wording(e)}",
             file=sys.stderr,
         )
         return False
     if claude_token != token.strip():
         print(
-            f"❌ Claude gateway models (amd.Claude-*) will still send "
+            f"❌ `gaia prompt`, `gaia talk` and the Python SDK will still send Claude "
+            f"gateway models (amd.Claude-*) "
             f"{describe_token_source(source)}, which is a different token.\n"
             f"   Update or unset it so every gateway model uses the one you "
             f"just gave.",
@@ -7599,10 +7601,10 @@ def _claude_route_sends_another_token(token):
 
 
 def _test_gateway_claude(model, source, prompt):
-    """``gaia gateway test`` for a Claude model, on the route agents use for it.
+    """``gaia gateway test`` for a Claude model, on the gateway's Anthropic route.
 
-    Agents send gateway Claude to the gateway's Anthropic route, not through
-    Lemonade, so a Lemonade round trip would test the wrong path.
+    ``gaia prompt``, ``gaia talk`` and the Python SDK use that route. The GAIA
+    agent does not: gaiacpp reaches Claude through Lemonade.
     """
     from gaia.llm.gateway import GatewayError
 
@@ -7622,8 +7624,9 @@ def _test_gateway_claude(model, source, prompt):
             f"{usage.get('completion_tokens', '?')} completion tokens]"
         )
     print(
-        "\nThis checked the gateway only. Agents also need Lemonade running; "
-        "`gaia gateway status` checks it."
+        "\nThis checked the route `gaia prompt`, `gaia talk` and the Python SDK "
+        "use. The GAIA agent reaches Claude through Lemonade; check that with "
+        f'`gaia -p "Say hello" --model {model}`.'
     )
 
 
@@ -7836,7 +7839,8 @@ def handle_gateway_command(args):
                 if stored and stored != token_for_store.strip() and forget_token():
                     print(
                         "   Deleted the older token remembered in your OS "
-                        "credential store, so Claude models can't keep using it."
+                        "credential store, so `gaia prompt`, `gaia talk` and the "
+                        "Python SDK can't keep using it for Claude models."
                     )
             chosen = manager.ensure_active_model()
             if chosen:
