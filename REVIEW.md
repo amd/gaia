@@ -180,6 +180,32 @@ cause in the job summary. Before merging past that red check, re-run the job onc
 fixed, or put manual evidence on the PR. Making the check block merges is a branch-protection
 setting, not something this file can enforce.
 
+## Counterexample check
+
+Before accepting a fix, turn its claim into a concrete input and expected result. Trace
+the highest-risk change from a real caller through the changed branch to the observable
+result. Find one nearby input that must keep working. Compare both with the base.
+For a stateful change, replay the same action twice and reverse the order of completions.
+For workflows, list every job that can react to the same event, including events its
+writes trigger. Count visible replies and check what a contributor can actually do.
+
+Choose the check that fits the change. Open the unchanged side too.
+
+- **One value, several consumers.** Follow a choice through validation, persistence,
+  execution and reporting. Compare units, defaults and normalization at each handoff.
+- **Space and time.** Try the largest content with adjacent controls open. For waits,
+  include time spent queued, asleep or awaiting approval. Compare actual elapsed time
+  with the deadline. For budgets, compare the warning with the operation it describes.
+- **Ownership.** Try old data in a new session and user input that looks like generated
+  output. A name, timestamp or success marker alone need not prove ownership or freshness.
+- **Delivery.** Follow the change through build, versioning, upgrade and discovery.
+  Check that a user on the previous version can actually receive the changed artifact.
+
+Try to disprove each candidate finding. Open the caller, guards and test assertions.
+A test that stubs the failing boundary can pass while the user still hits the bug.
+Report a confirmed regression with its smallest trigger, actual result and expected
+result. Keep the checks themselves out of the comment.
+
 ## Questions to answer on every PR
 
 Most bugs that reach users are not wrong lines. They sit just outside the diff: the same rule

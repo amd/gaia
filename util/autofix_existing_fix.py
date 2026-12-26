@@ -214,15 +214,10 @@ def deferral_comment(stage: str, fix: str) -> str | None:
             "An automated fix was ready, but this issue was closed meanwhile, "
             "so no PR was opened."
         )
-    lead = (
-        "Auto-fix didn't start"
-        if stage == "start"
-        else "An automated fix was ready but wasn't opened as a PR"
-    )
-    return (
-        f"{lead}: {fix}. If that closes without fixing this issue, re-add the "
-        "`bug` label to run auto-fix again."
-    )
+    if fix.endswith((" is open and closes it", " is open from its autofix branch")):
+        pr = fix.split()[1]
+        return f"PR {pr} already proposes a fix. Please share any test results there."
+    return f"{fix.replace('mentions it', 'mentions this issue')}. We’ll hold off on a separate fix."
 
 
 def _post_comment(repo: str, number: int, body: str) -> None:

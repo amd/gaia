@@ -271,7 +271,26 @@ def _comments(*bodies, login=fix.BOT):
     return [[{"user": {"login": login}, "body": b} for b in bodies]]
 
 
-def test_a_skip_at_start_names_the_fix_and_how_to_rerun():
+def test_issue_11592_links_the_contributors_pr_once():
+    gh_json, _ = _fake_gh(closing=[(11593, "OPEN")])
+    reason = fix.find(REPO, 11592, gh_json)
+    posted = []
+    for stage in ("start", "publish"):
+        fix.tell_issue(
+            REPO,
+            11592,
+            stage,
+            reason,
+            gh_json=lambda args: _comments(*posted),
+            post=lambda repo, number, body: posted.append(body),
+        )
+    assert len(posted) == 1
+    assert posted[0].splitlines()[0] == (
+        "PR #11593 already proposes a fix. Please share any test results there."
+    )
+
+
+def test_a_skip_points_to_the_contributors_fix():
     posted = []
     told = fix.tell_issue(
         REPO,
@@ -282,10 +301,8 @@ def test_a_skip_at_start_names_the_fix_and_how_to_rerun():
         post=lambda repo, number, body: posted.append(body),
     )
     assert told
-    assert posted[0].startswith(
-        "Auto-fix didn't start: PR #8548 is open and closes it."
-    )
-    assert "re-add the `bug` label" in posted[0]
+    assert posted[0].startswith("PR #8548 already proposes a fix.")
+    assert "re-add" not in posted[0]
     assert "<!-- autofix-deferred: PR #8548 is open and closes it -->" in posted[0]
 
 
@@ -321,7 +338,7 @@ def test_a_closed_issue_is_not_told_at_start_but_is_at_publish():
     assert fix.deferral_comment("start", fix.CLOSED) is None
     assert "closed meanwhile" in fix.deferral_comment("publish", fix.CLOSED)
     assert fix.deferral_comment("publish", "PR #9 is open and closes it").startswith(
-        "An automated fix was ready but wasn't opened as a PR: PR #9"
+        "PR #9 already proposes a fix."
     )
 
 

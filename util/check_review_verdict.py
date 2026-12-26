@@ -199,8 +199,8 @@ def decide(
         return "failure", "The latest review has no verdict line, so re-run the review"
     if verdict == UNANSWERED:
         return "failure", (
-            "The re-review didn't say if the requested changes are fixed. "
-            f"Re-run it, or a maintainer adds {OVERRIDE_LABEL}"
+            "Earlier changes remain unconfirmed. "
+            f"A maintainer can verify the fix and add {OVERRIDE_LABEL}"
         )
     if verdict != BLOCKING:
         return "success", f"Review verdict: {verdict}"

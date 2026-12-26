@@ -84,6 +84,16 @@ def test_review_prompts_never_tell_the_model_to_post(claude, job):
     )
 
 
+def test_review_depth_and_delta(claude):
+    jobs = claude["jobs"]
+    assert "--effort high" in jobs["pr-review"]["with"]["claude_args"]
+    for job in REVIEW_JOBS:
+        assert "counterexample check" in jobs[job]["with"]["prompt"]
+    prompt = jobs["pr-rereview"]["with"]["prompt"]
+    assert "reviewed-sha" in prompt and "ancestor of HEAD" in prompt
+    assert "full PR diff" in prompt
+
+
 def test_runner_posts_and_is_gated_on_comment_file(runner):
     steps = runner["jobs"]["run"]["steps"]
     post = next((s for s in steps if s.get("name") == "Post Claude's comment"), None)
@@ -305,6 +315,7 @@ def test_no_output_names_a_spent_api_budget(runner, tmp_path):
 FAKE_GH_LIMITS = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
+  "api graphql") printf "%s" "$FAKE_ISSUE" ;;
   "api rate_limit") [ -n "$FAKE_RATE_FAIL" ] && exit 1; printf "%s" "$FAKE_RESET" ;;
   "api repos/"*) printf "%s" "$FAKE_PERMISSION" ;;
   "pr comment"|"issue comment")
@@ -477,6 +488,32 @@ def _post_env(tmp_path, **extra):
         "RUN_URL": "https://example.invalid/run",
         **extra,
     }
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "state, opening, posts",
+    [("OPEN", True, False), ("MERGED", True, True), ("OPEN", False, True)],
+)
+def test_issue_11592_closing_pr_only_suppresses_opening_reply(
+    runner, tmp_path, state, opening, posts
+):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    pr = {"state": state, "url": "https://github.com/amd/gaia/pull/11593"}
+    issue = {"state": "OPEN", "closedByPullRequestsReferences": {"nodes": [pr]}}
+    env = _post_env(
+        tmp_path,
+        NUMBER="11592",
+        OPENING_ISSUE=str(opening).lower(),
+        IS_PR="false",
+        REVIEWED_SHA="",
+        FAKE_ISSUE=json.dumps({"data": {"repository": {"issue": issue}}}),
+    )
+    proc, _, _ = _run_with_fake_gh(post, tmp_path, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    log = (tmp_path / "gh.log").read_text()
+    assert ("api graphql -F number=11592" in log) == opening
+    assert ("issue comment 11592" in log) == posts
 
 
 @needs_shell

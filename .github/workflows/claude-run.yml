@@ -837,8 +837,7 @@ jobs:
       # Reads the CLI's own result record, like the classification below. Two
       # conditions, both required:
       #   - the call never reached a model (is_error, empty modelUsage, $0). A run
-      #     that did may already have posted through `gh` (pr-comment,
-      #     issue-triage), and a retry would post twice;
+      #     that did may already have written to GitHub, and a retry would post twice;
       #   - quota WORDING (QUOTA_RE, never a bare per-minute 429). A refusal with no
       #     text, or one naming the credential, never fails over: the other account
       #     would hide a token to rotate.
@@ -990,6 +989,7 @@ jobs:
           # Reviews only: a pr-comment reply carries no verdict, so a stamp would fail the status.
           REVIEWED_SHA: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || '' }}
           IS_PR: ${{ github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null }}
+          OPENING_ISSUE: ${{ github.event_name == 'issues' && github.event.action == 'opened' }}
           COMMENT_MARKER: ${{ inputs.comment_marker }}
           NUMBER: ${{ (github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment') && github.event.pull_request.number || github.event.issue.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -1010,6 +1010,29 @@ jobs:
             fi
             echo "No comment at $COMMENT_FILE — nothing to post (silence is a valid outcome for this job)."
             exit 0
+          fi
+          # Check again at posting time. A contributor may have opened a PR
+          # while the reply was written. Auto-fix links it on the issue.
+          if [ "${OPENING_ISSUE:-false}" = true ]; then
+            status=$(gh api graphql -F number="$NUMBER" -f query='
+              query($number: Int!) {
+                repository(owner: "amd", name: "gaia") {
+                  issue(number: $number) {
+                    state
+                    closedByPullRequestsReferences(first: 100) { nodes { state url } }
+                  }
+                }
+              }' | jq -er '
+                .data.repository.issue |
+                if .state == "CLOSED" then "closed"
+                elif .state != "OPEN" then error("Missing issue state")
+                elif any(.closedByPullRequestsReferences.nodes[];
+                  .state == "OPEN" and (.url | startswith("https://github.com/amd/gaia/pull/")))
+                then "linked" else "reply" end')
+            if [ "$status" != reply ]; then
+              echo "Skipping opening reply for #$NUMBER ($status)."
+              exit 0
+            fi
           fi
           # Only this step may stamp a comment, on every event: drop any stamp the model wrote.
           # Not `sed -i`: BSD sed reads its next argument as a suffix, and Git Bash cannot
