@@ -4416,6 +4416,7 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
         };
         ServerModelInfo info;
         info.cloud = model.value("recipe", "") == "cloud" || hasLabel("cloud");
+        info.local = !info.cloud && isLocalRecipe(model.value("recipe", ""));
         if (info.cloud) {
             info.cloudProvider = model.value("cloud_provider", "");
             if (info.cloudProvider.empty()) {
@@ -4497,6 +4498,12 @@ int Agent::hostedContextWindow(const AgentConfig& cfg) {
         hostedWindows_[key] = *listed;
     }
     return hostedWindowFor(*listed, savedContextCap());
+}
+
+bool Agent::isListedAsLocal(const AgentConfig& cfg) {
+    if (runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty()) return false;
+    const auto info = lookupServerModel(cfg);
+    return info && info->local;
 }
 
 std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {

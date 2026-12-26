@@ -48,6 +48,8 @@ class ProjectIndex;
 class GaiaAgent : public Agent {
 public:
     struct Options {
+        /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
+        std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
         bool browser = true;
         bool fileTools = true;
         bool scratchpad = true;
@@ -759,6 +761,9 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    std::vector<std::pair<std::string, std::filesystem::path>> userFolders(const std::filesystem::path& home) const;
+    /// Only a model known to be local is told a folder's path that says more than the home path does.
+    bool tellsMovedFolders_ = false;
     std::string runInstructions() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 

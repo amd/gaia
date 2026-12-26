@@ -66,6 +66,7 @@
 #include "wait_condition.h"
 #include "text_regex.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "settings.h"
 #include "shell_words.h"
 
@@ -3438,6 +3439,10 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     }
 }
 
+std::vector<std::pair<std::string, fs::path>> GaiaAgent::userFolders(const fs::path& home) const {
+    return options_.userFolders.empty() ? detail::namedUserFolders(home) : options_.userFolders;
+}
+
 void GaiaAgent::requireIndexAccess() const {
     if (!docs_ || options_.documentsOff || !featureAvailable("index_document") ||
         tools().findTool("index_document")->policy != ToolPolicy::ALLOW) {
@@ -3603,6 +3608,18 @@ bool mentionsDocument(const std::string& request) {
 }  // namespace
 
 void GaiaAgent::onTurnStart() {
+    if (const fs::path home = fs::u8path(userHomeFolder()); !home.empty()) {
+        const auto folders = userFolders(home);
+        const bool moved = std::any_of(folders.begin(), folders.end(), [&](const auto& folder) {
+            return detail::pathSaysMore(folder.first, folder.second, home);
+        });
+        // Asked each turn: the chat may have changed model.
+        const bool tells = moved && isListedAsLocal(config());
+        if (tells != tellsMovedFolders_) {
+            tellsMovedFolders_ = tells;
+            rebuildSystemPrompt();
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
@@ -3933,9 +3950,17 @@ std::string GaiaAgent::systemContext() const {
     }
     out << "\n";
     if (const std::string home = userHomeFolder(); !home.empty()) {
-        out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
-            << ". When the user names one of them, use its full path there, not the working directory, even "
-               "when that has a similar name.\n";
+        out << "- The user's folders:";
+        const char* before = " ";
+        const fs::path at = fs::u8path(home);
+        for (const auto& [name, folder] : userFolders(at)) {
+            out << before << name << " = ";
+            if (folder.empty()) out << "none";
+            else if (!tellsMovedFolders_ && detail::pathSaysMore(name, folder, at)) out << detail::whereWithoutPath(name, folder, at);
+            else out << folder.u8string();
+            before = "; ";
+        }
+        out << ". When they name one, use that path, not the home folder or a similarly named working directory.\n";
     }
     // No date here: it goes with each turn (turnContext), or every chat would be read again after midnight.
     if (!options_.fullAccess) {
