@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """``gaia -p --attempts N``: independent attempts at one task, then one that combines them.
 
-Each attempt runs as its own ``gaia -p`` in a private workspace, so no attempt
+Each attempt runs as its own ``gaiacpp -p`` in a private workspace, so no attempt
 sees another's changes and the real folder is untouched until the final turn.
 In a git repository the workspace is a clone that borrows the repository's
 objects and copies its branches, tags and remotes, holding the folder's current
@@ -28,10 +28,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import psutil
 
+from gaia import gaiacpp_client
+from gaia.env import child_env, without_git_overrides
+from gaia.gaiacpp_client._binary import native_command
+from gaia.gaiacpp_client.oneshot import print_inputs
 from gaia.logger import get_logger
 from gaia.utils.process_tree import launch
 
@@ -106,37 +110,9 @@ class AttemptsError(RuntimeError):
     """``--attempts`` cannot run here; the message says what to do instead."""
 
 
-#: Set by git for hooks it runs; inherited, they would point every command
-#: here, and every attempt's, at the caller's real repository.
-_GIT_LOCAL_ENV = (
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_NAMESPACE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
-)
-
-
 def clean_env(**extra: str) -> Dict[str, str]:
     """This process's environment without git's per-repository variables."""
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in _GIT_LOCAL_ENV
-        and not k.startswith("GIT_CONFIG_KEY_")
-        and not k.startswith("GIT_CONFIG_VALUE_")
-    }
+    env = without_git_overrides(child_env())
     env.update(extra)
     return env
 
@@ -159,7 +135,7 @@ def _run(
     cwd: Path,
     env: Dict[str, str],
     timeout: float,
-    input: Optional[str] = None,  # pylint: disable=redefined-builtin
+    input: Optional[Union[str, bytes]] = None,  # pylint: disable=redefined-builtin
     stop: Optional[threading.Event] = None,
     kill_leftovers: bool = False,
 ) -> _Done:
@@ -174,7 +150,9 @@ def _run(
         stdin_path = None
         if input is not None:
             stdin_path = io / "stdin"
-            stdin_path.write_bytes(input.encode("utf-8"))
+            stdin_path.write_bytes(
+                input.encode("utf-8") if isinstance(input, str) else input
+            )
         code, timed_out = launch(
             argv,
             env=env,
@@ -652,21 +630,14 @@ def _force_remove(func, target, _exc) -> None:
     func(target)
 
 
-#: ``python -m`` would put the workspace first on sys.path, so a project's own
-#: ``json.py`` or ``argparse.py`` would replace the standard module.
-_CHILD_MAIN = "import sys; del sys.path[0]; from gaia.cli import main; sys.exit(main())"
-
-
 def _child_argv(flags: Sequence[str]) -> List[str]:
+    """Launch the verified engine directly, including from a frozen CLI."""
     return [
-        sys.executable,
-        "-c",
-        _CHILD_MAIN,
+        str(gaiacpp_client.find_gaiacpp()),
         "-p",
-        "--harness",
-        "gaiapy",
         "--output-format",
         "json",
+        "--no-session-persistence",
         *flags,
     ]
 
@@ -676,19 +647,26 @@ def _run_attempt(
     workdir: Path,
     flags: Sequence[str],
     stop: Optional[threading.Event] = None,
+    piped: bytes = b"",
 ) -> Dict[str, Any]:
     """One ``gaia -p`` in *workdir*: its JSON record, or an error record saying why."""
     try:
-        done = _run(
-            _child_argv(flags),
-            input=prompt + ATTEMPT_INSTRUCTIONS,
-            cwd=workdir,
-            # The prompt is written as UTF-8; Windows would read it as cp1252.
-            env=clean_env(PYTHONIOENCODING="utf-8"),
-            timeout=ATTEMPT_TIMEOUT_S,
-            stop=stop,
-            kill_leftovers=True,
-        )
+        with print_inputs(_child_argv(flags), prompt + ATTEMPT_INSTRUCTIONS, piped) as (
+            argv,
+            data,
+        ):
+            # Apply the same profile and endpoint credentials as the final
+            # turn. A draft runs in a separate checkout with its own index.
+            argv, env = native_command(argv, None)
+            done = _run(
+                argv,
+                input=data,
+                cwd=workdir,
+                env=without_git_overrides(env),
+                timeout=ATTEMPT_TIMEOUT_S,
+                stop=stop,
+                kill_leftovers=True,
+            )
     except subprocess.TimeoutExpired:
         return {
             "is_error": True,
@@ -726,7 +704,12 @@ def _warnings_tail(stderr: Optional[str], keep: int = 8) -> List[str]:
 
 
 def run_attempts(
-    prompt: str, count: int, flags: Sequence[str], root: Optional[Path] = None
+    prompt: str,
+    count: int,
+    flags: Sequence[str],
+    root: Optional[Path] = None,
+    *,
+    piped: bytes = b"",
 ) -> Tuple[str, List[Dict[str, Any]], Path]:
     """Run *count* attempts in parallel, each in its own workspace.
 
@@ -751,7 +734,7 @@ def run_attempts(
     try:
         for k in range(1, count + 1):
             spaces.append(prepare(root, base / f"work-{k}" / root.name))
-        records = _run_all(prompt, spaces, flags)
+        records = _run_all(prompt, spaces, flags, piped)
         written = 0
         for k, (ws, record) in enumerate(zip(spaces, records), start=1):
             if not record.get("is_error"):
@@ -777,13 +760,14 @@ def run_attempts(
 
 
 def _run_all(
-    prompt: str, spaces: List[Workspace], flags: Sequence[str]
+    prompt: str, spaces: List[Workspace], flags: Sequence[str], piped: bytes
 ) -> List[Dict[str, Any]]:
     """Every attempt at once; on Ctrl+C, every attempt's process tree is killed."""
     stop = threading.Event()
     with ThreadPoolExecutor(max_workers=len(spaces)) as pool:
         futures = [
-            pool.submit(_run_attempt, prompt, ws.cwd, flags, stop) for ws in spaces
+            pool.submit(_run_attempt, prompt, ws.cwd, flags, stop, piped)
+            for ws in spaces
         ]
         try:
             pending = set(futures)

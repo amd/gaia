@@ -5,7 +5,7 @@ icon: "book-open-reader"
 ---
 
 <Info>
-  **Source Code:** [`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
+  **Source Code:** [`src/gaia/gaiacpp_client/`](https://github.com/amd/gaia/tree/main/src/gaia/gaiacpp_client) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
 </Info>
 
 <Badge text="development" color="orange" />
@@ -50,7 +50,7 @@ A chat agent that combines:
 ```mermaid
 %%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#E2A33E', 'primaryTextColor':'#1a1a1a', 'primaryBorderColor':'#A87B2D', 'lineColor':'#A87B2D', 'edgeLabelBackground':'#ffffff', 'fontFamily':'system-ui, -apple-system, sans-serif'}}}%%
 graph TD
-    A(["ChatAgent"]) --> B(["Agent Base"])
+    A(["Your agent"]) --> B(["Agent Base"])
     A --> C(["Tool Mixins"])
 
     C --> D(["RAGToolsMixin"])
@@ -74,7 +74,7 @@ graph TD
 ```
 
 **Flow:**
-1. User query → ChatAgent (orchestrator)
+1. User query → your agent (orchestrator)
 2. Agent selects tool → RAGToolsMixin
 3. RAGToolsMixin calls → RAG SDK
 4. RAG SDK retrieves chunks from vector index → back to Agent
@@ -91,8 +91,8 @@ Get a working agent running to understand the basic flow.
     Choose your installation path:
 
     <Tabs>
-      <Tab title="Core + ChatAgent Source">
-        Create a new project folder. Install GAIA core from PyPI and ChatAgent from GitHub (requires Git). Replace `<version>` with the GAIA release you use:
+      <Tab title="Core + GaiaAgent Source">
+        Create a new project folder. Install GAIA core from PyPI and `gaiapy` from GitHub (requires Git). Replace `<version>` with the GAIA release you use:
 
         ```bash
         mkdir my-chat-agent
@@ -104,11 +104,11 @@ Get a working agent running to understand the basic flow.
         ```
 
         <Info>
-        Create your agent scripts in this folder. `ChatAgent` ships in the flagship `gaia-agent-gaia` package (`gaiapy.chat_agent`); its PyPI publishing is paused ([#2240](https://github.com/amd/gaia/issues/2240)), so install it from the repository subdirectory. The `rag` extra adds document-processing dependencies (pypdf, pypdfium2).
+        Create your agent scripts in this folder. `GaiaAgent` ships in the `gaia-agent-gaia` package (`gaiapy`); its PyPI publishing is paused ([#2240](https://github.com/amd/gaia/issues/2240)), so install it from the repository subdirectory. The `rag` extra adds document-processing dependencies (pypdf, pypdfium2).
         </Info>
 
         <Note>
-        Releases up to 0.25.3 ship `ChatAgent` in the separate `gaia-agent-chat` package instead: install `hub/agents/chat/python` from the tag and import it with `from gaia_agent_chat.agent import ChatAgent, ChatAgentConfig`.
+        Releases up to 0.28.2 ran `ChatAgent` in Python and let you subclass it. Releases up to 0.25.3 ship it in the separate `gaia-agent-chat` package instead: install `hub/agents/chat/python` from the tag and import it with `from gaia_agent_chat.agent import ChatAgent, ChatAgentConfig`.
         </Note>
 
         <Warning>
@@ -125,11 +125,11 @@ Get a working agent running to understand the basic flow.
         uv venv .venv
         source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
         uv pip install -e ".[rag]"
-        uv pip install -e hub/agents/gaia/python   # ChatAgent ships in the flagship hub wheel
+        uv pip install -e hub/agents/gaia/python   # provides gaiapy
         ```
 
         <Info>
-        Use this path if you want to modify GAIA source code or contribute to the project. `ChatAgent` lives in the flagship `gaia-agent-gaia` package under `hub/agents/gaia/python/`, so install it as a second editable wheel.
+        Use this path if you want to modify GAIA source code or contribute to the project. `gaiapy` is the `gaia-agent-gaia` package under `hub/agents/gaia/python/`, so install it as a second editable wheel.
         </Info>
       </Tab>
     </Tabs>
@@ -150,19 +150,17 @@ Get a working agent running to understand the basic flow.
     Create `my_chat_agent.py` in your project folder:
 
     ```python title="my_chat_agent.py"
-    import json
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaiapy import GaiaAgent
 
-    # Create agent with a document
-    config = ChatAgentConfig(
-        rag_documents=["./manual.pdf"]  # Your document here
-    )
-    agent = ChatAgent(config)
-
-    # Ask a question
-    result = agent.process_query("What does the manual say about installation?")
-    print(json.dumps(result, indent=2))
+    # Create the agent with a document
+    with GaiaAgent(rag_documents=["./manual.pdf"]) as agent:
+        result = agent.process_query("What does the manual say about installation?")
+        print(result["result"])
     ```
+
+    <Note>
+    `GaiaAgent` (also importable as `gaiapy.chat_agent.ChatAgent`) drives GAIA's finished native agent, with its own tools and prompt. It can't be subclassed. To add your own Python tools or prompt, extend `Agent` with tool mixins, as the steps below do.
+    </Note>
   </Step>
 
   <Step title="Run it">
@@ -171,8 +169,8 @@ Get a working agent running to understand the basic flow.
     ```
 
     **What happens:**
-    1. PDF text extraction (pypdf)
-    2. Chunking into 500-token segments
+    1. PDF text extraction
+    2. Chunking into overlapping segments
     3. Embedding generation (EmbeddingGemma 300M running on the GPU)
     4. Vector index creation
     5. Query processing via vector search
@@ -184,8 +182,10 @@ Get a working agent running to understand the basic flow.
 If you don't have a PDF, the agent operates in general conversation mode using the LLM's training data.
 
 ```python title="no_documents.py"
-agent = ChatAgent()  # No documents specified
-result = agent.process_query("What is Python?")
+from gaiapy import GaiaAgent
+
+with GaiaAgent() as agent:  # No documents specified
+    result = agent.process_query("What is Python?")
 # No RAG retrieval, uses general knowledge
 ```
 </Note>
@@ -369,7 +369,7 @@ flowchart TD
 <Tabs>
   <Tab title="Usage">
     ```python
-    class ChatAgent(Agent, RAGToolsMixin, FileToolsMixin):
+    class DocAgent(Agent, RAGToolsMixin, FileToolsMixin):
         # Inherits tools from all mixins
         pass
     ```

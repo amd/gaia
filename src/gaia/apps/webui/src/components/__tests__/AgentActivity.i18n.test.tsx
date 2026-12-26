@@ -112,6 +112,16 @@ it('renders a failed skill reload in Arabic in the timeline', () => {
 });
 
 describe('tool rows', () => {
+    it.each([
+        ['edit_image', 'Edited image', 'Editing image', 'عدّل صورة'],
+        ['upscale_image', 'Upscaled image', 'Upscaling image', 'رفع دقة صورة'],
+        ['generate_3d_model', 'Made 3D model', 'Making 3D model', 'أنشأ نموذجًا ثلاثي الأبعاد'],
+    ])('labels %s while running and after completion', (name, done, active, arabic) => {
+        expect(toolRowText(tool(1, name))).toBe(done);
+        expect(toolRowText(tool(1, name, { active: true, success: undefined, result: undefined }))).toBe(active);
+        expect(plain(toolRowText(tool(1, name), ar))).toBe(`${arabic} (${done})`);
+    });
+
     it('says a failed call failed, in one bracket', () => {
         const failed = tool(1, 'query_documents', { success: false, result: 'timeout' });
         expect(toolRowText(failed)).toBe('Querying documents failed');

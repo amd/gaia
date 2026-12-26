@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "gaia/local_only.h"
+#include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 #include "hardware_facts.h"
@@ -206,25 +207,6 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     };
     if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
     return detail::trim(raw->get<std::string>());
-}
-
-json readGaiaConfig() {
-    const std::filesystem::path path = paths::configFile();
-    std::error_code ec;
-    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::cerr << "[Lemonade] Warning: could not read GAIA config at " << path.u8string()
-                  << "; using default load options." << std::endl;
-        return json::object();
-    }
-    json parsed = json::parse(in, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        std::cerr << "[Lemonade] Warning: ignoring malformed GAIA config at " << path.u8string()
-                  << "; using default load options." << std::endl;
-        return json::object();
-    }
-    return parsed;
 }
 
 std::string preferredLlamacppBackend(const json& cfg) {
@@ -1221,11 +1203,12 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
     HttpReplyLimits limits;
     limits.totalTimeoutSec = effectiveTimeout(timeoutSec);
     limits.maxBytes = maxReplyBytes_;
+    const auto encode = [](const json& body) {
+        return body.dump(-1, ' ', false, json::error_handler_t::replace);
+    };
+    const auto payload = baseUrl_ == kClaudeEndpoint ? encode(claudeRequest(requestBody)) : encode(requestBody);
     std::string responseBody =
-        http_.postWithLimits("/chat/completions",
-                             requestBody.dump(-1, ' ', false, json::error_handler_t::replace), limits, {},
-                             timeoutSec)
-            .body;
+        http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec).body;
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
@@ -1262,7 +1245,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     outToolCalls.clear();
     refuseCloudUnderLocalOnly(requestBody);
 
-    json body = requestBody;
+    json body = baseUrl_ == kClaudeEndpoint ? claudeRequest(requestBody) : requestBody;
     body["stream"] = true;
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};

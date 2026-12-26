@@ -14,6 +14,7 @@ scenario validation, and the persisted last run status check that reads
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,10 +23,12 @@ import pytest
 import requests
 import yaml
 
+from gaia.eval import model_log
 from gaia.eval import runner as runner_mod
 from gaia.eval.provider_fault import (
     PROVIDER_FAULT_URL_ENV,
     ProviderFaultProxy,
+    user_key,
     validate_provider_fault,
 )
 from gaia.eval.runner import (
@@ -91,6 +94,13 @@ class _FakeUpstream:
 
             def do_GET(self):
                 outer.requests.append(("GET", self.path, b""))
+                if self.path.endswith("/health") and hasattr(outer, "health"):
+                    body = json.dumps(outer.health).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path.endswith("/no-content"):
                     self.send_response(204)
                     self.send_header("Connection", "close")
@@ -113,6 +123,9 @@ class _FakeUpstream:
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b"{}"
                 outer.requests.append(("POST", self.path, raw))
+                if hasattr(outer, "before_headers") and outer.before_headers() is False:
+                    self.close_connection = True
+                    return
                 try:
                     payload = json.loads(raw or b"{}")
                 except json.JSONDecodeError:
@@ -661,3 +674,241 @@ def test_runner_module_has_no_stale_import_damage():
     # The new hook must not disturb the existing stamp entry points.
     assert hasattr(runner_mod, "_stamp_agent_provenance")
     assert hasattr(runner_mod, "_stamp_agent_model")
+
+
+@pytest.fixture
+def recording(upstream, monkeypatch):
+    with ProviderFaultProxy(upstream.url, recording_id="synthetic") as proxy:
+        monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, proxy.url)
+        monkeypatch.setenv("LEMONADE_BASE_URL", proxy.url)
+        monkeypatch.setenv("EVAL_LANE", "retrieval")
+        yield proxy
+
+
+def test_model_evidence_is_opt_in(proxy, upstream, monkeypatch):
+    _chat(proxy.url)
+    assert "requests" not in proxy.state()
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, proxy.url)
+    monkeypatch.setenv("LEMONADE_BASE_URL", proxy.url)
+    monkeypatch.delenv("EVAL_LANE", raising=False)
+    assert model_log.begin() is None
+    monkeypatch.setenv("EVAL_LANE", "retrieval")
+    assert model_log.begin() is None  # Local fault injection without recording.
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, "http://example.com")
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://example.com")
+    assert model_log.begin() is None
+    assert len(upstream.requests) == 1
+
+
+def test_live_tag_disables_comparison_even_in_scored_lane(recording, upstream):
+    assert model_log.begin(["live"]) is None
+    assert upstream.requests == []
+
+
+def test_delayed_headers_do_not_move_a_request_to_the_next_scenario(
+    recording, upstream
+):
+    dispatched = threading.Event()
+    release = threading.Event()
+
+    def delay():
+        dispatched.set()
+        release.wait(timeout=10)
+
+    upstream.before_headers = delay
+    first = model_log.begin()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(_chat, recording.url)
+        try:
+            assert dispatched.wait(timeout=5)
+            before = recording.state()
+            result = {"turns": [{"user_message": "hi"}]}
+            model_log.finish(first, result)
+            second = model_log.begin()
+        finally:
+            release.set()
+        assert request.result(timeout=5).status_code == 200
+    seen = result["model_log"]["requests"]
+    assert len(seen) == 1 and seen[0]["pending"] is True
+    assert seen[0]["matching_turns"] == [1]
+    assert "status" not in before["requests"][0]
+    assert recording.state()["requests"][0]["status"] == 200
+    following = {}
+    model_log.finish(second, following)
+    assert following["model_log"]["requests"] == []
+
+
+def test_upstream_disconnect_gets_a_request_record(recording, upstream):
+    upstream.before_headers = lambda: False
+    cursor = model_log.begin()
+    assert _chat(recording.url).status_code == 502
+    result = {}
+    model_log.finish(cursor, result)
+    record = result["model_log"]["requests"][0]
+    assert record["upstream_error"] is True
+    assert "pending" not in record and "status" not in record
+
+
+def test_saved_trace_matches_only_latest_user_and_current_run(
+    recording, upstream, tmp_path, monkeypatch
+):
+    upstream.health = {"websocket_port": 1234}
+    _chat(recording.url)  # a previous scenario
+    calls = []
+
+    async def snapshot(url, port, key, *, after):
+        calls.append((url, port, key, after))
+        rows = [{"seq": 8, "line": "other scenario"}]
+        if after:
+            rows.append(
+                {"seq": 9, "line": "chat/completions: private", "severity": "private"}
+            )
+        return rows
+
+    monkeypatch.setattr(model_log, "read_log_stream", snapshot)
+    monkeypatch.setattr(runner_mod, "_driver_auth", lambda: ([], {}))
+    monkeypatch.setattr(runner_mod, "_stamp_agent_provenance", lambda *a, **k: None)
+    monkeypatch.setattr(runner_mod, "_stamp_agent_model", lambda *a, **k: None)
+    messages = ["old", "repeat", "revenue projections?", "repeat"]
+    scores = dict.fromkeys(runner_mod._SCORE_WEIGHTS, 9)
+    verdict = {
+        "scenario_id": "s1",
+        "status": "PASS",
+        "overall_score": 9,
+        "model_log": {"forged": "private"},
+        "turns": [
+            {"turn": i, "user_message": msg, "scores": scores, "overall_score": 9}
+            for i, msg in enumerate(messages, 1)
+        ],
+    }
+
+    def run_driver(*args, **kwargs):
+        memory = (
+            "\n\n[GAIA Memory Context — added by GAIA, not by the user, "
+            "whose message ends above]\nprivate\n[End GAIA Memory Context]"
+        )
+        for content in (
+            "repeat",
+            [
+                {"type": "text", "text": "revenue projections?"},
+                {"type": "text", "text": memory},
+            ],
+            "private wrong turn",
+        ):
+            raw = json.dumps(
+                {
+                    "messages": [
+                        {"role": "system", "content": "private instructions"},
+                        {"role": "user", "content": "old"},
+                        {"role": "user", "content": content},
+                        {"role": "tool", "content": "private result"},
+                    ],
+                    "stream": True,
+                }
+            ).encode()
+            response = requests.post(
+                recording.url + "/api/v1/chat/completions",
+                data=raw,
+                headers={"Authorization": "Bearer private"},
+                timeout=5,
+            )
+            assert "[DONE]" in response.text
+            assert upstream.requests[-1][2] == raw
+        recording.arm({"after_requests": 0, "status": 403})
+        assert _chat(recording.url).status_code == 403  # never reached Lemonade
+        return SimpleNamespace(returncode=0, stdout=json.dumps(verdict), stderr="")
+
+    monkeypatch.setattr(runner_mod, "_run_driver", run_driver)
+    result = runner_mod.run_scenario_subprocess(
+        tmp_path / "s1.yaml",
+        dict(_scenario_data(), id="s1", category="rag_quality"),
+        tmp_path,
+        "http://127.0.0.1:9",
+        "m",
+        "1.00",
+        30,
+    )
+    assert result["status"] == "PASS"
+    saved = json.loads((tmp_path / "traces/s1.json").read_text(encoding="utf-8"))
+    log = saved["model_log"]
+    assert [r["matching_turns"] for r in log["requests"]] == [[2, 4], [3], []]
+    assert log["requests"][1]["memory_context"] is True
+    assert log["requests_dropped"] == log["server_dropped"] == 0
+    assert log["server"] == [
+        {"seq": 9, "event": "chat/completions", "severity": "other"}
+    ]
+    assert calls == [(recording.url, 1234, None, seq) for seq in (0, 8)]
+    for secret in ("private", "Bearer", "revenue", user_key("repeat")):
+        assert secret not in json.dumps(log)
+    assert "private" not in json.dumps(recording.state())
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_missing_server_evidence_keeps_comparison_and_score(
+    recording, upstream, monkeypatch, capsys, stream
+):
+    async def unavailable(*args, **kwargs):
+        raise ValueError("private server error")
+
+    if stream:
+        upstream.health = {"websocket_port": 1234}
+    monkeypatch.setattr(model_log, "read_log_stream", unavailable)
+    cursor = model_log.begin()
+    _chat(recording.url)
+    result = {"turns": [{"user_message": "hi"}], "status": "FAIL"}
+    model_log.finish(cursor, result)
+    assert result["status"] == "FAIL"
+    assert result["model_log"]["requests"][0]["matching_turns"] == [1]
+    assert result["model_log"]["server_error"] == (
+        "ValueError" if stream else "no_stream"
+    )
+    warning = capsys.readouterr().err
+    assert "unavailable" in warning
+    assert "private" not in warning + json.dumps(result)
+
+
+def test_overflow_and_proxy_restart_are_visible(monkeypatch):
+    cursor = {
+        "url": "http://127.0.0.1:1",
+        "request_seq": 10,
+        "recording_id": "first",
+        "port": 1234,
+        "after": 10,
+    }
+    state = {
+        "recording_id": "first",
+        "request_seq": 13,
+        "requests": [{"seq": 13, "user_key": "private", "status": "private"}],
+    }
+    monkeypatch.setattr(model_log, "_get", lambda url: state)
+
+    async def rotated(*args, **kwargs):
+        return [{"seq": i, "line": "private"} for i in range(15, 315)]
+
+    monkeypatch.setattr(model_log, "read_log_stream", rotated)
+    result = {}
+    model_log.finish(cursor, result)
+    log = result["model_log"]
+    assert log["requests_dropped"] == 2
+    assert log["requests"] == [{"seq": 13, "matching_turns": []}]
+    assert len(log["server"]) == 256
+    assert log["server_dropped"] == 48
+    assert "private" not in json.dumps(log)
+    state["recording_id"] = "replacement"
+    model_log.finish(cursor, result)
+    assert "request_error" in result["model_log"]
+    assert "requests" not in result["model_log"]
+
+
+@pytest.mark.parametrize("workflow", ["eval_flagship", "eval_scenario_lane"])
+def test_recording_covers_non_fixture_categories_and_stops_with_lane(workflow):
+    source = (REPO_ROOT / ".github/workflows" / f"{workflow}.yml").read_text(
+        encoding="utf-8"
+    )
+    start = source.index("start_eval_proxy.ps1")
+    assert source.index("$extraArgs = @('--exclude-tag', 'live')") < start
+    assert start < source.index('Start-Isolated @("-m","gaia.ui.server"')
+    assert source.index("Stop-Process -Id $providerFault.Id") > source.index(
+        "finally {", start
+    )
+    assert "lemonade-task-*.log" not in source

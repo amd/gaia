@@ -106,6 +106,51 @@ test("every method makes exactly one IPC call and passes its arguments through i
   }
 });
 
+test("the CommonJS bridge exposes the sandbox's methods and returns every reply or unsubscribe function", async () => {
+  // The restricted VM above bypasses Jest's module loader. Exercise the real
+  // module too, with the same fake renderer and an independent set of globals.
+  const { ipcRenderer, listeners } = preload;
+  const exposed = {};
+  jest.isolateModules(() => {
+    jest.doMock("electron", () => ({
+      ipcRenderer,
+      contextBridge: { exposeInMainWorld: (name, api) => { exposed[name] = api; } },
+    }));
+    require(path.join(WEBUI, "preload.cjs"));
+  });
+  const methods = exposedFunctions(exposed);
+  const fullName = ([globalName, name]) => `${globalName}.${name}`;
+  expect(methods.map(fullName).sort()).toEqual(exposedFunctions(preload.exposed).map(fullName).sort());
+  const sent = [];
+  for (const [globalName, name, fn] of methods) {
+    const { args, result, made, isSubscription } = callWithMarkers(fn, name);
+    expect(made).toHaveLength(1);
+    const [{ channel, kind }] = made;
+    if (isSubscription) {
+      expect(kind).toBe("on");
+      const other = jest.fn();
+      const stopOther = fn(other);
+      result();
+      listeners.emit(channel, { sender: "main" }, { channel });
+      expect(args[0]).not.toHaveBeenCalled();
+      expect(other).toHaveBeenCalledWith({ channel });
+      stopOther();
+      expect(listeners.listenerCount(channel)).toBe(0);
+    } else if (kind === "invoke") {
+      await expect(result).resolves.toBe(`reply:${channel}`);
+    } else {
+      expect(kind).toBe("send");
+      expect(result).toBeUndefined();
+      sent.push(`${globalName}.${name}`);
+    }
+  }
+  // Only these methods are fire-and-forget. A send in place of an invoke silently loses the reply.
+  expect(sent.sort()).toEqual([
+    "gaiaBrowserPane.claimDraft", "gaiaBrowserPane.forgetChat", "gaiaBrowserPane.setBounds",
+    "gaiaBrowserPane.setView", "gaiaTerminal.resize", "gaiaTerminal.write",
+  ]);
+});
+
 test("a subscription hands the callback the payload, not the IPC event, and its return undoes it", () => {
   const { exposed, listeners, ipcRenderer } = preload;
   const cases = [
