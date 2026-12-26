@@ -1368,7 +1368,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Mobile access › Safety, limits and installing on your phone",
-        "- Your phone reaches this PC through ngrok, a third-party service. Anyone with the link can use GAIA until you turn mobile access off.\n- On the phone, **Add to Home Screen** (Safari's Share menu, or Chrome's menu) installs GAIA as an app that opens full screen.\n- To switch models, tap the chip under the message box. The menu shifts inward as it opens on a narrow screen. **Customize…** is at the bottom of the menu.\n- Access doesn't carry over: each time you turn mobile access on, scan the new QR code.\n- API keys, logs and the full-access default can't be read or changed from the phone.\n- Scheduled tasks are suspended while mobile access is on.\n\nMobile access uses ngrok, which you install once; see Mobile access says ngrok is required.",
+        "- Your phone reaches this PC through ngrok, a third-party service. Anyone with the link can use GAIA until you turn mobile access off.\n- On the phone, **Add to Home Screen** (Safari's Share menu, or Chrome's menu) installs GAIA as an app that opens full screen.\n- To switch models, tap the chip under the message box. **Customize…** is at the bottom of the menu.\n- Access doesn't carry over: each time you turn mobile access on, scan the new QR code.\n- API keys, logs and the full-access default can't be read or changed from the phone.\n- Scheduled tasks are suspended while mobile access is on.\n\nMobile access uses ngrok, which you install once; see Mobile access says ngrok is required.",
     ),
     (
         "agent_ui",
