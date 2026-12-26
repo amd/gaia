@@ -343,6 +343,7 @@ TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
         "python -c \"p = '" + d.work + "/f:" + plain + "'.split(':')\"",
         "python -c \"a={'d':'" + plain + "'}; b=['f'+'" + plain + "']\"",
         "python -c \"open('" + plain + " http://a'.split()[0])\"",
+        "tool \"http://a/b\"\"" + plain + "\"",
         "python -c \"open('" + plain + std::string(1100, ' ') + "'.strip())\"",
     };
 #ifdef _WIN32
@@ -364,6 +365,10 @@ TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
         if (inside == command || command.rfind("docker", 0) == 0) continue;
         EXPECT_EQ(ws.judgeCommand(inside, true, d.work).refusal, "") << shown(inside).substr(0, 300);
         EXPECT_EQ(judgeShellCommand(inside, d.work, {}, &ws).outsideWord, "") << shown(inside).substr(0, 300);
+    }
+    for (const char* command : {"echo $[ $(cat ../other/x) ]", "echo $((1 + `cat ../other/x`))", "echo $(( $[ $(cat ../other/x) ] ))",
+                                "cat ../other/x\r f.txt"}) {
+        EXPECT_NE(judgeShellCommand(command, d.work, {}, &ws).outsideWord, "") << command;
     }
     std::string many = "python -c \"x = [";
     for (int i = 0; i < 300; ++i) many += "'" + d.work + "/f" + std::to_string(i) + "', ";

@@ -585,6 +585,10 @@ public:
         Lexer lexer(text);
         if (!lexer.run(tokens)) {
             hide("its quoting can't be read");
+            // Git Bash drops a carriage return: the places it would then reach are named too.
+            std::string dropped = text;
+            dropped.erase(std::remove(dropped.begin(), dropped.end(), '\r'), dropped.end());
+            if (dropped.size() < text.size()) script(dropped, st, depth + 1);
             return;
         }
         if (lexer.processSubstitution) out_.compound = true;
@@ -640,6 +644,17 @@ private:
         // A Windows app usually has no HOME; the session gives the shell this one.
         if (name == "HOME") inherited = shellHomeFallback();
         return inherited.empty() ? Value{{}, true} : Value{{inherited}, false};
+    }
+
+    // The commands written in arithmetic text, to be judged like any other.
+    static void addCommandsIn(const std::string& arithmetic, std::vector<std::string>& subs) {
+        Word inside;
+        Lexer lexer(arithmetic);
+        if (!lexer.quotedText(inside)) return;  // the caller has already said it can't be followed
+        for (const Part& p : inside.parts) {
+            if (p.kind == Part::Sub) subs.push_back(p.text);
+            if (p.text.rfind("arith:", 0) == 0) addCommandsIn(p.text.substr(6), subs);
+        }
     }
 
     // True when evaluating arithmetic text could run a command: a substitution in it, or in a variable it names.
@@ -733,6 +748,7 @@ private:
                 if (pieces.empty()) pieces.push_back("");
             } else if (part.kind == Part::Unknown && part.text.rfind("arith:", 0) == 0) {
                 if (arithmeticRuns(part.text.substr(6), st)) hide("it does arithmetic on text that can run a command");
+                addCommandsIn(part.text.substr(6), subs);
                 pieces.push_back("0");
             } else {
                 if (part.kind == Part::Sub) subs.push_back(part.text);

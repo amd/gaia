@@ -120,12 +120,14 @@ void readWords(const std::string& text, const std::vector<size_t>& at, int depth
     for (const auto& [from, to] : lexer.comments) slice(from, to, false);
 }
 
-// Whether t[k] is inside a web address: https://host/a?b=/c.
-bool inAddress(const std::string& t, size_t k) {
+// Whether t[k] is inside a web address: https://host/a?b=/c. One that opens a quote of its own may be a place.
+bool inAddress(const std::string& line, const CmdWord& w, size_t k) {
+    const std::string& t = w.text;
     size_t from = k;
     while (from > 0 && std::string_view(kEnds).find(t[from - 1]) == std::string_view::npos) --from;
     const size_t at = t.find("://", from);
     if (at == std::string::npos || at >= k) return false;
+    if (k >= at + 3 && w.at[k] != w.at[k - 1] + 1 && std::string_view("'\"").find(line[w.at[k] - 1]) != std::string_view::npos) return false;
     size_t scheme = at;
     while (scheme > from && std::isalpha(static_cast<unsigned char>(t[scheme - 1]))) --scheme;
     static const std::set<std::string> kSchemes = {"http", "https", "ws", "wss", "ftp", "ftps", "sftp", "git", "ssh"};
@@ -196,7 +198,7 @@ std::vector<NamedPath> pathsNamed(const std::string& line, const std::vector<Cmd
             const std::string whole = "/" + cut + "/";
             const size_t up = whole.find("/../");
             if (!absolute && (cut == ".." || up == std::string::npos)) continue;
-            if (isRegexText(cut) || (!code && before == ':' && cut.rfind("//", 0) == 0) || inAddress(t, k)) continue;
+            if (isRegexText(cut) || (!code && before == ':' && cut.rfind("//", 0) == 0) || inAddress(line, w, k)) continue;
             size_t end = k;
             const size_t stop = (std::min)(closed ? close : t.size(), k + kLongestPath);
             while (end < stop && (w.quoted[end] || std::string_view(kEnds).find(t[end]) == std::string_view::npos)) ++end;
