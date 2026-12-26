@@ -460,3 +460,14 @@
 .doc-folder-job-file.is-failed .doc-folder-job-state { color: var(--danger); }
 .doc-folder-job-file.is-queued, .doc-folder-job-file.is-cancelled { opacity: 0.7; }
 .doc-folder-job-file.is-failed .doc-folder-job-reason { flex-basis: 100%; color: var(--danger); }
+
+.doc-folder-hint {
+    display: block;
+    color: var(--text-secondary);
+    font-size: var(--fs-caption);
+    overflow-wrap: anywhere;
+}
+.library-more {
+    align-self: flex-start;
+    margin-block: 6px;
+}

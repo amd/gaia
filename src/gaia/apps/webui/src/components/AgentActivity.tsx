@@ -9,6 +9,7 @@ import {
     AlertCircle,
     Search,
     FileText,
+    Files,
     Terminal,
     BookOpen,
     Database,
@@ -1215,6 +1216,18 @@ const STEPS_WINDOW_MIN_ROWS = 8;
 function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
     const scrollRef = useRef<HTMLDivElement>(null);
     const followRef = useRef(follow);
+    // Opening the live log can put its newest step behind the composer.
+    // Move only on mount, never chase the reader as more steps arrive.
+    useLayoutEffect(() => {
+        const log = scrollRef.current;
+        const chat = log?.closest<HTMLElement>('.messages-scroll');
+        if (!log || !chat || !followRef.current) return;
+        const viewport = chat.getBoundingClientRect();
+        const bottom = log.getBoundingClientRect().bottom;
+        const top = (log.closest('.flow-group') ?? log).getBoundingClientRect().top;
+        const shift = Math.min(bottom - viewport.bottom + 12, top - viewport.top);
+        if (shift > 0) chat.scrollTop += shift;
+    }, []);
     // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
     const markFade = useCallback(() => {
         const el = scrollRef.current;
@@ -1581,8 +1594,15 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const steps = rows.filter((r) => r.type === 'tool' || r.type === 'thinking');
     const current = [...steps].reverse().find((r) => r.active) ?? steps[steps.length - 1];
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
+    // Keep a stable line through a batch. A specific status or the model's own
+    // explanation always wins, and each filename stays in the disclosure.
+    const reading = !between && !waiting && !status && !writing && steps.length >= 3
+        && current === steps[steps.length - 1] && steps.slice(-3).every((r) =>
+            r.type === 'tool' && (r.tool === 'read_file' || r.tool === 'file_read')
+            && !r.modelTitle && r.success !== false && !r.skipped && !r.timedOut && !declinedCall(r));
     let title: string;
-    if (writing && !current?.active) title = t('activity.writing');
+    if (reading) title = t('activity.readingFiles');
+    else if (writing && !current?.active) title = t('activity.writing');
     else if (!current) title = t('activity.thinking');
     // The line's clock already counts, so the title never carries a second time.
     else if (current.type === 'thinking') title = t('activity.thinking');
@@ -1616,8 +1636,10 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
                     settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
                 />
                 {/* Keyed by what runs, so the words fade over when the turn moves on. */}
-                <span key={between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
-                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
+                <span key={reading ? 'reads' : between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
+                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : reading ? (
+                        <span className="flow-read-stack"><Files size={15} />{title}</span>
+                    ) : <RowLine text={title} />}
                 </span>
                 <UnaskedMark mode={call?.autoApproved} />
                 {doneSteps > 0 && <span className="flow-live-count">{t.plural('activity.stepsDone', doneSteps)}</span>}

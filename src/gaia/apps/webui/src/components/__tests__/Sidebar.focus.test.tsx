@@ -58,3 +58,13 @@ describe('Sidebar keyboard focus', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Unpin Dinner ideas' })).toHaveFocus());
     });
 });
+
+it('keeps a deep unpinned chat visible after focus returns to it', async () => {
+    const sessions = Array.from({ length: 42 }, (_, i) => ({
+        ...chat(String(i), 'Notes ' + i), updated_at: '2024-01-01T00:00:00Z', pinned: i === 41,
+    }));
+    useChatStore.setState({ sessions });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('Unpin Notes 41'));
+    await waitFor(() => expect(screen.getByLabelText('Pin Notes 41')).toHaveFocus());
+});

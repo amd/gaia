@@ -989,6 +989,9 @@ constexpr SectionEntry kSections[] = {
          "  to download a model never hides behind the line. If a local model spends a\n"
          "  whole reply thinking without answering, the line reads \"Trying again without\n"
          "  extended reasoning\" while GAIA asks it once more with thinking off.\n"
+         "- **Reading files** groups a run of three or more file reads under one label.\n"
+         "  The count tracks completed steps across the turn. Open the line to see\n"
+         "  individual filenames and the latest step.\n"
          "- **On a longer job** GAIA first lists the stages it will go through, two to\n"
          "  five short lines in its own words (\"Get the price\", \"Check market signals\",\n"
          "  \"Weigh the evidence\"), and ticks each one off as it finishes. The list stays\n"
@@ -999,15 +1002,15 @@ constexpr SectionEntry kSections[] = {
          "- **Open a step** for what went in and what came out: the command or the file\n"
          "  name in one block and its output in another, with a note when GAIA ran it\n"
          "  without asking because Full access was on. A step that failed says\n"
-         "  \"failed\" at the end of its row and why when you open it. **Details** under\n"
-         "  the output shows the tool's name, its raw arguments and, for a command, the\n"
-         "  folder it ran in and its exit code.\n"
-         "- **Once the answer is in**, the whole turn folds into one muted line above it",
+         "  \"failed\" at the end of its row and why when you open it. **Details** under",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
-     "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
+     "  the output shows the tool's name, its raw arguments and, for a command, the\n"
+         "  folder it ran in and its exit code.\n"
+         "- **Once the answer is in**, the whole turn folds into one muted line above it\n"
+         "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
          "  card, with the notes and steps. The line says what GAIA did for you: picking up\n"
          "  a skill, looking up a tool, or a web page another one replaced shows only in\n"
          "  the card. A turn with stages opens to its stages, all\n"
@@ -1574,7 +1577,11 @@ constexpr SectionEntry kSections[] = {
          "The list shows the open chat's documents first, under **In this chat**, then the\n"
          "rest under **Other documents**. Each row has the name, then its size, when it\n"
          "was added and which other chats use it. The buttons at the row's end open its\n"
-         "folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
+         "folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.\n"
+         "When names repeat, the folder appears below each name if GAIA knows it.\n"
+         "With more than five files, filter by filename or folder across the whole library.\n"
+         "Large groups start with 30 files and keep failed and pending files visible.\n"
+         "Choose **Show 30 more** to continue browsing.",
      "",
      ""},
     {"agent_ui",
@@ -2101,7 +2108,11 @@ constexpr SectionEntry kSections[] = {
      "settings.general"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Search chats",
-     "- **Search chats** (`Ctrl+K`, `\342\214\230K` on macOS): finds a chat by its title or by\n"
+     "- Large groups from before yesterday show their total and the first 30 chats.\n"
+         "  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n"
+         "  when you haven't opened the rest. Your current chat, unread chats and chats\n"
+         "  still working or queued stay visible.\n"
+         "- **Search chats** (`Ctrl+K`, `\342\214\230K` on macOS): finds a chat by its title or by\n"
          "  anything said in it, ignoring case and accents, so `resume` also finds `R\303\251sum\303\251`. A chat that\n"
          "  matched inside a message shows the line around the match. Use the arrow keys\n"
          "  and `Enter` to open a result, `Escape` to clear. Private chats are searched\n"

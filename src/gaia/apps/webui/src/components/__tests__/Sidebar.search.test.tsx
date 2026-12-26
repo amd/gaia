@@ -233,3 +233,19 @@ describe('splitMatch', () => {
         expect(splitMatch('Die Straße hier', 'strasse')).toEqual({ before: 'Die ', match: 'Straße', after: ' hier' });
     });
 });
+
+it('pages old chats without losing keyboard focus, active work or deep search hits', async () => {
+    const sessions = Array.from({ length: 400 }, (_, i) => chat(String(i), 'Archive ' + i, new Date(2025, 0, 1)));
+    Object.assign(sessions[390], { unread: true });
+    useChatStore.setState({ sessions, currentSessionId: '391', runningSessionIds: ['392'] });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(33);
+    for (const i of [390, 391, 392]) expect(within(list()).getByText('Archive ' + i)).toBeTruthy();
+    fireEvent.click(within(list()).getByText('Show 30 more'));
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(63);
+    expect(document.activeElement?.textContent).toContain('Archive 30');
+    await type('399');
+    expect(list().textContent).toContain('Archive 399');
+    await type('');
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(63);
+});

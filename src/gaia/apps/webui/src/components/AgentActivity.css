@@ -1321,3 +1321,26 @@ button.flow-stage-head:focus-visible .flow-stage-text {
     font-size: 12px;
     word-break: break-all;
 }
+
+/* A page lands once when a run of file reads begins. */
+.flow-read-stack {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-primary);
+    font-weight: var(--fw-title);
+}
+.flow-read-stack svg {
+    flex: none;
+    color: var(--text-secondary);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .flow-read-stack svg {
+        animation: pageLand var(--duration) var(--ease);
+    }
+    @keyframes pageLand {
+        from { transform: translateY(-5px) rotate(-18deg); opacity: 0; }
+        70% { transform: translateY(1px) rotate(3deg); }
+        to { transform: none; opacity: 1; }
+    }
+}

@@ -63,6 +63,7 @@ const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
 };
 
 /** Groups whose icons stay quiet until pointed at. */
+const HISTORY_PAGE = 30;
 const OLD_GROUPS = new Set<ListGroup['label']>(['Previous 7 days', 'Previous 30 days', 'Older']);
 
 const SHOW_AUTOMATED_KEY = 'gaia-show-automated-runs';
@@ -530,7 +531,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         return () => window.removeEventListener('focus', onFocus);
     }, [currentSessionId, currentUnread, markRead]);
 
-    // The row a phone user just pinned or unpinned; it changes groups, so it is followed and marked briefly.
+    // Keep the last unpinned or restored row visible after its focus effect clears.
+    const [revealedId, setRevealedId] = useState<string | null>(null);
+    const [historyLimits, setHistoryLimits] = useState<Partial<Record<ListGroup['label'], number>>>({});
+    // Follow a pinned chat across groups on the phone.
     const [movedId, setMovedId] = useState<string | null>(null);
     // Pinning regroups the row and remounts it; a keyboard user's focus goes back to its pin button.
     const [pinFocusId, setPinFocusId] = useState<string | null>(null);
@@ -617,6 +621,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         closeOnMobile();
     }, [setCurrentSession, setMessages, closeOnMobile]);
     const pinRow = useCallback((id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => {
+        if (!pinned) setRevealedId(id);
         if (follow) setMovedId(id);
         if (byKeyboard) setPinFocusId(id);
         void pin(id, pinned);
@@ -716,6 +721,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         pendingRemovalRef.current = null;
         setPendingRemoval(null);
         if (pending) {
+            setRevealedId(pending.id);
             setRestoreFocusId(pending.id);
         }
     }, []);
@@ -836,11 +842,26 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     {groups.length === 0 && (
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
-                    {groups.map((g) => (
+                    {groups.map((g) => {
+                        // Search and keyboard navigation share the complete result set.
+                        const paged = !q && OLD_GROUPS.has(g.label) && g.sessions.length > HISTORY_PAGE;
+                        const limit = historyLimits[g.label] ?? HISTORY_PAGE;
+                        const next: Session[] = [];
+                        const visible = !paged ? g.sessions : g.sessions.filter((s, i) => {
+                            if (i < limit || s.unread || messageQueues[s.id]?.length ||
+                                s.id === currentSessionId || s.id === revealedId ||
+                                s.id === restoreFocusId || s.id === contextSession?.id || s.id === renameTargetId ||
+                                live.running.includes(s.id) || live.queued.includes(s.id)) return true;
+                            if (next.length < HISTORY_PAGE) next.push(s);
+                            return false;
+                        });
+                        return (
                         <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
-                            <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
+                            <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}
+                                {paged && <span className="sb-total">{g.sessions.length}</span>}
+                            </h2>
                             <ul>
-                                {g.sessions.map((s) => {
+                                {visible.map((s) => {
                                     const status = sessionRowStatus(s, live);
                                     // A finished chat you have read needs no clock; one that shares its title does.
                                     const timed = status === 'waiting' || (!!s.unread && s.id !== currentSessionId);
@@ -879,8 +900,18 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                     );
                                 })}
                             </ul>
+                            {next.length > 0 && (
+                                <button type="button" className="sb-filter" onClick={() => {
+                                    const end = g.sessions.indexOf(next[next.length - 1]) + 1;
+                                    setHistoryLimits((prev) => ({ ...prev, [g.label]: end }));
+                                    setRestoreFocusId(next[0].id);
+                                }}>
+                                    {t('out.more', { n: next.length })}
+                                </button>
+                            )}
                         </section>
-                    ))}
+                        );
+                    })}
                     {hiddenCount > 0 && (
                         <button
                             type="button"

@@ -122,7 +122,7 @@ describe('the library filter', () => {
         fireEvent.change(screen.getByRole('searchbox', { name: 'Filter documents' }), { target: { value: 'GARDEN' } });
 
         expect(screen.getByText('garden-notes.txt')).toBeVisible();
-        expect(screen.getByText('report-0.pdf')).not.toBeVisible();
+        expect(screen.queryByText('report-0.pdf')).toBeNull();
     });
 
     it('says so when nothing matches', async () => {
@@ -142,4 +142,35 @@ describe('the library filter', () => {
 
         expect(screen.queryByRole('searchbox', { name: 'Filter documents' })).toBeNull();
     });
+});
+
+it('distinguishes duplicates and searches folders beyond the first page', async () => {
+    const docs = Array.from({ length: 600 }, (_, i) => ({
+        ...doc(String(i), 'notes.md', 0), filepath: 'C:\\Team' + i + '\\notes.md',
+    }));
+    mockedApi.listDocuments.mockResolvedValue(listing(docs));
+    const { container } = render(<DocumentLibrary />);
+    await screen.findByText('C:\\Team0');
+    expect(container.querySelectorAll('.doc-row')).toHaveLength(30);
+    fireEvent.click(screen.getByText('Show 30 more'));
+    expect(container.querySelectorAll('.doc-row')).toHaveLength(60);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'team599' } });
+    expect(screen.getByText('C:\\Team599')).toBeVisible();
+    expect(container.querySelectorAll('.doc-row')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Remove.*Team599/ })).toBeVisible();
+});
+
+it('counts only newly revealed files when failures sit beyond the first page', async () => {
+    const docs = Array.from({ length: 66 }, (_, i) => doc(String(i), 'item-' + i + '.md', 0));
+    for (const file of docs) delete file.indexing_status;
+    docs[32].indexing_status = 'failed';
+    docs[56].indexing_status = 'failed';
+    mockedApi.listDocuments.mockResolvedValue(listing(docs));
+    const { container } = render(<DocumentLibrary />);
+    await screen.findByText('item-56.md');
+    expect(container.querySelectorAll('.doc-row')).toHaveLength(32);
+    fireEvent.click(screen.getByText('Show 30 more'));
+    expect(container.querySelectorAll('.doc-row')).toHaveLength(62);
+    fireEvent.click(screen.getByText('Show 4 more'));
+    expect(container.querySelectorAll('.doc-row')).toHaveLength(66);
 });
