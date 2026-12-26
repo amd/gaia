@@ -579,10 +579,11 @@ def _list_models(
     *,
     offer_optional: bool = True,
     hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+    health: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit.
 
-    *hardware* is a ``_read_hardware`` already under way.
+    *hardware* and *health* are server reads already under way.
     """
     from gaia.installer import model_choice
     from gaia.llm.backend_support import (
@@ -609,15 +610,18 @@ def _list_models(
         _untested_engines_offered() if provider == LOCAL else (True, [])
     )
     offered: List[str] = []
+    hidden: Dict[str, str] = {}
     if provider == LOCAL:
         offered = [*_suggested_local_models()]
         if offer_optional:
-            offered += _optional_models_that_fit(
+            optional, hidden = _local_download_options(
                 [str(m.get("id")) for m in listed if m.get("id")],
                 experimental=experimental,
                 keep=saved,
                 hardware=hardware,
+                version=health().get("version") if health else None,
             )
+            offered += [*optional, *hidden]
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
     npu_kept = [*offered, *_last_local_model()]
@@ -663,11 +667,12 @@ def _list_models(
                 "price": None if provider == LOCAL else price_card(model_id),
             }
         )
-    # A custom model Lemonade has not registered yet is not in its list, nor is
-    # an FLM model before the NPU backend is in (its download installs that). Any
-    # other missing built-in is one this Lemonade cannot pull, so it stays out.
+    # A custom model may need registration. The FLM and experimental
+    # downloads below install the missing backend before the pull.
     for model_id in offered:
-        unlisted = model_id.startswith("user.") or runs_on_npu(model_id)
+        unlisted = (
+            model_id.startswith("user.") or runs_on_npu(model_id) or model_id in hidden
+        )
         if unlisted and not any(_model_ids_match(model_id, m["id"]) for m in out):
             req = find_model_requirement(model_id)
             out.append(
@@ -776,28 +781,38 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit(
+def _local_download_options(
     listed: List[str],
     *,
     experimental: bool,
     keep: List[str],
+    version: Optional[str],
     hardware: Optional[Callable[[], Dict[str, Any]]] = None,
-) -> List[str]:
-    """Optional local models to offer for download: only those this PC holds.
+) -> Tuple[List[str], Dict[str, str]]:
+    """Optional models that fit and built-ins hidden until engine installation.
     *listed* is the ids Lemonade lists; an untested NPU build also needs
     *experimental* (the Experimental backends switch) or to be in *keep*."""
-    from gaia.llm.lemonade_client import optional_chat_models_that_fit
+    from gaia.llm.lemonade_client import (
+        hidden_engine_models,
+        optional_chat_models_that_fit,
+    )
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
     try:
-        capacity = capacity_from_system_info((hardware or _read_hardware)())
+        info = (hardware or _read_hardware)()
+        capacity = capacity_from_system_info(info)
     except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
-        return []
-    return optional_chat_models_that_fit(
+        return [], {}
+    optional = optional_chat_models_that_fit(
         capacity, listed, experimental=experimental, keep=keep
     )
+    hidden = hidden_engine_models(info, version)
+    # GAIA does not install backends on the user's own server.
+    if hidden and _uses_users_server():
+        hidden = {}
+    return optional, hidden
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:
@@ -2594,7 +2609,7 @@ def provider_models(
         with ThreadPoolExecutor(max_workers=2) as pool:
             hardware = pool.submit(_read_hardware).result
             health = pool.submit(_read_health).result
-            models = _list_models(LOCAL, hardware=hardware)
+            models = _list_models(LOCAL, hardware=hardware, health=health)
             return {
                 "provider": LOCAL,
                 **_local_report(models, db, hardware=hardware, health=health),

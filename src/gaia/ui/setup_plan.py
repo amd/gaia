@@ -468,6 +468,7 @@ def _catalog(
     system_info: Optional[Dict[str, Any]] = None,
     *,
     experimental: bool,
+    allow_backend_install: bool = True,
 ) -> List[Dict[str, Any]]:
     """Every model setup can pull or use: the plan, GAIA's chat models, each
     chat model already downloaded in this Lemonade (FLM included), and each
@@ -488,7 +489,10 @@ def _catalog(
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
+        hidden_engine_models,
         is_cloud_model_entry,
+        lemonade_server_version,
+        preinstalled_engine_recipe,
         runs_on_npu,
     )
     from gaia.sd.settings import DEFAULT_IMAGE_MODEL, image_model_choices
@@ -566,6 +570,10 @@ def _catalog(
     on_disk = bytes_already_on_disk(client, pending, store_path) if pending else {}
     base = INIT_PROFILES[profile]["models"] or []
 
+    hidden = hidden_engine_models(
+        system_info,
+        lemonade_server_version(client) if client and allow_backend_install else None,
+    )
     catalog = []
     for model_id in order:
         entry = entry_for(model_id)
@@ -588,9 +596,11 @@ def _catalog(
             if is_image
             else model_choice.roles_for(model_id, chat_id)
         )
-        # Lemonade lists no FLM model before its backend is in; GAIA knows it anyway.
-        recipe = (entry or {}).get("recipe") or (
-            "flm" if runs_on_npu(model_id) else None
+        # The fit check needs the engine's memory cost even before installation.
+        recipe = (
+            (entry or {}).get("recipe")
+            or hidden.get(model_id)
+            or ("flm" if runs_on_npu(model_id) else None)
         )
         fit = model_choice.backend_fit(
             model_choice.memory_fit(model_id, full, capacity, recipe),
@@ -650,6 +660,12 @@ def _catalog(
                 or (
                     fit["fits"] is not False
                     and not same(model_id, FLASH_OPTION_MODEL_NAME)
+                    and (
+                        client is None
+                        or entry is not None
+                        or not preinstalled_engine_recipe(model_id)
+                        or model_id in hidden
+                    )
                 ),
                 **fit,
             }
@@ -749,6 +765,7 @@ def build_plan(
             selected,
             system_info,
             experimental=experimental,
+            allow_backend_install=lemonade["mode"] != "external",
         )
     except (GaiaConfigError, ModelFitError) as e:
         raise SetupPlanError(str(e)) from e

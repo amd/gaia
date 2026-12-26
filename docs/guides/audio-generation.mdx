@@ -28,7 +28,13 @@ and [model registry](https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/
 1. Choose a chat model with the full tool tier. In **Settings → Abilities →
    Features**, turn on **Pictures and sound**. See [Features](/guides/features)
    for the available modes. When launching `gaiacpp` directly, omit `--no-media`.
-2. Install or download the desired model in Lemonade Server.
+2. In Lemonade Server, install a compatible backend for the recipe in the
+   table above, then download the model. Starting with Lemonade 2026.52,
+   models that require an experimental or guest backend can stay hidden
+   until you install it. From the terminal, use `lemonade backends`
+   to find a compatible backend. For example, if Lemonade lists Vulkan as
+   installable for ACE-Step, run `lemonade backends install acestep:vulkan`
+   before downloading `ACE-Step-Music`.
 3. Ask GAIA to list the available audio generators.
 4. Ask for instrumental music or a sound effect, specifying the style or sound.
 5. In the Agent UI, the track appears in the chat with a player, its file name

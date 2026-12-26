@@ -81,6 +81,32 @@ def sent(monkeypatch, lemonade_lists):
     return calls
 
 
+def test_settings_prepares_loom_before_its_pull(monkeypatch, sent):
+    model = lc.LOOM_DEFAULT_MODEL_NAME
+
+    def prepare(_client, model_id):
+        sent.append(("prepare", model_id))
+
+    monkeypatch.setattr(lc.LemonadeClient, "ensure_engine_backend", prepare)
+    asyncio.run(system._stream_lemonade_pull(model, False))
+    assert sent == [("prepare", model), {"model_name": model, "stream": True}]
+
+
+def test_settings_stops_before_pull_if_loom_install_fails(monkeypatch, sent):
+    model = lc.LOOM_DEFAULT_MODEL_NAME
+
+    def refuse(_client, _model_id):
+        raise lc.EngineBackendError("Loom install failed")
+
+    monkeypatch.setattr(lc.LemonadeClient, "ensure_engine_backend", refuse)
+    monkeypatch.setattr(system, "_download_progress", {})
+    asyncio.run(system._stream_lemonade_pull(model, False))
+    assert sent == []
+    progress = system._get_download_progress(model)
+    assert progress["state"] == "error"
+    assert progress["message"] == "Loom install failed"
+
+
 def test_custom_model_pull_carries_its_registration(sent):
     asyncio.run(system._stream_lemonade_pull(lc.GPT_OSS_20B_MODEL_NAME, False))
     assert sent == [
