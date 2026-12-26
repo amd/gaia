@@ -200,6 +200,34 @@ describe('What GAIA knows about you', () => {
         expect(within(banner).getByRole('button', { name: /Undo/ })).toBeEnabled();
     });
 
+    it('hides unverified quotes on a partial lookup failure and rechecks them on retry', async () => {
+        const hidden = { id: 'now-private', content: 'Private quote', revision: 'r1' };
+        const valid = { id: 'check-again', content: 'Public quote', revision: 'r2' };
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [hidden, valid] });
+        const props = { memoryEnabled: true, onChanged: vi.fn(), onOpenAdvanced: vi.fn(), showToast: vi.fn() };
+        const { rerender } = render(<MemoryDashboardAboutYou {...props} reloadKey={0} />);
+        fireEvent.click(await screen.findByRole('button', { name: /Forget: Lives in Calgary/ }));
+        const banner = await screen.findByRole('status');
+        expect(within(banner).getByText(hidden.content)).toBeVisible();
+
+        mockedApi.getKnowledge.mockResolvedValue({ items: [TEAL], total: 203, offset: 0, limit: 200 });
+        mockedApi.getKnowledgeItem
+            .mockResolvedValueOnce(row({ ...hidden, sensitive: true }))
+            .mockRejectedValueOnce(new ApiError('unavailable', 500, 'error', null))
+            .mockResolvedValueOnce(row({ ...hidden, sensitive: true }))
+            .mockResolvedValueOnce(row(valid));
+        rerender(<MemoryDashboardAboutYou {...props} reloadKey={1} />);
+        const retry = await screen.findByRole('button', { name: 'Try again' });
+        expect(banner).not.toHaveTextContent(/quote/);
+        expect(within(banner).getByRole('button', { name: /Undo/ })).toBeEnabled();
+        expect(within(banner).queryByRole('button', { name: /Forget this too/ })).toBeNull();
+
+        fireEvent.click(retry);
+        expect(await within(banner).findByText(valid.content)).toBeVisible();
+        expect(banner).not.toHaveTextContent(hidden.content);
+        expect(mockedApi.getKnowledgeItem).toHaveBeenCalledTimes(4);
+    });
+
     it('withdraws a stale suggestion and leaves Undo for the original memory', async () => {
         const suggestion = { id: 'n', content: 'I reside in Calgary', revision: 'old' };
         mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [suggestion] });

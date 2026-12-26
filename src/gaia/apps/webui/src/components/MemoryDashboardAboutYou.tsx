@@ -364,7 +364,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                             <Undo2 size={12} /> {t('mem.about.undo')}
                         </button>
                     )}
-                    {entry.suggestions.length > 0 && (
+                    {!loadError && entry.suggestions.length > 0 && (
                         <div className="mem-about-suggestions">
                             {t('mem.about.suggestions', { count: entry.suggestions.length })}
                             {entry.suggestions.map(s => (
