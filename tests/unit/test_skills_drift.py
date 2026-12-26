@@ -17,6 +17,8 @@ install stopped recording them.
 from __future__ import annotations
 
 import argparse
+import os
+import time
 
 import pytest
 
@@ -587,6 +589,44 @@ def _drop_digest(root, name):
     lock = SkillLock.load(root)
     lock.get(name).content_digest = ""
     lock.save()
+
+
+def _pack(home, name, skill, age_s):
+    folder = home / "cache" / "gaiacpp-skills" / name
+    (folder / skill).mkdir(parents=True)
+    (folder / skill / "SKILL.md").write_text(
+        f"---\nname: {skill}\ndescription: d\nversion: 1.0.0\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    (folder / ".complete").touch()
+    when = time.time() - age_s
+    os.utime(folder, (when, when))
+
+
+def test_skill_list_marks_the_built_in_skills_of_the_version_in_use(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    _pack(tmp_path, "old", "retired-skill", age_s=900)
+    _pack(tmp_path, "new", "summarize-it", age_s=0)
+
+    skills_cli.handle(_list_args(root="agent-bundled"))
+
+    out = capsys.readouterr().out
+    row = next(line for line in out.splitlines() if line.startswith("summarize-it"))
+    assert "built-in" in row
+    assert "retired-skill" not in out
+    assert "once the agent has run" not in out
+
+
+def test_skill_list_says_when_the_built_in_skills_are_not_known_yet(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+
+    skills_cli.handle(_list_args(root="agent-bundled"))
+
+    assert "built-in skills are listed here once" in capsys.readouterr().out
 
 
 def test_relock_refuses_to_stamp_a_digest_onto_a_pre_digest_attested_entry(

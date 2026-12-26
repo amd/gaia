@@ -31,8 +31,9 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.skills.errors import SkillError, SkillNotFoundError, SkillValidationError
 from gaia.skills.format import (
@@ -602,13 +603,24 @@ def _manager() -> SkillManager:
 
 
 def _manager_for(args: argparse.Namespace) -> SkillManager:
-    """The CLI manager, plus any agent-bundled roots named by ``--agent-dir``."""
-    agent_skill_dirs = getattr(args, "agent_skill_dirs", None)
-    if not agent_skill_dirs:
+    """The CLI manager, plus GAIA's built-in skills and any ``--agent-dir`` ones."""
+    dirs = list(getattr(args, "agent_skill_dirs", None) or [])
+    builtin = _builtin_skills_dir()
+    if builtin is not None:
+        dirs.append(str(builtin))
+    if not dirs:
         return _manager()
-    return SkillManager(
-        project_dir=default_project_dir(), agent_skill_dirs=agent_skill_dirs
-    )
+    return SkillManager(project_dir=default_project_dir(), agent_skill_dirs=dirs)
+
+
+def _builtin_skills_dir() -> Optional[Path]:
+    """The skills the installed agent carries, where it last unpacked them.
+
+    gaiacpp marks its own pack on every start, so the newest is the one in use
+    (``embedded_skills.cpp``). None until the agent has run once.
+    """
+    packs = (gaia_home() / "cache" / "gaiacpp-skills").glob("*/.complete")
+    return max((p.parent for p in packs), key=lambda p: p.stat().st_mtime, default=None)
 
 
 def _handle_list(args: argparse.Namespace) -> int:
@@ -655,6 +667,7 @@ def _handle_list(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return EXIT_INVALID if errors or lock_error else EXIT_OK
 
+    builtin = _builtin_skills_dir()
     if not skills:
         print("No skills found. Searched:")
         for root in manager.roots:
@@ -665,10 +678,15 @@ def _handle_list(args: argparse.Namespace) -> int:
         print(f"{'NAME':<28} {'VERSION':<10} {'TIER':<13} {'ROOT':<14} TOOLS")
         for skill in skills:
             tools = ", ".join(skill.tool_names) or "-"
+            root = skill.root or "-"
+            if builtin is not None and Path(skill.directory).parent == builtin:
+                root = "built-in"
             print(
                 f"{skill.name:<28} {skill.version or '-':<10} "
-                f"{skill.security_tier:<13} {skill.root or '-':<14} {tools}"
+                f"{skill.security_tier:<13} {root:<14} {tools}"
             )
+    if builtin is None:
+        print("\nGAIA's built-in skills are listed here once the agent has run.")
 
     for shadow in manager.shadowed():
         print(
