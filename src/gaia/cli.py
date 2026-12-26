@@ -806,7 +806,9 @@ def _registry_with_agent(agent_id: str):
 
 def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     """Run ``gaia chat --agent <id>`` on an agent *registry* already holds."""
+    from gaia.agents.base.console import SilentConsole
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
+    from gaia.utils.terminal_text import sanitize_terminal_text
 
     debug = kwargs.get("debug", False)
     create_kwargs = {
@@ -847,6 +849,12 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
 
     def _ask(text: str) -> bool:
         result = agent.process_query(text, trace=trace)
+        # Any other console has already printed the answer.
+        console = agent.console
+        if isinstance(console, SilentConsole) and console.silence_final_answer:
+            answer = result.get("result")
+            if answer:
+                print(sanitize_terminal_text(str(answer)), flush=True)
         if show_stats and result.get("duration"):
             agent.console.display_stats(result)
         return result.get("status") == "success"
