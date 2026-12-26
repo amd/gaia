@@ -204,6 +204,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         // The arrow keys belong to the search field and its results while they are in use.
         if (searching || e.target instanceof HTMLInputElement) return;
+        // Quit is not a page to move between.
+        if ((e.target as HTMLElement).closest('.settings-nav-quit')) return;
         const homes = SETTINGS_GROUPS.map((g) => g.shown[0]);
         // Moving through a phone's list only moves focus: opening a page would replace the list.
         const at = listOnly ? homes.findIndex((id) => id === (e.target as HTMLElement).dataset.section) : homes.indexOf(group.shown[0]);

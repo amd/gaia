@@ -59,6 +59,7 @@ describe("installWindowKeys", () => {
       on: (name, fn) => { handlers[name] = fn; },
       getZoomLevel() { return this.level; },
       setZoomLevel(l) { this.level = l; },
+      executeJavaScript: jest.fn(async () => false),
       reload: jest.fn(),
       toggleDevTools: jest.fn(),
       press(input) {
@@ -80,13 +81,45 @@ describe("installWindowKeys", () => {
     expect(wc.level).toBe(0);
   });
 
-  test("Ctrl+Q quits once, however long it is held", () => {
+  const settled = () => new Promise((r) => setImmediate(r));
+
+  test("Ctrl+Q quits once, however long it is held", async () => {
     const wc = fakeContents();
     const onQuit = jest.fn();
     installWindowKeys(wc, { devTools: false, onQuit });
-    expect(wc.press(down("q", { control: true })).preventDefault).toHaveBeenCalled();
+    wc.press(down("q", { control: true }));
     wc.press({ ...down("q", { control: true }), isAutoRepeat: true });
+    await settled();
     expect(onQuit).toHaveBeenCalledTimes(1);
+  });
+
+  test("in the terminal, Ctrl+Q goes to the shell and GAIA stays open", async () => {
+    const wc = fakeContents();
+    const onQuit = jest.fn();
+    wc.executeJavaScript.mockResolvedValue(true);
+    installWindowKeys(wc, { devTools: false, onQuit });
+    expect(wc.press(down("q", { control: true })).preventDefault).not.toHaveBeenCalled();
+    await settled();
+    expect(onQuit).not.toHaveBeenCalled();
+  });
+
+  test("Ctrl+Q still quits when the page can't answer", async () => {
+    const wc = fakeContents();
+    const onQuit = jest.fn();
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    wc.executeJavaScript.mockRejectedValue(new Error("gone"));
+    installWindowKeys(wc, { devTools: false, onQuit });
+    wc.press(down("q", { control: true }));
+    await settled();
+    expect(onQuit).toHaveBeenCalledTimes(1);
+
+    jest.useFakeTimers();
+    wc.executeJavaScript.mockReturnValue(new Promise(() => {}));
+    wc.press(down("q", { control: true }));
+    await jest.advanceTimersByTimeAsync(1000);
+    jest.useRealTimers();
+    console.error.mockRestore();
+    expect(onQuit).toHaveBeenCalledTimes(2);
   });
 
   test("reloads, and lets ordinary keys through", () => {

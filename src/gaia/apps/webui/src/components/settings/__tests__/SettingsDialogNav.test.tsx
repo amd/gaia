@@ -104,6 +104,17 @@ describe('Quit GAIA', () => {
         expect(quit).toHaveBeenCalledOnce();
     });
 
+    it('is not a page: the arrow keys leave it and the open page alone', () => {
+        inApp('native');
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        const button = screen.getByRole('button', { name: 'Quit GAIA' });
+        button.focus();
+        const page = document.querySelector('.settings-pane-title')?.textContent;
+        fireEvent.keyDown(button, { key: 'ArrowDown' });
+        expect(button).toHaveFocus();
+        expect(document.querySelector('.settings-pane-title')?.textContent).toBe(page);
+    });
+
     it('is left out in a browser, and on macOS, whose menu bar has it', () => {
         const { unmount } = render(<SettingsDialog onUseSkill={vi.fn()} />);
         expect(screen.queryByRole('button', { name: 'Quit GAIA' })).toBeNull();

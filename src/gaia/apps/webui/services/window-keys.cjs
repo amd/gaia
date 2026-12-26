@@ -28,17 +28,37 @@ function windowKeyAction(input, { devTools }) {
   return null;
 }
 
+/** How long a page that doesn't answer can delay Ctrl+Q. */
+const FOCUS_CHECK_MS = 1000;
+const TERMINAL_HAS_KEYBOARD = "!!document.activeElement?.closest('.xterm')";
+
+/** Whether the keyboard is in the terminal, where Ctrl+Q belongs to the shell and its programs. */
+async function terminalHasKeyboard(webContents) {
+  let timer = null;
+  const giveUp = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), FOCUS_CHECK_MS);
+  });
+  try {
+    return (await Promise.race([webContents.executeJavaScript(TERMINAL_HAS_KEYBOARD), giveUp])) === true;
+  } catch (err) {
+    console.error(`[window-keys] Couldn't tell where the keyboard is, so Ctrl+Q quits: ${err.message}`);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Wire the keys onto a window's webContents; `onZoom` runs after each zoom key, `onQuit` on Ctrl+Q. */
 function installWindowKeys(webContents, { devTools, onQuit, onZoom = () => {} }) {
   webContents.on("before-input-event", (event, input) => {
     const action = windowKeyAction(input, { devTools });
     if (!action) return;
-    event.preventDefault();
     if (action === "quit") {
-      // A held key repeats; one press asks once.
-      if (!input.isAutoRepeat) onQuit();
+      // The key still reaches the page, so a terminal gets it. A held key repeats; one press asks once.
+      if (!input.isAutoRepeat) void terminalHasKeyboard(webContents).then((inTerminal) => inTerminal || onQuit());
       return;
     }
+    event.preventDefault();
     const level = webContents.getZoomLevel();
     if (action === "zoom-in") webContents.setZoomLevel(Math.min(ZOOM_MAX, level + ZOOM_STEP));
     else if (action === "zoom-out") webContents.setZoomLevel(Math.max(ZOOM_MIN, level - ZOOM_STEP));
