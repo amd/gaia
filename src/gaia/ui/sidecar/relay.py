@@ -626,6 +626,12 @@ def _dispatch_one(
                     request["args_truncated"] = True
             # Auto: answer what the check clears; say why on the prompt otherwise.
             auto_verdict = getattr(handler, "auto_verdict", None)
+            if getattr(handler, "active_relay_auto_session", None):
+                # The agent checked this call itself, and says why it asks.
+                auto_verdict = None
+                for key in ("auto_reason", "auto_reason_code", "auto_reason_detail"):
+                    if isinstance(event.get(key), str):
+                        request[key] = event[key]
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
@@ -687,6 +693,9 @@ def _dispatch_one(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
+            if skipped.get("mode") == "auto":
+                handler.note_auto_ran(tool, args)
+                return False
             mode = (
                 "workspace_access"
                 if skipped.get("mode") == "workspace_access"
@@ -1183,6 +1192,7 @@ def relay_query(
     read_timeout: float = 300.0,
     full_access: Optional[bool] = None,
     workspace_folders: Optional[List[str]] = None,
+    auto: Optional[Dict[str, Any]] = None,
     profile: RelayProfile = GAIA_PROFILE,
     session_id: Optional[str] = None,
     answers_confirmations: bool = False,
@@ -1287,6 +1297,11 @@ def relay_query(
     rides on ``/query`` itself, which the sidecar applies before the turn runs,
     so there is no window where the chat says Workspace and the agent asks;
     folders the sidecar refuses fail the request like any bad field.
+
+    *auto* is the chat's Auto mode, for a sidecar that decides gated calls
+    itself (``capabilities.auto_mode``): ``enabled``, the person's own
+    ``user_messages`` and the chat's ``folders``. ``None`` leaves the deciding
+    to :mod:`gaia.ui.auto_mode` here.
     """
     # A proxy pointed at one agent driven with another's profile would send
     # that agent's body shape to the wrong /v1/<agent> prefix and label its
@@ -1341,6 +1356,8 @@ def relay_query(
         # On the turn itself, so its first gated tool is already covered: the
         # sidecar applies it before the turn starts, session new or not.
         body["workspace_folders"] = list(workspace_folders)
+    if auto is not None and "session_id" in body:
+        body["auto"] = auto
     if changes_turn_id is not None:
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
@@ -1386,6 +1403,10 @@ def relay_query(
     # Lets a mid-run switch of the chat's mode reach this sidecar session too.
     handler.active_relay_mode_session = session_id if syncs_mode else None
     handler.active_relay_workspace_session = session_id if syncs_workspace else None
+    handler.active_relay_auto_session = session_id if "auto" in body else None
+    if "auto" in body:
+        # Read again now that a switch reaches the sidecar: one made just before didn't.
+        body["auto"] = {**body["auto"], "enabled": handler.auto_mode is True}
     syncs_internet = (
         internet_off is not None
         and "session_id" in body
@@ -1545,6 +1566,7 @@ def relay_query(
         handler.active_relay_proxy = None
         handler.active_relay_run_id = None
         handler.active_relay_mode_session = None
+        handler.active_relay_auto_session = None
         handler.active_relay_workspace_session = None
         handler.active_relay_internet_session = None
 

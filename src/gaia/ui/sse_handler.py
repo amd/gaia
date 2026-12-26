@@ -760,6 +760,8 @@ class SSEOutputHandler(OutputHandler):
     #: The sidecar session a relayed run keeps in step with the chat's
     #: permission mode; ``None`` when no relayed run is doing so.
     active_relay_mode_session: Optional[str] = None
+    #: Set while the running sidecar agent decides Auto's gated calls itself.
+    active_relay_auto_session: Optional[str] = None
 
     #: The sidecar session a relayed run keeps in step with the chat's
     #: Workspace mode and folders; ``None`` when no relayed run is doing so.

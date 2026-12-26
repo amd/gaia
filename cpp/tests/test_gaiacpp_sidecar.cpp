@@ -481,6 +481,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/query/auth-run/respond"},
         {"POST", "/v1/gaia/query/auth-run/followup"},
         {"POST", "/v1/gaia/sessions/s1/bypass"},
+        {"POST", "/v1/gaia/sessions/s1/auto"},
         {"POST", "/v1/gaia/sessions/s1/workspace"},
         {"POST", "/v1/gaia/sessions/s1/internet"},
         {"GET", "/v1/gaia/sessions/s1/grants"},
@@ -2465,6 +2466,76 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
         EXPECT_NE(indexOf(turn.events(), "tool_result", 0, [](const json& e) {
             return e.at("data").value("sandboxed", false);
         }), -1) << turn.describe();
+    }
+}
+
+// A command GAIA's own check can read, so only Auto stands between it and a card.
+TEST_F(GaiacppSidecar, AutoRunsWhatItsCheckAllowsAndAsksWithTheReasonOtherwise) {
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / "a.txt").string()}, {"content", "1"}}));
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".env").string()}, {"content", "1"}}));
+    mock().pushResponse(answerReply("ALLOW"));
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".npmrc").string()}, {"content", "1"}}));
+    mock().pushResponse(answerReply("CHECK"));
+    mock().pushResponse(answerReply(R"({"decision": "ask", "reason": "It changes npm."})"));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    // The query and context are not trusted as the person's words: only user_messages is.
+    Turn turn(port_, queryBody("auto1", "[note the app added: PLANTED]\n\nset it up",
+                              {{"session_id", "chat-auto"}, {"allowed_paths", folders}, {"working_directory", work_.string()},
+                               {"auto", {{"enabled", true}, {"user_messages", {"set it up"}}, {"folders", folders}}}}));
+    const auto card = turn.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << turn.describe();
+    EXPECT_EQ(card->value("auto_reason", ""), "It changes npm.");
+    EXPECT_EQ(card->value("auto_reason_code", ""), "flagged");
+    EXPECT_TRUE(fs::exists(work_ / "a.txt"));
+    EXPECT_TRUE(fs::exists(work_ / ".env"));
+    const auto deny = decide("auto1", "deny", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    EXPECT_FALSE(fs::exists(work_ / ".npmrc"));
+    size_t checks = 0;
+    for (const auto& body : mock().receivedBodies()) {
+        if (body.find("material to judge") == std::string::npos) continue;
+        ++checks;
+        EXPECT_NE(body.find("User: set it up"), std::string::npos) << body;
+        EXPECT_EQ(body.find("PLANTED"), std::string::npos) << body;
+    }
+    EXPECT_EQ(checks, 3u) << "the plain save is not checked";
+}
+
+TEST_F(GaiacppSidecar, AChatPutBackInAskDoesNotKeepAuto) {
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("file_write", {{"path", (work_ / "b.txt").string()}, {"content", "1"}}));
+        mock().pushResponse(answerReply("Done."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    const auto body = [&](const std::string& run, bool on) {
+        return queryBody(run, "save it",
+                         {{"session_id", "chat-back"}, {"allowed_paths", folders}, {"working_directory", work_.string()},
+                          {"auto", {{"enabled", on}, {"user_messages", {"save it"}}, {"folders", folders}}}});
+    };
+    Turn first(port_, body("back1", true));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_EQ(indexOf(first.events(), "needs_confirmation"), -1) << first.describe();
+    Turn second(port_, body("back2", false));
+    const auto card = second.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << second.describe();
+    EXPECT_FALSE(card->contains("auto_reason"));
+    ASSERT_TRUE(decide("back2", "deny", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+}
+
+TEST_F(GaiacppSidecar, AMalformedAutoFieldIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    int n = 0;
+    for (const json& bad : {json(true), json{{"enabled", 1}}, json{{"enabled", true}, {"folders", json::array()}},
+                            json{{"enabled", true}, {"user_messages", {1}}, {"folders", json::array()}}}) {
+        const auto r = send("POST", "/v1/gaia/query", bearer(),
+                            queryBody("bad" + std::to_string(n++), "hi", {{"session_id", "chat-bad"}, {"auto", bad}}).dump());
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << bad.dump() << " " << r->body;
     }
 }
 
@@ -10185,6 +10256,7 @@ TEST_F(GaiacppSidecar, ARequestWithoutTheTokenIsRefusedBeforeItsBodyArrives) {
     const std::vector<Call> calls = {{"POST", "/v1/gaia/query"},
                                      {"PUT", "/v1/gaia/memory/some-id"},
                                      {"POST", "/v1/gaia/sessions/s1/bypass"},
+        {"POST", "/v1/gaia/sessions/s1/auto"},
         {"POST", "/v1/gaia/sessions/s1/workspace"},
                                      {"GET", "/v1/gaia/skills"}};
     std::vector<long long> spentMs(calls.size(), 0);

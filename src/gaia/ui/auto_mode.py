@@ -1,7 +1,11 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Auto permission mode: GAIA decides which gated calls need the person.
+"""Auto permission mode for gaiapy chats: GAIA decides which gated calls need the person.
+
+gaiacpp decides for itself (``cpp/src/auto_review.cpp``); this copy goes when
+gaiapy does. ``tests/fixtures/auto_mode_cases.json`` holds the prompt and the
+decisions both are tested against, so change the two together.
 
 A gated call in Auto takes one of three routes, after Claude Code's auto mode:
 
@@ -186,6 +190,13 @@ class AutoReviewer:
         self._user_messages = [m for m in user_messages if m and m.strip()]
         self._ask_model = ask_model
         self._no_model_reason = no_model_reason
+
+    def material(self) -> Dict[str, List[str]]:
+        """What the person wrote and the chat's folders, for an agent that checks itself."""
+        return {
+            "user_messages": self._user_messages[-_USER_MESSAGES:],
+            "folders": list(self._folders),
+        }
 
     def heard(self, text: str) -> None:
         """Add the user's answer to a question asked during the turn."""

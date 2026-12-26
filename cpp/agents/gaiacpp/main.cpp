@@ -220,6 +220,7 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool autoMode = false;
     bool workspace = false;
     bool denyGated = false;
     bool verbose = false;
@@ -431,6 +432,8 @@ void printUsage() {
         "                            run without asking and every other gated tool still\n"
         "                            asks. With -p: only those edits run and every other\n"
         "                            gated tool is refused\n"
+        "  --auto                    With --stdio: GAIA checks each gated tool with the chat's\n"
+        "                            model and asks only before one that could do lasting harm\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
@@ -668,6 +671,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--verbose") cli.verbose = true;
         else if (a == "--deny-gated") cli.denyGated = true;
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--auto") cli.autoMode = true;
         else if (a == "--workspace") cli.workspace = true;
         else if (a == "--api-request") cli.apiRequest = true;
         else if (a == "--stdio-questions") cli.questions = true;
@@ -905,8 +909,10 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--accept-edits goes with --stdio, acp or -p");
     }
     if (cli.workspace && cli.mode != Cli::Mode::Stdio) usageError("--workspace goes with --stdio");
+    if (cli.autoMode && cli.mode != Cli::Mode::Stdio) usageError("--auto goes with --stdio");
     if (cli.apiRequest && (cli.mode != Cli::Mode::Stdio || !cli.historyFile.empty() ||
-                           cli.fullAccess || cli.acceptEdits || cli.workspace || cli.skipPermissions)) {
+                           cli.fullAccess || cli.acceptEdits || cli.autoMode || cli.workspace ||
+                           cli.skipPermissions)) {
         usageError("--api-request needs --stdio without a history file or permission overrides");
     }
     if (cli.resendAcrossRequests && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
@@ -1968,6 +1974,7 @@ int runStdio(const Cli& cli) {
         if (cli.workspace && (cli.fullAccess || cli.skipPermissions))
             usageError("--workspace conflicts with full access or automatic approval of all tools");
         so.workspace = cli.workspace;
+        so.autoMode = cli.autoMode;
         so.acceptEdits = cli.acceptEdits;
         so.preApproveTools = cli.preApproveTools;
         so.apiRequest = cli.apiRequest;

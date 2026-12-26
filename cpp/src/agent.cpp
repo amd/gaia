@@ -3399,6 +3399,33 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }
 }  // namespace
 
+std::string Agent::askAside(const std::string& prompt, int replyTokens, int timeoutSec) {
+    AgentConfig cfg = config();
+    cfg.streaming = false;
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    // A hosted model may think whatever it is told, so its reply gets room for that.
+    cfg.maxTokens = replyTokens + (resolveCloudProvider(cfg).empty() ? 0 : 512);
+    cfg.maxTokensFromWindow = false;
+    cfg.temperature = 0;
+    cfg.cardSampling = false;
+    cfg.reasoningEffort.clear();
+    cfg.llmRetries = 0;
+    struct SideCall {
+        int& timeout;
+        ~SideCall() { timeout = 0; }
+    } sideCall{sideCallTimeoutSec_};
+    sideCallTimeoutSec_ = timeoutSec;
+    Message ask;
+    ask.role = MessageRole::USER;
+    ask.content = prompt;
+    const LlmResult r = callLlm({ask}, "", cfg, false);
+    const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
+                            (std::max)(r.usage.completionTokens, 0);
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    return r.content;
+}
+
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
     // Internal replies (for example a document's listening script) are tool inputs.
     // Streaming them would expose private document text as the user's chat answer.

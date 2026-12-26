@@ -647,6 +647,13 @@ protected:
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.
     std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
 
+public:
+    /// One short side question to the model in use: no tools, thinking off, temperature 0, one try,
+    /// at most `timeoutSec`. Call on the turn's thread. Throws when no reply arrives.
+    std::string askAside(const std::string& prompt, int replyTokens, int timeoutSec);
+
+protected:
+
     /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
     /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
     /// The base agent can't tell what its tools do, so it says yes.

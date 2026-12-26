@@ -44,6 +44,7 @@ struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool workspace = false;
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    bool autoMode = false;     // GAIA checks each gated call and asks about the ones it flags
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool questions = false;    // live host opted into question_answer controls
     bool dev = false;          // step-by-step status lines
@@ -202,6 +203,10 @@ private:
     std::shared_ptr<AllowedToolsStore> grants_;
     bool fullAccess_;
     bool acceptEdits_;
+    bool auto_;
+    // What the person typed here: queries and answers. Never tool, file, page or event text.
+    std::vector<std::string> said_;
+    AutoVerdict reviewInAuto(const std::string& tool, const json& args, bool warned);
     bool workspace_;
     std::condition_variable doneCv_;
     std::condition_variable questionCv_;

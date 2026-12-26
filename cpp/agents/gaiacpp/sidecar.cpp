@@ -176,6 +176,8 @@ struct Run {
     bool canAsk = false;
     std::string questionId, answer;  // guarded by mu, separate from approval decisions
     bool unattended = false;     // nobody can answer an approval on this turn
+    // Auto: what the person wrote and the chat's folders, as the app sent them apart from its own notes.
+    std::vector<std::string> said, autoFolders;  // set before the turn; the turn's thread adds answers
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
@@ -449,6 +451,7 @@ struct Session {
     std::mutex startMu;  // held to start a turn, and while an idle chat's MCP servers are stopped
     std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
+    std::atomic<bool> autoMode{false};
     std::mutex workspaceMu;
     std::vector<std::string> workspaceFolders;  // trusted edits and sandboxed commands, independent of readable roots
 
@@ -987,6 +990,7 @@ private:
                 if (!args.value("continue_if_no_response", true)) run->cancel();
                 return unansweredQuestion(args);
             }
+            run->said.push_back(saidAnswer(args, answer));
             return {{"status", "success"}, {"answer", answer}};
         }));
     }
@@ -1328,6 +1332,27 @@ private:
         return answer;
     }
 
+    AutoVerdict reviewInAuto(Session& s, Run& run, const std::string& tool, const json& args, bool needsPerson) {
+        AutoCall call{tool, args, toolRisk(tool)};
+        // A fetch that hands another address on carries GAIA's own warning on its card.
+        call.needsPerson = needsPerson || s.agent->sendsAttachment(tool) ||
+                           ((tool == "web_fetch" || tool == "download_file") && !forwardingNote(args.value("url", "")).empty());
+        std::vector<std::string> roots;
+        for (const auto& folder : run.autoFolders)
+            if (const std::string root = workspaceGrantRoot(folder); !root.empty()) roots.push_back(root);
+        call.editInside = !roots.empty() && acceptsEdit(tool, args, roots);
+        if (!s.agent->fileCard().places.empty()) call.args["opens_places"] = s.agent->fileCard().places;
+        AutoContext context;
+        context.said = run.said;
+        context.folders = run.autoFolders;
+        context.stopped = [&run] { return run.cancelled.load(); };
+        context.ask = [&](const std::string& prompt, int tokens) {
+            run.push({{"type", "status"}, {"message", "Checking whether this needs your OK…"}, {"phase", "auto_check"}});
+            return s.agent->askAside(prompt, tokens, kAutoCheckSeconds);
+        };
+        return reviewAutoCall(call, context);
+    }
+
     // Park the agent thread until the UI decides. `readGrant` is what "always" on a folder card covers.
     ToolConfirmResult confirm(Session& s, const std::string& tool, const json& asked,
                               const std::string& readGrant = "") {
@@ -1387,6 +1412,19 @@ private:
             }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
+        }
+        AutoVerdict verdict;
+        if (s.autoMode.load()) {
+            verdict = reviewInAuto(s, *run, tool, args, personal || !riskNote.empty() || !unchecked.empty());
+            if (run->cancelled) return ToolConfirmResult::UNATTENDED;
+            // Put back in Ask while the check ran: the person decides.
+            if (!s.autoMode) verdict = {};
+            if (verdict.allow) {
+                run->push({{"type", "status"}, {"level", "warning"},
+                           {"message", "Auto mode is on, so GAIA didn't ask first."},
+                           {"auto_approved", {{"mode", "auto"}, {"action", shownTool}, {"args", args}}}});
+                return ToolConfirmResult::ALLOW_ONCE;
+            }
         }
         const std::string confirmId = randomHex(16);
         {
@@ -1478,6 +1516,7 @@ private:
                    {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", shownCall.args}};
+        ev.update(verdict.cardFields());
         if (!fileText.second.empty()) ev["full_summary"] = fileText.second;
         if (tool == "run_skill_tool") {
             if (const std::string full = approvalFullSummary(tool, args); !full.empty()) ev["full_summary"] = full;
@@ -1876,6 +1915,18 @@ private:
             s->bypass = on;
             sendJson(res, 200, {{"session_id", sid}, {"enabled", on}});
         });
+        server_.Post(R"(/v1/gaia/sessions/([^/]+)/auto)", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const std::string sid = req.matches[1];
+            if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session id");
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.is_object() || !body.contains("enabled") || !body["enabled"].is_boolean())
+                return sendDetail(res, 422, "enabled must be true or false");
+            auto s = findSessionOrRun(sid);
+            if (!s) return sendDetail(res, 404, "No session " + sid);
+            s->autoMode = body["enabled"].get<bool>();
+            sendJson(res, 200, {{"session_id", sid}, {"enabled", s->autoMode.load()}});
+        });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/internet)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -2031,6 +2082,7 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"auto_mode", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
@@ -2253,6 +2305,24 @@ private:
             if (sid.empty()) throw BadRequest(422, "workspace_folders needs session_id");
             workspace = grantFolders(body, "workspace_folders");
         }
+        bool autoMode = false;
+        std::vector<std::string> said, autoFolders;
+        if (body.contains("auto") && !body["auto"].is_null()) {
+            const json& a = body["auto"];
+            const auto strings = [&](const char* field, std::vector<std::string>& out) {
+                if (!a.contains(field) || !a[field].is_array()) throw BadRequest(422, std::string("auto.") + field + " must be a list of strings");
+                for (const auto& v : a[field]) {
+                    if (!v.is_string()) throw BadRequest(422, std::string("auto.") + field + " must be a list of strings");
+                    out.push_back(v.get<std::string>());
+                }
+            };
+            if (sid.empty()) throw BadRequest(422, "auto needs session_id");
+            if (!a.is_object() || !a.contains("enabled") || !a["enabled"].is_boolean())
+                throw BadRequest(422, "auto.enabled must be true or false");
+            autoMode = a["enabled"].get<bool>();
+            strings("user_messages", said);
+            strings("folders", autoFolders);
+        }
         const bool hasDocuments = body.contains("documents") && !body["documents"].is_null();
         const auto documents = absolutePaths(body, "documents");
         if (fast_ && !documents.empty()) {
@@ -2406,6 +2476,8 @@ private:
         if (body.contains("surface") && body["surface"].is_string()) run->surface = body["surface"].get<std::string>();
         run->skipPermissions = skipPermissions || fullAccess;
         run->timeLimit = timeLimit;
+        run->said = std::move(said);
+        run->autoFolders = std::move(autoFolders);
         run->canAsk = !run->unattended && !timeLimit && body.contains("can_answer_questions") &&
                       body["can_answer_questions"] == true;
         {
@@ -2431,6 +2503,8 @@ private:
             std::lock_guard<std::mutex> lock(s->workspaceMu);
             s->workspaceFolders = std::move(*workspace);
         }
+        // Said on every turn, so a chat put back in Ask never keeps an earlier turn's Auto.
+        s->autoMode = autoMode;
         s->temporary = sid.empty();
         if (s->temporary) {
             s->noWeb = noWeb;

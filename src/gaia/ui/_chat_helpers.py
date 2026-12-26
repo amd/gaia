@@ -4165,6 +4165,24 @@ def _dispatch_sidecar_query(
             }
         )
 
+    auto = None
+    if (
+        session_id
+        and profile.agent_id == "gaia"
+        and sse_handler.auto_reviewer is not None
+    ):
+        try:
+            checks_itself = proxy.capabilities().get("auto_mode") is True
+        except SidecarError as exc:
+            sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
+            return
+        if checks_itself:
+            auto = {
+                "enabled": session_permissions.for_session(session_id).mode
+                == session_permissions.MODE_AUTO,
+                **sse_handler.auto_reviewer.material(),
+            }
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -4214,6 +4232,7 @@ def _dispatch_sidecar_query(
                 if takes_workspace
                 else None
             ),
+            auto=auto,
             profile=profile,
             session_id=(
                 session_id

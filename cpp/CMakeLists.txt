@@ -337,6 +337,7 @@ add_library(gaia_core
     src/repl.cpp
     src/json_event_handler.cpp
     src/approval_text.cpp
+    src/auto_review.cpp
     src/tool_access.cpp
     src/chunking.cpp
     src/skill.cpp
@@ -932,7 +933,7 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
                        tests/test_shell_confinement_windows.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
+        target_sources(tests_mock PRIVATE tests/test_auto_review.cpp tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_acp.cpp agents/gaiacpp/acp_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
             GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"

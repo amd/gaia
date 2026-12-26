@@ -228,6 +228,69 @@ class TestFixedRoutes:
         assert verdict == Verdict(False, "No model here.", code="no_model")
 
 
+_SHARED = json.loads(
+    (Path(__file__).parents[3] / "fixtures" / "auto_mode_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+class TestSharedWithGaiacpp:
+    """The fixture cpp/tests/test_auto_review.cpp reads too."""
+
+    def test_the_prompt_texts_are_the_shared_ones(self):
+        from gaia.ui import auto_mode
+
+        texts = _SHARED["texts"]
+        assert auto_mode._RULES == texts["rules"]
+        assert auto_mode._FIRST_PASS == texts["first_pass"]
+        assert auto_mode._SECOND_PASS == texts["second_pass"]
+        english = AutoReviewer(
+            folders=[], user_messages=["clean up the folder"], ask_model=None
+        )
+        theirs = AutoReviewer(
+            folders=[], user_messages=["borra la carpeta"], ask_model=None
+        )
+        assert english._reason_language() == texts["reason_in_english"]
+        assert theirs._reason_language() == texts["reason_in_their_language"]
+        limits = _SHARED["limits"]
+        assert auto_mode._USER_MESSAGES == limits["user_messages"]
+        assert auto_mode._USER_MESSAGE_CHARS == limits["user_message_chars"]
+        assert auto_mode._ACTION_CHARS == limits["action_chars"]
+
+    @pytest.mark.parametrize("case", _SHARED["cases"], ids=lambda c: c["name"])
+    def test_decides_the_shared_cases(self, tmp_path, case):
+        inside = tmp_path / "proj"
+        inside.mkdir()
+        tool = {"shell": "run_shell_command", "write": "write_file"}.get(
+            case["tool"], case["tool"]
+        )
+        args = dict(case["args"])
+        if "path" in args:
+            path = args.pop("path")
+            args["file_path"] = path.replace("{inside}", str(inside)).replace(
+                "{outside}", str(tmp_path)
+            )
+        if case.get("risk_note"):
+            args[RISK_NOTE_ARG] = case["risk_note"]
+        replies = case["replies"]
+        model = replies and ScriptedModel(
+            *(
+                AutoCheckError(r["error"]) if isinstance(r, dict) else r
+                for r in replies
+            )
+        )
+        if replies is not None and not replies:
+            model = ScriptedModel()
+        verdict = reviewer(inside, model).review(tool, args)
+        want = case["verdict"]
+        assert verdict.allow is want["allow"], verdict
+        assert verdict.code == want.get("code", "")
+        assert verdict.reason == want.get("reason", verdict.reason)
+        assert verdict.detail == want.get("detail", verdict.detail)
+        assert len(model.prompts if model else []) == case["prompts"]
+
+
 class TestCheck:
     def test_first_pass_allow_runs_after_one_short_question(self, tmp_path):
         model = ScriptedModel("ALLOW")
@@ -883,3 +946,67 @@ class TestTurnReviewer:
             assert "never sent to a cloud model" in verdict.reason
         finally:
             db.close()
+
+
+class TestAnAgentThatChecksItself:
+    """gaiacpp decides Auto's calls; the relay only shows what it says."""
+
+    def _card(self, **extra):
+        return {
+            "type": "needs_confirmation",
+            "action": "bash_execute",
+            "summary": "Run: git push",
+            "confirm_id": "c1",
+            "risk": "execute",
+            "args": {"command": "git push"},
+            **extra,
+        }
+
+    def _relay(self, event, *, itself):
+        from gaia.ui.sidecar.relay import _dispatch_one
+
+        handler = SSEOutputHandler()
+        handler.auto_mode = True
+        handler.auto_reviewer = AutoReviewer(
+            folders=[], user_messages=["push it"], ask_model=ScriptedModel("ALLOW")
+        )
+        handler.active_relay_auto_session = "chat" if itself else None
+        handler.resolve_relay_confirmation = lambda *a: True
+        _dispatch_one(handler, event, answers_confirmations=True)
+        return handler, _events(handler)
+
+    def test_its_card_is_shown_with_its_reason_and_not_checked_again(self):
+        handler, events = self._relay(
+            self._card(auto_reason="It pushes.", auto_reason_code="flagged"),
+            itself=True,
+        )
+        card = next(e for e in events if e["type"] == "permission_request")
+        assert card["auto_reason"] == "It pushes."
+        assert card["auto_reason_code"] == "flagged"
+        assert handler.auto_reviewer._ask_model.prompts == []
+
+    def test_an_agent_that_does_not_check_is_still_checked_here(self):
+        handler, events = self._relay(self._card(), itself=False)
+        assert not [e for e in events if e["type"] == "permission_request"]
+        assert len(handler.auto_reviewer._ask_model.prompts) == 1
+
+    def test_a_call_it_ran_is_said_in_the_activity(self):
+        _, events = self._relay(
+            {
+                "type": "status",
+                "level": "warning",
+                "message": AUTO_RAN,
+                "auto_approved": {
+                    "mode": "auto",
+                    "action": "bash_execute",
+                    "args": {"command": "git push"},
+                },
+            },
+            itself=True,
+        )
+        assert events[0]["message"].startswith(AUTO_RAN)
+
+    def test_it_is_told_only_what_the_person_wrote_and_the_folders(self, tmp_path):
+        said = [f"m{i}" for i in range(10)]
+        material = reviewer(tmp_path, None, said=said).material()
+        assert material == {"user_messages": said[-8:], "folders": [str(tmp_path)]}

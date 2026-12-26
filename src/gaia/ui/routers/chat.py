@@ -1045,10 +1045,9 @@ _MODE_NAMES = {
 async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     """Carry a mode switch to the sidecar session of a relayed run in flight.
 
-    The sidecar only knows full access on or off: in Auto it asks, and the
-    relay decides. The next turn sets the mode before it starts either way. If
-    a switch away from full access can't reach the sidecar, the run is
-    stopped: it can't be left running with full access the user turned off.
+    The next turn sets the mode before it starts either way. If a switch away
+    from full access or Auto can't reach the sidecar, the run is stopped: it
+    can't be left running with a mode the user turned off.
     """
     enabled = mode == session_permissions.MODE_FULL_ACCESS
     from starlette.concurrency import run_in_threadpool
@@ -1063,6 +1062,11 @@ async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     if proxy is None or sidecar_session is None:
         return
     try:
+        auto_session = getattr(handler, "active_relay_auto_session", None)
+        if auto_session is not None:
+            await run_in_threadpool(
+                proxy.set_auto, auto_session, mode == session_permissions.MODE_AUTO
+            )
         await run_in_threadpool(proxy.set_bypass, sidecar_session, enabled)
     except SidecarError as exc:
         if not enabled:
