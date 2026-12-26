@@ -184,6 +184,26 @@ TEST_F(ToolRegistryTest, FormatForPrompt) {
     EXPECT_TRUE(prompt.find("add(a: number, b?: number)") != std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, BriefSchemasOnlyChangeDescriptionsThatOptIn) {
+    registerEchoTool();
+    ToolInfo tool;
+    tool.name = "custom";
+    tool.description = "Return the requested text, exactly as supplied.";
+    tool.shortDescription = "Return text.";
+    tool.parameters = {makeParam("value", ToolParamType::STRING, true, "Text to return")};
+    tool.callback = [](const json& args) { return args; };
+    registry.registerTool(std::move(tool));
+
+    const json full = registry.buildOpenAiToolSchemas();
+    json expected = full;
+    for (auto& schema : expected) {
+        if (schema["function"]["name"] == "custom") schema["function"]["description"] = "Return text.";
+    }
+    ASSERT_NE(expected, full);
+    EXPECT_EQ(registry.buildOpenAiToolSchemas(true), expected);
+    EXPECT_EQ(registry.buildOpenAiToolSchemas(), full);
+}
+
 TEST_F(ToolRegistryTest, AHeldBackToolIsHiddenButStillRuns) {
     registerEchoTool();
     ASSERT_TRUE(registry.setListed("echo", false));

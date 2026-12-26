@@ -318,11 +318,11 @@ std::string SkillSuggester::match(const std::string& request, SkillLibrary& libr
             warnInactive("thresholds are calibrated for embeddinggemma-300m-GGUF only.");
             thresholds.autoload = false;
         }
-        auto matches = select(thresholds, library.skills(), scores, active, cfg.contextSize);
+        auto matches = select(thresholds, library.skills(), scores, active, cfg.budgetWindow());
         std::vector<std::string> loaded;
         for (const auto& name : matches.load) {
             try {
-                if (!library.loadMatched(name, cfg.contextSize, fullAccess)) continue;
+                if (!library.loadMatched(name, cfg.budgetWindow(), fullAccess)) continue;
                 loaded.push_back(name);
                 auto& names = matches.suggested;
                 names.erase(std::remove(names.begin(), names.end(), name), names.end());

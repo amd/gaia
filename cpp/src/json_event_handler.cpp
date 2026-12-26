@@ -397,7 +397,8 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     flushTokens();
     resetStream();
     // The text already streamed stands: a `final` would replace it with the reason it ends there.
-    if (status == "error" && result.contains("reply_cut")) {
+    // A full context is the request's doing: the server did answer.
+    if (status == "error" && (result.contains("reply_cut") || result.value("context_full", false))) {
         emit({{"type", "error"}, {"detail", answer}});
         return;
     }

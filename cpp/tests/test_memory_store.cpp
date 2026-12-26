@@ -666,6 +666,20 @@ TEST(MemoryStorePromptBlock, EveryPersonalCategoryAppearsUnderItsHeading) {
     expectOneLinePerEntry(block, 6);
 }
 
+TEST(MemoryStorePromptBlock, AWithheldRecallToolIsNotSuggestedForOmittedMemories) {
+    MemoryStore m(":memory:");
+    m.remember("The garden gate is green");
+    m.remember("Prefers metric units", "preference");
+    const auto compact = m.promptBlock(0, false, false);
+    EXPECT_EQ(compact.find("recall"), std::string::npos);
+    EXPECT_EQ(compact.find("search_past_conversations"), std::string::npos);
+    const auto chats = m.promptBlock(1, false, true);
+    EXPECT_NE(chats.find("Prefers metric units"), std::string::npos);
+    EXPECT_EQ(chats.find("recall"), std::string::npos);
+    EXPECT_NE(chats.find("search_past_conversations"), std::string::npos);
+    EXPECT_EQ(m.promptBlock(), m.promptBlock(10, true, true));
+}
+
 TEST(MemoryStorePromptBlock, TheLimitCapsEachCategorySeparately) {
     MemoryStore m(":memory:");
     m.remember("Oldest fact about the garden gate");

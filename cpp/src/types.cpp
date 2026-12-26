@@ -270,6 +270,10 @@ int AgentConfig::servedWindow() const {
     return usersServer && loadedContextSize > 0 ? loadedContextSize : std::max(contextSize, loadedContextSize);
 }
 
+bool AgentConfig::shortPrompt() const {
+    return promptSize == "short" || (promptSize == "auto" && budgetWindow() < kFullPromptWindow);
+}
+
 int AgentConfig::replyTokenLimit() const {
     // A compact model's real replies stay under ~2K tokens; a longer one is a runaway
     // repetition that would otherwise run for many minutes.
@@ -297,6 +301,8 @@ void AgentConfig::validate() const {
     if (featureTier != "auto" && featureTier != "full" && featureTier != "compact")
         throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
                                     featureTier + "\"");
+    if (promptSize != "auto" && promptSize != "full" && promptSize != "short")
+        throw std::invalid_argument("promptSize must be \"auto\", \"full\" or \"short\", got \"" + promptSize + "\"");
     if (baseUrl.empty())
         throw std::invalid_argument("baseUrl must not be empty");
     if (modelId.empty())
@@ -496,6 +502,9 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     if (j.contains("temperature") && !j.at("temperature").is_number()) {
         throw std::invalid_argument(wrongType(j, "temperature", "a number"));
     }
+    if (j.contains("promptSize") && !j.at("promptSize").is_string()) {
+        throw std::invalid_argument(wrongType(j, "promptSize", "\"auto\", \"full\" or \"short\""));
+    }
     if (j.contains("toolChoice") && !j.at("toolChoice").is_string()) {
         throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
     }
@@ -554,6 +563,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    c.promptSize            = j.value("promptSize",            c.promptSize);
     if (j.contains("maxTurnTokens")) {
         const json& v = j.at("maxTurnTokens");
         // A whole number only: 0.9 would read as 0, which means no limit.
@@ -639,6 +649,7 @@ json AgentConfig::toJson() const {
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
         {"featureTier",           featureTier},
+        {"promptSize",            promptSize},
         {"maxTurnTokens",         maxTurnTokens},
         {"maxTurnSeconds",        maxTurnSeconds}
     };

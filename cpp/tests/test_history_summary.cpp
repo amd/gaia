@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -985,6 +986,106 @@ TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages
         return warning.find("This request is about") != std::string::npos;
     }), 12);
     EXPECT_EQ(rig.warnings.size(), 13u);
+}
+
+// gaiacpp's short prompt and core tools, about 4,300 tokens, in an 8K window.
+TEST(HistoryFolding, AnEightKWindowKeepsAnEarlyFactThroughALongChat) {
+    for (const size_t promptBytes : {size_t{5000}, size_t{17500}, size_t{22000}}) {
+        Rig rig;
+        useLongPrompt(rig, promptBytes, 8192);
+        loadedAt(rig, 8192);
+        rig.turn("My locker code is 4719.");
+        for (int i = 1; i <= 13; ++i) {
+            rig.turn(filler(i, 1200));
+            // This mock reports no usage. Check the serialized request with
+            // the agent's separate estimates for fixed overhead and chat,
+            // including the reply limit it actually asked the server for.
+            const auto request = json::parse(rig.mock.receivedBodies().back());
+            const auto reply = request.at("max_tokens").get<int>();
+            size_t fixed = request.contains("tools") ? request["tools"].dump().size() : 0;
+            size_t history = 0;
+            for (const auto& message : request.at("messages")) {
+                const size_t bytes = message.value("content", "").size();
+                if (message.at("role") == "system") fixed += bytes;
+                else history += bytes + 16;
+            }
+            EXPECT_GE(reply, 1024);
+            EXPECT_LE(std::lround(fixed / 4.0 + history / 3.0) + reply, 8192) << promptBytes << ": turn " << i;
+            EXPECT_NE(firstUserOfLastTurn(rig.mock).find("My locker code is 4719."), std::string::npos)
+                << promptBytes << ": forgotten by turn " << i;
+        }
+        EXPECT_GE(summaryCalls(rig.mock), 1u) << promptBytes;
+        EXPECT_TRUE(rig.warnings.empty()) << promptBytes << ": " << rig.warnings.front();
+    }
+}
+
+TEST(HistoryFolding, AnEightKChatBorrowsFromAnExplicitReplyOnlyWhenNeeded) {
+    Rig rig;
+    useLongPrompt(rig, 16000, 8192);
+    auto cfg = rig.agent->config();
+    cfg.maxTokens = 2500;
+    cfg.maxTokensFromWindow = false;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 8192);
+    rig.turn("My locker code is 4719.");
+    EXPECT_EQ(json::parse(rig.mock.receivedBodies().back()).at("max_tokens"), 2500);
+
+    // About 4,000 tokens of overhead and 1,800 of chat. This is below the
+    // fold threshold, but leaves fewer than the requested 2,500 tokens.
+    rig.turn(filler(1, 5150));
+    const auto request = json::parse(rig.mock.receivedBodies().back());
+    const int reply = request.at("max_tokens").get<int>();
+    EXPECT_GE(reply, 1024);
+    EXPECT_LT(reply, 2500);
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+}
+
+TEST(HistoryFolding, AnEightKChatWithoutSummariesFitsAnAutomaticReplyBesideTheRetainedHistory) {
+    Rig rig;
+    useLongPrompt(rig, 11000, 8192);
+    auto cfg = rig.agent->config();
+    cfg.historyCompaction = false;
+    cfg.maxTokensFromWindow = true;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 8192);
+    rig.turn("My locker code is 4719. " + filler(1, 4900));
+    rig.turn(filler(2, 2400));
+    const auto request = json::parse(rig.mock.receivedBodies().back());
+    const int reply = request.at("max_tokens").get<int>();
+    EXPECT_GE(reply, 1024);
+    EXPECT_LT(reply, 4096);
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+}
+
+// A model that reasons its whole reply away returns no notes.
+TEST(HistoryFolding, AFailedSummaryInASmallWindowStillQuotesWhatTheUserSaid) {
+    Rig rig;
+    useLongPrompt(rig, 17500, 8192);
+    loadedAt(rig, 8192);
+    rig.turn("My locker code is 4719.");
+    rig.turn(filler(1, 2500));
+    rig.mock.pushResponse(answer(""));
+    rig.turn(filler(2, 3700));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("Couldn't summarize"), std::string::npos);
+    const std::string first = firstUserOfLastTurn(rig.mock);
+    EXPECT_NE(first.find("\"My locker code is 4719.\""), std::string::npos) << first.substr(0, 900);
+    EXPECT_NE(first.find(hs::kHiddenTurnsNote), std::string::npos) << "and that the replies are gone";
+    for (int i = 3; i <= 6; ++i) rig.turn(filler(i, 2500));
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+}
+
+TEST(HistorySummaryText, ASmallBudgetGetsASmallSummary) {
+    EXPECT_EQ(hs::summaryCap(1024), 256);
+    EXPECT_EQ(hs::summaryCap(1600), 400);
+    EXPECT_EQ(hs::summaryCap(2048), 512) << "unchanged from here on";
+    EXPECT_EQ(hs::summaryCap(8192), 1024);
+    EXPECT_EQ(hs::summaryCap(100000), 2048);
 }
 
 TEST(HistoryFolding, ASummaryFromALargerWindowDoesNotFillASmallOne) {

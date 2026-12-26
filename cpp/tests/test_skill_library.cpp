@@ -10,6 +10,7 @@
 
 #include <gaia/agent_events.h>
 #include <gaia/browser_pane.h>
+#include <gaia/context_eviction.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
@@ -212,6 +213,46 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_NE(prompt.find("- data-explore: Explore a CSV or spreadsheet."), std::string::npos);
     EXPECT_EQ(prompt.find("imported"), std::string::npos) << "imports are loadable, not listed";
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
+}
+
+TEST(SkillLibraryTest, ABriefCatalogGivesEachSkillOneSentence) {
+    TempTree t;
+    t.skill("user", "coding", "Work on a codebase, e.g. a script. Use when the user asks to fix a bug.", "Body.");
+    t.skill("user", "long", "Pull " + std::string(40, 'x') + " and " + std::string(150, 'y') + " from notes. Use it.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setBriefCatalog(true);
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_NE(prompt.find("- coding: Work on a codebase, e.g. a script.\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- long: Pull " + std::string(40, 'x') + " and\xE2\x80\xA6\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("call load_skill"), std::string::npos);
+    lib.setBriefCatalog(false);
+    EXPECT_NE(lib.renderPrompt().find("Use when the user asks to fix a bug."), std::string::npos);
+}
+
+TEST(SkillLibraryTest, StatusMatchesBriefAndDisabledCatalogs) {
+    TempTree t;
+    t.skill("user", "coding", "Fix code. Add a test for the reported defect.", "Use the project test command.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    const auto checkStatus = [&] {
+        const auto status = tools.executeTool("skill_status", json::object());
+        EXPECT_EQ(status.at("total_prompt_tokens_estimate"), estimateTokens(lib.renderPrompt()));
+    };
+    checkStatus();
+    lib.setBriefCatalog(true);
+    EXPECT_EQ(lib.renderPrompt().find("Add a test"), std::string::npos);
+    checkStatus();
+    tools.setEnabled("load_skill", false);
+    EXPECT_TRUE(lib.renderPrompt().empty());
+    checkStatus();
+    tools.setEnabled("load_skill", true);
+    ASSERT_TRUE(lib.loadSkill("coding"));
+    lib.setCatalogEnabled(false);
+    const auto prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("call load_skill"), std::string::npos);
+    EXPECT_NE(prompt.find("Use the project test command."), std::string::npos);
+    checkStatus();
 }
 
 TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
@@ -1802,6 +1843,23 @@ TEST_F(MatchingFixture, CancelledQueryLeavesTheEmbeddingCacheUsableImmediately) 
     EXPECT_NE(match(finder, lib, "Prepare slides").find("slides"), std::string::npos);
     ASSERT_EQ(mock.embeddingRequests().size(), 3u);
     EXPECT_EQ(json::parse(mock.embeddingRequests().back())["input"].size(), 1u);
+}
+
+TEST_F(MatchingFixture, AutomaticSkillLoadsRespectTheUsersActualModelWindow) {
+    autoload.set("1");
+    cfg.usersServer = true;
+    cfg.contextSize = 65536;
+    cfg.loadedContextSize = 8192;
+    tree.skill("pack", "slides", "Prepare a slide deck.", std::string(6000, 'x'));
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill&) { return true; });
+    match(finder, lib, "Build slides");
+    EXPECT_FALSE(lib.isLoaded("slides"));
+    cfg.loadedContextSize = 65536;
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    match(finder, lib, "Build updated slides");
+    EXPECT_TRUE(lib.isLoaded("slides"));
 }
 
 TEST_F(MatchingFixture, OptInLoadsTheBestSkillOnceAndHonorsUnloading) {

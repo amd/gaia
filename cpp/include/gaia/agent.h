@@ -588,6 +588,9 @@ protected:
     /// after the tool list, so a model server can reuse everything before it.
     virtual std::string getSystemPromptTail() const { return ""; }
 
+    /// Whether the prompt also lists the tools' names when their definitions are sent beside it.
+    virtual bool listsToolNames(const AgentConfig& cfg) const { return !cfg.compactFeatures(); }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must

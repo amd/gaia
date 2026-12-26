@@ -964,6 +964,17 @@ TEST(JsonEventHandlerTest, AReplyCutOffPartWayKeepsItsTextAndEndsInAPlainError) 
     EXPECT_EQ(ev[1], json({{"type", "error"}, {"detail", note}}));
 }
 
+TEST(JsonEventStdio, AFullContextIsAnErrorThatNeverSaysTheServerDidNotAnswer) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.emitRunResult({{"status", "error"}, {"result", "The window is too small."}, {"context_full", true}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0], json({{"type", "error"}, {"detail", "The window is too small."}}));
+}
+
 // The terminal UI keeps a line in the chat only when it carries history_cut.
 TEST(JsonEventStdio, TheLineSayingOlderTurnsWereSummarizedIsMarkedToKeep) {
     LineSink sink;

@@ -381,6 +381,9 @@ protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
     std::string toolCallRule() const override;
+    /// The prompt for a small window or a host with its own style (AgentConfig::shortPrompt).
+    std::string shortSystemPrompt() const;
+    bool listsToolNames(const AgentConfig& cfg) const override { return !cfg.compactFeatures() && !cfg.shortPrompt(); }
     std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
@@ -774,6 +777,11 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    bool webAvailable() const;
+    std::string memoryBlock() const;
+    /// Whether the browser pane's tools are on, as in a desktop chat.
+    bool hasBrowserPane() const;
+    bool hasFullBrowserPane() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
@@ -807,6 +815,13 @@ private:
     // run resets (registerTools). The per-turn tier gate reads this list so
     // switching a held-back tool on never lists it mid-run.
     std::vector<std::string> heldBackTools_;
+    /// Of those, the ones held back only because the prompt is short.
+    std::set<std::string> smallWindowHeldBack_;
+    /// Holds back all but a small core of tools while the prompt is short, and lists them again when it
+    /// isn't. Changes nothing while the prompt's size stays the same, so the sent list does too.
+    void fitToolListToPromptSize();
+    bool dynamicTools_ = false;
+    bool promptIsShort_ = false;
     bool startingSetPicked_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);

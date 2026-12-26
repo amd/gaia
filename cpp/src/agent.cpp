@@ -764,7 +764,7 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     // a `tools` array the descriptions are already in it, so the list is names only.
     std::string toolsDesc;
     if (!willSendTools) toolsDesc = tools_.formatForPrompt();
-    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
+    else if (listsToolNames(cfg)) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
@@ -1425,7 +1425,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // when this is off, so non-tool-calling models see a byte-identical body.
     const bool nativeTools = allowTools && cfg.useNativeToolCalls();
     if (cfg.useNativeToolCalls()) {
-        json toolSchemas = tools_.buildOpenAiToolSchemas();
+        json toolSchemas = tools_.buildOpenAiToolSchemas(cfg.shortPrompt());
         if (!toolSchemas.empty()) {
             lastToolSchemaBytes_ = toolSchemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
             requestBody["tools"] = std::move(toolSchemas);
@@ -1909,6 +1909,57 @@ WindowRefusal windowRefusal(const std::exception& e) {
         if (what.find(marker) != std::string::npos) return WindowRefusal::Prompt;
     }
     return WindowRefusal::None;
+}
+
+// The number after the first of `patterns` found in `text`, 0 for none.
+long numberAfter(const std::string& text, std::initializer_list<const char*> patterns) {
+    for (const char* pattern : patterns) {
+        std::smatch m;
+        if (std::regex_search(text, m, std::regex(pattern))) return std::stol(m[1].str());
+    }
+    return 0;
+}
+
+std::string withThousands(long n) {
+    std::string s = std::to_string(n);
+    for (size_t at = s.size(); at > 3;) s.insert(at -= 3, ",");
+    return s;
+}
+
+// Why a request that nothing could be trimmed from doesn't fit, and what to do about it. The fixed part is
+// the instructions and tools, sent with every message; `chatBytes` is the rest, `newestBytes` of it the
+// message just sent (0 once a tool has run).
+std::string contextFullMessage(const std::exception& e, long window, size_t fixedBytes, size_t chatBytes,
+                               size_t newestBytes) {
+    std::string said = e.what();
+    if (const auto* http = dynamic_cast<const HttpError*>(&e)) said += "\n" + http->body();
+    const long needed = numberAfter(said, {R"(n_prompt_tokens\\*"?\s*:\s*(\d{1,9}))", R"(request \((\d{1,9}) tokens\))",
+                                           R"(prompt is (\d{1,9}) tokens)"});
+    if (const long served = numberAfter(said, {R"(n_ctx\\*"?\s*[:=]\s*(\d{1,9}))", R"(context size \((\d{1,9}) tokens\))"});
+        served > 0) {
+        window = served;
+    }
+    if (needed > window && window > 0) {
+        const double perByte = static_cast<double>(needed) / static_cast<double>((std::max<size_t>)(fixedBytes + chatBytes, 1));
+        const long fixed = std::lround(static_cast<double>(fixedBytes) * perByte);
+        const std::string sizes = "This request needs " + withThousands(needed) + " tokens and the window holds " +
+                                  withThousands(window) + ". ";
+        constexpr long kRoomToWork = 1024;
+        if (fixed + kRoomToWork > window) {
+            return "The model's context window is too small for this set-up. " + sizes + "The instructions and tools alone take about " +
+                   withThousands(fixed) + ". Load the model with a larger context window (--ctx-size, or the model "
+                   "server's own setting), or allow fewer tools (--allowed-tools).";
+        }
+        if (newestBytes > 0 && fixed + std::lround(static_cast<double>(newestBytes) * perByte) + kRoomToWork > window) {
+            return "This message doesn't fit the model's context window. " + sizes +
+                   "Send less text at once, save it to a file and ask about the file, or load the model with a "
+                   "larger context window (--ctx-size).";
+        }
+    }
+    return "The conversation no longer fits the model's context window, even after "
+           "shortening earlier tool output. Start a new chat, ask about fewer or "
+           "smaller files at a time, or load the model with a larger context window. "
+           "Server said: " + std::string(e.what()).substr(0, 300);
 }
 
 // What to tell the user when the server refuses the effort we sent; empty for any other failure.
@@ -2427,11 +2478,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (refusal == WindowRefusal::SharedPool && freeRoom(false)) continue;
             if (refusal == WindowRefusal::Prompt) {
                 if (freeRoom()) continue;
-                throw ContextWindowFull(
-                    "The conversation no longer fits the model's context window, even after "
-                    "shortening earlier tool output. Start a new chat, ask about fewer or "
-                    "smaller files at a time, or load the model with a larger context window. "
-                    "Server said: " + std::string(e.what()).substr(0, 300));
+                // A closing call can still send the tools with tool_choice=none.
+                const size_t newest = !messages.empty() && startsTurn(messages.back()) ? historyBytes({messages.back()}) : 0;
+                throw ContextWindowFull(contextFullMessage(e, turnWindow(cfg, runsOnHostedProvider(cfg)),
+                                                           sysPrompt.size() + lastToolSchemaBytes_, historyBytes(messages), newest));
             }
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
@@ -2509,10 +2559,18 @@ namespace {
 
 namespace hs = history_summary;
 
-// Below this history budget a summary and a turn or two fill it.
-constexpr long kMinSummaryBudget = 2048;
+// A window the full prompt doesn't fit, yet large enough for the call that writes a summary.
+bool isSmallWindow(int window) { return window >= 4096 && window < AgentConfig::kFullPromptWindow; }
+// Below this history budget a summary and a turn or two fill it. A small window has no more to give, and
+// a short summary there beats forgetting.
+long minSummaryBudget(int window) { return isSmallWindow(window) ? 1024 : 2048; }
 // What history may not borrow from the reply.
 constexpr long kMinReplyRoom = 1024;
+// A small window splits the remaining space between history and reply.
+// Use the same share when folding turns and setting the reply limit.
+long historyShare(int window, long overhead) {
+    return isSmallWindow(window) ? (window - overhead) / 2 : window / 8L;
+}
 constexpr double kFoldFraction = 0.9;
 constexpr double kTargetFraction = 0.5;
 constexpr double kRequestsShare = 0.4;
@@ -2621,7 +2679,9 @@ long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadByt
     const long overhead = static_cast<long>(static_cast<double>(overheadBytes) * perByte);
     // Long instructions leave a small window little or nothing: up to an eighth of it then comes out of the
     // reply's quarter, but never more than is free, or the request can't fit and every later turn fails.
-    const long borrowed = (std::min)(window / 8L, window - overhead - kMinReplyRoom);
+    // In a small one what is free is shared evenly between the two.
+    const long share = historyShare(window, overhead);
+    const long borrowed = (std::min)(share, window - overhead - kMinReplyRoom);
     return (std::max)({historyRoom(window, cfg.maxTokens) - overhead, borrowed, 0L});
 }
 
@@ -2769,11 +2829,11 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
             used = static_cast<double>(historyBytes(messages)) * perByte;
         }
     }
-    if (budget < kMinSummaryBudget) {
+    if (budget < minSummaryBudget(window)) {
         if (!toldSummaryFloor_) {
             toldSummaryFloor_ = true;
             std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
-                      << " tokens of history, under the " << kMinSummaryBudget
+                      << " tokens of history, under the " << minSummaryBudget(window)
                       << " a summary needs, so older turns are dropped instead. Load the model with a larger "
                          "context window to summarize them."
                       << std::endl;
@@ -2864,17 +2924,33 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
         const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
         // The summary of turns before these still holds; the note says some are missing after it.
-        const std::string oldBlock = hs::blockOf(openingText(messages.front()));
+        std::string block = hs::blockOf(openingText(messages.front()));
+        const bool quotes = isSmallWindow(window);
+        if (quotes) {
+            // Turns leave a small window early, so what the user said in them is quoted even with no notes.
+            const auto previous = hs::readSummary(openingText(messages.front()));
+            std::vector<std::string> said = previous ? previous->requests : std::vector<std::string>();
+            for (size_t i = 0; i < drop; ++i) {
+                if (!startsTurn(messages[i])) continue;
+                const std::string words = hs::userWords(openingText(messages[i]));
+                if (words.find_first_not_of(" \t\r\n") != std::string::npos) said.push_back(hs::requestLine(words));
+            }
+            block = hs::renderBlock(hs::composeSummary(
+                said, hs::fitNotes(previous ? previous->notes : std::string(), cap - static_cast<int>(cap * kRequestsShare)), cap));
+        }
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
         turnStart -= drop;
         removed += drop;
-        openWithHiddenTurnsNote(messages.front(), oldBlock);
+        openWithHiddenTurnsNote(messages.front(), block);
         foldedPrefix_.reset();
         failed.drop = rawOffset + drop;
+        failed.block = block;
         failedPrefix_ = std::move(failed);
         console_->printHistoryCut("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
                                       std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
-                                      " no longer sent to the model. Repeat what it should still know.",
+                                      " no longer sent to the model" +
+                                      (quotes ? ", only what you asked in them. Repeat any answer it should still know."
+                                              : ". Repeat what it should still know."),
                                   dropped, tokens, true);
         return true;
     }
@@ -3227,6 +3303,9 @@ void Agent::registerBuiltinTools() {
     if (tools_.hasTool("read_tool_output")) return;
     ToolInfo info;
     info.name = "read_tool_output";
+    info.shortDescription =
+        "Read clipped or evicted output by output_id before answering about it. If unavailable, "
+        "run the original tool again.";
     info.description =
         "Read part of an earlier tool output that was clipped or removed from the "
         "conversation. Use the output_id named in the clipped output. A result shown as "
@@ -4861,12 +4940,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
+    const auto nativeToolBytes = [&]() -> size_t {
+        if (!cfg.useNativeToolCalls()) return 0;
+        const json schemas = tools_.buildOpenAiToolSchemas(cfg.shortPrompt());
+        return schemas.empty() ? 0 : schemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
+    };
     const std::string material = std::exchange(nextMaterial_, std::string());
     hasTurnMaterial_ = !material.empty();
     if (hasTurnMaterial_) {
         const int materialWindow = turnWindow(cfg, runsOnHostedProvider(cfg));
-        const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() +
-                                (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+        const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() + nativeToolBytes();
         // Two bytes a token: figures and logs take far more tokens than prose.
         const long room = (std::max)(historyBudget(cfg, materialWindow, overhead), materialWindow / 8L);
         const std::string framed = frameTurnMaterial(material, static_cast<size_t>(room) * 2);
@@ -4887,7 +4970,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     size_t promptOverheadBytes = 0;
     bool foldsHistory = false;
     const auto promptBytes = [&](const std::string& systemPrompt) {
-        return systemPrompt.size() + (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+        return systemPrompt.size() + nativeToolBytes();
     };
     const auto initialTokens = [this](size_t history, size_t prompt) {
         if (tokensPerByte_ > 0) return std::lround((history + prompt) * tokensPerByte_);
@@ -4945,9 +5028,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Let a large system prompt borrow that room, even with summaries off.
     // A user-specified limit still follows the history folding policy.
     const long baseCost = initialTokens(0, promptOverheadBytes);
-    const bool borrowing = cfg.historyCompaction &&
-                           baseCost + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens);
-    const bool crowded = automaticReply && baseCost + evictWindow / 8 > requestRoom(evictWindow, cfg.replyTokenLimit());
+    const long withHistory = baseCost + historyShare(evictWindow, baseCost);
+    const bool borrowing = cfg.historyCompaction && withHistory > historyRoom(evictWindow, cfg.maxTokens);
+    const bool crowded = automaticReply && withHistory > requestRoom(evictWindow, cfg.replyTokenLimit());
     if (!hostedAtStart && (borrowing || crowded) && cfg.replyTokenLimit() > kMinReplyRoom) {
         const long left = evictWindow - initialTokens(historyBytes(messages), promptOverheadBytes);
         if (left < cfg.replyTokenLimit()) cfg.maxTokens = static_cast<int>((std::max)(kMinReplyRoom, left));
@@ -5382,6 +5465,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::string llmErrorKind;   // its errorKindOf, "" when none applies
     int providerStatus = 0;
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
+    bool contextFull = false;   // the server answered: the request is larger than the window
     // The failure is already a sentence for the user: no such model, or the provider refused it.
     bool saidPlainly = false;
     const auto classifyLlmFailure = [&](const std::exception& e) {
@@ -5389,6 +5473,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const auto* refusal = dynamic_cast<const StreamedProviderRefusal*>(&e);
         providerStatus = refusal ? refusal->status() : 0;
         atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+        contextFull = dynamic_cast<const ContextWindowFull*>(&e) != nullptr;
         saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
     };
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
@@ -5396,7 +5481,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
         if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
-        return atReplyLimit || saidPlainly ? llmError : "Unable to complete task due to LLM error: " + llmError;
+        return atReplyLimit || saidPlainly || contextFull ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     // A reply that broke off with someone watching: the text they saw stands, and the turn says why it ends there.
     json replyCut;
@@ -5992,9 +6077,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool closing = gathered && !saidPlainly && !dynamic_cast<const HttpError*>(&e) &&
                                  !dynamic_cast<const PartialStreamError*>(&e) &&
                                  (droppedBy.empty() || relayedConnectionDrop(e)) &&
-                                 llmError.find("no longer fits the model's context window") == std::string::npos;
+                                 !contextFull;
             if (cut && !closing) cutReply(e);
-            console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
+            console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() && !contextFull ? "LLM error: " + llmError : llmFailure());
             if (closing) {
                 connectionLost = relayedFault(e) != nullptr;
                 stopReason = "error";
@@ -6766,7 +6851,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     console_->printCompletion(stepsTaken, stepsLimit);
 
     // Saved, a turn too large for the window would fail every later turn of the chat the same way.
-    if (failed && llmError.find("no longer fits the model's context window") != std::string::npos &&
+    if (failed && contextFull &&
         turnStart <= messages.size()) {
         messages.resize(turnStart);
         Message dropped;
@@ -6963,6 +7048,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
+    if (failed && contextFull) result["context_full"] = true;
     if (failed && providerStatus) result["provider_error"] = {{"status_code", providerStatus}, {"model", cfg.modelId}};
     if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
