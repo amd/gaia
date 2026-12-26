@@ -421,28 +421,108 @@ def _as_datetime(iso: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.astimezone()
 
 
+#: Words that announce a change instead of naming what changed.
+_CHANGE_WORDS = frozenset(
+    "now next new currently current actually instead longer anymore correction "
+    "update updated moved changed switched rescheduled".split()
+)
+_CALENDAR_STEMS = frozenset(
+    "mond tues wedn thur frid satu sund mon tue wed thu fri sat sun "
+    "janu febr marc apri may june july augu sept octo nove dece "
+    "jan feb mar apr jun jul aug sep oct nov dec".split()
+)
+#: Words that only complete a figure ("900 euros a month").
+_UNIT_STEMS = frozenset("euro doll poun perc minu hour day days week mont year".split())
+_CLOCK_RE = re.compile(r"[0-9]+(?:h[0-9]{2})?[ap]m|[0-9]+h[0-9]{2}")
+
+
+def _join_clock_times(text: str) -> str:
+    """Lowercased *text* with each time of day as one word: "9:05 am" is "9h05am"."""
+    joined = re.sub(r"([0-9]):(?=[0-9]{2})", r"\1h", text.lower().replace("’", "'"))
+    return re.sub(r"([0-9]) ?([ap])\.?m\b", r"\1\2m", joined)
+
+
+def _is_negation(word: str) -> bool:
+    return word in _NEGATION_WORDS or word.endswith("n't")
+
+
+def _ordered_stems(text: str) -> List[str]:
+    """What *text* states, as stems in order, up to a later "not ..."."""
+    stems: List[str] = []
+    for word in _memory_tokens(text):
+        if _is_negation(word):
+            if stems:
+                break
+            continue
+        stem = _stem(word)
+        if stem is not None and word not in _CHANGE_WORDS:
+            stems.append(stem)
+    return stems
+
+
+def _is_figure(stem: str) -> bool:
+    return stem in _CALENDAR_STEMS or any(ch.isdigit() for ch in stem)
+
+
+def _time_kinds(stems: List[str]) -> set:
+    """ "clock" and/or "day" when *stems* are nothing but a time, else empty."""
+    if not all(_is_figure(stem) for stem in stems):
+        return set()
+    kinds = {"day" for stem in stems if stem in _CALENDAR_STEMS}
+    return kinds | {"clock" for stem in stems if _CLOCK_RE.fullmatch(stem)}
+
+
+def _changes_the_value(new: List[str], old: List[str], shared: set) -> bool:
+    """Whether two ``_ordered_stems`` differ in the value, not the subject.
+
+    They must start alike and share nothing after the first difference
+    ("sister Bea lives in Porto" is not about "sister Ana lives in Porto"),
+    except what completes a changed figure ("21 January" for "14 January").
+    One shared stem is enough only when the rest is the same kind of time.
+    """
+    same = 0
+    while same < min(len(new), len(old)) and new[same] == old[same]:
+        same += 1
+    if not same:
+        return False
+    new_rest, old_rest = new[same:], old[same:]
+    if len(shared) < 2:
+        kinds = _time_kinds(new_rest)
+        return bool(kinds) and kinds == _time_kinds(old_rest)
+    repeated = set(new_rest) & set(old_rest)
+    return not repeated or (
+        _is_figure(new_rest[0])
+        and _is_figure(old_rest[0])
+        and all(_is_figure(stem) or stem in _UNIT_STEMS for stem in repeated)
+    )
+
+
 def correction_score(fact: str, existing: str) -> Optional[Tuple[int, float]]:
     """How closely a fact the user stated as a correction replaces *existing*.
 
-    ``(shared stems, share of the larger set)`` when it does: at least two
-    shared stems covering half of the shorter statement, a stem of its own
-    (the new value), and either a stem of the entry's it drops (the old
-    value) or a denial of what they share ("ochre, not teal"). So a
-    correction that only restates part of an entry ("my sister is Ana" for
-    "my sister Ana lives in Porto") leaves it standing, and so does a fact
-    that extends one ("my daughter is allergic to peanuts too" for
-    "allergic to peanuts"). None otherwise. gaiacpp's ``correctionScore`` is
-    the same rule.
+    ``(shared stems, share of the larger set)`` when it does: the same
+    subject with another value (``_changes_the_value``), sharing half of the
+    shorter statement, or a denial of all the entry says ("ochre, not
+    teal"). When the subject is unclear both facts stay, since a leftover old
+    value is easier to recover from than a lost true one. So "Pat likes
+    coffee" leaves "Sam likes coffee" standing, and so does a fact that only
+    restates part of an entry or extends it. None otherwise. gaiacpp's
+    ``correctionScore`` is the same rule.
     """
+    fact, existing = _join_clock_times(fact), _join_clock_times(existing)
     new, old = content_stems(fact), content_stems(existing)
-    if not new or not old:
-        return None
     shared = new & old
-    if len(shared) < 2 or 2 * len(shared) < min(len(new), len(old)):
+    if not shared or new <= old:
         return None
-    if new <= old:
+    if len(shared) >= 2 and 2 * len(shared) < min(len(new), len(old)):
         return None
-    if old <= new and not (_negates(fact, shared) and not _negates(existing, shared)):
+    new_order, old_order = _ordered_stems(fact), _ordered_stems(existing)
+    if old <= new:
+        denied = _negates(fact, shared) and not _negates(existing, shared)
+        # "Daughter is not allergic" denies nothing said about the user.
+        if len(shared) < 2 or not denied or not set(new_order[:1]) <= old:
+            return None
+    elif not _changes_the_value(new_order, old_order, shared):
         return None
     return len(shared), len(shared) / max(len(new), len(old))
 
@@ -482,7 +562,7 @@ def _negates(text: str, shared: set) -> bool:
     for word in _memory_tokens(text.replace("’", "'")):
         if not left:
             return False
-        if word in _NEGATION_WORDS or word.endswith("n't"):
+        if _is_negation(word):
             return True
         left.discard(_stem(word))
     return False
@@ -843,7 +923,11 @@ CONFIDENCE_BUMP_PER_RECALL: float = 0.02
 LOW_CONFIDENCE_PRUNE_THRESHOLD: float = 0.1
 
 
-_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[a-z0-9]+", re.IGNORECASE)
+# Any script's letters and vowel signs count, not only ASCII ones.
+_SAME_WORDS_RE = re.compile(
+    _MEMORY_SYMBOL_RE.pattern + r"|(?:[a-z0-9]|[^\x00-\xbf\u2000-\u206f\s])+",
+    re.IGNORECASE,
+)
 
 
 def _same_words(text: str) -> str:
@@ -889,10 +973,15 @@ _DEDUP_FILLER_WORDS = frozenset(
 def _dedup_tokens(text: str) -> List[str]:
     """Words of *text* in order, lowercased, without punctuation or filler.
 
-    A number keeps its inner punctuation, so "10" is not a prefix of "10:30".
+    A number keeps its inner punctuation, so "10" is not a prefix of "10:30",
+    and its "am", so "8:00 am" is not a prefix of "8:00 pm".
     """
     words = re.findall(r"\d[\d.,:/-]*\d|\w+", text.lower())
-    return [w for w in words if w not in _DEDUP_FILLER_WORDS]
+    return [
+        w
+        for prev, w in zip(["", *words], words)
+        if w not in _DEDUP_FILLER_WORDS or (w == "am" and prev[-1:].isdigit())
+    ]
 
 
 def fact_words(text: str) -> Tuple[str, ...]:
@@ -2341,7 +2430,7 @@ class MemoryStore:
                 )
                 words = _same_words(content)
                 for existing_id, existing_content in cursor.fetchall():
-                    if _same_words(existing_content) == words:
+                    if words and _same_words(existing_content) == words:
                         logger.debug(
                             "[MemoryStore] dedup match across categories: id=%s",
                             existing_id,
