@@ -573,12 +573,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again",
-        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
+        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again › Edit shortcuts and what gets replaced",
         'To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: once GAIA has answered the edited message, that answer replaces the old\none and the turns after it. Escape leaves the message as it was. **Try again** on\nthe latest answer asks the same question again with the same model.\n\nIf the new answer never finishes, nothing is lost: your spending limit was\nreached, the provider or your connection failed, you pressed Stop, or GAIA\nclosed. The earlier answer and the turns after it come back, with their file\nchanges still undoable, and the failed try is shown under them with the reason\nand "Your earlier answer is still above." Press **Try again** there to ask once\nmore. An answer you stop partway is kept too, below the earlier one.',
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Edit a message or try again › Deleting one message",
+        "**Delete message**, the bin under a message, takes it away at once and shows\n**Undo** above the message box for 6 seconds. Undo puts it back where it was.\nSending a new message or leaving the chat finishes the delete straight away, so\nGAIA never reads a message you removed.",
     ),
     (
         "agent_ui",
@@ -963,7 +968,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Shortcuts",
-        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
+        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n| `Ctrl+Q` | Quit GAIA (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
     ),
     (
         "agent_ui",
@@ -1278,7 +1283,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Connectors",
-        "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nSee Connectors for each one's setup.",
+        "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nWhat you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nFor Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
     ),
     (
         "agent_ui",
@@ -1313,7 +1318,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Memory",
-        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
+        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
     ),
     (
         "agent_ui",
@@ -1398,12 +1403,12 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › The tray icon › Linux desktops with no tray icons (stock GNOME)",
-        "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\nwindow minimizes GAIA instead. Click GAIA in the\ndock to bring it back, or in the Activities overview where no dock is on screen\n(Fedora). To quit, right-click it there and choose Quit. **Start in\nthe tray** stays off there, because there's no tray to open the window from.\nNo extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\nthat list shows Flatpak apps only.",
+        "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\nwindow minimizes GAIA instead. Click GAIA in the\ndock to bring it back, or in the Activities overview where no dock is on screen\n(Fedora). To quit, press `Ctrl+Q` or choose **Quit GAIA** in Settings. The\ndock's own Quit works once GAIA is minimized; while its window is showing, it\nonly minimizes it. **Start in\nthe tray** stays off there, because there's no tray to open the window from.\nNo extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\nthat list shows Flatpak apps only.",
     ),
     (
         "agent_ui",
         "The desktop app › Close, quit and restart",
-        "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry.",
+        "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `⌘Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.",
     ),
     (
         "agent_ui",

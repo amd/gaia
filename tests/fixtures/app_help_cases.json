@@ -119,7 +119,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 375
+            "text_bytes": 460
           },
           {
             "app": "GAIA desktop app",
@@ -192,7 +192,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 375
+            "text_bytes": 460
           },
           {
             "app": "GAIA desktop app",
@@ -226,7 +226,7 @@
             "where": [
               "Settings › Connectors"
             ],
-            "text_bytes": 523
+            "text_bytes": 1158
           },
           {
             "app": "GAIA desktop app",
@@ -294,7 +294,7 @@
             "where": [
               "Settings › Connectors"
             ],
-            "text_bytes": 523
+            "text_bytes": 1158
           },
           {
             "app": "GAIA terminal app",
@@ -814,7 +814,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 858
+            "text_bytes": 897
           },
           {
             "app": "GAIA desktop app",
@@ -880,7 +880,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 858
+            "text_bytes": 897
           },
           {
             "app": "GAIA desktop app",

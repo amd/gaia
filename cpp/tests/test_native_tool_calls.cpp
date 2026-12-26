@@ -780,7 +780,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
     EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
 }
 
-TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
+TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanAndLeavesTheTicksToTheModel) {
     bench::MockLlmServer mock;
     mock.passStageGateToQueue(true);
     // 1) Stage gate reply -> 3 stages
@@ -838,15 +838,13 @@ TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
     }
     EXPECT_TRUE(seededPlanInHistory);
 
-    // Three checklist emissions: initial (stage 0 in_progress), after tool (stage 1 in_progress), final (all completed).
-    ASSERT_EQ(planHistory.size(), 3u);
+    // The start and the finish. A tool that ran says nothing about which stage it finished, so only the model ticks one.
+    ASSERT_EQ(planHistory.size(), 2u);
     EXPECT_EQ(planHistory[0]["items"][0]["status"], "in_progress");
     EXPECT_EQ(planHistory[0]["items"][1]["status"], "pending");
     EXPECT_EQ(planHistory[1]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[1]["items"][1]["status"], "in_progress");
-    EXPECT_EQ(planHistory[2]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][1]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][2]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][1]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][2]["status"], "completed");
 }
 
 TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {

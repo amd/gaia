@@ -237,6 +237,8 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection, timed out or couldn't be reached before any text, naming the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
+When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
+
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 
 gaiacpp sends `context_usage` only after a counted model call, as on stdio. It does not send `speed`, `needs_input`, `session_created`, `route` or `skipped_tools`, and has no `DELETE /v1/gaia/sessions/{id}`.

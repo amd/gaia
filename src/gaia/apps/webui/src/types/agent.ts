@@ -219,6 +219,8 @@ export interface GaiaElectronAPI {
 export interface GaiaWindowFrame {
   titleBar: 'mac' | 'overlay' | 'native';
   setColors: (colors: { color: string; symbolColor: string }) => Promise<boolean>;
+  /** Missing in a desktop app older than this page. */
+  quit?: () => Promise<void>;
 }
 
 /** FAILURE_REASONS in services/backend-installer.cjs. */

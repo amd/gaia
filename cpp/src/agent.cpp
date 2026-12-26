@@ -5122,7 +5122,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                (retriedWithoutThinking ? ", even without extended reasoning" : "") + ". Try rephrasing it.";
     };
     std::vector<std::string> autoStages;
-    size_t autoStageIdx = 0;
     bool modelUpdatedPlan = false;
 
     auto buildPlanArgs = [](const std::vector<std::string>& stages, size_t activeIdx) {
@@ -6149,12 +6148,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
             }
 
-            if (!loopDetected && batchHadRealToolSuccess && !lastToolFailed && !autoStages.empty() &&
-                !modelUpdatedPlan && autoStageIdx + 2 < autoStages.size()) {
-                ++autoStageIdx;
-                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
-            }
-
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
             for (size_t j = 0; (loopDetected || !pauseAnswer.empty()) && j < llmResult.toolCalls.size(); ++j) {
                 const auto& tc = llmResult.toolCalls[j];
@@ -6386,10 +6379,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 readsSeen.clear();
                 continue;
             }
-            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size() &&
-                !(errorCount > 0 && lastToolFailed)) {
-                autoStageIdx = autoStages.size();
-                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
+            if (!autoStages.empty() && !modelUpdatedPlan && !(errorCount > 0 && lastToolFailed)) {
+                emitAutoPlan(autoStages.size(), /*seedHistory=*/false);
             }
             finalAnswer = withUnresolved(parsed.answer.value());
             markCutOff(llmResult.finishReason);
