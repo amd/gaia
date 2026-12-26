@@ -107,6 +107,8 @@ def _join_job(pid: int) -> None:
     for child in psutil.Process(pid).children(recursive=True):
         try:
             _assign(child.pid)
+        except psutil.NoSuchProcess:
+            continue
         except OSError as e:
             # One already in a job of its own can't join; the server still does.
             if child.is_running():
@@ -119,13 +121,17 @@ def _assign(pid: int) -> None:
     import ctypes
 
     kernel32, job = _job()
-    # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-    process = kernel32.OpenProcess(0x0100 | 0x0001, False, pid)
+    # SYNCHRONIZE | PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    process = kernel32.OpenProcess(0x00100000 | 0x0100 | 0x0001, False, pid)
     if not process:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         if not kernel32.AssignProcessToJobObject(job, process):
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.get_last_error()
+            # Windows says "access denied" for one that has already exited.
+            if kernel32.WaitForSingleObject(process, 0) == 0:
+                raise psutil.NoSuchProcess(pid)
+            raise ctypes.WinError(error)
     finally:
         kernel32.CloseHandle(process)
 
@@ -171,6 +177,8 @@ def _job():
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
