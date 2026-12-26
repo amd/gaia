@@ -268,7 +268,7 @@ def test_main_masks_both_tokens_and_writes_only_labels(
     code = sel.main(
         [
             "--model",
-            "claude-opus-5-5",
+            "claude-opus-5-6",
             "--github-output",
             str(output),
             "--summary",
@@ -312,7 +312,7 @@ def test_the_probe_child_never_sees_an_api_key_or_the_other_token(sel, monkeypat
         return Done()
 
     monkeypatch.setattr(sel.subprocess, "run", fake_run)
-    probe = sel.run_probe("this-token", "claude-opus-5-5", "claude", 30)
+    probe = sel.run_probe("this-token", "claude-opus-5-6", "claude", 30)
     assert probe.kind == "ok"
     assert captured["CLAUDE_CODE_OAUTH_TOKEN"] == "this-token"
     assert "ANTHROPIC_API_KEY" not in captured

@@ -22,11 +22,11 @@
 "use strict";
 
 const { WebContentsView, nativeImage } = require("electron");
-const { attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
+const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
-const { AgentCursor } = require("./cursor.cjs");
+const { AgentCursor, cursorLabels } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 const chromeCookieImport = require("./chrome-cookie-import.cjs");
 const {
@@ -517,6 +517,7 @@ class PaneHost {
    *   historyStore?: { load: () => HistoryEntry[], save: (entries: HistoryEntry[]) => void },
    *   importStatusStore?: { load: () => BrowserImportStatus, save: (status: BrowserImportStatus) => void },
    *   goneChats: Set<string>,
+   *   locale?: string,
    *   onToggleRequest: () => void,
    *   onShowRequest: (chat: string) => void,
    *   openExternal: (url: string) => void,
@@ -1385,10 +1386,11 @@ class PaneHost {
       clearTimeout(tab.actTimer);
       tab.state.agentActing = true;
     }
-    tab.scope = { allowed: allowedOrigins, blocked: null };
+    tab.scope = { allowed: allowedOrigins, blocked: null, acting };
     this.publish();
     try {
       const result = await fn();
+      if (tab.scope.refused) throw tab.scope.refused;
       if (tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       return result;
     } finally {
@@ -1553,8 +1555,14 @@ class PaneHost {
     const ports = this.deps.blockedPorts();
     if (!ports.includes(portOf(parsed))) return null;
     return reachesAppService(parsed, ports, this.deps.lookup).then((reaches) => {
-      if (reaches) throw new BridgeError("blocked_url", "The browser pane can't open GAIA's own service.", { url });
+      if (reaches) throw new BridgeError("blocked_url", appServiceMessage(parsed), { url });
     });
+  }
+
+  /** Why the pane would refuse `url` whatever the user approves, or "". Never looks a name up: nobody approved it yet. */
+  urlRefusal(url) {
+    const verdict = classifyNavigation(url, { blockedPorts: this.deps.blockedPorts() });
+    return verdict.allowed ? "" : verdict.message;
   }
 
   checkAgentUrl(url, allowedOrigins) {
@@ -1651,7 +1659,7 @@ class PaneHost {
     this.requireNoDialog(tab);
     return this.withAgent(tab, allowedOrigins, async () => {
       if (tab.cursor && tab.state.control === "shared") {
-        tab.cursor.setStatus(label || "Observing page...", { thinking: true, eyes: "read" }).catch(() => {});
+        tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
       }
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
@@ -1676,7 +1684,7 @@ class PaneHost {
       }
       this.requirePage(tab, allowedOrigins);
       if (tab.cursor && tab.state.control === "shared") {
-        tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
+        tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
       }
       const userInteracted = Boolean(tab.userTouchedSinceEval);
       tab.userTouchedSinceEval = false;
@@ -1918,7 +1926,7 @@ class PaneHost {
           else {
             await this.settle(wc);
             if (tab.cursor && tab.state.control === "shared") {
-              tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
+              tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
             }
           }
         } catch (err) {
@@ -2522,8 +2530,10 @@ class PaneHost {
           nodeIntegration: false,
         },
       },
-      onBlocked: update((url, message) => {
+      onBlocked: update((url, message, source) => {
         s.notice = { kind: "blocked", url, message };
+        // A refused pop-up must not invite a retry of a click that already ran.
+        if (source === "navigation" && tab.scope?.acting) tab.scope.refused = new BridgeError("blocked_url", message, { url });
       }),
       // While an agent op runs, the page may not wander to a site the user didn't approve.
       stopsAgent: (url) => {
