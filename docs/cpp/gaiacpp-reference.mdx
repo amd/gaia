@@ -252,7 +252,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
 | `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three (or of a whole batch of up to 16), before the loop guard trips |
 | `maxPlanIterations` | integer above 0 | 3 | Plan and replan cycles on the planning reply shape |
-| `stepBudgetNotices` | boolean | `true` | Tells the model when steps run low |
+| `stepBudgetNotices` | boolean | `true` | Warns when steps run low and requests a closing answer at the limit. Also enables the plan and first-edit reminder on long coding tasks. |
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
 | `debug`, `showPrompts` | boolean | `false` | Verbose logging; print the prompts |
 | `silentMode`, `structuredEvents` | boolean | `false` | Output handling. `-p`, `--stdio`, `serve` and `--mcp` set `silentMode` themselves |

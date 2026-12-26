@@ -390,6 +390,8 @@ protected:
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
     bool turnMayHaveChangedFiles() const override;
+    bool wantsCodeEdit() const override;
+    bool isStandaloneTestRun(const json& args, const json& result) const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 

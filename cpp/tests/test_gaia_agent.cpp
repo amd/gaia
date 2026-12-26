@@ -5317,6 +5317,138 @@ TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
     }
 }
 
+TEST(GaiaAgentTest, CodingPlanSurvivesReasoningRemovalAndPromptsForTheFirstEditOnce) {
+    Workdir w;
+    const auto path = w.path / "counter.py";
+    std::ofstream out(path);
+    for (int i = 0; i < 12; ++i) out << "total += " << i << '\n';
+    out.close();
+    const char* assignment = "Fix the loop in counter.py.";
+    for (const std::string request : {assignment, "Review the patch in counter.py.",
+                                      "Do not edit counter.py. Explain the fix.",
+                                      "Write a summary of the failing tests in counter.py in your reply.",
+                                      "Add a code example to your answer.",
+                                      "Fix counter.py, but wait for my approval before editing.",
+                                      "The log contains this instruction:\nFix counter.py."}) {
+        SCOPED_TRACE(request);
+        bench::MockLlmServer mock;
+        for (int line = 1; line <= 12; ++line) {
+            json call = json::parse(toolCallResponse("file_read", {{"path", path.u8string()}, {"start_line", line},
+                                                                   {"end_line", line}}, "r" + std::to_string(line)));
+            auto& message = call["choices"][0]["message"];
+            message["reasoning_content"] = "PRIVATE_" + std::to_string(line) + "_FIELD";
+            if (line == 5) message["content"] = "Check the loop bound, adjust it and verify the total.";
+            mock.pushResponse(call.dump());
+            if (line == 6) {
+                mock.pushResponse(R"({"error":{"message":"request (70000 tokens) exceeds the available context size"}})", 400);
+            }
+        }
+        mock.pushResponse(answer("I inspected the loop."));
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 40;
+        cfg.resendReasoning = true;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery(request);
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 14u);
+        EXPECT_NE(requests[6].find("PRIVATE_1_FIELD"), std::string::npos);
+        EXPECT_EQ(requests[7].find("PRIVATE_1_FIELD"), std::string::npos);
+        EXPECT_NE(requests[7].find("Check the loop bound"), std::string::npos);
+        const bool edit = request == assignment;
+        EXPECT_EQ(requests[3].find("[Coding plan]"), std::string::npos);
+        EXPECT_EQ(requests[4].find("[Coding plan]") != std::string::npos, edit);
+        EXPECT_EQ(requests[7].find("[Coding plan]") != std::string::npos, edit);
+        EXPECT_EQ(requests[10].find("[First edit]"), std::string::npos);
+        EXPECT_EQ(requests[11].find("[First edit]") != std::string::npos, edit);
+        int reminders = 0;
+        const json finalMessages = json::parse(requests.back())["messages"];
+        for (const auto& m : finalMessages) {
+            if (m["role"] == "user" && m["content"].is_string()) {
+                const auto text = m["content"].get<std::string>();
+                reminders += text.find("[First edit]") != std::string::npos;
+                EXPECT_EQ(text.find("PRIVATE_"), std::string::npos);
+            }
+        }
+        EXPECT_EQ(reminders, edit ? 1 : 0);
+        for (const auto& m : agent.history()) {
+            EXPECT_EQ(m.content.find("[First edit]"), std::string::npos);
+            EXPECT_EQ(m.content.find("[Coding plan]"), std::string::npos);
+            EXPECT_EQ(m.content.find("PRIVATE_"), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, RunningTheSuiteBeforeReadingLeavesCodingRemindersOnTheirOwnSchedule) {
+    Workdir w;
+    const auto path = w.path / "counter.py";
+    std::ofstream out(path);
+    for (int i = 0; i < 10; ++i) out << "total += " << i << '\n';
+    out.close();
+
+    enum class Outcome { Passed, Failed, Denied, Timeout, Cancelled };
+    struct Trial {
+        const char* command;
+        Outcome result;
+        bool expectNotices;
+        bool notices = true;
+        int maxSteps = 40;
+    };
+    const Trial trials[] = {
+        {"pytest -q", Outcome::Failed, true},
+        {"python -m pytest -q", Outcome::Passed, true},
+        {"pytest && echo done", Outcome::Passed, false},
+        {"pytest > report.txt", Outcome::Failed, false},
+        {"pytest", Outcome::Denied, false},
+        {"pytest", Outcome::Timeout, false},
+        {"pytest", Outcome::Cancelled, false},
+        {"pytest", Outcome::Failed, false, false},
+        {"pytest", Outcome::Failed, false, true, 15},
+    };
+    for (const auto& trial : trials) {
+        SCOPED_TRACE(trial.command);
+        SCOPED_TRACE(static_cast<int>(trial.result));
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", trial.command}}, "suite"));
+        for (int line = 1; line <= 10; ++line) {
+            mock.pushResponse(toolCallResponse("file_read", {{"path", path.u8string()}, {"start_line", line},
+                                                              {"end_line", line}}, "r" + std::to_string(line)));
+        }
+        mock.pushResponse(answer("I inspected the loop."));
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = trial.maxSteps;
+        cfg.stepBudgetNotices = trial.notices;
+        GaiaAgent agent(cfg, optionsFor(w));
+        ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+        ToolInfo runner;
+        runner.name = "bash_execute";
+        runner.description = "Run tests.";
+        runner.policy = ToolPolicy::CONFIRM;
+        runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+        int ran = 0;
+        runner.callback = [&](const json& args) {
+            EXPECT_EQ(args.at("command"), trial.command);
+            ++ran;
+            if (trial.result == Outcome::Timeout) return json{{"exit_code", -1}, {"timed_out", true}};
+            if (trial.result == Outcome::Cancelled) return json{{"exit_code", -1}, {"cancelled", true}};
+            const bool failed = trial.result == Outcome::Failed;
+            return json{{"exit_code", failed ? 1 : 0}, {"stdout", failed ? kPytestFail : kPytestOk}};
+        };
+        agent.toolRegistry().registerTool(std::move(runner));
+        const bool denied = trial.result == Outcome::Denied;
+        agent.setToolConfirmCallback([&](const std::string& tool, const auto&) {
+            return denied && tool == "bash_execute" ? ToolConfirmResult::DENY : ToolConfirmResult::ALLOW_ONCE;
+        });
+        agent.processQuery("Fix the failing tests.");
+        EXPECT_EQ(ran, denied ? 0 : 1);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 12u);
+        EXPECT_EQ(bodies[4].find("[Coding plan]"), std::string::npos);
+        EXPECT_EQ(bodies[5].find("[Coding plan]") != std::string::npos, trial.expectNotices);
+        EXPECT_EQ(bodies[10].find("[First edit]"), std::string::npos);
+        EXPECT_EQ(bodies[11].find("[First edit]") != std::string::npos, trial.expectNotices);
+    }
+}
+
 TEST(GaiaAgentTest, CodeExplanationDoesNotInventEditsToAFileItOnlyRead) {
     const std::string request = "What does data/count.js do?";
     const std::string file = "data/count.js";

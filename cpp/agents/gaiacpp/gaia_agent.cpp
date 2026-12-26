@@ -7246,6 +7246,10 @@ std::optional<RunnerAt> runnerAt(const std::string& command) {
 
 bool namesTestRunner(const std::string& command) { return runnerAt(command).has_value(); }
 
+bool standaloneTestCommand(const std::string& command) {
+    return command.find_first_of(";&|<>`$\r\n()") == std::string::npos && namesTestRunner(command);
+}
+
 // Whether the runner's own result can be lost on the way back: `!` before it, or after it a pipe,
 // `||`, `;`, a newline or a background `&` (another command decides the exit status), or its
 // output sent to a file or /dev/null (its summary isn't in what came back). `&&` and `2>&1` keep it.
@@ -7568,6 +7572,16 @@ bool onlyShowsText(const std::string& command) {
 }
 
 #define GAIA_SOURCE_EXT R"(\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift))"
+
+// An edit prompt needs a target in the assignment itself. A file the model
+// decided to inspect is not permission to change it.
+bool namesCodeTarget(const std::string& text) {
+    static const std::regex target(
+        R"([\w-])" GAIA_SOURCE_EXT R"(\b(?!\.\w)|\b(?:(?:source|code|test) files?|source code|codebase|repo(?:sitory)?)\b)",
+        std::regex::icase);
+    return std::regex_search(text, target);
+}
+
 // A copy or move onto a source file, or a recursive copy into a folder. A backup (`*.bak`,
 // `x_backup.py`, a `backup/` folder) or a copy into a temp folder leaves the code as it was.
 bool copiesOverCode(const std::string& segment) {
@@ -10188,6 +10202,37 @@ bool GaiaAgent::turnMayHaveChangedFiles() const {
     return mayChangeFiles(seen);
 }
 
+bool GaiaAgent::isStandaloneTestRun(const json& args, const json& result) const {
+    if (!result.contains("exit_code") || !result["exit_code"].is_number_integer() ||
+        (result.contains("timed_out") && result["timed_out"] != false) ||
+        (result.contains("cancelled") && result["cancelled"] != false)) return false;
+    const auto command = strArg(args, "command");
+    return command.size() <= 1024 && standaloneTestCommand(command) && !onlyShowsText(command);
+}
+
+bool GaiaAgent::wantsCodeEdit() const {
+    const auto& request = turnRequest();
+    if (request.empty() || !featureAvailable("file_edit") ||
+        asksForNoAction(request) || task_checks::reviewOnly(request) || task_checks::explanationOnly(request)) {
+        return false;
+    }
+    // Require a direct opening instruction. Later lines may be quoted code, logs or
+    // examples, and a change suggested for a reply or awaiting consent must wait.
+    static const std::regex assignment(
+        R"(^[ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)"
+        R"((?:fix|correct|repair|patch|change|update|modify|edit|rewrite|rename|refactor|resolve|implement|add|write)\s)",
+        std::regex::icase);
+    static const std::regex limited(
+        R"(\b(?:read[ -]only|no (?:edits?|changes?|writes?)|plan|review|summary|example|snippet|pseudocode|)"
+        R"(explanation|suggestion|proposal|reply|answer|response|chat|wait|until|unless|approval|approve\w*|)"
+        R"(permission|confirm\w*|ask (?:me|first)|before (?:edit|chang|modif|writ)\w*|)"
+        R"((?:do not|don(?:'|\xE2\x80\x99)?t|never|without|avoid)\s+(?:making\s+)?(?:edit|chang|modif|patch|writ|touch|fix)\w*)\b)",
+        std::regex::icase);
+    return std::regex_search(request, assignment, std::regex_constants::match_continuous) &&
+           !std::regex_search(request, limited) &&
+           (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
+}
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
@@ -10380,7 +10425,7 @@ bool missingTestEdit(const std::string& request, const std::string& answer,
             // commands, redirects and arbitrary scripts on the conservative path.
             if (call.name == "bash_execute" && call.args.is_object()) {
                 const auto command = call.args.value("command", "");
-                if (command.find_first_of(";&|<>`$\r\n()") == std::string::npos && namesTestRunner(command)) continue;
+                if (standaloneTestCommand(command)) continue;
             }
             return false; // A command or a project-specific tool may have added it.
         }

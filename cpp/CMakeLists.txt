@@ -303,6 +303,7 @@ add_library(gaia_core
     src/local_only.cpp
     src/planted_instructions.cpp
     src/agent.cpp
+    src/visible_file_reads.cpp
     src/context_eviction.cpp
     src/context_load.cpp
     src/history_summary.cpp

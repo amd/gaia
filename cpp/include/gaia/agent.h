@@ -43,6 +43,10 @@
 
 namespace gaia {
 
+namespace detail {
+class VisibleFileReads;
+}
+
 /// Base Agent class providing the core conversation loop and tool execution.
 /// Subclass and override registerTools() and getSystemPrompt() for domain agents.
 ///
@@ -653,6 +657,12 @@ protected:
     /// The base agent can't tell what its tools do, so it says yes.
     virtual bool turnMayHaveChangedFiles() const { return true; }
 
+    /// True only for an explicit coding assignment where the agent can edit files.
+    virtual bool wantsCodeEdit() const { return false; }
+
+    /// Whether an executed shell call ran just a test suite, even if a test failed.
+    virtual bool isStandaloneTestRun(const json& /*args*/, const json& /*result*/) const { return false; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
@@ -716,6 +726,8 @@ protected:
         /// tool still did its job, so succeeded stays true: the command ran, and checks of what
         /// ran read it that way.
         std::string commandFailure;
+        /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
+        std::filesystem::path readPath;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
@@ -810,7 +822,8 @@ private:
     /// one retry after eliding old tool output when the context overflows.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
     LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
-                               const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
+                               detail::VisibleFileReads& fileReads, const std::string& systemPrompt,
+                               const AgentConfig& cfg, bool allowTools = true,
                                std::optional<bool> thinkingOverride = std::nullopt);
 
     // ---- History summaries (AgentConfig::historyCompaction) ----
@@ -869,7 +882,7 @@ private:
     /// Replace older tool outputs in `messages` with a pointer to the store,
     /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                               std::map<std::string, std::string>& originals);
+                               std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
 
     /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
     void trimToolOutputs();
@@ -1068,7 +1081,7 @@ private:
     };
     std::map<std::string, FileStamp> callStamps_;  // tool-call id -> its file as that call left it
     std::map<int, FileStamp> toolOutputSources_;
-    void stampFileSource(const json& toolArgs, const std::string& callId);
+    std::filesystem::path stampFileSource(const json& toolArgs, const std::string& callId);
     void rememberOutputSource(int id, const std::string& callId);
     /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
     std::string staleOutputReason(int id) const;
