@@ -38,8 +38,9 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// list of single-purpose programs ("pytest", "mkdir") unless a flag makes it
 /// run another program or write a file (rg --pre, sort -o), program + subcommand
 /// for tools whose subcommands differ in risk ("git status", "npm test") unless
-/// a build tool or runner (make, npm, cmake) is given a quoted argument, or text
-/// from a here-doc or a pipe other than plain words (echo y | npm init), and
+/// a build tool or runner (make, npm, cmake) is given a quoted argument, git is given
+/// --output with a quoted word or a %, or a command that may run or save its input is
+/// given text there other than plain words (echo y | npm init), and
 /// the exact command for everything else: interpreters, wrappers, unknown
 /// programs, and anything that quotes, substitutes or redirects. A line joined
 /// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd

@@ -22,6 +22,7 @@ namespace gaia {
 namespace {
 std::string oneCommandFamily(const ShellPart& part, bool& chatOnly);
 bool isRunner(std::string name);
+bool mayStoreInput(const std::string& family, bool posixShell);
 
 // The commands of a line, or false when they can't all be told apart.
 bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPart>& parts) {
@@ -37,7 +38,7 @@ bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPa
         for (size_t i = 1; i < words.size(); ++i) parts.back().text += " \"" + words[i] + "\"";
         // Which word was quoted is lost in the split, so a quote counts for every part.
         parts.back().quotes = command.find('"') != std::string::npos;
-        parts.back().fed = command.find('|') != std::string::npos;
+        parts.back().fed = parts.size() > 1 && command.find('|') != std::string::npos;
     }
     return true;
 }
@@ -59,26 +60,34 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
     static const std::set<std::string> idle = {"sleep", "true", "wait", ":"};
     std::vector<std::string> families, readers, asks;  // `asks` leaves out every part that only reads
     bool chatOnly = false;
-    bool fedRunner = false, plain = true;  // `plain`: every part has a name of its own
+    // `fed`: a part may run or save what it reads. `fedCode`: and that may come from code.
+    // `plain`: every part has a name of its own.
+    bool fed = false, fedCode = false, plain = true;
     for (const ShellPart& part : parts) {
         const std::string program = part.words.empty() ? "" : part.words[0];
         const bool quiet = !part.redirects && ((posixShell && idle.count(program)) || (filters.count(program) && isReadOnlyShellCommand(part.text, posixShell)));
         if (quiet && oneCommandFamily(part, chatOnly).empty()) plain = false;
         if (quiet && program == "cd") continue;
-        const std::string family = quiet ? program : oneCommandFamily(part, chatOnly);
+        bool code = false;
+        const std::string family = quiet ? program : oneCommandFamily(part, code);
         // A delete's grant covers one plain command, never a line or a quoted word.
         if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) return exact;
         if (family.empty()) return exact;
-        fedRunner = fedRunner || (part.fed && isRunner(family));
+        const bool reads = quiet || isReadOnlyShellCommand(part.text, posixShell);
+        if (part.fed && !reads && mayStoreInput(family, posixShell)) {
+            fed = true;
+            fedCode = fedCode || chatOnly || (code && isRunner(family));
+        }
+        chatOnly = chatOnly || code;
         auto& list = quiet ? readers : families;
         if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
-        if (!quiet && !isReadOnlyShellCommand(part.text, posixShell) && std::find(asks.begin(), asks.end(), family) == asks.end()) {
+        if (!reads && std::find(asks.begin(), asks.end(), family) == asks.end()) {
             asks.push_back(family);
         }
     }
-    // What a runner reads may be its program (`uv run python -`, `make -f -`). Only unquoted words on one
-    // line (`echo y | npm init`) keep the runner's name.
-    if (fedRunner && (chatOnly || !plain || cmd.find_first_of("\"'\\$`(<\n") != std::string::npos)) return exact;
+    // What a command reads on its input is part of what it does. Only unquoted words on one line
+    // (`echo y | npm init`) keep the program's name.
+    if (fedCode || (fed && (!plain || cmd.find_first_of("\"'\\$`(<\n") != std::string::npos))) return exact;
     if (chatOnly) families = asks;
     // A line that only reads (`cat a | head`) is granted as its first program.
     if (families.empty()) families.push_back(readers.empty() ? "cd" : readers.front());
@@ -115,6 +124,17 @@ bool isRunner(std::string name) {
     if (name.rfind(module, 0) == 0) name.erase(0, module.size());
     name.resize((std::min)(name.find(' '), name.size()));
     return name != "git" && name != "gh" && (withSubcommand().count(name) || builders.count(name));
+}
+
+// Whether the program a grant names may run what it reads on its input, or save it to a file. A language's
+// own grant already covers any code, git and gh take messages there, and the readers have no way to write.
+bool mayStoreInput(const std::string& family, bool posixShell) {
+    static const std::set<std::string> takes = {"python", "node", "perl", "ruby", "php", "rscript",
+                                                "git commit", "git tag", "git notes"};
+    // Not under cmd.exe, which would run a file by one of these names in the current folder.
+    static const std::set<std::string> readers = {"cat", "head", "tail", "wc", "grep", "rg", "sort", "ls", "pwd",
+                                                  "echo", "cd", "which", "stat", "du", "df"};
+    return !takes.count(family) && family.rfind("gh ", 0) != 0 && !(posixShell && readers.count(family));
 }
 
 // Whether `program` is a runner and one of its arguments is more than a plain word. A grant then covers
@@ -191,6 +211,12 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     if (withSubcommand().count(program)) {
         // A flag before the subcommand (git -C elsewhere ...) changes what runs.
         if (given.size() < 2 || !isPlainName(sub = given[1])) return "";
+        // git --output with a format of its own writes a file of any text.
+        if (program == "git" &&
+            std::any_of(given.begin(), given.end(), [](const std::string& w) { return detail::mayBeLongOption(w, "--output"); }) &&
+            (part.quotes || std::any_of(given.begin(), given.end(), [](const std::string& w) { return w.find('%') != std::string::npos; }))) {
+            return "";
+        }
         // gh's verbs differ in risk too: "always" for `gh issue comment` is not one for `gh issue close`.
         if (program == "gh") {
             if (given.size() < 3 || !isPlainName(given[2])) return "";
