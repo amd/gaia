@@ -206,6 +206,8 @@ private:
     bool auto_;
     // What the person typed here: queries and answers. Never tool, file, page or event text.
     std::vector<std::string> said_;
+    /// Whether full access runs this call unasked.
+    bool fullAccessCovers(const std::string& tool, const json& args);
     AutoVerdict reviewInAuto(const std::string& tool, const json& args, bool warned);
     bool workspace_;
     std::condition_variable doneCv_;
