@@ -24,6 +24,7 @@ from gaia.llm.lemonade_client import (
     _model_ids_match,
     cloud_model_provider,
     lemonade_auth_headers,
+    preinstalled_engine_recipe,
     pull_request_body,
     registered_model_ids,
     resolve_effective_ctx_size,
@@ -275,6 +276,12 @@ def _install_npu_backend(model_name: str) -> None:
     LemonadeClient(verbose=False).ensure_npu_backend(model_name)
 
 
+def _install_engine_backend(model_name: str) -> None:
+    from gaia.llm.lemonade_client import LemonadeClient
+
+    LemonadeClient(verbose=False).ensure_engine_backend(model_name)
+
+
 def _interrupted_reason(exc: BaseException) -> str:
     """A readable reason when the transport's own message is empty.
 
@@ -352,6 +359,12 @@ async def _stream_lemonade_pull(
                 {**starting, "message": "Getting the NPU backend ready…"},
             )
             await asyncio.to_thread(_install_npu_backend, model_name)
+        elif engine := preinstalled_engine_recipe(model_name):
+            _set_download_progress(
+                model_name,
+                {**starting, "message": f"Getting the {engine} backend ready…"},
+            )
+            await asyncio.to_thread(_install_engine_backend, model_name)
         async with httpx.AsyncClient(
             timeout=client_timeout, verify=await client_ssl_context()
         ) as client:
@@ -530,7 +543,7 @@ async def _stream_lemonade_pull(
                         },
                     )
     except LemonadeClientError as exc:
-        logger.error("NPU backend not ready for %s: %s", model_name, exc)
+        logger.error("Backend not ready for %s: %s", model_name, exc)
         _set_download_progress(
             model_name,
             {

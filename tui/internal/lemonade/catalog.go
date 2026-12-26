@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -22,6 +23,8 @@ type Entry struct {
 	Recommended *Recommended
 	// Listed is false when the id came only from the recommendation list.
 	Listed bool
+	// Pull can make this unlisted model available by installing its engine.
+	needsEngine bool
 	// Fits is meaningful for local models only; Reason says why not.
 	Fits   bool
 	Reason string
@@ -132,8 +135,7 @@ func (e Entry) Selectable() bool {
 // Unavailable reports a recommended built-in this Lemonade does not offer, as
 // opposed to one that does not fit this PC.
 func (e Entry) Unavailable() bool {
-	// An FLM model is unlisted until Pull installs the NPU backend.
-	return !e.Listed && e.Recommended != nil && e.Recommended.RegisterAs == "" && e.Recommended.Device != "npu"
+	return !e.Listed && !e.needsEngine && e.Recommended != nil && e.Recommended.RegisterAs == "" && e.Recommended.Device != "npu"
 }
 
 // NeedsDownload reports whether choosing the row must pull the model first.
@@ -196,7 +198,27 @@ func (c *Client) Catalog(ctx context.Context, provider string, capacity Capacity
 			models = append(models, m)
 		}
 	}
-	return BuildEntries(provider, models, capacity, capErr, npu, added...), nil
+	entries := BuildEntries(provider, models, capacity, capErr, npu, added...)
+	// Older servers can offer an experimental Loom backend without knowing
+	// this model. Only check the version when the download relies on it.
+	hidden := func(e Entry) bool { return e.needsEngine }
+	if slices.ContainsFunc(entries, hidden) {
+		_, external, err := SavedExternal()
+		if err != nil {
+			return nil, err
+		}
+		if external {
+			return slices.DeleteFunc(entries, hidden), nil
+		}
+		var health healthReply
+		if err := c.request(ctx, http.MethodGet, "/health", nil, &health); err != nil {
+			return nil, fmt.Errorf("checking whether Lemonade hides models until backend installation: %w", err)
+		}
+		if !versionAtLeast(health.Version, "2026.52.0") {
+			entries = slices.DeleteFunc(entries, hidden)
+		}
+	}
+	return entries, nil
 }
 
 // BuildEntries orders and judges a provider's catalog: recommendations first
@@ -308,6 +330,10 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			// installs it. A PC whose NPU is not ready, or whose verdict is
 			// unknown, keeps the row so the reason stays visible.
 			judge(&e)
+		case !rec.Custom && capacity.hiddenEngines[rec.Engine]:
+			e.needsEngine = true
+			e.Model.Recipe = rec.Engine
+			judge(&e)
 		case rec.Engine != "" && !rec.Custom:
 			// An engine-specific built-in this Lemonade does not list: an older
 			// Lemonade, or a PC its engine does not run on.
@@ -396,7 +422,9 @@ func (c *Client) Pull(ctx context.Context, e Entry, progress func(PullProgress))
 			return fmt.Errorf("could not install Lemonade's NPU backend for %s: %w", e.Model.ID, err)
 		}
 	}
-	if engine := e.engine(); preinstalledEngines[engine] {
+	// On a user's server a listed built-in can be pulled by name without
+	// changing the server's setup. The server owns its backend lifecycle.
+	if engine := e.engine(); preinstalledEngines[engine] && !ExternalModeActive() {
 		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
 		if err := installer.installEngineBackend(ctx, engine); err != nil {
 			return fmt.Errorf("%s runs on Lemonade's %s engine, and nothing was downloaded: %w", e.Model.ID, engine, err)

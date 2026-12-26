@@ -59,6 +59,54 @@ class _Lemonade(LemonadeClient):
         return [c[1] for c in self.sent]
 
 
+class _AudioServer(_Lemonade):
+    """Lemonade can have more than one compatible audio backend."""
+
+    def get_system_info(self, *a, **k):
+        self.sent.append(("GET", "system-info", None))
+        return {
+            "recipes": {
+                "acestep": {
+                    "default_backend": "vulkan",
+                    "backends": {
+                        "cuda": {"state": "installable"},
+                        "vulkan": self.backend,
+                    },
+                }
+            }
+        }
+
+
+def test_music_lane_installs_preferred_backend_once_before_pull():
+    client = _AudioServer()
+    client.ensure_recipe_backend("ACE-Step-Music", "acestep")
+    client.ensure_recipe_backend("ACE-Step-Music", "acestep")
+    client.pull_model("ACE-Step-Music")
+    installs = [c[2] for c in client.sent if c[1] == "install"]
+    assert installs == [{"recipe": "acestep", "backend": "vulkan"}]
+    assert client.verbs().index("install") < client.verbs().index("pull")
+
+
+def test_music_lane_leaves_an_installed_backend_alone():
+    client = _AudioServer(state="installed")
+    client.ensure_recipe_backend("ACE-Step-Music", "acestep")
+    assert client.verbs() == ["system-info"]
+
+
+def test_music_lane_stops_on_a_refused_install():
+    client = _AudioServer(install_error="network refused")
+    with pytest.raises(EngineBackendError, match="network refused"):
+        client.ensure_recipe_backend("ACE-Step-Music", "acestep")
+    assert client.verbs() == ["system-info", "install"]
+
+
+def test_music_lane_stops_if_the_server_lacks_the_recipe():
+    client = _Lemonade()
+    with pytest.raises(EngineBackendError, match="no acestep backend"):
+        client.ensure_recipe_backend("ACE-Step-Music", "acestep")
+    assert client.verbs() == ["system-info"]
+
+
 def test_a_loom_pull_installs_the_engine_first_with_a_valid_request():
     client = _Lemonade()
     client.pull_model(LOOM_DEFAULT_MODEL_NAME)
@@ -66,6 +114,14 @@ def test_a_loom_pull_installs_the_engine_first_with_a_valid_request():
     assert installs == [("post", "install", {"recipe": "loom", "backend": "hrx"})]
     verbs = client.verbs()
     assert verbs.index("install") < verbs.index("pull")
+
+
+def test_listing_on_own_server_allows_a_pull_without_an_install(monkeypatch):
+    """A user's 2026.51 server still lists and accepts the built-in."""
+    client = _Lemonade()
+    monkeypatch.setattr(client, "is_users_server", lambda: True)
+    client.pull_model(LOOM_DEFAULT_MODEL_NAME)
+    assert client.verbs() == ["pull"]
 
 
 def test_an_installed_engine_is_not_installed_again():

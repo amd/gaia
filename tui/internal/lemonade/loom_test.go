@@ -3,7 +3,14 @@
 
 package lemonade
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 // A 128 GB Strix Halo whose Lemonade reports Loom's backend in the given state.
 func halo128(loomState string) string {
@@ -62,6 +69,107 @@ func TestQwen4OnLoomIsNoOptionWhereLoomCannotRun(t *testing.T) {
 	}
 	if row := loomRow(BuildEntries("local", nil, capacityOf(t, halo128("installable")), nil, NPUVerdict{})); row != nil {
 		t.Fatalf("listed although this Lemonade does not offer it: %+v", *row)
+	}
+}
+
+// An unlisted built-in needs positive evidence that installing the engine
+// will reveal it. Older servers and an installed engine do not qualify.
+func TestLoomHiddenUntilBackendInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		state, tier string
+		want        bool
+	}{
+		{"installable", "experimental", true},
+		{"installable", "guest", true},
+		{"installable", "core", false},
+		{"installed", "experimental", false},
+		{"unsupported", "experimental", false},
+	} {
+		info := strings.Replace(halo128(tc.state), `"state":`, `"tier":"`+tc.tier+`","state":`, 1)
+		entries := BuildEntries("local", nil, capacityOf(t, info), nil, NPUVerdict{})
+		row := loomRow(entries)
+		if !tc.want {
+			if row != nil {
+				t.Errorf("%+v: offered %+v", tc, *row)
+			}
+			continue
+		}
+		if row == nil || row.Listed || row.Featured() || !row.Experimental() || !row.Selectable() || !row.NeedsDownload() {
+			t.Fatalf("%+v: want a selectable experimental download, got %+v", tc, row)
+		}
+		body := PullRequest(*row)
+		if len(body) != 2 || body["model_name"] != row.Model.ID || body["stream"] != true {
+			t.Fatalf("want a pull by name only, got %v", body)
+		}
+		s, calls, _ := loomServer(t, "installable", http.StatusOK)
+		err := New(s.URL).Pull(context.Background(), *row, nil)
+		s.Close()
+		if err != nil || strings.Join(*calls, ",") != "system-info,install,system-info,pull" {
+			t.Fatalf("install before pull: calls %v, err %v", *calls, err)
+		}
+	}
+}
+
+func TestLoomCatalogConfirmsHiddenModelSupport(t *testing.T) {
+	for _, tc := range []struct {
+		version  string
+		external bool
+		want     bool
+	}{
+		{"2026.50.2", false, false},
+		{"2026.51.5", false, false},
+		{"", false, false},
+		{"2026.52.0", false, true},
+		{"2026.52.0~12.abc", false, true},
+		{"2026.52.0", true, false},
+	} {
+		t.Run(fmt.Sprintf("%s/external=%t", tc.version, tc.external), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/models"):
+					fmt.Fprint(w, `{"data":[]}`)
+				case strings.HasSuffix(r.URL.Path, "/health"):
+					fmt.Fprintf(w, `{"version":%q}`, tc.version)
+				default:
+					http.Error(w, r.URL.Path, http.StatusNotFound)
+				}
+			}))
+			defer s.Close()
+			if tc.external {
+				useConfig(t, external(s.URL, false))
+			} else {
+				useConfig(t, nil)
+			}
+			setPolicy(t, `{"network_policy":"local_ai_only"}`)
+			info := strings.Replace(halo128("installable"), `"state":`, `"tier":"experimental","state":`, 1)
+			rows, err := New(s.URL).Catalog(context.Background(), "local", capacityOf(t, info), nil, NPUVerdict{})
+			if err != nil || (loomRow(rows) != nil) != tc.want {
+				t.Fatalf("version %q, row %+v, err %v", tc.version, loomRow(rows), err)
+			}
+		})
+	}
+}
+
+func TestLoomPullRespectsLocalOnlyAndServerOwnership(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		s, calls, _ := loomServer(t, "installable", http.StatusOK)
+		if own {
+			useConfig(t, external(s.URL, false))
+		} else {
+			useConfig(t, nil)
+		}
+		setPolicy(t, `{"network_policy":"local_ai_only"}`)
+		entry := loomEntry()
+		entry.Listed = own
+		err := New(s.URL).Pull(context.Background(), entry, nil)
+		s.Close()
+		want := "system-info,install,system-info,pull"
+		if own {
+			want = "pull"
+		}
+		if err != nil || strings.Join(*calls, ",") != want {
+			t.Fatalf("own=%t: calls %v, err %v", own, *calls, err)
+		}
 	}
 }
 
