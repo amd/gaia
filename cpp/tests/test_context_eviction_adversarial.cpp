@@ -631,7 +631,90 @@ bool holdsStub(const std::vector<Message>& history) {
     }
     return false;
 }
+
+struct ReadAgent : Agent {
+    using Agent::Agent;
+    using Agent::init;
+    int runs = 0;
+    std::string getSystemPrompt() const override { return "test"; }
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "file_read", "Read a report",
+            [this](const json& args) -> json {
+                ++runs;
+                const auto path = args.at("path").get<std::string>();
+                if (path.size() == 1) return json{{"content", padTo(path, 14500, 'x')}};
+                const bool report = path == "report.txt";
+                return json{{"content", report ? padTo("The keeper has a lynx.", 800, 'x') : "short"}};
+            },
+            {{"path", ToolParamType::STRING, true, "Which report"}});
+    }
+};
 }  // namespace
+
+TEST(ContextEvictionAdversarial, OnlyAClearedFileOrPageCanBeReadAgain) {
+    CleanEvictionEnv clean;
+    for (bool promptJson : {false, true}) {
+        SCOPED_TRACE(promptJson);
+        bench::MockLlmServer mock;
+        AgentConfig cfg = mockConfig(mock, 32768);
+        cfg.nativeToolCalls = promptJson ? NativeToolCalls::Never : NativeToolCalls::Always;
+        cfg.evictThresholdTokens = cfg.evictMinBatchTokens = 1;
+        const Call file{"file", "file_read", {{"path", "report.txt"}}};
+        const Call shortRead{"short", "file_read", {{"path", "index.txt"}}};
+        const Call page{"page", "read_tool_output", {{"output_id", 1}}};
+        const Call other{"other", "file_read", {{"path", "other.txt"}}};
+        for (const auto& call : {file, shortRead, shortRead, file, file, page, other, page, page}) {
+            mock.pushResponse(promptJson ? promptJsonCall(call.name, call.args) : nativeCalls({call}));
+        }
+        mock.pushResponse(answer("done", promptJson));
+        ReadAgent agent(cfg);
+        agent.init();
+        const auto result = agent.processQuery("read the report and check it again");
+        ASSERT_EQ(result.value("status", ""), "success") << result.dump().substr(0, 400);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 10u);
+        const auto sent = [&](size_t step) { return sentResults(json::parse(bodies.at(step))["messages"]); };
+        const auto beforeReread = sent(3);
+        ASSERT_EQ(beforeReread.size(), 3u);
+        EXPECT_EQ(stubOutputId(beforeReread.front().body), 1);
+        EXPECT_NE(beforeReread.back().body.find("already called file_read"), std::string::npos);
+        for (size_t step : {4u, 6u, 8u}) {
+            const auto results = sent(step);
+            ASSERT_EQ(results.size(), step);
+            EXPECT_NE(results.back().body.find("The keeper has a lynx."), std::string::npos);
+        }
+        const auto finalResults = sent(9);
+        ASSERT_EQ(finalResults.size(), 9u);
+        EXPECT_NE(finalResults[4].body.find("already called file_read"), std::string::npos);
+        EXPECT_TRUE(stubOutputId(finalResults[5].body));
+        EXPECT_NE(finalResults.back().body.find("already called read_tool_output"), std::string::npos);
+    }
+}
+
+TEST(ContextEvictionAdversarial, EvictingTheSameFourReportsTwiceStopsTheLoop) {
+    CleanEvictionEnv clean;
+    for (bool promptJson : {false, true}) {
+        SCOPED_TRACE(promptJson);
+        bench::MockLlmServer mock;
+        AgentConfig cfg = mockConfig(mock, 32768);
+        cfg.nativeToolCalls = promptJson ? NativeToolCalls::Never : NativeToolCalls::Always;
+        cfg.maxConsecutiveRepeats = 4;
+        cfg.evictThresholdTokens = cfg.evictMinBatchTokens = 1;
+        int id = 0;
+        for (char name : std::string("ABCDABCDA")) {
+            const Call file{std::to_string(++id), "file_read", {{"path", std::string(1, name)}}};
+            mock.pushResponse(promptJson ? promptJsonCall(file.name, file.args) : nativeCalls({file}));
+        }
+        mock.pushResponse(answer("I did not finish.", promptJson));
+        ReadAgent agent(cfg);
+        agent.init();
+        const auto result = agent.processQuery("compare the four reports");
+        EXPECT_EQ(result.value("stop_reason", ""), "loop") << result.dump().substr(0, 400);
+        EXPECT_EQ(agent.runs, 8);
+        EXPECT_EQ(mock.requestCount(), 10);
+    }
+}
 
 TEST(ContextEvictionAdversarial, AnOverflowRetryLeavesSavedHistoryWhole) {
     CleanEvictionEnv clean;

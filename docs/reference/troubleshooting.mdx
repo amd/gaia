@@ -423,9 +423,10 @@ icon: "bug"
     gaia api start --port 8080
     ```
 
-    If `gaia api start` says it can't run in this GAIA install, you're on the
-    installed build, which has no API server. Use a source install, or
-    `gaia -p` from scripts — see [`gaia api`](/reference/cli#api-server).
+    If `gaia api start` says it requires gaiacpp, run
+    `gaia agent-program download` to install the matching engine. You can also
+    set `GAIA_GAIACPP_PATH` to a compatible local build. Then start the API
+    again. See [`gaia api`](/reference/cli#api-server).
 
     **Check if port is in use:**
     ```powershell

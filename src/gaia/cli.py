@@ -806,7 +806,9 @@ def _registry_with_agent(agent_id: str):
 
 def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     """Run ``gaia chat --agent <id>`` on an agent *registry* already holds."""
+    from gaia.agents.base.console import SilentConsole
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
+    from gaia.utils.terminal_text import sanitize_terminal_text
 
     debug = kwargs.get("debug", False)
     create_kwargs = {
@@ -847,6 +849,12 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
 
     def _ask(text: str) -> bool:
         result = agent.process_query(text, trace=trace)
+        # Any other console has already printed the answer.
+        console = agent.console
+        if isinstance(console, SilentConsole) and console.silence_final_answer:
+            answer = result.get("result")
+            if answer:
+                print(sanitize_terminal_text(str(answer)), flush=True)
         if show_stats and result.get("duration"):
             agent.console.display_stats(result)
         return result.get("status") == "success"
@@ -3851,12 +3859,12 @@ afterwards (or `swebench <run_dir>` does, later).
     # Agent export command
     agent_export_parser = agent_subparsers.add_parser(
         "export",
-        help="Export custom agents from ~/.gaia/agents/ into a .zip bundle",
+        help="Export custom agents from the GAIA folder into a .zip bundle",
     )
     agent_export_parser.add_argument(
         "--output",
         default=None,
-        help="Destination path for the .zip bundle (default: ~/.gaia/export.zip)",
+        help="Destination path for the .zip bundle (default: export.zip in the GAIA folder)",
     )
 
     # Agent import command
@@ -5129,7 +5137,14 @@ def _print_init_plan(plan: dict) -> None:
         fit = ""
         if model["fits"] is False:
             fit = f"  [!] {model['fit_reason']}"
+        elif model.get("tight"):
+            fit = "  [!] Leaves your other apps little memory."
         print(f"  {model['id']:<36} {status:<18} {model['purpose']}{fit}")
+        if model["id"] == chat and model["planned"] and fit:
+            print(
+                "      To skip local downloads, run `gaia init --skip-models` "
+                "and choose a cloud model in the Agent UI."
+            )
         if left_out:
             print(f"      {model['if_skipped']}")
     disk = plan["disk"]
@@ -7267,6 +7282,7 @@ def _set_features(key, value, path, config_file) -> None:
     if dropped:
         print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
     print(f"   Saved to {config_file}")
+    print("Restart GAIA for this change to take effect.")
 
 
 def _set_run_mode(value, config_file) -> None:
@@ -9021,21 +9037,25 @@ def _diag_log_files(gaia_dir):
     ``GAIA_DAEMON_HOME`` are honoured. Rotated files are added by the caller.
     """
     from gaia.daemon import paths as daemon_paths
+    from gaia.home import default_gaia_home, gaia_home
     from gaia.llm.lemonade_embedded import gaia_home as lemonade_home
+    from gaia.log_sources import gaia_log_path
 
     files = [
         (gaia_dir / name, "")
         for name in (
             "electron-install.log",
-            "gaia.log",
             "electron-main.log",
             "electron-updater.log",
         )
     ]
-    files += [(p, "logs/") for p in sorted((gaia_dir / "logs").glob("*.log"))]
+    files.append((gaia_log_path(), ""))
+    # The terminal UI logs to ~/.gaia/logs whatever GAIA_HOME says.
+    for home in dict.fromkeys((gaia_home(), default_gaia_home())):
+        files += [(p, "logs/") for p in sorted((home / "logs").glob("*.log"))]
     files.append((daemon_paths.log_path(), "host/"))
     files.append((lemonade_home() / "lemonade" / "lemond.log", "lemonade/"))
-    files.append((gaia_dir / "discord" / "bridge.log", "discord/"))
+    files.append((gaia_home() / "discord" / "bridge.log", "discord/"))
     files += [
         (p, f"agents/{p.parent.parent.name}/logs/")
         for p in sorted(gaia_agents_dir().glob("*/logs/*.log"))
@@ -9197,13 +9217,16 @@ def handle_diagnostics_command(args):
 
     diag_log = get_logger(__name__)
 
-    gaia_dir = Path.home() / ".gaia"
+    from gaia.home import default_gaia_home, gaia_home
+
+    # The desktop app keeps its own files here whatever GAIA_HOME says.
+    gaia_dir = default_gaia_home()
     timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 
     if args.output:
         output_path = Path(args.output).expanduser().resolve()
     else:
-        output_path = gaia_dir / f"diagnostics-{timestamp}.tgz"
+        output_path = gaia_home() / f"diagnostics-{timestamp}.tgz"
 
     # Ensure the parent directory exists (e.g. first-ever run before ~/.gaia
     # has been created by any other GAIA command).
@@ -9215,8 +9238,6 @@ def handle_diagnostics_command(args):
         sys.exit(1)
 
     log_files = _diag_log_files(gaia_dir)
-    from gaia.home import gaia_home
-
     state_files = [
         gaia_dir / "electron-install-state.json",
         # First-run setup's record: its run, plan and every stage's log.
@@ -9428,7 +9449,9 @@ def handle_agent_export(args):
 
     output = args.output
     if output is None:
-        output_path = Path.home() / ".gaia" / "export.zip"
+        from gaia.home import gaia_home
+
+        output_path = gaia_home() / "export.zip"
     else:
         output_path = Path(output).expanduser()
 
@@ -10705,6 +10728,12 @@ def handle_mcp_start(args):
                 print(f"📄 Check log file: {log_file_path}")
                 print("📋 Use 'gaia mcp status' to verify or 'gaia mcp stop' to stop")
                 sys.exit(1)
+            # One PID file, so a second bridge would leave the first unstoppable.
+            recorded = _recorded_mcp_bridge()
+            if recorded is not None:
+                print(f"❌ MCP bridge is already running (PID: {recorded})")
+                print("📋 Use 'gaia mcp stop' to stop it first")
+                sys.exit(1)
 
             # Start background process - use gaia.cli module to ensure it works everywhere
             # This avoids PATH issues on Linux where 'gaia' command might not be available
@@ -10805,9 +10834,9 @@ def handle_mcp_start(args):
                 sys.exit(1)
 
             # Write PID to dedicated PID file
-            pid_file_path = os.path.abspath("gaia.mcp.pid")
-            with open(pid_file_path, "w", encoding="utf-8") as pid_file:
-                pid_file.write(str(process.pid))
+            pid_file_path = _mcp_pid_path()
+            pid_file_path.parent.mkdir(parents=True, exist_ok=True)
+            pid_file_path.write_text(str(process.pid), encoding="utf-8")
 
             # Append PID to log (banner was written before subprocess started)
             ts = datetime.datetime.now().strftime("[%Y-%m-%d %H:%M:%S]")
@@ -10859,6 +10888,13 @@ def handle_mcp_start(args):
         sys.exit(1)
 
 
+def _mcp_pid_path() -> Path:
+    """Where `gaia mcp start --background` records its process id."""
+    from gaia.home import gaia_home
+
+    return gaia_home() / "mcp.pid"
+
+
 def _is_mcp_bridge_process(pid: int) -> bool:
     """True only for a live process started by ``gaia mcp start --background``.
 
@@ -10874,13 +10910,22 @@ def _is_mcp_bridge_process(pid: int) -> bool:
     except psutil.AccessDenied as e:
         raise PermissionError(
             f"cannot read the command line of pid {pid} to confirm it is the "
-            "GAIA MCP bridge; if it is not the bridge, delete gaia.mcp.pid "
+            f"GAIA MCP bridge; if it is not the bridge, delete {_mcp_pid_path()} "
             "and leave the process alone"
         ) from e
     # The background child is `python -m gaia.cli mcp start ...`.
     return "gaia.cli" in argv and any(
         a == "mcp" and b == "start" for a, b in zip(argv, argv[1:])
     )
+
+
+def _recorded_mcp_bridge() -> Optional[int]:
+    """The recorded background bridge's process id, or None when it is not running."""
+    try:
+        pid = int(_mcp_pid_path().read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, ValueError):
+        return None
+    return pid if pid > 0 and _is_mcp_bridge_process(pid) else None
 
 
 def handle_mcp_stop(_args):
@@ -10890,12 +10935,15 @@ def handle_mcp_stop(_args):
     try:
         # Note: os, sys, subprocess already imported at module level
 
-        # Get PID from gaia.mcp.pid file
-        pid_file_path = os.path.abspath("gaia.mcp.pid")
+        pid_file_path = _mcp_pid_path()
 
         if not os.path.exists(pid_file_path):
-            print("❌ No MCP bridge PID file found")
+            print(f"❌ No MCP bridge PID file found at {pid_file_path}")
             print("📋 Use 'gaia mcp status' to check if server is running")
+            print(
+                "📋 If it is, an older version started it. Stop it with "
+                f"'gaia kill --port {MCP_BRIDGE_PORT}', or the port you started it on"
+            )
             sys.exit(1)
 
         try:

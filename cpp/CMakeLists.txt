@@ -313,6 +313,7 @@ add_library(gaia_core
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
+    src/shell_grant.cpp
     src/shell_private_fetch.cpp
     src/gh_policy.cpp
     src/one_time_commands.cpp

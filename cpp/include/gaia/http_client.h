@@ -57,9 +57,9 @@ struct GAIA_API HttpResponse {
 
 /// Limits on one reply read whole (HttpClient::postWithLimits). 0 leaves a limit off.
 struct GAIA_API HttpReplyLimits {
-    /// Seconds the whole reply may take, counted from when the request starts. The read
-    /// timeout restarts with every byte, so a server that keeps sending needs this to be
-    /// ended. It is checked as data arrives; a silent server is ended by the read timeout.
+    /// Seconds for the whole reply, measured from the start of the request.
+    /// Incoming bytes restart the read timeout. They do not extend this limit,
+    /// which also applies when the server stops sending.
     int totalTimeoutSec = 0;
 
     /// Largest reply body kept, in bytes. A larger one is an error, not a shortened reply.
@@ -247,8 +247,8 @@ public:
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
 
-    /// post() that gives up on a reply past `limits`: one still arriving after
-    /// `limits.totalTimeoutSec`, or larger than `limits.maxBytes`.
+    /// Like post(), but stops when the reply takes longer than `limits.totalTimeoutSec`
+    /// or grows larger than `limits.maxBytes`.
     /// @throws HttpError as post() does, and when a limit is passed (status() is 0)
     HttpResponse postWithLimits(const std::string& path, const std::string& body,
                                 const HttpReplyLimits& limits, const HttpHeaders& headers = {},
