@@ -25,6 +25,11 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 - Backend FastAPI in `src/gaia/ui/` → `python-developer`
 - Non-UI Python code → `python-developer`
 
+## Trust comes first
+
+In the Agent UI, follow [`CLAUDE.md`](../../CLAUDE.md#core-principles-earn-the-users-trust) → "Core Principles". Never drop an option,
+a status or an error message while refactoring a component.
+
 ## Agent UI layout
 
 ```
