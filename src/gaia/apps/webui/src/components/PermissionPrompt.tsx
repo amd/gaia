@@ -31,8 +31,10 @@ import {
     chatOnlyScope,
     exactCommandRef,
     formatCountdown,
+    isChatOnlyGrant,
     offeredScope,
     shortScope,
+    mcpCallParts,
     splitCommandSummary,
     summarize,
 } from '../utils/permissionPrompts.core';
@@ -133,6 +135,92 @@ function argsText(args: Record<string, unknown>): string {
         for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
     }
     return out.join('');
+}
+
+/**
+ * One line of JSON for a nested connector argument, each string marked by its nearest
+ * key's rule (list items keep their list's key, as in `argsText`), and each object
+ * key marked strict, so a hidden character nested inside cannot reorder the reading
+ * of the call unmarked. Built with a stack, not recursion, like `argsText`.
+ */
+function inlineMarked(value: unknown, key: string): { shown: string; coded: boolean } {
+    type Step = { text: string } | { value: unknown; key: string; depth: number };
+    const out: string[] = [];
+    let coded = false;
+    const steps: Step[] = [{ value, key, depth: 0 }];
+    while (steps.length) {
+        const step = steps.pop()!;
+        if ('text' in step) {
+            out.push(step.text);
+            continue;
+        }
+        const { value: v, key: k, depth } = step;
+        if (typeof v === 'string') {
+            if (nameLikeArg(k)) {
+                const ruled = shownField(k, v);
+                coded = coded || ruled.coded;
+                out.push(JSON.stringify(ruled.shown));
+            } else {
+                coded = coded || unseen(v);
+                out.push(JSON.stringify(visibleText(v, true)));
+            }
+            continue;
+        }
+        if (v === null || typeof v !== 'object') {
+            out.push(JSON.stringify(v) ?? String(v));
+            continue;
+        }
+        if (depth >= ARGS_INDENT_DEPTH) {
+            out.push(Array.isArray(v) ? '[…]' : '{…}');
+            continue;
+        }
+        const list = Array.isArray(v);
+        const entries: Array<[string, unknown]> = list
+            ? (v as unknown[]).map((item) => [k, item])
+            : Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined && typeof x !== 'function');
+        const next: Step[] = [{ text: list ? '[' : '{' }];
+        entries.forEach(([entryKey, x], i) => {
+            let keyText = '';
+            if (!list) {
+                coded = coded || unseenStrict(entryKey);
+                keyText = `${JSON.stringify(visibleStrict(entryKey))}:`;
+            }
+            next.push({ text: `${i ? ',' : ''}${keyText}` });
+            next.push({ value: x, key: entryKey, depth: depth + 1 });
+        });
+        next.push({ text: list ? ']' : '}' });
+        for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
+    }
+    return { shown: out.join(''), coded };
+}
+
+/**
+ * A connector call's line, each argument marked by its own key's rule: a name-like
+ * key (a URL, a path, a command) takes the strict rule `shownField` applies on main,
+ * so a hidden joiner in a web address shows as its code and warns; ordinary prose
+ * keeps its line breaks as written, unflagged. Argument names and the tool name are
+ * marked strict too.
+ */
+function mcpShownDetail(notification: GaiaNotification): { shown: string; coded: boolean } {
+    const parts = mcpCallParts(notification);
+    let coded = unseenStrict(parts.head);
+    const segments = parts.args.map(({ key, value }) => {
+        coded = coded || unseenStrict(key);
+        const shownKey = visibleStrict(key);
+        if (typeof value !== 'string') {
+            const marked = inlineMarked(value, key);
+            coded = coded || marked.coded;
+            return `${shownKey}: ${marked.shown}`;
+        }
+        if (nameLikeArg(key)) {
+            const ruled = shownField(key, value);
+            coded = coded || ruled.coded;
+            return `${shownKey}: ${ruled.shown}`;
+        }
+        coded = coded || unseen(value);
+        return `${shownKey}: ${visibleText(value, true)}`;
+    });
+    return { shown: [visibleStrict(parts.head), ...segments].filter(Boolean).join(' · '), coded };
 }
 
 /** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */
@@ -366,8 +454,8 @@ export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'p
 
 /**
  * The permission question for this chat, inline above the composer: allow once,
- * always allow this exact call (in this chat, or in every chat when "Keep for
- * every chat" is ticked), or deny.
+ * always allow (in this chat, or in every chat when "Keep for every chat" is
+ * ticked; a connector's tool stays this chat's), or deny.
  *
  * Enter never answers it: focus moves to the card, not a button, so a keystroke
  * meant for the composer can't approve. Esc denies; Tab reaches the buttons.
@@ -407,6 +495,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const scope = offeredScope(notification);
     // Opens a folder outside the chat's own, so it ends with the chat: "Keep for every chat" isn't offered on it.
     const chatOnly = chatOnlyScope(scope);
+    // The same for a connector's tool, whose next call can do something else: no lasting answer but this chat's.
+    const chatOnlyAnswer = isChatOnlyGrant(notification);
     const changesFolder = notification.changesScope && alwaysScopeRef({ ...notification, alwaysScope: visibleStrict(notification.changesScope) }, shortPath);
     // Shell scopes are already the command itself, so only file and skill grants carry a label.
     // It names a file or skill the model chose, so its hidden characters show as codes.
@@ -461,8 +551,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const code = typeof args.code === 'string' && args.code.trim() ? args.code : script?.text?.trim() ? script.text : '';
     // GAIA screens a script's text but can't see what it does when it runs.
     const codeNote = (code || CODE_TOOLS.has(notification.tool ?? '')) && !riskNote ? t('prompt.codeRisk') : '';
-    // The script is on the card already; the raw arguments don't repeat it.
-    const detailArgs = script ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== '_script')) : args;
+    // The script is on the card already; the raw arguments don't repeat it. On a
+    // connector call GAIA's own risk note is spoken as the note above, never listed.
+    const detailArgs = Object.fromEntries(Object.entries(args).filter(([key]) => (key !== '_risk_note' || field.key !== '_mcp_args') && (!script || key !== '_script')));
     // An email is approved as it will be sent, so all of it shows, uncollapsed.
     // Over the sidecar relay it arrives as the summary.
     // A skill review binds consent to both sections in the native summary.
@@ -480,7 +571,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // A re-run of a call the user declined (#9855): the backend says what was
     // declined and what is asked now, so it replaces the generic question.
     const rerunQuestion = (notification.rerunQuestion ?? '').trim();
-    const { shown: shownDetail, coded: detailCoded } = shownField(field.key, detail);
+    const { shown: shownDetail, coded: detailCoded } = field.key === '_mcp_args' ? mcpShownDetail(notification) : shownField(field.key, detail);
     const command = typeof args.command === 'string' ? args.command : relayed?.command ?? '';
     // What the command runs when its own text hides it: base64 PowerShell, cmd's ^ escapes.
     const decoded = command ? decodedPowerShell(command) : '';
@@ -645,14 +736,14 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
-            {suggestAlways && !chatOnly && !expired && (
+            {suggestAlways && !chatOnlyAnswer && !expired && (
                 <p className="perm-card-hint">
                     <MarkedText
-                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere && !chatOnlyAnswer ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
             )}
-            {scope && !chatOnly && !expired && everywhereBox}
+            {scope && !chatOnlyAnswer && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
                     <button type="button" className="perm-card-args-toggle" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>
@@ -686,7 +777,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <button
                             type="button"
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
-                            onClick={() => answer(everywhere && !chatOnly ? 'always_everywhere' : 'always')}
+                            onClick={() => answer(everywhere && !chatOnlyAnswer ? 'always_everywhere' : 'always')}
                             disabled={busy}
                             title={scopeText}
                             data-testid="perm-always"
@@ -694,7 +785,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <span className="perm-btn-label"><MarkedText
                                 text={chatOnly
                                     ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
-                                    : t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
+                                    : t(everywhere && !chatOnlyAnswer ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
                             /></span>
                         </button>
                     )}

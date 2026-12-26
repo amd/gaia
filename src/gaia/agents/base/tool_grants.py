@@ -23,6 +23,10 @@ read-only filter (``| tail``) do not change what was approved, so they do not
 split the grant. A line running two families grants both, and a later line is
 covered only when every family in it was granted. Deleting is never granted.
 
+An MCP server's tool is granted for this chat only, by the server and tool it
+names: the same tool can do something different on its next call, so the answer
+is never kept for every chat (``is_chat_only_scope`` in ``gaia.ui.sidecar``).
+
 A tool with no scope rule returns ``None``, which means **"always" is not
 offered at all** for that call. That is the safe default and it is honest: the
 key is either narrow enough to describe in the prompt, or the user answers
@@ -332,6 +336,14 @@ _FAMILY_TOOLS = {
     "search_documentation": "documentation searches",
 }
 
+#: An MCP server's tools are registered as ``mcp_<server>_<tool>``
+#: (``MCPClientMixin._register_mcp_tools``).
+MCP_TOOL_PREFIX = "mcp_"
+
+#: An MCP tool's grant key is ``mcp:<server>:<tool>``. It is chat-only: the
+#: server's next call to the same tool can do something else entirely.
+MCP_SCOPE_PREFIX = "mcp:"
+
 
 @dataclass(frozen=True)
 class GrantScope:
@@ -357,6 +369,41 @@ class GrantScope:
         return " + ".join(self.keys)
 
 
+def is_mcp_tool_name(tool_name: str) -> bool:
+    """Whether *tool_name* is an MCP server's tool (``mcp_<server>_<tool>``)."""
+    return bool(tool_name) and tool_name.startswith(MCP_TOOL_PREFIX)
+
+
+def mcp_tool_identity(tool_name: str) -> Optional[Tuple[str, str]]:
+    """``(server, tool)`` behind an MCP tool's registry name, or None when unknown.
+
+    The name packs both with no escaping (server ``a_b`` and tool ``c`` read as
+    server ``a`` and tool ``b_c``), so it is read from the registry entry the
+    MCP client registered, never by splitting the name.
+    """
+    if not is_mcp_tool_name(tool_name):
+        return None
+    from gaia.agents.base.tools import get_tool_metadata
+
+    meta = get_tool_metadata(tool_name) or {}
+    server = str(meta.get("_mcp_server") or "")
+    tool = str(meta.get("_mcp_tool") or "")
+    return (server, tool) if server and tool else None
+
+
+def mcp_grant_scope(tool_name: str) -> Optional[GrantScope]:
+    """The chat-only grant an "always" answer to an MCP call creates, if nameable."""
+    identity = mcp_tool_identity(tool_name)
+    if identity is None:
+        return None
+    server, tool = identity
+    return GrantScope(
+        keys=(f"{MCP_SCOPE_PREFIX}{server}:{tool}",),
+        label=f"{tool} ({server})",
+        subject=f"{tool} from {server}",
+    )
+
+
 def grant_scope(tool_name: str, tool_args: Any) -> Optional[GrantScope]:
     """The grant an "always" answer to this call would create, or None.
 
@@ -368,6 +415,8 @@ def grant_scope(tool_name: str, tool_args: Any) -> Optional[GrantScope]:
     # Scratch writes never ask, so no prompt shows what a later run there does.
     if args.get(SCRATCH_ARG):
         return None
+    if is_mcp_tool_name(tool_name):
+        return mcp_grant_scope(tool_name)
     if tool_name == "run_shell_command":
         renamed = _rename_scope(args)
         if renamed is not None:
@@ -983,6 +1032,8 @@ __all__ = [
     "BROWSER_PANE_SKILL",
     "DEV_SERVER_TOOL",
     "GrantScope",
+    "MCP_SCOPE_PREFIX",
+    "MCP_TOOL_PREFIX",
     "NAME_ARGS",
     "PATH_ACCESS_PROMPT_TOOL",
     "PATH_TOOLS",
@@ -992,8 +1043,11 @@ __all__ = [
     "SITE_ARG",
     "command_reaches_folder",
     "grant_scope",
-    "launch_digest",
     "is_inside_folder",
+    "is_mcp_tool_name",
+    "launch_digest",
+    "mcp_grant_scope",
+    "mcp_tool_identity",
     "pane_tool_name",
     "path_argument",
 ]

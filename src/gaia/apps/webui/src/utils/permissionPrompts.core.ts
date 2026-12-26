@@ -82,6 +82,15 @@ export function permissionPromptText(
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
+  const mcp = mcpCall(n);
+  if (mcp) {
+    const server = mark(mcp.server);
+    const tool = mcp.tool ? mcpToolWords(mcp.tool) : server;
+    return {
+      heading: t('prompt.mcp.title', { server }),
+      question: t('prompt.mcp.ask', { server, tool }),
+    };
+  }
   const plain = PLAIN_TITLES[n.tool ?? ''];
   const actionKey = toolActionKey(n);
   if (actionKey) {
@@ -127,6 +136,8 @@ function toolAction(n: GaiaNotification, say: Say): string | null {
 
 /** The scope of a folder grant shared by writes, edits and renames. */
 const FILE_CHANGE_SCOPE = 'changes to files in ';
+/** A connector's tool grant (`MCP_SCOPE_PREFIX` in tool_grants.py): this chat only. */
+const MCP_SCOPE = 'mcp:';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
@@ -271,6 +282,19 @@ export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'readi
   return null;
 }
 
+/**
+ * Whether the lasting answer on this prompt ends with the chat: a folder
+ * outside it, or a connector's tool, whose next call can do something else
+ * entirely (`is_chat_only_scope` in native_tools.py).
+ */
+export function isChatOnlyGrant(
+  n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
+): boolean {
+  return chatOnlyScope(n.alwaysScope) !== null
+    || n.alwaysScope?.startsWith(MCP_SCOPE) === true
+    || mcpCall(n) !== null;
+}
+
 /** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
 export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
   if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
@@ -298,6 +322,7 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
 export function summarize(n: GaiaNotification): { key: string; text: string } {
+  if (mcpCall(n)) return { key: '_mcp_args', text: mcpCallLine(n) };
   const args = n.toolArgs ?? {};
   // Native downloads bind approval to both the source and the new local file.
   if (n.tool === 'download_file' && typeof args.url === 'string' && typeof args.path === 'string') {
@@ -311,6 +336,107 @@ export function summarize(n: GaiaNotification): { key: string; text: string } {
 
 /** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
 export const COMMAND_SUMMARY_TOOLS = new Set(['run_shell_command', 'wait_for_condition']);
+
+/**
+ * A connector's tool call: the server it reaches and the tool's own name, as
+ * the backend sent them. Null for anything that is not an MCP tool.
+ */
+export function mcpCall(
+  n: Pick<GaiaNotification, 'tool' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
+): { server: string; tool: string } | null {
+  if (!n.tool?.startsWith('mcp_')) return null;
+  const rest = n.tool.slice('mcp_'.length);
+  const tool = (n.mcpTool ?? '').trim();
+  const raw = (n.mcpServer ?? '').trim();
+  const server = (n.mcpServerLabel ?? '').trim() || raw
+    || (tool && rest.endsWith(`_${tool}`) ? rest.slice(0, -tool.length - 1) : rest)
+    || n.tool;
+  return {
+    server,
+    // A prompt saved before the identity travelled: read the tool off the tail.
+    tool: tool || (raw && rest.startsWith(`${raw}_`) ? rest.slice(raw.length + 1) : ''),
+  };
+}
+
+/** An MCP tool's name for a sentence: `tide_height` -> "tide height". */
+function mcpToolWords(tool: string): string {
+  return tool.replace(/[_-]+/g, ' ').trim();
+}
+
+/** Nesting past this depth prints as an ellipsis, the cap `argsText` uses too. */
+const MAX_ARG_DEPTH = 64;
+
+/**
+ * *value* as one line of JSON, built with a stack and a depth cap, never recursion:
+ * an argument nested deeply enough to overflow `JSON.stringify` still renders.
+ */
+function inlineArg(value: unknown): string {
+  type Step = { text: string } | { value: unknown; depth: number };
+  const out: string[] = [];
+  const steps: Step[] = [{ value, depth: 0 }];
+  while (steps.length) {
+    const step = steps.pop()!;
+    if ('text' in step) {
+      out.push(step.text);
+      continue;
+    }
+    const { value: v, depth } = step;
+    if (v === null || typeof v !== 'object') {
+      out.push(JSON.stringify(v) ?? String(v));
+      continue;
+    }
+    if (depth >= MAX_ARG_DEPTH) {
+      out.push(Array.isArray(v) ? '[…]' : '{…}');
+      continue;
+    }
+    const list = Array.isArray(v);
+    const entries: Array<[string, unknown]> = list
+      ? (v as unknown[]).map((item, i) => [String(i), item])
+      : Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined && typeof x !== 'function');
+    // Reading order, then pushed last-to-first below so the stack pops it in
+    // that same order: open, each key and value, close.
+    const next: Step[] = [{ text: list ? '[' : '{' }];
+    entries.forEach(([k, x], i) => {
+      next.push({ text: `${i ? ',' : ''}${list ? '' : `${JSON.stringify(k)}:`}` });
+      next.push({ value: x, depth: depth + 1 });
+    });
+    next.push({ text: list ? ']' : '}' });
+    for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
+  }
+  return out.join('');
+}
+
+/** A connector call's arguments as entries. GAIA's own risk note rides along in the args for the relay to speak; it is not sent to the server, so it is never an entry. */
+function mcpArgEntries(args: Record<string, unknown>): Array<{ key: string; value: unknown }> {
+  return Object.entries(args)
+    .filter(([key, value]) => value !== undefined && key !== '_risk_note')
+    .map(([key, value]) => ({ key, value }));
+}
+
+/** A connector call's arguments on one line, e.g. `harbour: Whitby`. */
+function mcpArgsLine(args: Record<string, unknown>): string {
+  return mcpArgEntries(args)
+    .map(({ key, value }) => `${key}: ${typeof value === 'string' ? value : inlineArg(value)}`)
+    .join(' · ');
+}
+
+/** A connector call split for the card to mark up: its tool in words, and each argument the server gets. */
+export function mcpCallParts(n: GaiaNotification): { head: string; args: Array<{ key: string; value: unknown }> } {
+  const call = mcpCall(n);
+  return {
+    head: call?.tool ? mcpToolWords(call.tool) : '',
+    args: mcpArgEntries(n.toolArgs ?? {}),
+  };
+}
+
+/** A connector call in one line: its tool, then the arguments sent, e.g. `tide height · harbour: Whitby`. */
+export function mcpCallLine(n: GaiaNotification): string {
+  const call = mcpCall(n);
+  return [
+    call?.tool ? mcpToolWords(call.tool) : '',
+    mcpArgsLine(n.toolArgs ?? {}),
+  ].filter(Boolean).join(' · ');
+}
 
 /** Tools whose relayed summary is the exact text being approved (`EXACT_TEXT_ARG` in call_risk.py). The flagship runs them from its send-email skill, so they also arrive namespaced. */
 const EXACT_MAIL_TOOLS = ['send_now', 'send_draft', 'reply_to_message', 'forward_message', 'discard_draft', 'update_draft'];

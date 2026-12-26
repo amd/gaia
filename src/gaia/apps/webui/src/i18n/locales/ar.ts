@@ -2302,6 +2302,8 @@ const messages: Messages = {
     'prompt.alwaysHint': 'يوقف «السماح دائمًا» السؤال عن {scope} في هذه المحادثة.',
     'prompt.alwaysHintEverywhere': 'يوقف «السماح دائمًا» السؤال عن {scope} في كل المحادثات.',
     'prompt.title.tool': 'هل تسمح بـ {tool}؟',
+    'prompt.mcp.title': 'هل تسمح لـ GAIA باستخدام {server}؟',
+    'prompt.mcp.ask': 'يحتاج GAIA إلى موافقتك قبل أن يشغّل {server} {tool}.',
     'prompt.title.toolId': 'هل تسمح لـ GAIA باستخدام {tool}؟',
     'prompt.title.python': 'هل تريد تشغيل نص Python هذا؟',
     'prompt.title.pythonFile': 'هل تريد تشغيل ملف Python هذا؟',

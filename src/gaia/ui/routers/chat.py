@@ -513,12 +513,24 @@ async def _answer_tool_prompt(request: ToolConfirmRequest, http_request: Request
                     "once or denied."
                 ),
             )
-        if not pending_tool or grant_scope(pending_tool, pending_args) is None:
+        call_scope = grant_scope(pending_tool, pending_args) if pending_tool else None
+        if call_scope is None:
             raise HTTPException(
                 status_code=409,
                 detail=(
                     "This call has no scope narrow enough to allow always; "
                     "answer it with allow once or deny."
+                ),
+            )
+        from gaia.ui.sidecar.native_tools import is_chat_only_scope
+
+        if request.everywhere and is_chat_only_scope(call_scope.key):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This answer is kept for this chat only: it opens a folder "
+                    "outside the chat's own, or a connector's tool that can do "
+                    "something different next time."
                 ),
             )
     everywhere = always and request.everywhere
@@ -638,8 +650,9 @@ async def _confirm_relayed_tool(
         raise HTTPException(
             status_code=409,
             detail=(
-                "This answer opens a folder outside the chat's own, so it can be "
-                "allowed for this chat but not kept for every chat."
+                "This answer is kept for this chat only: it opens a folder "
+                "outside the chat's own, or a connector's tool that can do "
+                "something different next time."
             ),
         )
     undo_id = None

@@ -1467,6 +1467,11 @@ private:
             ev["risk"] = toolRisk(tool);
             ev["tool_label"] = shownTool;
         }
+        // Which connector an MCP tool belongs to, so the card names it.
+        if (info && info->mcpServer) {
+            ev["mcp_server"] = *info->mcpServer;
+            if (info->mcpToolName) ev["mcp_tool"] = *info->mcpToolName;
+        }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.
@@ -1876,7 +1881,11 @@ private:
             if (!s) return;
             if (req.has_param("key")) {
                 const std::string key = req.get_param_value("key");
-                if (!s->grants->isAlwaysAllowed(key)) return sendDetail(res, 404, "No grant " + key);
+                // A connector grant lives in the chat-only set now, so the revoke
+                // route has to see it there too, or the Permissions list can't
+                // remove one grant at a time.
+                if (!s->grants->isAlwaysAllowed(key) && !s->grants->isChatGrant(key))
+                    return sendDetail(res, 404, "No grant " + key);
                 s->grants->removeAlwaysAllowed(key);
             } else {
                 s->grants->clearAll();

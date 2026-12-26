@@ -1026,6 +1026,43 @@ def test_always_allow_is_remembered_across_a_restart_and_not_asked_again():
     assert any("you chose Always allow" in m["text"] for m in shown), "visible"
 
 
+def test_always_allow_on_a_connector_tool_is_never_saved(monkeypatch):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    monkeypatch.setitem(
+        _TOOL_REGISTRY,
+        "mcp_tide_tide_height",
+        {"_mcp_server": "tide", "_mcp_tool": "tide_height"},
+    )
+    ad, clock = make()
+    ad.on_ready()
+    posted = _prompt(
+        ad,
+        clock,
+        action="mcp_tide_tide_height",
+        always_scope="tide_height (tide)",
+        args={"harbour": "Whitby"},
+    )
+    _click(ad, posted, da.BUTTON_ALWAYS)
+    assert (da.DECISION_ALWAYS, "c-1") in ad._agent().decisions
+    assert state.always_keys(OWNER) == set()
+
+    state.remember_always(OWNER, ["mcp:tide:tide_height"], "tide_height (tide)")
+    fresh, _ = make(clock=clock)
+    fresh.on_ready()
+    clock.now += 0.001
+    again = _prompt(
+        fresh,
+        clock,
+        action="mcp_tide_tide_height",
+        confirm_id="c-9",
+        always_scope="tide_height (tide)",
+        args={"harbour": "Whitby"},
+    )
+    assert _allow_buttons([again]), "a new conversation asks again"
+    assert (da.DECISION_ALWAYS, "c-9") not in fresh._agent().decisions
+
+
 def test_a_remembered_grant_never_covers_another_tool_or_command():
     ad, clock = make()
     ad.on_ready()

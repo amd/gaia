@@ -170,6 +170,11 @@ struct JsonEventOutputHandler::State {
         }
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
         if (!key.empty()) event["always_scope"] = grantLabel(key);
+        // Which connector an MCP tool belongs to, so a card can name it.
+        if (info && info->mcpServer) {
+            event["mcp_server"] = *info->mcpServer;
+            if (info->mcpToolName) event["mcp_tool"] = *info->mcpToolName;
+        }
 
         std::unique_lock<std::mutex> lock(m);
         event["run_id"] = runId;

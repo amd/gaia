@@ -690,6 +690,29 @@ TEST_F(AlwaysAllow, NoKeyAndAnEmptyListChangeNothing) {
     EXPECT_TRUE(console_->warnings().empty());
 }
 
+TEST_F(AlwaysAllow, AConnectorToolsAlwaysAnswerStaysInThisChat) {
+    bench::MockMcpToolsServer server({"tide_height", "tide_table"});
+    ASSERT_TRUE(agent_->connectMcpServer("tide", server.config()));
+    int asked = 0;
+    agent_->setToolConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+
+    agent_->toolRegistry().executeTool("mcp_tide_tide_height", {{"harbour", "Whitby"}});
+    agent_->toolRegistry().executeTool("mcp_tide_tide_height", {{"harbour", "Hartlepool"}});
+
+    EXPECT_EQ(asked, 1) << "one tool, one grant, whatever the call acts on";
+    EXPECT_EQ(server.calls("tide_height"), 2);
+    EXPECT_TRUE(agent_->allowedToolsStore()->isChatGrant("mcp:tide:tide_height"));
+    EXPECT_FALSE(agent_->allowedToolsStore()->isAlwaysAllowed("mcp:tide:tide_height"))
+        << "a connector grant is this chat's, never a permanent one";
+    EXPECT_FALSE(agent_->allowedToolsStore()->isChatGrant("mcp:tide:tide_table"));
+
+    agent_->toolRegistry().executeTool("mcp_tide_tide_table", json::object());
+    EXPECT_EQ(asked, 2) << "another tool of the same connector is another grant";
+}
+
 TEST_F(AlwaysAllow, HostileGlobsAndToolNamesDoNotHangTheConnect) {
     std::vector<std::string> toolNames = {std::string(2000, 'a') + "b", "x[", "y\\", "caf\xC3\xA9"};
     bench::MockMcpToolsServer server(toolNames);

@@ -2260,6 +2260,8 @@ const messages: Messages = {
     'prompt.alwaysHint': 'Permitir siempre deja de preguntar sobre {scope} en este chat.',
     'prompt.alwaysHintEverywhere': 'Permitir siempre deja de preguntar sobre {scope} en todos los chats.',
     'prompt.title.tool': '¿Permitir {tool}?',
+    'prompt.mcp.title': '¿Dejar que GAIA use {server}?',
+    'prompt.mcp.ask': 'GAIA necesita tu aprobación antes de que {server} ejecute {tool}.',
     'prompt.title.toolId': '¿Permitir que GAIA use {tool}?',
     'prompt.title.python': '¿Ejecutar este script de Python?',
     'prompt.title.pythonFile': '¿Ejecutar este archivo de Python?',

@@ -2060,6 +2060,8 @@ const messages: Messages = {
     'prompt.repeated.other': 'Du hast das bereits {n}-mal erlaubt.',
     'prompt.alwaysHint': '„Immer erlauben“ beendet in diesem Chat die Nachfragen zu: {scope}.',
     'prompt.title.tool': '{tool} erlauben?',
+    'prompt.mcp.title': 'GAIA darf {server} nutzen?',
+    'prompt.mcp.ask': 'GAIA braucht deine Zustimmung, bevor {server} {tool} ausführt.',
     'prompt.title.toolId': 'GAIA erlauben, {tool} zu verwenden?',
     'prompt.title.python': 'Dieses Python-Skript ausführen?',
     'prompt.title.pythonFile': 'Diese Python-Datei ausführen?',

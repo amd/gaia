@@ -484,18 +484,24 @@ The question appears above the message box with three answers:
   notes.md*), and so do a subfolder, a file whose real location is outside the
   folder, and a move out of it. For a folder this chat can't use yet, it covers
   new files there and the files you gave this answer on; opening or changing any
-  other file already there still asks
+  other file already there still asks. For a connector (MCP) tool it covers that
+  one tool in this chat, and **Keep for every chat** is not offered: the same
+  tool can do something different on its next call
 - **Deny**
 
 For files outside the chat's folders, the buttons say what they do instead (see
-**Several files in one question** below).
+**Several files in one question** below). A connector's question names the
+server (*Let GAIA use tide?*) and the line under it is the tool with the
+arguments the server receives (*tide height · harbour: Whitby*); **Details**
+lists exactly those arguments.
 
 Tick **Keep for every chat, even after GAIA restarts** above the buttons, and
 **Always allow** reads "…in every chat": that answer then covers the same
 action in every chat, today's and future ones, until you remove it. GAIA
 remembers the tick for the next question, so you set it once. It covers exactly
 what the button names (`gh issue list`, changes to files in one folder), never
-a whole tool, and is never offered where **Always allow** isn't. GAIA still
+a whole tool (except a connector's tool, which is this chat's only), and is
+never offered where **Always allow** isn't. GAIA still
 asks when it warns about a call, or when it asks again about one you declined.
 Answers for every chat are made on the PC running GAIA, not over mobile access.
 For a folder outside the chat's own, the answer covers this chat right away. A later

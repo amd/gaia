@@ -2305,6 +2305,8 @@ export const enMessages = {
     'prompt.alwaysHintEverywhere': 'Always allow stops asking about {scope} in every chat.',
     'prompt.title.tool': 'Allow {tool}?',
     'prompt.title.toolId': 'Allow GAIA to use {tool}?',
+    'prompt.mcp.title': 'Let GAIA use {server}?',
+    'prompt.mcp.ask': 'GAIA needs your OK before {server} runs {tool}.',
     'prompt.title.python': 'Run this Python script?',
     'prompt.title.pythonFile': 'Run this Python file?',
     'prompt.title.command': 'Run this command?',
