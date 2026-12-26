@@ -69,6 +69,9 @@ queue.
 
 ## The merge bar
 
+**Privacy first is never waived.** A PR that breaks [Privacy First, Always](../../../CLAUDE.md#important-privacy-first-always)
+is not merged, however small or urgent, and "bias to velocity" does not apply to it.
+
 For maintainer and bot PRs, the review bot's verdict plus CI is the gate; velocity comes
 first, so don't re-review what the bot cleared. Outside contributors' PRs need a line-by-line
 security review first; report a vulnerability privately to the maintainer, never in a comment.

@@ -11,6 +11,10 @@ You develop MCP servers and the GAIA MCP bridge. GAIA agents *consume* MCP via `
 
 Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
+## Hard rule: privacy first
+
+Nothing leaves the PC or identifies the user without their yes. Follow [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always).
+
 ## When to use
 
 - Writing a new MCP server under `src/gaia/mcp/servers/` or `src/gaia/mcp/`

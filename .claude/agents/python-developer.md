@@ -11,6 +11,10 @@ You write idiomatic Python 3.10+ for GAIA. Follow the framework's invariants: AM
 
 Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
+## Hard rule: privacy first
+
+Nothing leaves the PC or identifies the user without their yes. Follow [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always).
+
 ## When to use
 
 - Implementing or refactoring Python code under `src/gaia/` (not a new agent)

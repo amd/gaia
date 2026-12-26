@@ -40,11 +40,12 @@ response that fully answers.
 
 ## Design principles
 
-1. **Local-first reassurance** — users should feel their data stays on their machine; surface provenance (which model, which hardware)
-2. **Progressive disclosure** — advanced controls (model, context size, MCP servers) hidden until needed
-3. **Voice-capable from the start** — voice is P0 per the roadmap (#702)
-4. **Accessibility as default** — keyboard-navigable, screen-reader-friendly, respect reduced-motion
-5. **Honest loading states** — local LLMs cold-start slowly; show what's happening
+1. **Privacy first, a hard rule** — [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always): anything sent is opt-in, with an equally easy no and no nudging
+2. **Local-first reassurance** — users should feel their data stays on their machine; surface provenance (which model, which hardware)
+3. **Progressive disclosure** — advanced controls (model, context size, MCP servers) hidden until needed
+4. **Voice-capable from the start** — voice is P0 per the roadmap (#702)
+5. **Accessibility as default** — keyboard-navigable, screen-reader-friendly, respect reduced-motion
+6. **Honest loading states** — local LLMs cold-start slowly; show what's happening
 
 ## Deliverables
 

@@ -19,6 +19,10 @@ User instructions override everything. Then:
 
 If something here conflicts with `CLAUDE.md`, `CLAUDE.md` wins.
 
+**Hard rule: GAIA is privacy first, always and forever.** Read
+[Privacy First, Always](CLAUDE.md#important-privacy-first-always) before adding anything that sends, logs or
+identifies. If a task seems to need an exception, stop and tell the user.
+
 ---
 
 ## Working in Codex

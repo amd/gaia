@@ -15,7 +15,8 @@ for the shared voice this rubric builds on.
 
 Spend the attention budget on what can actually break a user or the codebase, in this order:
 
-1. 🔴 **Correctness & safety** — real bugs (wrong logic, crashes, data loss), security
+1. 🔴 **Privacy, correctness & safety** — anything that sends or identifies the user without
+   their yes ([Privacy First, Always](CLAUDE.md#important-privacy-first-always)), real bugs (wrong logic, crashes, data loss), security
    issues, breaking changes to public API / CLI / REST, and silent-fallback violations.
 2. 🟡 **Missing tests & architecture** — new logic shipped without tests, GAIA
    architecture/convention violations (also checked inline by the workflow), and a
@@ -29,7 +30,8 @@ correctness; never let nit volume bury a blocking finding.
 
 ## Severity calibration
 
-- 🔴 **Critical** — security, breaking changes, data-loss risk, or a bug that will fire in
+- 🔴 **Critical** — any break of
+  [Privacy First, Always](CLAUDE.md#important-privacy-first-always), security, breaking changes, data-loss risk, or a bug that will fire in
   normal use. Always report, however many there are.
 - 🟡 **Important** — a real bug in an edge path, missing tests for new logic, or an
   architecture/convention violation a maintainer would want fixed before merge.

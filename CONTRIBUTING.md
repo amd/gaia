@@ -72,6 +72,10 @@ New skills are pull requests that add `hub/skills/<name>/`. The next final relea
 
 ---
 
+## Privacy comes first
+
+GAIA is privacy first, always and forever. A change that tracks users, or sends anything from their PC without a clear yes, is not merged. The full rule is [Privacy First, Always](CLAUDE.md#important-privacy-first-always).
+
 ## Code style and testing
 
 Development setup, lint commands, and the test layout live in [`docs/reference/dev.mdx`](docs/reference/dev.mdx) — please follow that guide rather than relying on commands quoted here, since it's the canonical source. New features need tests; the [`tests/`](tests/) directory has examples for unit, integration, MCP, and CLI testing patterns.
