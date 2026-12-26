@@ -35,6 +35,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   no longer sends an `allow_path_access` for each place first: the command's own
   prompt lists them all in `prompt_context.places`. `allow` opens them for that run
   only; `always` opens them for the chat.
+- A failed `gaiacpp` turn now includes `final.provider_error` when an online
+  model reports 404, 403 or 429 inside its stream. Clients can mark the exact
+  unavailable model while keeping the explanation in `answer`.
 
 ### Fixed
 

@@ -375,9 +375,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Main pushes hold each area at its baseline; a dispatch only reports.
+      # Warn on a PR before the same drop would fail the push to main.
       - name: Check coverage by area
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
         run: |

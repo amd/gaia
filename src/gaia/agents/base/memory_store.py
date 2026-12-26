@@ -51,7 +51,7 @@ from typing import (
 from uuid import uuid4
 
 from gaia.credential_shapes import redact_credentials, redact_credentials_in
-from gaia.home import make_private_dir, make_private_sqlite
+from gaia.home import default_gaia_home, make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -1518,7 +1518,7 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = make_private_dir(Path.home() / ".gaia")
+    gaia_dir = make_private_dir(default_gaia_home())
     return gaia_dir / "memory.db"
 
 
