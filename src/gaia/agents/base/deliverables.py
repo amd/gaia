@@ -34,6 +34,7 @@ import math
 import os
 import re
 import string
+import sys
 import zipfile
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -528,6 +529,8 @@ class _Claim:
     #: Another reading of the same text: "14.5mm" may be millimetres or
     #: millions in a finance memo.
     alt: Optional[_Value] = None
+    #: None unless this row matches a conversion, then whether it has a source.
+    conversion_sourced: Optional[bool] = None
 
 
 def _number(text: str) -> float:
@@ -1791,23 +1794,193 @@ def _bare_amount_holds(corpus: _Corpus, value: _Value) -> bool:
     )
 
 
-def _unsupported(
+@functools.lru_cache(maxsize=16)
+def _rate_factors(code: str) -> FrozenSet[Tuple[str, float, bool]]:
+    """Currency literals used as a multiplier or divisor, not just defined."""
+    tree = _parsed(code)
+    if tree is None:
+        return frozenset()
+    names = _bound_once(tree).values
+
+    def assigned(node: ast.AST) -> ast.AST:
+        return names.get(node.id, node) if isinstance(node, ast.Name) else node
+
+    factors = set()
+    for op in ast.walk(tree):
+        if not isinstance(op, ast.BinOp) or not isinstance(op.op, (ast.Mult, ast.Div)):
+            continue
+        divide = isinstance(op.op, ast.Div)
+        for term in ([op.right] if divide else [op.left, op.right]):
+            lookup = assigned(term)
+            key = None
+            if isinstance(lookup, ast.Subscript):
+                table, key = lookup.value, lookup.slice
+            elif (
+                isinstance(lookup, ast.Call)
+                and isinstance(lookup.func, ast.Attribute)
+                and lookup.args
+            ):
+                if lookup.func.attr == "get":
+                    table, key = lookup.func.value, lookup.args[0]
+                elif lookup.func.attr == "map":
+                    table = lookup.args[0]
+                else:
+                    continue
+            else:
+                continue
+            table = assigned(table)
+            if not isinstance(table, ast.Dict):
+                continue
+            rates = {
+                k.value: v.value
+                for k, v in zip(table.keys, table.values)
+                if isinstance(k, ast.Constant)
+                and isinstance(k.value, str)
+                and re.fullmatch("[A-Z]{3}", k.value)
+                and isinstance(v, ast.Constant)
+                and isinstance(v.value, (int, float))
+                and not isinstance(v.value, bool)
+                and 0 < v.value <= sys.float_info.max
+            }
+            if len(rates) != len(table.keys):
+                continue
+            for currency, rate in rates.items():
+                if rate != 1 and (
+                    not isinstance(key, ast.Constant) or key.value == currency
+                ):
+                    factors.add((currency, rate, divide))
+    return frozenset(factors)
+
+
+_RATE_QUOTE = re.compile(
+    rf"""(?:["']([A-Z]{{3}})["'] *:|\b([A-Z]{{3}}) *=) *["']?({_NUM})(?!\w|\.\d| *[-/]\d)"""
+)
+
+
+def _quoted_rates(text: str) -> Set[Tuple[str, float]]:
+    """Currency quotes and labeled decimal lists (empty currency).
+    An invoice amount alone is insufficient.
+    """
+    quotes = {
+        (key or code, _number(value)) for key, code, value in _RATE_QUOTE.findall(text)
+    }
+    columns: Tuple[int, ...] = ()
+    for line in text.splitlines():
+        if columns and _TABLE_RULE.match(line):
+            continue
+        label, _, values = line.partition(":")
+        if label.strip().lower() in ("rates", "exchange rates") and re.fullmatch(
+            r"\s*\d+\.\d+(?:[,\s]+\d+\.\d+)*\s*", values
+        ):
+            for value in re.findall(r"\d+\.\d+", values):
+                if not float(value).is_integer():
+                    quotes.add(("", float(value)))
+        cells = [
+            cell.strip().strip('"')
+            for cell in re.split(r"[,|\t]", line.strip().strip("|"), maxsplit=MAX_COLS)
+        ]
+        if columns and max(columns) < len(cells):
+            key, value = (cells[i] for i in columns)
+            if re.fullmatch("[A-Z]{3}", key) and _PURE_NUMBER.match(value):
+                quotes.add((key, _number(value)))
+                continue
+        header = {c.lower().replace("_", " "): i for i, c in enumerate(cells)}
+        code = header.get("currency", header.get("code"))
+        rate = header.get("rate", header.get("exchange rate"))
+        columns = (code, rate) if code is not None and rate is not None else ()
+    return quotes
+
+
+def _conversion_rows(
     blocks: Sequence[Block],
+    claims: Sequence[_Claim],
+    factors: Set[Tuple[str, float, bool]],
+) -> Iterable[Tuple[str, float, bool, List[_Claim]]]:
+    """Compare only the money claims in a scanned row, even in a wide table."""
+    by_row: Dict[int, List[_Claim]] = {}
+    for claim in claims:
+        block, col = claim.seq
+        if (
+            claim.kind == "money"
+            and col >= 0
+            and _PURE_NUMBER.match(blocks[block].rows[claim.pos][col])
+        ):
+            by_row.setdefault(claim.row, []).append(claim)
+    for amounts in by_row.values():
+        first = amounts[0]
+        row = blocks[first.seq[0]].rows[first.pos]
+        cells = {cell.strip() for cell in row}
+        for currency, rate, divide in factors:
+            if currency in cells:
+                yield currency, rate, divide, amounts
+
+
+def _mark_conversions(
+    path: str,
+    blocks: Sequence[Block],
+    claims: Sequence[_Claim],
+    records: Sequence[Dict[str, Any]],
+    sources: Sequence[Dict[str, Any]],
+    shown: Sequence[str],
+) -> None:
+    """Check all successful writers, even after a failed or partial write.
+
+    The earlier cutoff for evidence still excludes read-backs of partial files.
+    No attempt can establish a rate by printing its own output.
+    """
+    name = _basename(path)
+    factors = set()
+    for record in records:
+        if _name(record) != "run_python" or not _ran(record) or record.get("failed"):
+            continue
+        args = record.get("args")
+        code = args.get("code") if isinstance(args, dict) else None
+        if isinstance(code, str) and "{" in code and _may_change(record, name):
+            factors.update(_rate_factors(code))
+    if not factors:
+        return
+    independent = "\n\n".join(
+        [
+            *shown,
+            *(
+                evidence_text(r, code_literals=True)
+                for r in sources
+                if not _may_change(r, name)
+            ),
+        ]
+    )
+    quotes = _quoted_rates(independent)
+    amounts = _Corpus(_money_evidence(independent)).numbers
+    for currency, rate, divide, row in _conversion_rows(blocks, claims, factors):
+        quoted = (currency, rate) in quotes or ("", rate) in quotes
+        for original in row:
+            number = original.value.number
+            if number not in amounts:
+                continue
+            result = number / rate if divide else number * rate
+            for claim in row:
+                if number != claim.value.number and _rounds_to(result, claim.value):
+                    claim.conversion_sourced = (
+                        claim.conversion_sourced
+                        or quoted
+                        or claim.value.number in amounts
+                    )
+
+
+def _unsupported(
+    claims: Sequence[_Claim],
+    rows: Sequence[Sequence[float]],
+    plain: Sequence[str],
     general: _Corpus,
     money: _Corpus,
     request_numbers: Sequence[float],
     data_numbers: Sequence[float] = (),
 ) -> List[_Claim]:
-    """Figures in *blocks* with no source, minus totals computed from them.
+    """Figures in *claims* with no source, minus totals computed from them.
 
     *data_numbers* — numbers from data rows the tools returned — may be the
     operands of a percentage the file shows without them.
     """
-    if _BLANKET.search(blocks_text(blocks)):
-        return []
-    claims, rows, plain = _scan(blocks)
-    if not claims:
-        return []
     known = [
         c.marked
         or _holds(money if c.kind == "money" else general, c.value)
@@ -1815,6 +1988,9 @@ def _unsupported(
         or (c.kind == "money" and _bare_amount_holds(general, c.value))
         for c in claims
     ]
+    for i, claim in enumerate(claims):
+        if claim.conversion_sourced is not None:
+            known[i] = claim.marked or claim.conversion_sourced
     plain_known = list(
         dict.fromkeys(
             [v.number for v in (_value(t) for t in plain) if general.holds(v)]
@@ -1824,9 +2000,10 @@ def _unsupported(
     for _ in range(4):
         changed = False
         for index in range(len(claims)):
-            if not known[index] and _follows(
-                index, claims, known, rows, request_numbers, plain_known
-            ):
+            # The rate printed beside a conversion is not a second source.
+            if known[index] or claims[index].conversion_sourced is not None:
+                continue
+            if _follows(index, claims, known, rows, request_numbers, plain_known):
                 known[index] = changed = True
         if not changed:
             break
@@ -2210,8 +2387,8 @@ def file_findings(
 
     *built* are the paths in *files* a script or a tool produced, rather than
     the model typing their text. A figure in one of those is the program's
-    output unless a call this turn typed it, so only typed figures are
-    reported there.
+    output unless the call typed the figure or a rate the file itself
+    shows was used to compute it.
     """
     if not files:
         return []
@@ -2225,10 +2402,9 @@ def file_findings(
     ):
         return []
     input_texts = [_spelled_out(t) for t in inputs]
-    copied = _copied_numbers(
-        _source_records(records, written),
-        [_spelled_out(query or "")] + input_texts,
-    )
+    sources = _source_records(records, written)
+    shown_inputs = [_spelled_out(query or "")] + input_texts
+    copied = _copied_numbers(sources, shown_inputs)
     found = [
         (_spelled_out(t), c)
         for t, c in _evidence_texts(records, written, read_names, copied)
@@ -2272,11 +2448,23 @@ def file_findings(
     admitted = admits_unverified(answer or "")
     findings: List[Finding] = []
     for path, blocks in files.items():
-        missing = _unsupported(blocks, general, money, request_numbers, data_numbers)
+        if _BLANKET.search(blocks_text(blocks)):
+            continue
+        claims, rows, plain = _scan(blocks)
+        if not claims:
+            continue
+        _mark_conversions(path, blocks, claims, records, sources, shown_inputs)
+        missing = _unsupported(
+            claims, rows, plain, general, money, request_numbers, data_numbers
+        )
         if admitted:
             missing = [c for c in missing if not _mentioned(c, answer)]
         if path in built:
-            missing = [c for c in missing if c.value.number in typed]
+            missing = [
+                c
+                for c in missing
+                if c.value.number in typed or c.conversion_sourced is not None
+            ]
         if not missing:
             continue
         shown = list(dict.fromkeys(c.shown for c in missing))
