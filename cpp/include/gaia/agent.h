@@ -627,6 +627,12 @@ protected:
         return std::nullopt;
     }
 
+    /// A conditional reminder does not require a complete list of output paths.
+    virtual bool canSuggestFileWrites() { return false; }
+    /// Explicitly requested text files safe to offer for creation before an early stop.
+    virtual std::vector<std::string> pendingOutputFiles() { return {}; }
+    bool creatingClosingFile() const { return step_.calls && step_.createOnly; }
+
     /// What the turn already changed, in words for the user: files written, commands run.
     /// Added under the reason when a turn fails, so the work done is not lost from view.
     virtual std::string workSoFar() const { return ""; }
@@ -800,11 +806,13 @@ private:
     /// Send messages to the LLM and get a response with usage stats.
     /// Uses OpenAI-compatible chat completions API.
     /// @param cfg  Config snapshot from the current processQuery() call.
-    /// @param allowTools  false sends no tool schemas (the closing answer).
+    /// @param allowTools  false disables tool calls while preserving valid history.
+    /// @param newFiles  when set, offer only creation of these files.
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
-                      std::optional<bool> thinkingOverride = std::nullopt);
+                      std::optional<bool> thinkingOverride = std::nullopt,
+                      const std::vector<std::string>& newFiles = {});
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// one retry after eliding old tool output when the context overflows.
@@ -1004,6 +1012,7 @@ private:
         const std::vector<json>* args = nullptr;
         size_t at = 0;
         unsigned long long serial = 0;
+        bool createOnly = false;
     };
     StepCalls step_;
 

@@ -385,6 +385,8 @@ protected:
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
+    bool canSuggestFileWrites() override;
+    std::vector<std::string> pendingOutputFiles() override;
     std::optional<std::string> reviewCorrection(const std::string& answer, size_t firstNewCall) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
