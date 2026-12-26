@@ -1206,9 +1206,11 @@ def with_gpu_token_embd(args: str) -> str:
 
 def without_gpu_token_embd(args: str) -> str:
     """*args* without GAIA's Vulkan placement, current or saved by an earlier GAIA."""
+    # A user can supply a comma-separated mapping that begins with ours.
+    # Only remove a complete argument pair, preserving the rest verbatim.
     for placement in (GPU_TOKEN_EMBD_ARGS, _OLD_GPU_TOKEN_EMBD_ARGS):
-        args = args.replace(placement, " ")
-    return " ".join(args.split())
+        args = re.sub(rf"(?<!\S){re.escape(placement)}(?:\s+|$)", "", args)
+    return args.strip()
 
 
 def chat_llamacpp_args() -> str:

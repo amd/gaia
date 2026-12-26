@@ -526,6 +526,18 @@ def test_embedded_lemonade_strips_saved_gpu_table_placement_even_with_vulkan(
     }
 
 
+@pytest.mark.parametrize("pattern", ["token_embd", "^token_embd"])
+@pytest.mark.parametrize("target", ["Vulkan01", "Vulkan0,blk.*=CPU"])
+def test_embedded_lemonade_keeps_a_user_tensor_mapping(
+    tmp_path, not_macos, pattern, target
+):
+    """A prefix match is not a standalone flag saved by GAIA."""
+    args = f"{EMBEDDER_LLAMACPP_ARGS} --override-tensor {pattern}={target}"
+    saved = {"llamacpp_args": args, "llamacpp_backend": "vulkan"}
+    options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
+    assert options[DEFAULT_EMBEDDING_MODEL]["llamacpp_args"] == args
+
+
 @pytest.mark.parametrize("backend", ["cpu", "rocm", None])
 def test_embedded_lemonade_drops_the_gpu_table_placement_without_vulkan(
     tmp_path, not_macos, backend
