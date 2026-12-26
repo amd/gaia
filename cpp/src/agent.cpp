@@ -2398,6 +2398,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             for (auto now = turnClock(); now < wakeAt && !cancelRequested(); now = turnClock()) {
                 if (skipRetryWaits_) {
                     clockSkew_ += wakeAt - now;
+                    skippedRetryWait_ += wakeAt - now;
                     break;
                 }
                 std::this_thread::sleep_for((std::min)(std::chrono::steady_clock::duration(std::chrono::milliseconds(100)),

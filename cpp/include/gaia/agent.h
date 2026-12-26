@@ -547,8 +547,8 @@ protected:
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
     /// Tests: move this clock past each wait before a model call is retried, instead of spending it.
     void skipRetryWaitsForTest() { skipRetryWaits_ = true; }
-    /// Tests: how far the clock was moved on.
-    std::chrono::steady_clock::duration clockSkewForTest() const { return clockSkew_; }
+    /// Tests: how much retry waiting was skipped.
+    std::chrono::steady_clock::duration skippedRetryWaitForTest() const { return skippedRetryWait_; }
 
     /// This agent holds a chat: its turns go to the model's conversation slot
     /// (LemonadeClient::conversationSlot); side questions and summaries go to its side slot.
@@ -1028,6 +1028,7 @@ private:
     /// only tests set (to run a 15-minute limit in a second).
     std::chrono::steady_clock::duration clockSkew_{};
     bool skipRetryWaits_ = false;
+    std::chrono::steady_clock::duration skippedRetryWait_{};
     std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     // Retries spent after a transient model failure this turn, and how many
     // of them followed an HTTP 429. Reset at the start of each turn.
