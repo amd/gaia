@@ -47,13 +47,13 @@ describe('AgentChoice', () => {
         const more = screen.getByRole('button', { name: 'Compare the two' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
         expect(screen.queryByText(/most tested/)).not.toBeVisible();
-        expect(screen.queryByText('You can switch later in Settings › Agent & model.')).not.toBeVisible();
+        expect(screen.queryByText('You can switch later in Settings › Models › Agent.')).not.toBeVisible();
 
         fireEvent.click(more);
         expect(more).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByText(/Full-featured \(gaiapy\) has every tool and feature, and is the most tested/)).toBeVisible();
         expect(screen.getByText(/Fast and light \(gaiacpp\) starts in a fraction of a second/)).toBeVisible();
-        expect(screen.getByText('You can switch later in Settings › Agent & model.')).toBeVisible();
+        expect(screen.getByText('You can switch later in Settings › Models › Agent.')).toBeVisible();
     });
 
     it('lists gaiacpp first as the recommended agent, never as Beta', async () => {
@@ -81,10 +81,9 @@ describe('AgentChoice', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
-            "File changes it makes can't be undone from the chat.",
             'Document search matches words, not meaning.',
-            "It can't transcribe audio or turn a document into speech.",
-            'The context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
+            "It can't transcribe audio, turn a document into speech, make music or read your mail.",
+            'With a local model, the context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
         ]);
         expect(screen.queryByText(/fewer tools and features/)).not.toBeInTheDocument();
     });
@@ -130,6 +129,16 @@ describe('AgentChoice', () => {
         expect(document.querySelector('.agent-choice-size')).toBeNull();
     });
 
+    it('tags a gaiacpp built from this checkout', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...AGENT_PROGRAMS,
+            programs: AGENT_PROGRAMS.programs.map((p) => (p.id === 'gaiacpp' ? { ...p, from_checkout: true } : p)),
+        });
+        render(<AgentChoice />);
+        expect(await radio(/gaiacpp/)).toHaveTextContent('Built from this checkout');
+        expect(await radio(/gaiapy/)).not.toHaveTextContent('Built from this checkout');
+    });
+
     it('saves the agent picked', async () => {
         render(<AgentChoice inSettings />);
         fireEvent.click(await radio(/gaiacpp/));
@@ -172,6 +181,7 @@ describe('AgentChoice', () => {
 
     it.each([
         ['no_release', "this GAIA release doesn't include it", 'لا يتضمّنه'],
+        ['custom_build', 'this custom build of GAIA has none to download. Use Full-featured.', 'الإصدار المخصّص'],
         ['unreachable', 'Check your internet connection, or try again later', 'تحقّق من اتصالك بالإنترنت'],
         ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من نسخة'],
     ] as const)('says a reason the server names by code (%s) in the language in use', async (code, en, ar) => {

@@ -132,9 +132,12 @@ def test_release_binaries_are_tested_on_every_platform_they_ship_to():
 
 def test_the_unit_and_chaos_tests_cover_every_desktop_os():
     job = _job("build_cpp.yml", "build-and-test")
-    assert {"ubuntu-latest", "windows-latest", "macos-latest"} <= _matrix_values(
-        job, "os"
-    )
+    assert {
+        "ubuntu-latest",
+        "windows-latest",
+        "windows-2022",  # the compiler the build docs name
+        "macos-latest",
+    } <= _matrix_values(job, "os")
 
 
 def test_a_cpp_change_triggers_both_workflows():
@@ -235,7 +238,9 @@ def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
     assert 'requireNativeEnv = "GAIA_TEST_REQUIRE_GAIACPP"' in native
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", switch)
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", native)
-    assert "func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(" in native
+    assert (
+        "func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(" in native
+    )
     # That test may not hand gaiacpp the server's address.
     assert 't.Setenv("LEMONADE_BASE_URL", lemonadeStub' not in native
 
@@ -493,6 +498,54 @@ def test_cold_setup_checks_install_the_gaiacpp_this_commit_built(workflow, jobs)
         ]
         assert len(setup) == 1 and download < setup[0]
         assert "GAIA_GAIACPP_PATH" not in str(job)
+
+
+@pytest.mark.parametrize(
+    "workflow, name, platforms",
+    [
+        ("test_gaia_init_hw.yml", "first-run", {"win-x64"}),
+        (
+            "test_setup_real_download.yml",
+            "download",
+            {"win-x64", "linux-x64", "darwin-arm64"},
+        ),
+    ],
+)
+def test_first_run_checks_do_not_need_the_release_they_gate(workflow, name, platforms):
+    """main's version has no release yet, and a final waits for this check."""
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    fetched = _job(workflow, "gaiacpp")
+    assert fetched["permissions"]["actions"] == "read"
+    use = next(s for s in fetched["steps"] if "gaiacpp-release" in str(s.get("uses")))
+    assert set(use["with"]["platforms"].split()) == platforms
+
+    job = _job(workflow, name)
+    assert job["needs"] == "gaiacpp"
+    download = next(
+        i
+        for i, s in enumerate(job["steps"])
+        if "download-artifact" in str(s.get("uses"))
+    )
+    assert job["steps"][download]["with"]["name"] == "gaiacpp-release"
+    init = next(
+        i for i, s in enumerate(job["steps"]) if " init --profile" in s.get("run", "")
+    )
+    assert download < init
+    assert gaiacpp_fetch.ASSETS_URL_ENV in job["steps"][init]["run"]
+
+
+def test_the_shared_action_lays_out_every_release_asset():
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    path = REPO_ROOT / ".github/actions/gaiacpp-release/action.yml"
+    step = yaml.safe_load(path.read_text(encoding="utf-8"))["runs"]["steps"][0]
+    run = step["run"]
+    assert '--sha "$TAG_SHA"' in run and "is_stamped" in run
+    assert gaiacpp_fetch.SUMS_NAME in run
+    for asset in gaiacpp_fetch.ASSETS.values():
+        platform = asset.removeprefix("gaiacpp-")
+        assert asset in run or platform in run
 
 
 def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():

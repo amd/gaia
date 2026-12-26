@@ -18,9 +18,11 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "path_utils.h"
 #include "pdf_text.h"
 #include "text_util.h"
 #include "shell_quote.h"
@@ -1273,6 +1275,13 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
     return pages;
 }
 
+// A reader's error text for a locked PDF: pdftotext says "Incorrect password",
+// PDFKit "password-protected", others "Encrypted". All mean the same thing.
+bool looksPasswordProtected(const std::string& readerError) {
+    const std::string text = detail::lowerAscii(readerError);
+    return text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos;
+}
+
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
 std::string builtinPdfText(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -1285,11 +1294,15 @@ std::string builtinPdfText(const std::string& path) {
         throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
                                  " MB of text; split it before indexing.");
     } catch (const std::runtime_error& e) {
-        throw std::runtime_error("Can't read PDF " + path + ": " + e.what() + ".");
+        std::string why = e.what();
+        if (!why.empty() && why.back() == '.') why.pop_back();
+        throw std::runtime_error("Can't read PDF " + path + ": " + why + ".");
     }
 }
 
-// Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
+// Paragraph text of a .docx: <w:t> runs, <w:p> ends and line breaks become newlines. Text
+// moved with Track Changes is left out of its old place (<w:moveFrom>), and a textbox's
+// VML copy (<mc:Fallback>) is skipped, so each is read once.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
@@ -1299,6 +1312,9 @@ std::string docxText(const std::string& path) {
     }
     const std::string xml = zip.readEntry(entry);
     std::string out;
+    std::vector<size_t> moves;      // where each open <w:moveFrom> began in `out`
+    std::vector<size_t> fallbacks;  // where each open <mc:Fallback> began in `out`
+    XmlTag tag;
     size_t i = 0;
     while (i < xml.size()) {
         if (xml.compare(i, 6, "</w:p>") == 0) {
@@ -1314,6 +1330,28 @@ std::string docxText(const std::string& path) {
         } else if (xml.compare(i, 7, "<w:tab/") == 0) {
             out += '\t';
             i += 7;
+        } else if (xml.compare(i, 7, "<w:ptab") == 0 || xml.compare(i, 16, "<w:noBreakHyphen") == 0 ||
+                   xml.compare(i, 5, "<w:br") == 0 || xml.compare(i, 5, "<w:cr") == 0 ||
+                   xml.compare(i, 11, "<w:moveFrom") == 0 || xml.compare(i, 12, "</w:moveFrom") == 0 ||
+                   xml.compare(i, 12, "<mc:Fallback") == 0 || xml.compare(i, 13, "</mc:Fallback") == 0) {
+            if (!nextXmlTag(xml, i, tag)) break;
+            if (tag.fullName == "w:ptab") {
+                out += '\t';
+            } else if (tag.fullName == "w:noBreakHyphen") {
+                out += '-';
+            } else if ((tag.fullName == "w:br" || tag.fullName == "w:cr") && !tag.closing) {
+                out += '\n';
+            } else if (tag.fullName == "w:moveFrom" || tag.fullName == "mc:Fallback") {
+                auto& open = tag.fullName == "w:moveFrom" ? moves : fallbacks;
+                if (!tag.closing) {
+                    if (!tag.selfClosing) open.push_back(out.size());
+                } else if (!open.empty()) {
+                    // Dropped only at the closing tag, so an unclosed element loses no text.
+                    out.resize(std::min(open.back(), out.size()));
+                    open.pop_back();
+                }
+            }
+            i = tag.end;
         } else {
             ++i;
         }
@@ -1410,6 +1448,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
             it.disable_recursion_pending();
             continue;
         }
+        if (dir && p.filename() == "snapshots" && isUndoStore(p.u8string())) {
+            it.disable_recursion_pending();
+            continue;
+        }
         const bool skipDir = dir && skipDirs.count(p.filename().string()) != 0;
         if (skipDir || (dir && ignore.isIgnored(p.u8string(), true))) {
             it.disable_recursion_pending();
@@ -1463,7 +1505,7 @@ std::string MissingDocumentReader::remedy(const std::string& file, const std::st
 #else
            "; on Debian or Ubuntu: sudo apt install poppler-utils) and attach the file again, or switch to "
 #endif
-           "Full-featured (gaiapy), which reads PDFs itself (Settings > Agent & model in the GAIA app, "
+           "Full-featured (gaiapy), which reads PDFs itself (Settings > Models in the GAIA app, "
            "--agent-program gaiapy in the terminal).";
 }
 
@@ -1530,8 +1572,13 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
                                      " MB of text; split it before indexing.");
         }
         if (r.exitCode != 0) {
+            const std::string readerError = r.stderr_output.substr(0, 300);
+            if (looksPasswordProtected(readerError)) {
+                throw std::runtime_error("Can't read PDF " + path + ": " +
+                                         detail::pdfPasswordProtectedMessage());
+            }
             throw std::runtime_error("Can't read PDF " + path + ": " + reader +
-                                     " failed: " + r.stderr_output.substr(0, 300));
+                                     " failed: " + readerError);
         }
         size_t start = 0;
         int page = 1;
@@ -1703,21 +1750,51 @@ void DocumentIndex::clear() {
     chunks_.clear();
     termFreq_.clear();
     lengths_.clear();
-    docFreq_.clear();
+    terms_.clear();
+    termText_.clear();
+    freeTerms_.clear();
     fileChunks_.clear();
     if (vectors_) vectors_->clear();
+}
+
+std::vector<DocumentIndex::TermCount> DocumentIndex::countTermsLocked(const std::vector<std::string>& toks) {
+    std::unordered_map<std::string_view, uint32_t> counts;
+    for (const auto& t : toks) ++counts[t];
+    std::vector<TermCount> out;
+    out.reserve(counts.size());
+    for (const auto& [text, count] : counts) {
+        const auto [it, added] = terms_.try_emplace(std::string(text));
+        if (added) {
+            if (freeTerms_.empty()) {
+                it->second.id = static_cast<uint32_t>(termText_.size());
+                termText_.push_back(&it->first);
+            } else {
+                it->second.id = freeTerms_.back();
+                freeTerms_.pop_back();
+                termText_[it->second.id] = &it->first;
+            }
+        }
+        ++it->second.chunks;
+        out.push_back({it->second.id, count});
+    }
+    std::sort(out.begin(), out.end(), [](const TermCount& a, const TermCount& b) { return a.term < b.term; });
+    return out;
 }
 
 void DocumentIndex::removeFileLocked(const std::string& file) {
     // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
     if (fileChunks_.erase(file) == 0) return;
     std::vector<DocumentChunk> chunks;
-    std::vector<std::map<std::string, int>> tf;
+    std::vector<std::vector<TermCount>> tf;
     std::vector<size_t> lens;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         if (chunks_[i].file == file) {
-            for (const auto& [term, _] : termFreq_[i]) {
-                if (--docFreq_[term] <= 0) docFreq_.erase(term);
+            for (const auto& [id, _] : termFreq_[i]) {
+                const auto term = terms_.find(*termText_[id]);
+                if (--term->second.chunks > 0) continue;
+                termText_[id] = nullptr;
+                freeTerms_.push_back(id);
+                terms_.erase(term);
             }
             if (vectors_) vectors_->remove(std::to_string(i));
             continue;
@@ -1784,13 +1861,12 @@ size_t DocumentIndex::indexFile(const std::string& path) {
     }
     removeFileLocked(file);
     for (size_t j = 0; j < fresh.size(); ++j) {
-        std::map<std::string, int> tf;
         const auto toks = tokens(fresh[j].text);
-        for (const auto& t : toks) ++tf[t];
-        for (const auto& [t, _] : tf) ++docFreq_[t];
+        auto tf = countTermsLocked(toks);
         if (vectors_) vectors_->add(std::to_string(chunks_.size()), vecs[j]);
         termFreq_.push_back(std::move(tf));
         lengths_.push_back(toks.size());
+        fresh[j].text.shrink_to_fit();
         chunks_.push_back(std::move(fresh[j]));
     }
     if (!fresh.empty()) fileChunks_[file] = fresh.size();
@@ -1838,16 +1914,21 @@ std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
     for (auto l : lengths_) avgLen += static_cast<double>(l);
     avgLen = std::max(1.0, avgLen / static_cast<double>(lengths_.size()));
     const double n = static_cast<double>(chunks_.size());
+    std::vector<Term> wanted;
+    for (const auto& t : std::set<std::string>(qt.begin(), qt.end())) {
+        if (const auto it = terms_.find(t); it != terms_.end()) wanted.push_back(it->second);
+    }
     std::vector<std::pair<double, size_t>> bm25;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         if (!allowed(i)) continue;
         double s = 0;
-        for (const auto& t : std::set<std::string>(qt.begin(), qt.end())) {
-            auto tf = termFreq_[i].find(t);
-            if (tf == termFreq_[i].end()) continue;
-            const double df = static_cast<double>(docFreq_.at(t));
+        for (const Term& t : wanted) {
+            const auto tf = std::lower_bound(termFreq_[i].begin(), termFreq_[i].end(), t.id,
+                                             [](const TermCount& c, uint32_t id) { return c.term < id; });
+            if (tf == termFreq_[i].end() || tf->term != t.id) continue;
+            const double df = static_cast<double>(t.chunks);
             const double idf = std::log(1.0 + (n - df + 0.5) / (df + 0.5));
-            const double f = tf->second;
+            const double f = tf->count;
             s += idf * f * (kBm25K1 + 1) /
                  (f + kBm25K1 * (1 - kBm25B + kBm25B * static_cast<double>(lengths_[i]) / avgLen));
         }
@@ -1882,6 +1963,16 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+std::vector<std::string> DocumentIndex::passages(const std::string& path) const {
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    for (const auto& c : chunks_) {
+        if (c.file == file) out.push_back(c.text);
+    }
+    return out;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
@@ -1896,7 +1987,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     index.parameters = {{"path", ToolParamType::STRING, true, "File or folder to index."}};
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, checkPath, mode](const json& args) -> json {
-        const std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (checkPath) {
             const std::string why = checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -1904,6 +1995,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::error_code ec;
         std::vector<std::string> targets;
         SkippedFiles skipped;
+        if (isUndoStore(path)) {
+            return {{"status", "error"}, {"error", path + " holds GAIA's own copies for undo, which are never indexed."}};
+        }
         if (fs::is_directory(path, ec)) {
             targets = indexableFiles(path, true, &skipped);
         } else {

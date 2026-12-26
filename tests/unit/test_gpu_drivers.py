@@ -306,7 +306,46 @@ class TestEmbeddedStart:
             vulkan_workarounds()
 
 
+class TestCurrentReport:
+    @pytest.fixture(autouse=True)
+    def own_server(self, monkeypatch):
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_client.configured_lemonade_url", lambda: None
+        )
+        monkeypatch.setattr(gpu_drivers, "load_vulkan_coopmat", lambda: "on")
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_embedded.EmbeddedLemonade.status",
+            lambda self: pytest.fail("probed the server on a status poll"),
+        )
+
+    @pytest.mark.parametrize(
+        "state, off",
+        [
+            ({"port": 1, "coopmat_disabled": True}, True),
+            ({"port": 1, "coopmat_disabled": False}, False),
+            # Stopped, or started by a GAIA that didn't record it: the setting decides.
+            ({"port": 1}, False),
+            (None, False),
+        ],
+    )
+    def test_reads_the_record_and_never_probes(self, monkeypatch, state, off):
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_client._read_embedded_lemonade_state", lambda: state
+        )
+        assert gpu_drivers.current_driver_report(_info()).coopmat_off is off
+
+
 class TestInitCheck:
+    def test_a_slow_lemonade_is_asked_for_hardware_facts_only(self, monkeypatch):
+        """Offline, a full /system-info read takes Lemonade a minute."""
+        from gaia.installer import init_command
+
+        seen = []
+        monkeypatch.setattr(gpu_drivers, "current_driver_report", seen.append)
+        client = SimpleNamespace(get_hardware_info=lambda first_wait: {"devices": {}})
+        init_command.gpu_driver_report(client)
+        assert seen == [{"devices": {}}]
+
     def test_every_check_answer_carries_the_gpu_driver(self, monkeypatch):
         from gaia.installer import init_command
 

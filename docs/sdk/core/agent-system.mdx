@@ -526,6 +526,63 @@ the NPU budget. A cloud model reached through Lemonade gets the conservative
 30,000/20,000 without reading the local device profile. The Claude path uses its existing larger window. These are
 per-result character budgets, not measured remaining tokens.
 
+### Summarized and saved results
+
+A chunk index still costs a large share of a small window, so the largest
+results are handled in two further tiers, sized against the window the model is
+actually loaded with rather than the device-profile window the budgets above use
+(tokens estimated as the larger of characters and UTF-8 bytes, divided by 3.6):
+
+| Result size | What the model sees |
+|-------------|---------------------|
+| Up to a quarter of the window (at least 4,096 tokens) | The result, or its chunk index as above |
+| Over a quarter of the window | On a hosted model (Claude or a cloud model), a summary written by the agent's own model, plus the `artifact` handle and index of the whole text. On a local model, saved to a file as in the next row |
+| Over half the window (at least 16,384 tokens, but never more than one summary call can read in the window) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
+
+On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A GPU
+model loaded at the 32K floor gets the 32K cut-offs, not the 64K profile's. A summary
+request needs 3,072 tokens beside the result, and dense text such as base64 or CJK
+can cost a token every three bytes, so on a smaller window a result is saved once one
+summary call could no longer read it at that rate: on 8K and 16K windows a result is
+saved past 4,266 and 11,093 tokens, and on a 4K window everything past 4,096 is saved.
+The rate applies to every result, not only dense ones, so on a 16K window English
+results over 11,093 estimated tokens are now saved where they used to be summarized. A
+summarized result carries `summarized: true`, `summary`, a `note` saying it is a
+summary and how to read the exact text, plus `artifact`, `index` and `fetch`.
+The summary call has no tools, thinking off, a 512-token reply, and the result
+fenced as data the model is told not to follow; a result that addresses an AI
+assistant keeps its `planted_instructions` flag. A saved result carries
+`saved_to_file`, `total_chars`, `lines`, `note` and `head`; API keys, tokens,
+URL passwords and private keys in it are masked before the file is written. The half-window
+tier exists because one summary call could not read more than that. A local model
+gets the file from a quarter of the window on: it reads a result that size at a few
+hundred tokens a second, so a summary cost over a minute per result, while a search
+of the file costs no model time.
+
+These tools always keep the existing behaviour, because the model works from
+their exact text: `read_file`, `dump_document`, `generate_diff`, `edit_file`,
+`edit_python_file`, `replace_function`, `write_file`, `write_python_file`,
+`write_markdown_file`, `load_skill`, `delegate_task` and `read_tool_output`.
+Error results and refusals are never summarized either.
+
+When a tier can't be applied — the summary call failed or was cut off, the
+agent has no scratch folder or no `search_file_content` tool, or the file write
+failed — the result is the chunk index above wrapped as
+`{"notice": "This result could not be summarized (reason)...", "result": ...}`,
+and the reason is logged at error level and shown to the user as a warning. Nothing is dropped: every byte stays
+readable through `read_tool_output`.
+
+Summaries are **on by default**. Pass `tool_result_summaries=False` to the
+agent, or set `GAIA_TOOL_RESULT_SUMMARIES=off` (`on` forces them on; any other
+value is an error at construction), to keep the chunk index for every result.
+
+gaiacpp applies the same tiers, exclusions, notices and switch, with three
+differences: it sizes them from the window the model is actually loaded with,
+and saves a result to the file once one summary call could no longer read it in
+that window; it never summarizes a result that fits its clip limit; and the
+handle it gives is `output_id`, with no index. See
+[Keeping the conversation in the window](/cpp/gaiacpp-architecture#keeping-the-conversation-in-the-window).
+
 ## Evicting stale tool results
 
 On a large repository the context an agent re-sends each step grows to
@@ -552,12 +609,16 @@ uncached once; the policy therefore fires rarely and in batches:
 - `context_eviction` — `off`, `on`, or `auto`. The base `Agent` defaults to `off`;
   the flagship defaults to `auto`. `auto` is on for a local model, whose window
   one turn of tool output can fill, and for a cloud model only when its
-  cached/uncached input price ratio, from the table in `gaia.llm.cache_pricing`,
+  cached/uncached input price ratio, from the rate card in `gaia.llm.pricing`,
   is at least 0.1: a cloud window is large and the overflow retry below still
   covers it, so there eviction is a cost choice. Simulated on real per-step
   counts, Kimi K2.7 (cached $0.19/M vs $0.95/M) saves 27%, GLM-5.3 Flash 11%,
-  and DeepSeek V4.1 Flash (0.006 vs 0.30) loses. A cloud model not in the table
-  is off, said once at info level, never guessed.
+  and DeepSeek V4.1 Flash (0.006 vs 0.30) loses. On a cloud model below 0.1
+  or not in the table, `auto` skips early eviction (logged at info level) and
+  clears older results only when the next request would exceed the window minus
+  the reply reserve, down to half that room so the prompt cache breaks seldom.
+  If the newest step alone is too large, its earlier results go too; its last
+  one always stays.
 - `context_eviction_threshold_tokens` (half the loaded window) — nothing is
   evicted until the last measured prompt (`prompt_tokens` from the previous
   step) is over this.
@@ -579,8 +640,8 @@ not), never a remembered id. A result the turn log replays at full size on a lat
 turn (the log always keeps the pre-eviction copy) counts as older than
 `keep_steps` at that turn's first step, so it can leave the turn's first request.
 `delegate_task` results are never evicted, nor is a result of 400 characters or
-less, whose stub would be no smaller, nor real output that happens to start like a
-stub. A `read_tool_output` page ages out like any result, and its stub points back
+less (or 200 estimated tokens or less in fit-to-window mode), whose stub would
+be no smaller, nor real output that happens to start like a stub. A `read_tool_output` page ages out like any result, and its stub points back
 at the range it read, so a model that re-reads many evicted results still fits.
 User and assistant messages are never changed. Each batch adds `evicted_results`
 and `evicted_tokens_est` to that step's `stats` entry in the conversation log and

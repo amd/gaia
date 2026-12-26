@@ -8,7 +8,7 @@ counting deterministically, in one streaming pass per file:
 
 1. **Formats.** Each file's format is learned from a sample (head, middle and
    tail): JSON lines, syslog (RFC 3164 and 5424), Apache/Nginx access and
-   error logs, glog, ``key=value``, CSV exports whose header names a time
+   error logs, glog, BlueGene/L RAS, ``key=value``, CSV exports whose header names a time
    column, and any line that carries a timestamp at its start or after a
    level or logger name (ISO 8601, ``YYYY-MM-DD HH:MM:SS,mmm``,
    ``dd/Mon/yyyy:...``, ctime, epoch seconds or milliseconds). Indented and

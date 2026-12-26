@@ -194,21 +194,19 @@ def test_every_test_unit_job_is_reported_on_an_rc():
     assert len(named) == len(set(named)), "a job is reported twice"
 
 
-def test_in_run_critical_jobs_gate_approve_publish():
-    approve = _workflow("publish.yml")["jobs"]["approve-publish"]
+def test_in_run_critical_jobs_gate_approve_publish_rc():
+    approve = _workflow("publish.yml")["jobs"]["approve-publish-rc"]
+    assert set(approve["needs"]) == {"validate", *crc.RC_IN_RUN_CRITICAL}
     for jid in crc.RC_IN_RUN_CRITICAL:
-        assert jid in approve["needs"], jid
         assert f"needs.{jid}.result == 'success'" in approve["if"], jid
 
 
 def test_the_ci_gate_never_holds_an_rc_in_the_workflow_either():
     # Even if the script itself errors (an API outage), an RC still publishes.
     assert "ci-green" not in crc.RC_IN_RUN_CRITICAL
-    approve = _workflow("publish.yml")["jobs"]["approve-publish"]
-    assert (
-        "(needs.validate.outputs.is_rc == 'true' || "
-        "needs.ci-green.result == 'success')"
-    ) in approve["if"]
+    approve = _workflow("publish.yml")["jobs"]["approve-publish-rc"]
+    assert "ci-green" not in approve["needs"]
+    assert "ci-green" not in approve["if"]
 
 
 def test_the_dry_run_holds_a_final_and_is_never_started_for_it():

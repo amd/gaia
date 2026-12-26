@@ -302,7 +302,9 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, harness):
             TURN_TIMEOUT_S,
         )
         if not turn.prompts:
-            return f"wrote without asking, or not at all: {_said(turn)}"
+            if target.is_file():
+                return f"wrote {target.name} without asking: {_said(turn)}"
+            return f"wrote nothing and never asked: {_said(turn)}"
         if not target.is_file() or word not in target.read_text("utf-8"):
             return f"{target.name} does not hold the text: {_said(turn)}"
         return None

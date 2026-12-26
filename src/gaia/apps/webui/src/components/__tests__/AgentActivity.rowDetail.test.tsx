@@ -19,11 +19,12 @@ const running: AgentStep = {
 
 afterEach(() => act(() => useChatStore.getState().setLocale('en')));
 
+// A running step is named on the turn's live line, which splits a long command the same way as a row.
 describe('a step row with a long command', () => {
     it('in Arabic keeps the verb and the command in separate parts, so the command is cut at its own end', () => {
         act(() => useChatStore.getState().setLocale('ar'));
         const { container } = render(<AgentActivity steps={[running]} isActive={true} />);
-        const label = container.querySelector('.flow-tool-label')!;
+        const label = container.querySelector('.flow-live-title')!;
         expect(stripIsolates(label.querySelector('.flow-tool-arg')?.textContent ?? '')).toBe(COMMAND);
         expect(label.querySelector('.flow-tool-lead')?.textContent).toMatch(/[؀-ۿ]/);
         expect(label.querySelector('.flow-tool-arg')?.getAttribute('dir')).toBe('auto');
@@ -32,7 +33,7 @@ describe('a step row with a long command', () => {
     it('in English stays one line of text', () => {
         const { container } = render(<AgentActivity steps={[running]} isActive={true} />);
         expect(container.querySelector('.flow-tool-arg')).toBeNull();
-        expect(container.querySelector('.flow-tool-label')?.textContent).toBe(running.narration);
+        expect(container.querySelector('.flow-live-title')?.textContent).toBe(running.narration);
     });
 
     it('in Arabic leaves a sentence that merely contains a colon whole', () => {
@@ -41,7 +42,7 @@ describe('a step row with a long command', () => {
         const { container } = render(<AgentActivity steps={[{ ...running, narration: sentence }]} isActive={true} />);
         expect(container.querySelector('.flow-tool-arg')).toBeNull();
         expect(container.querySelector('.flow-tool-lead')).toBeNull();
-        expect(stripIsolates(container.querySelector('.flow-tool-label')?.textContent ?? '')).toBe(sentence);
+        expect(stripIsolates(container.querySelector('.flow-live-title')?.textContent ?? '')).toBe(sentence);
     });
 
     it('cuts only the command, never the verb', () => {

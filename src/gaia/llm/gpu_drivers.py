@@ -409,15 +409,16 @@ def _primary_local_driver(drivers: Iterable[GpuDriver]) -> Optional[GpuDriver]:
 
 def current_driver_report(system_info: Optional[Mapping[str, Any]]) -> DriverReport:
     """:func:`build_driver_report` for this install's server and config."""
-    from gaia.llm.lemonade_client import configured_lemonade_url
+    from gaia.llm.lemonade_client import (
+        _read_embedded_lemonade_state,
+        configured_lemonade_url,
+    )
 
     server_url = configured_lemonade_url()
     running_off = None
     if server_url is None:
-        from gaia.llm.lemonade_embedded import EmbeddedLemonade
-
-        status = EmbeddedLemonade().status()
-        running_off = status.coopmat_disabled if status.running else None
+        # The record only: EmbeddedLemonade.status() waits on a busy server.
+        running_off = (_read_embedded_lemonade_state() or {}).get("coopmat_disabled")
     return build_driver_report(
         system_info,
         load_vulkan_coopmat(),

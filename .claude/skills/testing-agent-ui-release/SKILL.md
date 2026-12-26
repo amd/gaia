@@ -178,10 +178,11 @@ exits non-zero when the answer lacks it.
 **Cover states, not just the happy path.** For each screen, check:
 
 - empty, running, failed, stopped mid-answer, long content, and a modal over a banner
-- English first, light and dark; then an Arabic pass, at lower priority
+- English first, light and dark; then a lower-priority pass in the other languages
+  (German, Spanish, Portuguese, Arabic), none ranked above the rest
 - a restart: quit from the tray, relaunch on the same `--home`
 
-Arabic layout rules are in the `reviewing-agent-ui` skill.
+What to check in each language is in the `reviewing-agent-ui` skill.
 
 **When access is denied:** dev builds and the taskbar have been denied before. Fall
 back, and say so in the report:

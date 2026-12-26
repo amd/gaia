@@ -58,6 +58,12 @@ async function toPlan() {
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
     await screen.findByRole('region', { name: 'Recommended setup' });
 }
+/** Test and connect, then Continue: only Continue starts setup's run. */
+async function connectAndContinue() {
+    fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+    await screen.findByText(/Connected to Fireworks AI/);
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+}
 const RUNNING = runStatus([progress({ id: QWEN.id, state: 'downloading', bytes_done: 1e9, bytes_total: 23.3e9 })]);
 
 async function cloudRunGoing() {
@@ -69,7 +75,7 @@ async function cloudRunGoing() {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByRole('heading', { name: 'Connect a cloud provider' });
     fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
-    fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+    await connectAndContinue();
     await screen.findByRole('button', { name: 'Cancel' });
     expect(mockedApi.startSetup).toHaveBeenCalledTimes(1);
 }
@@ -80,7 +86,8 @@ describe('moving between steps during a run', () => {
         // Your setup reopens on the screen chosen there: the cloud key.
         fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
         await screen.findByRole('heading', { name: 'Connect a cloud provider' });
-        expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
+        expect(screen.getByText(/Connected to Fireworks AI/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
         expect(mockedApi.startSetup).toHaveBeenCalledTimes(1);
     });
 
@@ -89,7 +96,7 @@ describe('moving between steps during a run', () => {
         fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
         await screen.findByRole('heading', { name: 'Connect a cloud provider' });
         fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-        await screen.findByRole('heading', { name: 'Your setup' });
+        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
         fireEvent.click(rail().getByRole('button', { name: /Download/ }));
         await screen.findByRole('button', { name: 'Cancel' });
         fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
@@ -101,7 +108,7 @@ describe('moving between steps during a run', () => {
         fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
         await screen.findByRole('heading', { name: 'Connect a cloud provider' });
         fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-        await screen.findByRole('heading', { name: 'Your setup' });
+        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
         // The cloud is picked, so Customize (local models) isn't offered at all.
         expect(screen.queryByRole('button', { name: 'Customize' })).toBeNull();
         expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeDisabled();
@@ -113,7 +120,7 @@ describe('moving between steps during a run', () => {
         await toPlan();
         fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }));
         await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-        expect(screen.getByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
     });
 
     it('during a second run, the old Ready screen cannot be reopened', async () => {
@@ -126,7 +133,7 @@ describe('moving between steps during a run', () => {
         mockedApi.startSetup.mockResolvedValue(RUNNING);
         mockedApi.getSetupStatus.mockResolvedValue(RUNNING);
         fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
-        await screen.findByRole('heading', { name: 'Your setup' });
+        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
         fireEvent.click(screen.getByRole('button', { name: /^ ?(Download and start|Test and start)$/ }));
         await screen.findByRole('button', { name: 'Cancel' });
         expect(rail().queryByRole('button', { name: /Ready/ })).toBeNull();
@@ -144,7 +151,7 @@ describe('moving between steps during a run', () => {
         const b = rail().getByRole('button', { name: /Your setup/ });
         b.focus();
         fireEvent.click(b);
-        const title = await screen.findByRole('heading', { name: 'Your setup' });
+        const title = await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
         await waitFor(() => expect(document.activeElement).toBe(title));
     });
 });
@@ -183,19 +190,19 @@ describe('Back from the Download step', () => {
         render(<SetupScreen onReady={vi.fn()} />);
         await toPlan();
         fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
-        await screen.findByRole('heading', { name: 'Choose your agent and models' });
+        await screen.findByRole('heading', { name: 'Choose what runs each job' });
         fireEvent.click(screen.getByRole('button', { name: 'Back' }));
         await screen.findByRole('region', { name: 'Recommended setup' });
         await startLocal();
         back();
-        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
-        expect(screen.queryByRole('heading', { name: 'Choose your agent and models' })).toBeNull();
+        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Choose what runs each job' })).toBeNull();
         expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
         // The rail's Your setup opens the same screen.
         fireEvent.click(rail().getByRole('button', { name: /Download/ }));
         await screen.findByRole('button', { name: 'Cancel' });
         fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
-        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
     });
 
     it('returns to Customize when the download started there', async () => {
@@ -203,15 +210,15 @@ describe('Back from the Download step', () => {
         render(<SetupScreen onReady={vi.fn()} />);
         await toPlan();
         fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
-        await screen.findByRole('heading', { name: 'Choose your agent and models' });
+        await screen.findByRole('heading', { name: 'Choose what runs each job' });
         fireEvent.click(screen.getByRole('button', { name: /^ ?Continue$/ }));
         await screen.findByRole('button', { name: 'Cancel' });
         expect(counter()).toHaveTextContent(/^Step 3 of 5$/);
         back();
-        expect(await screen.findByRole('heading', { name: 'Choose your agent and models' })).toBeInTheDocument();
-        expect(counter()).toHaveTextContent('Step 2 of 5 · Choose your agent and models');
+        expect(await screen.findByRole('heading', { name: 'Choose what runs each job' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent('Step 2 of 5 · Choose what runs each job');
         back();
-        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
         expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
     });
 
@@ -227,7 +234,7 @@ describe('Back from the Download step', () => {
         fireEvent.click(screen.getByRole('radio', { name: /^Run .* on this PC$/ }));
         await startLocal();
         back();
-        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
         expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
     });
 
@@ -238,10 +245,10 @@ describe('Back from the Download step', () => {
         expect(await screen.findByRole('heading', { name: 'Connect a cloud provider' })).toBeInTheDocument();
         expect(counter()).toHaveTextContent('Step 2 of 5 · Connect a cloud provider');
         back();
-        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
         expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
         back();
-        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
         expect(counter()).toHaveTextContent(/^Step 1 of 5$/);
     });
 
@@ -254,7 +261,7 @@ describe('Back from the Download step', () => {
         await screen.findByRole('heading', { name: 'Choose your agent' });
         expect(counter()).toHaveTextContent('Step 2 of 5 · Choose your agent');
         back();
-        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
         expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
     });
 });
@@ -281,7 +288,7 @@ describe('the pieces on this PC failing', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         await screen.findByRole('heading', { name: 'Connect a cloud provider' });
         fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
-        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        await connectAndContinue();
     }
 
     it('lets a cloud setup finish without them, and says what is off until they are installed', async () => {
@@ -293,8 +300,8 @@ describe('the pieces on this PC failing', () => {
 
         // The failed row and its Retry stay; the way past it sits with them, on the Download step.
         expect(await screen.findByRole('button', { name: 'Retry Graphics support' })).toBeInTheDocument();
-        expect(screen.getByText(/Chat works without this: your cloud model answers\. Memory and document search need it, so they won't work until it is installed/)).toBeInTheDocument();
-        expect(screen.getByText(/add it later in Settings → Agent & model/)).toBeInTheDocument();
+        expect(screen.getByText(/Optional\. Memory and document search need it/)).toBeInTheDocument();
+        expect(screen.getByText(/add it later in Settings › Models › Model provider/)).toBeInTheDocument();
 
         const ready: SetupRunStatus = { state: 'ready', skip_chat_model: true, steps: steps('done', 'done'), models: [], components: { server: 'done', backend: 'failed' } };
         mockedApi.startSetup.mockResolvedValue(ready);
@@ -305,7 +312,7 @@ describe('the pieces on this PC failing', () => {
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(2));
         expect(mockedApi.startSetup.mock.calls[1][0]).toBe(true);
         await screen.findByRole('button', { name: 'Start chatting' });
-        expect(screen.getByText(/Memory and document search won't work yet: they need graphics support and a small model on this PC\. Add the Documents and memory model in Settings → Agent & model/)).toBeInTheDocument();
+        expect(screen.getByText('Memory and document search are off. Turn them on in Settings › Models › Model provider.')).toBeInTheDocument();
         // One line says where to add it; the extras' line would send the user to another pane.
         expect(screen.queryByText(/Not downloaded:/)).toBeNull();
     });
@@ -320,7 +327,7 @@ describe('the pieces on this PC failing', () => {
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
         await screen.findByRole('button', { name: 'Retry Graphics support' });
         expect(finishWithout()).toBeNull();
-        expect(screen.queryByText(/Chat works without this/)).toBeNull();
+        expect(screen.queryByText(/Memory and document search need it/)).toBeNull();
         expect(screen.queryByRole('button', { name: 'Start chatting' })).toBeNull();
 
         // Picking the cloud afterwards doesn't make the failed local run a cloud one.
@@ -332,7 +339,7 @@ describe('the pieces on this PC failing', () => {
         fireEvent.click(rail().getByRole('button', { name: /Download/ }));
         await screen.findByRole('button', { name: 'Retry Graphics support' });
         expect(finishWithout()).toBeNull();
-        expect(screen.queryByText(/Chat works without this/)).toBeNull();
+        expect(screen.queryByText(/Memory and document search need it/)).toBeNull();
     });
 
     it('lets a cloud setup finish when only the search model failed to download', async () => {
@@ -350,7 +357,7 @@ describe('the pieces on this PC failing', () => {
         mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(embedderFailed);
         mockedApi.skipSetupModel.mockResolvedValue(PLAN());
         await connectCloud();
-        expect(await screen.findByText(/Chat works without this/)).toBeInTheDocument();
+        expect(await screen.findByText(/Memory and document search need it/)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Retry Graphics support' })).toBeNull();
         fireEvent.click(finishWithout()!);
         await waitFor(() => expect(mockedApi.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, true, false));
@@ -386,8 +393,8 @@ describe('a cloud setup without memory and document search', () => {
     it('is a choice on the key screen, on by default, and downloads it when left on', async () => {
         await toKey();
         expect(memoryBox()).toBeChecked();
-        expect(screen.getByText(/Chat works without them/)).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        expect(screen.getByText('Downloads a small model for memory and document search.')).toBeInTheDocument();
+        await connectAndContinue();
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
         expect(mockedApi.startSetup.mock.calls[0][0]).toBe(true);
         expect(mockedApi.skipSetupModel).not.toHaveBeenCalled();
@@ -406,8 +413,8 @@ describe('a cloud setup without memory and document search', () => {
         await toKey();
         fireEvent.click(memoryBox());
         expect(memoryBox()).not.toBeChecked();
-        expect(screen.getByText(/Off: nothing runs on this PC\. Memory and document search stay off until you add the Documents and memory model in Settings → Agent & model/)).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        expect(screen.getByText('Off: memory and document search stay off.')).toBeInTheDocument();
+        await connectAndContinue();
 
         // Saved as a skip before the run starts, so the run leaves out the model and its backend.
         await waitFor(() => expect(mockedApi.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, true, false));
@@ -415,7 +422,7 @@ describe('a cloud setup without memory and document search', () => {
         expect(mockedApi.skipSetupModel.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.startSetup.mock.invocationCallOrder[0]);
         expect(mockedApi.startSetup.mock.calls[0][0]).toBe(true);
         await screen.findByRole('button', { name: 'Start chatting' });
-        expect(screen.getByText(/Memory and document search won't work yet/)).toBeInTheDocument();
+        expect(screen.getByText('Memory and document search are off. Turn them on in Settings › Models › Model provider.')).toBeInTheDocument();
         expect(screen.queryByText('Graphics support')).toBeNull();
     });
 
@@ -431,8 +438,90 @@ describe('a cloud setup without memory and document search', () => {
         expect(memoryBox()).not.toBeChecked();
         fireEvent.click(memoryBox());
         fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
-        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        await connectAndContinue();
         await waitFor(() => expect(mockedApi.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, false, false));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+});
+
+describe('the connect screens', () => {
+    const GATEWAY_UP = { id: 'amd', name: 'AMD LLM Gateway', remote: true, privacy_notice: '', network: { reachable: true, detail: null } };
+    const stepCounter = () => stepNav().getByText(/^Step \d of 5/).parentElement;
+
+    async function toConnect(card: string, heading: string) {
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(await screen.findByRole('radio', { name: card }));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('heading', { name: heading });
+    }
+
+    it('Change the agent from the gateway card comes back to the gateway', async () => {
+        mockedApi.listProviders.mockResolvedValue({ providers: [GATEWAY_UP], active: null, lemonade_error: null } as never);
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' }));
+        const card = screen.getByRole('radio', { name: 'Use the AMD LLM Gateway' }).closest('section') as HTMLElement;
+        fireEvent.click(within(card).getByRole('button', { name: 'Change the agent' }));
+        await screen.findByRole('heading', { name: 'Choose your agent' });
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        expect(await screen.findByRole('heading', { name: 'Connect the AMD LLM Gateway' })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
+        expect(screen.getByRole('radio', { name: 'Use the AMD LLM Gateway' })).toBeChecked();
+    });
+
+    it.each([
+        ['Back', () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))],
+        ['the top arrow', () => fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }))],
+        ['Alt+Left', () => fireEvent.keyDown(document.body, { key: 'ArrowLeft', altKey: true })],
+    ])('%s on the cloud screen goes to Your setup with the cloud card still picked', async (_how, goBack) => {
+        await toConnect('Use a cloud model', 'Connect a cloud provider');
+        goBack();
+        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
+        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeChecked();
+        expect(stepCounter()).toHaveTextContent(/^Step 2 of 5$/);
+    });
+
+    it.each([
+        ['Back', () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))],
+        ['the top arrow', () => fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }))],
+        ['Alt+Left', () => fireEvent.keyDown(document.body, { key: 'ArrowLeft', altKey: true })],
+    ])('%s on the gateway screen goes to Your setup with the gateway card still picked', async (_how, goBack) => {
+        mockedApi.listProviders.mockResolvedValue({ providers: [GATEWAY_UP], active: null, lemonade_error: null } as never);
+        await toConnect('Use the AMD LLM Gateway', 'Connect the AMD LLM Gateway');
+        goBack();
+        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
+        expect(screen.getByRole('radio', { name: 'Use the AMD LLM Gateway' })).toBeChecked();
+    });
+
+    it('names an agent built from this checkout on the plan', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...AGENT_PROGRAMS,
+            programs: AGENT_PROGRAMS.programs.map((p) => (p.id === 'gaiapy' ? { ...p, from_checkout: true } : p)),
+        } as never);
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        await waitFor(() => expect(document.querySelector('.setup-agent-line')).toHaveTextContent('Built from this checkout'));
+    });
+
+    it('never sits greyed on the connect screen once Continue is pressed: the Download step shows at once', async () => {
+        mockedApi.startSetup.mockImplementation(() => new Promise(() => {}));
+        await toConnect('Use a cloud model', 'Connect a cloud provider');
+        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
+        await connectAndContinue();
+        expect(await screen.findByRole('heading', { name: 'Bringing GAIA to your PC' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Connect a cloud provider' })).toBeNull();
+    });
+
+    it('a failed start after Continue says why, with Try again and Back', async () => {
+        mockedApi.startSetup.mockRejectedValue(new Error('The model server refused the run.'));
+        await toConnect('Use a cloud model', 'Connect a cloud provider');
+        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
+        await connectAndContinue();
+        expect(await screen.findByText(/The model server refused the run\./)).toBeInTheDocument();
+        mockedApi.startSetup.mockResolvedValue(READY);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(2));
     });
 });

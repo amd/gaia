@@ -8,35 +8,41 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
+import { ChatIcon, useIconArrival } from './ChatIcon';
+import { IconPicker } from './IconPicker';
 import { ModelStatusPill } from './ModelStatusPill';
+import { CollapsedRuns, RowStatusLine, RowStatusMark, STATUS_LABEL, placeText } from './SessionRowStatus';
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
 import { useDeviceStore } from '../stores/deviceStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
-    groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
+    groupSessionsForList, hiddenAutomatedCount, isAutomated, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
-import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
 import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
-import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
+import { isPlaceholderTitle, shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useToday } from '../hooks/useToday';
+import { sameTitleTimes, shortAgo } from '../utils/rowTime';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import { Popover } from './Popover';
 import { newChatShortcut } from './ShortcutsDialog';
 import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
-import type { Session } from '../types';
+import type { AwaitingUser, Session } from '../types';
 import type { MessageKey } from '../i18n/registry';
 import { getT, useT } from '../i18n/useT';
+import { CHAT_ICONS, type ChatHue, type ChatIconName } from '../utils/chatIcons';
 import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
+import { prefetchOnPointer } from '../services/messagePrefetch';
 import './Sidebar.css';
 import { markStrayDirection } from './CalendarApproval';
 
@@ -45,14 +51,6 @@ interface SidebarProps {
     onMobileAccess?: () => void;
     tunnelActive?: boolean;
 }
-
-const STATUS_LABEL: Record<RowStatus, MessageKey> = {
-    running: 'row.status.running',
-    queued: 'row.status.queued',
-    waiting: 'row.status.waiting',
-    done: 'row.status.done',
-    failed: 'row.status.failed',
-};
 
 const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
     'Needs you': 'sidebar.group.needsYou',
@@ -63,6 +61,9 @@ const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
     'Previous 30 days': 'sidebar.group.prev30',
     Older: 'sidebar.group.older',
 };
+
+/** Groups whose icons stay quiet until pointed at. */
+const OLD_GROUPS = new Set<ListGroup['label']>(['Previous 7 days', 'Previous 30 days', 'Older']);
 
 const SHOW_AUTOMATED_KEY = 'gaia-show-automated-runs';
 const SEARCH_DEBOUNCE_MS = 200;
@@ -84,7 +85,7 @@ function readShowAutomated(): boolean {
 const resultRowId = (id: string) => `sb-result-${id}`;
 
 /** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
-const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, isTwin, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
@@ -106,6 +107,12 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     titleMatch?: MatchParts | null;
     snippet?: MatchParts | null;
     status: RowStatus | null;
+    /** What a waiting chat wants from you. */
+    asks: AwaitingUser | null;
+    /** Beside the status: how long ago. Beside the title, where it has room: when, for one of several with the same title. */
+    time: string;
+    /** Another chat has this title, so its spoken name needs the time too. */
+    isTwin: boolean;
     /** 1-based place in line for the GPU while queued; 0 otherwise. */
     queuePlace: number;
     /** Messages typed into this chat that have not gone out yet, and how many of them failed. */
@@ -115,6 +122,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     onDelete: (id: string) => void;
     onPin: (id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => void;
     onRename: (id: string, title: string) => void;
+    onChangeIcon: (id: string, returnFocusTo: HTMLElement | null) => void;
     onCopyId: (id: string) => void;
     onCopyTitle: (title: string) => void;
     onContextMenu: (id: string, x: number, y: number, returnFocusTo: HTMLElement | null) => void;
@@ -163,12 +171,19 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     const keepFocus = (e: React.PointerEvent | React.MouseEvent) => e.preventDefault();
 
     const unread = !!session.unread && !active;
-    // Done is news only until read; failed stays until the next turn.
-    const dot = status === 'done' && !unread ? null : status;
-    const place = queuePlace > 0 ? placeInLine(t, 'row.queuePlace', queuePlace) : null;
-    const label = dot ? [t(STATUS_LABEL[dot]), place].filter(Boolean).join(', ') : undefined;
+    // How a turn ended is news only until read; a failure keeps its ring until the next turn.
+    const ended = status === 'done' || status === 'stopped' || status === 'failed';
+    const dot = ended && status !== 'failed' && !unread ? null : status;
+    // A quiet chat stays one plain line.
+    const says = dot && (!ended || unread) ? dot : null;
+    const statusKey = dot === 'waiting' && asks === 'question' ? 'row.status.question' : dot && STATUS_LABEL[dot];
+    // A status takes the icon's place, so an icon that came meanwhile arrives when the status leaves.
+    const autoIcons = useChatStore((s) => s.chatIcons);
+    const drawsIcon = !dot && (autoIcons || !!session.icon_is_custom);
+    const [arrival, arrived] = useIconArrival(session.id, session.icon, !!session.icon_is_custom, !drawsIcon);
+    const place = placeText(t, queuePlace);
+    const label = statusKey ? [t(statusKey), place].filter(Boolean).join(', ') : undefined;
     const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;
-    const note = [place, waiting].filter(Boolean).join(' · ');
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
     const shownTitle = shownChatTitle(t, session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
@@ -176,7 +191,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     return (
         <li
             ref={rowRef}
-            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}`}
+            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}${arrival === 'with-title' ? ' is-arriving' : ''}`}
             data-status={dot ?? undefined}
             onContextMenu={!phone && !editing ? (e) => {
                 e.preventDefault();
@@ -215,26 +230,34 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     id={rowId}
                     className="sb-row-main"
                     onClick={() => onSelect(session.id)}
+                    {...(active ? undefined : prefetchOnPointer(session.id))}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
-                    aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
+                    aria-label={[shownTitle, label, isTwin ? time : null, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
                     title={shownTitle}
                 >
-                    {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
-                    {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                    {snippet || note ? (
-                        <span className="sb-row-text">
-                            {title}
-                            {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
-                            {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
-                            {note && (
-                                <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
-                                    {place && <span className="sb-row-note">{place}</span>}
-                                    {waiting && <span className="sb-row-note">{waiting}</span>}
-                                </span>
-                            )}
+                    {/* The row's icon slot: its status while it has one, else the chat's icon. */}
+                    <span className="sb-row-lead" title={label}>
+                        {dot && <RowStatusMark id={session.id} open={active} status={dot} />}
+                        {drawsIcon && <ChatIcon name={session.icon} hue={session.icon_hue} arriving={!!arrival} onArrived={arrived} />}
+                    </span>
+                    <span className="sb-row-text">
+                        <span className="sb-row-head">
+                            <span className="sb-row-name">
+                                {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
+                                {title}
+                            </span>
+                            {time && !says && <span className="sb-row-time" aria-hidden="true">{time}</span>}
                         </span>
-                    ) : title}
+                        {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
+                        {says && <RowStatusLine id={session.id} open={active} status={says} asks={asks} place={queuePlace} time={time} wordOnly={isPlaceholderTitle(session.title)} />}
+                        {/* Its own line, so the note never cuts a long title short. */}
+                        {waiting && (
+                            <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={waiting}>
+                                <span className="sb-row-note">{waiting}</span>
+                            </span>
+                        )}
+                    </span>
                 </button>
             )}
             {phone && editing && (
@@ -279,6 +302,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                             session={session}
                             variant="popover"
                             onRename={() => { closeMenu(); startEdit(); }}
+                            onChangeIcon={() => { closeMenu(); onChangeIcon(session.id, moreRef.current); }}
                             onPin={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}
                             onCopyId={() => { closeMenu(); onCopyId(session.id); }}
                             onCopyTitle={() => { closeMenu(); onCopyTitle(shownTitle); }}
@@ -377,6 +401,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         y: number;
         returnFocusTo: HTMLElement | null;
     } | null>(null);
+    const [iconPicker, setIconPicker] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
     const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
     const [showAutomated, setShowAutomated] = useState(readShowAutomated);
 
@@ -458,6 +483,13 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             : shownSessions;
         return groupSessionsForList(list, live, { showAutomated, now: today });
     }, [shownSessions, q, contentHits, live, showAutomated, today]);
+    // Ticks once a minute, for the "6m" at the end of a row; the rows redraw only when their own text changes.
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => setVisibleInterval(() => setNow(Date.now()), 60_000), []);
+    const twinTimes = useMemo(
+        () => sameTitleTimes(showAutomated ? shownSessions : shownSessions.filter((s) => !isAutomated(s)), today, t),
+        [shownSessions, showAutomated, today, t],
+    );
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -537,11 +569,32 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         updateSessionInList(id, { title });
         try {
             // Explicit rename: pin against the auto-retitler (#2165).
-            await api.updateSession(id, { title, title_is_custom: true });
+            const saved = await api.updateSession(id, { title, title_is_custom: true });
+            // The new name can bring a new icon.
+            updateSessionInList(id, { icon: saved.icon, icon_hue: saved.icon_hue });
         } catch (err) {
             log.chat.error(`Could not rename chat ${id}`, err);
             if (previous !== undefined) updateSessionInList(id, { title: previous });
             setRowError(err instanceof Error ? err.message : getT()('sidebar.renameFailed'));
+        }
+    }, [updateSessionInList]);
+
+    const openIconPicker = useCallback((sessionId: string, anchor: HTMLElement | null) => {
+        if (anchor) setIconPicker({ sessionId, anchor });
+    }, []);
+    const closeIconPicker = useCallback(() => setIconPicker(null), []);
+    /** A pick shows at once; "auto" waits for the server, which knows GAIA's own pick. */
+    const changeIcon = useCallback(async (id: string, icon: ChatIconName | 'auto', hue?: ChatHue) => {
+        const before = useChatStore.getState().sessions.find((x) => x.id === id);
+        setRowError(null);
+        if (icon !== 'auto') updateSessionInList(id, { icon, icon_hue: hue ?? CHAT_ICONS[icon].hue, icon_is_custom: true });
+        try {
+            const saved = await api.updateSession(id, { icon, icon_hue: hue });
+            updateSessionInList(id, { icon: saved.icon, icon_hue: saved.icon_hue, icon_is_custom: saved.icon_is_custom });
+        } catch (err) {
+            log.chat.error(`Could not change the icon of chat ${id}`, err);
+            if (before) updateSessionInList(id, { icon: before.icon, icon_hue: before.icon_hue, icon_is_custom: before.icon_is_custom });
+            setRowError(getT()('chatIcon.failed', { error: requestErrorParam(err) }));
         }
     }, [updateSessionInList]);
 
@@ -686,18 +739,19 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const contextSession = contextMenu && !phone && !isCollapsed
         ? sessions.find((s) => s.id === contextMenu.sessionId) ?? null
         : null;
+    const pickedSession = iconPicker && !isCollapsed ? sessions.find((s) => s.id === iconPicker.sessionId) ?? null : null;
     const setSidebarCollapsed = useChatStore((s) => s.setSidebarCollapsed);
     const collapse = useCallback(() => setSidebarCollapsed(true), [setSidebarCollapsed]);
     const pane = useSidebarWidth(collapse);
     const resizable = !phone && !isCollapsed;
 
     const nav = [
-        { key: 'memory', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
-        { key: 'usage', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
-        { key: 'schedules', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
-        { key: 'connectors', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
-        { key: 'documents', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
-        { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
+        { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
+        { key: 'usage', hue: 'teal', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
+        { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
+        { key: 'connectors', hue: 'moss', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
+        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
+        { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
     return (
@@ -755,13 +809,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         : ''}
                 </p>
                 <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
-                    <SquarePen size={16} aria-hidden="true" />
+                    <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
-                    {!isCollapsed && !phone && (
-                        <kbd className="sb-nav-kbd" dir="ltr" aria-hidden="true">{formatShortcut(newChatShortcut())}</kbd>
-                    )}
                 </button>
-                {nav.map(({ key, label, icon: Icon, on, onClick }) => (
+                {nav.map(({ key, hue, label, icon: Icon, on, onClick }) => (
                     <button
                         key={key}
                         type="button"
@@ -771,22 +822,29 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         aria-label={label}
                         title={isCollapsed ? label : undefined}
                     >
-                        <Icon size={16} aria-hidden="true" />
+                        <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />
                         {!isCollapsed && <span>{label}</span>}
                     </button>
                 ))}
             </div>
 
+            {isCollapsed && (
+                <CollapsedRuns statuses={groups.flatMap((g) => g.sessions.map((s) => sessionRowStatus(s, live)))} onOpen={toggleCollapsed} />
+            )}
             {!isCollapsed && (
                 <nav className="sb-list" id="sb-chat-list" aria-label={t('sidebar.recent')}>
                     {groups.length === 0 && (
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => (
-                        <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
+                        <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
                             <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
                             <ul>
-                                {g.sessions.map((s) => (
+                                {g.sessions.map((s) => {
+                                    const status = sessionRowStatus(s, live);
+                                    // A finished chat you have read needs no clock; one that shares its title does.
+                                    const timed = status === 'waiting' || (!!s.unread && s.id !== currentSessionId);
+                                    return (
                                     <SessionRow
                                         key={s.id}
                                         session={s}
@@ -798,7 +856,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         focusRow={s.id === restoreFocusId}
                                         contextOpen={contextSession?.id === s.id}
                                         startRename={renameTargetId === s.id}
-                                        status={sessionRowStatus(s, live)}
+                                        status={status}
+                                        asks={status === 'waiting' ? awaitingBySession[s.id] ?? 'permission' : null}
+                                        isTwin={twinTimes.has(s.id)}
+                                        time={twinTimes.get(s.id) ?? (timed ? shortAgo(s.updated_at, now, t) : '')}
                                         queuePlace={queuedSessionIds.indexOf(s.id) + 1}
                                         unsent={messageQueues[s.id]?.length ?? 0}
                                         failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
@@ -806,6 +867,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         onDelete={startDelete}
                                         onPin={pinRow}
                                         onRename={renameRow}
+                                        onChangeIcon={openIconPicker}
                                         onCopyId={copyId}
                                         onCopyTitle={copyTitle}
                                         onContextMenu={openContextMenu}
@@ -814,7 +876,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         titleMatch={q ? splitMatch(s.title, q) : null}
                                         snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
                                     />
-                                ))}
+                                    );
+                                })}
                             </ul>
                         </section>
                     ))}
@@ -862,6 +925,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <button
                         type="button"
                         className={`sb-icon-btn${showNotifications ? ' is-active' : ''}`}
+                        data-notification-bell
                         onClick={() => setShowNotifications(!showNotifications)}
                         aria-label={unread > 0 ? t('sidebar.notificationsUnread', { n: unread }) : t('sidebar.notifications')}
                         aria-expanded={showNotifications}
@@ -909,6 +973,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         closeContextMenu();
                         setRenameTargetId(id);
                     }}
+                    onChangeIcon={() => {
+                        const { returnFocusTo } = contextMenu;
+                        closeContextMenu();
+                        openIconPicker(contextSession.id, returnFocusTo);
+                    }}
                     onPin={() => {
                         const id = contextSession.id;
                         const next = !contextSession.pinned;
@@ -930,6 +999,14 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         closeContextMenu();
                         startDelete(id);
                     }}
+                />
+            )}
+            {iconPicker && pickedSession && (
+                <IconPicker
+                    session={pickedSession}
+                    anchor={iconPicker.anchor}
+                    onPick={(icon, hue) => void changeIcon(pickedSession.id, icon, hue)}
+                    onClose={closeIconPicker}
                 />
             )}
         </aside>

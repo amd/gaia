@@ -97,7 +97,7 @@ def _chosen_program(agent_id: str) -> Optional[Harness]:
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
     "GAIA is set to use an agent program this version of GAIA can't run. "
-    "Choose another in Settings › Agent & model, then send your message again."
+    "Choose another in Settings › Models, then send your message again."
 )
 
 #: What to tell the user when the agent can't start for a reason of GAIA's own,
@@ -370,6 +370,9 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "index_directory",
         "generate_image",
         "generate_music",
+        "browser_click",
+        "browser_type",
+        "browser_upload",
         "generate_sound_effect",
         "write_clipboard",
         "bookmark",
@@ -425,6 +428,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "browser_snapshot": "Looking at the page",
     "browser_click": "Clicking on the page",
     "browser_type": "Typing on the page",
+    "browser_upload": "Uploading files to the page",
     "browser_find": "Searching the page",
     "browser_back": "Going back a page",
     "browser_login": "Waiting for you to sign in",
@@ -455,6 +459,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "sign_in_cli": "Signing in to a CLI",
     "search_tools": "Searching for a tool",
     "request_user_input": "Asking you a question",
+    "update_plan": "Updating the plan",
     # Media / desktop
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Refining transcript",
@@ -524,7 +529,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {alternative} in Settings › Agent & model."
+        "it still fails, switch to {alternative} in Settings › Models."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "

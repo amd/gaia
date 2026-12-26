@@ -77,13 +77,14 @@ export async function getActiveRuns(): Promise<ActiveRuns> {
 export async function confirmTool(
     sessionId: string,
     approved: boolean,
-    options: { always?: boolean; everywhere?: boolean; confirmId?: string } = {},
+    options: { always?: boolean; everywhere?: boolean; changes?: boolean; confirmId?: string } = {},
 ): Promise<{ status: string; approved: boolean; granted: string | null; everywhere?: boolean }> {
     return apiFetch('POST', '/chat/confirm-tool', {
         session_id: sessionId,
         approved,
         always: options.always ?? false,
         ...(options.always && options.everywhere ? { everywhere: true } : {}),
+        ...(options.always && options.changes ? { changes: true } : {}),
         ...(options.confirmId ? { confirm_id: options.confirmId } : {}),
     });
 }
@@ -113,7 +114,7 @@ export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGra
     return apiFetch('DELETE', `/chat/permissions/saved${q}`);
 }
 
-/** Set the mode new chats start in (`full_access` and `auto_mode` in the config). */
+/** Set the mode new chats start in (`full_access` and `ask_mode` in the config). */
 export async function setDefaultPermissionMode(mode: DefaultPermissionMode): Promise<{ default_mode: DefaultPermissionMode }> {
     return apiFetch('PUT', '/chat/permissions', { mode });
 }

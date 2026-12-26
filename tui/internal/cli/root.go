@@ -19,6 +19,12 @@ import (
 	"github.com/amd/gaia/tui/internal/update"
 )
 
+// launchTime is process start, stamped by Execute as its first act and
+// handed to the launch paths for the first chat's ready-time clock. Zero on
+// a path that drives rootCmd directly (tests): the ready line then falls
+// back to the restore turn, as before.
+var launchTime time.Time
+
 // dev is developer mode: the loopback control API is on (auto-assigned port
 // unless --control-port picks one), diagnostics go to the session log, and an
 // agent the TUI spawns logs at DEBUG. The screen is the same one every user
@@ -280,7 +286,7 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := ui.RunFlagship(dev, mockAgent, choice, ctrl, fullAccess, fromSaved, useClaude, claudeModelArg(), trace, resume); err != nil {
+		if err := ui.RunFlagship(dev, mockAgent, choice, ctrl, fullAccess, fromSaved, useClaude, claudeModelArg(), trace, resume, launchTime); err != nil {
 			return err
 		}
 		// An install the user asked for in /update runs now, after the TUI
@@ -451,6 +457,7 @@ func init() {
 // "unknown command". Both spellings work; only the first argument is
 // considered, so an agent named "tui" is unaffected.
 func Execute() error {
+	launchTime = time.Now()
 	rootCmd.Use = binaryName(os.Args[0])
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "tui" {

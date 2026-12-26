@@ -232,7 +232,8 @@ class ShellToolsMixin:
     def run_shell_command(
         command: str,
         working_directory: Optional[str] = None,
-        timeout: Optional[int] = None
+        timeout: Optional[int] = None,
+        description: str = "",
     ) -> Dict[str, Any]:
         """
         Execute a shell command and return output.
@@ -251,6 +252,12 @@ class ShellToolsMixin:
             timeout: Max execution time in seconds for the whole line. None
                 (the default) picks the default for the command's class — see
                 Adaptive Timeouts.
+            description: Optional. What the command is for, in a few plain
+                words ("Listing files in src"). The step's title in the Agent
+                UI, capped at 60 characters with hidden characters removed. It
+                never changes what runs, and a reworded description is still
+                the same command to the repeat-call guard. Without one, GAIA
+                titles the step from the command ("Checking git history").
 
         Returns:
             {

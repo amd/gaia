@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("GAIA_HOME", home)
+	// Pasting an image deletes old pastes under the home folder, wherever GAIA_HOME points.
+	os.Setenv("HOME", home)        // os.UserHomeDir on POSIX
+	os.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	// Automatic features follow this PC's RAM; pin it so a test that saves no
 	// mode runs Full on every machine.
 	os.Setenv("GAIA_HARNESS_RAM_GB", "64")

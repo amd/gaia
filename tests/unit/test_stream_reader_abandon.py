@@ -19,10 +19,10 @@ import psutil
 import pytest
 
 from gaia.llm.retry import StreamCancelledError, StreamStalledError, model_retry_notices
+from gaia.llm.stream_http import activity_http_client
 from gaia.llm.stream_watchdog import (
     ByteActivity,
     StallLimits,
-    activity_http_client,
     watch_stream,
 )
 
@@ -125,7 +125,7 @@ def _readers():
 
 
 def _stream(port, activity, limits):
-    client = activity_http_client(activity)
+    client = activity_http_client(activity, "http://127.0.0.1")
 
     def produce():
         try:
@@ -218,7 +218,7 @@ def test_an_abort_before_connecting_never_opens_a_socket():
         port = listener.getsockname()[1]
         activity = ByteActivity()
         activity.abort()
-        client = activity_http_client(activity)
+        client = activity_http_client(activity, "http://127.0.0.1")
         with pytest.raises(httpx.ConnectError):
             client.post(f"http://127.0.0.1:{port}/v1/x", json={})
         client.close()
@@ -247,7 +247,7 @@ def test_a_live_stream_is_not_cut_by_the_short_read_slices():
 def test_the_read_timeout_still_fires_when_nothing_aborts():
     """Slicing must not turn the HTTP client's own read timeout into forever."""
     with SilentServer(headers_then_silence) as server:
-        client = activity_http_client(ByteActivity())
+        client = activity_http_client(ByteActivity(), "http://127.0.0.1")
         started = time.monotonic()
         with pytest.raises(httpx.ReadTimeout):
             with client.stream(

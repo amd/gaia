@@ -46,7 +46,7 @@ type Recommendation struct {
 	Evidence string
 }
 
-// RecommendedModels is ranked by the agent task benchmark (September 2026); refresh it as models change.
+// RecommendedModels is ranked by the agent task benchmark (December 2026); refresh it as models change.
 //
 // Every Evidence figure is transcribed from the GAIA-harness rows of the
 // harness × model table published in amd/gaia#4335, over the `everyday` suite
@@ -58,17 +58,13 @@ type Recommendation struct {
 // and update EvidenceSource below in the same edit; TestEvidenceIsTranscribed
 // fails when a figure here drifts from it.
 var RecommendedModels = []Recommendation{
-	{
-		ID:       "fireworks.deepseek-v4p1-flash",
-		Note:     "best overall, fastest",
-		Evidence: "14/14 tasks · quality 4.92/5 · $0.10 per 14-task run",
-	},
+	{ID: "fireworks.hy4-flash", Note: "best quality, cheapest"},
+	{ID: "fireworks.deepseek-v4p1-flash-1214", Note: "fastest"},
 	{
 		ID:       "fireworks.glm-5p3-flash",
-		Note:     "cheapest",
+		Note:     "fast and low-cost",
 		Evidence: "14/14 tasks · quality 4.89/5 · $0.09 per 14-task run",
 	},
-	{ID: "fireworks.deepseek-v4-pro-0813", Note: "most truthful"},
 }
 
 // EvidenceSource is the published cell each Evidence figure was read from, keyed
@@ -80,8 +76,6 @@ var EvidenceSource = map[string]struct {
 	// from amd/gaia#4335, "What it measures today (14 everyday tasks, harness × model)",
 	// row "GLM-5.3 Flash · glm-5p3-flash | GAIA | 3 | 14/14 | 4.89 | … | 7:04 | $0.09"
 	"fireworks.glm-5p3-flash": {"14/14", "4.89", "$0.09"},
-	// same table, row "DeepSeek V4.1 Flash · deepseek-v4p1-flash | GAIA | 3 | 14/14 | 4.92 | … | 5:39 | $0.10"
-	"fireworks.deepseek-v4p1-flash": {"14/14", "4.92", "$0.10"},
 }
 
 func TopRecommendation() Recommendation { return RecommendedModels[0] }
@@ -284,7 +278,9 @@ func (c *Client) request(ctx context.Context, method, path string, data any, res
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return ErrUnreachable
+		// Keep the transport's own words: a refused connection, a bad
+		// address and a timeout are different problems to chase.
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

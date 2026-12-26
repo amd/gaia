@@ -7,6 +7,8 @@ A folder path, a missing file, a file outside the readable folders and a file
 that can't be parsed each get their own plain answer; none shows a Python repr.
 """
 
+import contextlib
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -32,11 +34,41 @@ def home(tmp_path, monkeypatch):
 def client(home):
     from gaia.ui.server import create_app
 
-    return TestClient(create_app(db_path=":memory:"))
+    # A folder job runs on between requests, so the client keeps its loop.
+    with TestClient(create_app(db_path=":memory:")) as c:
+        yield c
 
 
 def _upload(client, path):
     return client.post("/api/documents/upload-path", json={"filepath": str(path)})
+
+
+def _index_folder(client, folder, fake_index, timeout_s: float = 30.0):
+    """Add *folder* with *fake_index* standing in for the RAG pipeline, and wait.
+
+    ``fake_index=None`` keeps the real pipeline. A refused start returns as
+    is; else the finished job's report, whose counts are those the one-shot
+    response had.
+    """
+    with (
+        patch("gaia.ui.server._index_document", fake_index)
+        if fake_index is not None
+        else contextlib.nullcontext()
+    ):
+        resp = client.post(
+            "/api/documents/index-folder",
+            json={"folder_path": str(folder), "recursive": False},
+        )
+        if resp.status_code != 200:
+            return resp
+        job_id = resp.json()["job_id"]
+        deadline = time.monotonic() + timeout_s
+        while resp.json()["state"] == "running":
+            assert time.monotonic() < deadline, f"folder job {job_id} did not end"
+            time.sleep(0.05)
+            resp = client.get(f"/api/documents/index-jobs/{job_id}")
+            assert resp.status_code == 200, resp.text
+    return resp
 
 
 class TestFolderPath:
@@ -61,14 +93,10 @@ class TestFolderPath:
         (folder / "nested").mkdir()
         (folder / "nested" / "deep.md").write_text("below the top level")
 
-        async def fake_index(_path):
+        async def fake_index(_path, **_kwargs):
             return 2
 
-        with patch("gaia.ui.server._index_document", fake_index):
-            resp = client.post(
-                "/api/documents/index-folder",
-                json={"folder_path": str(folder), "recursive": False},
-            )
+        resp = _index_folder(client, folder, fake_index)
 
         assert resp.status_code == 200
         body = resp.json()
@@ -89,14 +117,10 @@ class TestFolderPath:
         assert resp.status_code == 400
         assert resp.json()["detail"]["status"] == "is_folder"
 
-        async def fake_index(_path):
+        async def fake_index(_path, **_kwargs):
             return 1
 
-        with patch("gaia.ui.server._index_document", fake_index):
-            resp = client.post(
-                "/api/documents/index-folder",
-                json={"folder_path": "~/documents", "recursive": False},
-            )
+        resp = _index_folder(client, "~/documents", fake_index)
         assert resp.status_code == 200
         assert resp.json()["indexed"] == 1
 
@@ -105,14 +129,10 @@ class TestBothRoutesShareOneRootCheck:
     """A folder upload-path calls a folder, index-folder must accept, and vice versa."""
 
     def _index_folder(self, client, folder):
-        async def fake_index(_path):
+        async def fake_index(_path, **_kwargs):
             return 1
 
-        with patch("gaia.ui.server._index_document", fake_index):
-            return client.post(
-                "/api/documents/index-folder",
-                json={"folder_path": str(folder), "recursive": False},
-            )
+        return _index_folder(client, folder, fake_index)
 
     def test_folder_in_an_extra_root_outside_home_indexes(
         self, tmp_path, home, client, monkeypatch
@@ -153,11 +173,7 @@ class TestFolderFailuresGetARow:
     """A file a folder add couldn't index shows in the library, to retry from."""
 
     def _index_folder(self, client, folder, fake_index):
-        with patch("gaia.ui.server._index_document", fake_index):
-            return client.post(
-                "/api/documents/index-folder",
-                json={"folder_path": str(folder), "recursive": False},
-            )
+        return _index_folder(client, folder, fake_index)
 
     def _library(self, client):
         documents = client.get("/api/documents").json()["documents"]
@@ -469,7 +485,11 @@ class TestIndexDocumentKinds:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "unreachable, busy, kind",
-        [(True, False, "model_server_down"), (False, True, "model_server_busy")],
+        [
+            (True, False, "model_server_down"),
+            (False, True, "model_server_busy"),
+            (False, False, "model_server_failed"),
+        ],
     )
     async def test_a_model_server_failure_is_not_blamed_on_the_file(
         self, unreachable, busy, kind
@@ -504,7 +524,78 @@ def _drop_while(client, index, name="lantern.md", body=b"# Lantern"):
         )
 
 
-@pytest.mark.parametrize("kind", ["model_server_down", "model_server_busy"])
+_EMBEDDER_500 = (
+    "The embedding model user.embeddinggemma-300m-GGUF failed: Error generating "
+    'embeddings: Request failed with status 500: {"error":{"code":500,"details":'
+    '{"backend":"llama-server","response":{"error":{"code":500,"message":'
+    '"decode() failed: vk::Queue::submit: ErrorDeviceLost"}}}}}'
+)
+
+
+class TestEmbedderServerError:
+    """An embedder 500 reads as one plain sentence; the raw JSON stays in the log."""
+
+    def _rag_answering(self, error):
+        rag = MagicMock()
+        rag.index_document.return_value = {
+            "success": False,
+            "error": error,
+            "error_type": "embedding_unavailable",
+            "lemonade_unreachable": False,
+            "embedder_busy": False,
+        }
+        return rag
+
+    def test_folder_add_names_the_server_not_its_json(self, home, client, caplog):
+        folder = home / "orders"
+        folder.mkdir()
+        (folder / "orders_big.csv").write_text("id,total\n1,2\n")
+        rag = self._rag_answering(_EMBEDDER_500)
+
+        with (
+            patch("gaia.rag.sdk.RAGSDK", return_value=rag),
+            patch("gaia.rag.sdk.RAGConfig"),
+            caplog.at_level("WARNING"),
+        ):
+            body = _index_folder(client, folder, None).json()
+
+        assert (body["indexed"], body["failed"]) == (0, 1)
+        assert body["failures"] == [
+            {"file": "orders_big.csv", "kind": "model_server_failed"}
+        ]
+        assert '{"error"' not in body["errors"][0]
+        assert body["errors"][0].startswith("orders_big.csv: ")
+        row = client.get("/api/documents").json()["documents"][0]
+        assert row["indexing_status"] == "failed"
+        assert row["error_kind"] == "model_server_failed"
+        assert "status 500" not in row["last_error"]
+        assert "ErrorDeviceLost" in caplog.text
+
+    def test_a_file_the_parser_rejects_keeps_its_own_reason(self, home, client):
+        folder = home / "mixed"
+        folder.mkdir()
+        (folder / "broken.pdf").write_bytes(b"%PDF-1.4 truncated")
+        rag = MagicMock()
+        rag.index_document.return_value = {
+            "success": False,
+            "error": "Could not read PDF: broken.pdf",
+            "pdf_status": "corrupted",
+        }
+
+        with (
+            patch("gaia.rag.sdk.RAGSDK", return_value=rag),
+            patch("gaia.rag.sdk.RAGConfig"),
+        ):
+            body = _index_folder(client, folder, None).json()
+
+        assert body["failures"] == [{"file": "broken.pdf", "kind": "corrupted"}]
+        row = client.get("/api/documents").json()["documents"][0]
+        assert "Could not read PDF" in row["last_error"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["model_server_down", "model_server_busy", "model_server_failed"]
+)
 def test_a_file_dropped_while_the_model_server_is_out_waits_in_the_library(
     client, kind
 ):

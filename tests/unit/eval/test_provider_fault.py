@@ -16,6 +16,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -273,8 +274,13 @@ def test_head_and_no_content_responses_carry_no_chunked_body(proxy):
 # --- stall --------------------------------------------------------------------
 
 
+_STALL = 0.3
+# Windows' monotonic clock moves in ~16 ms steps, so a full stall can read short.
+_CLOCK_TICK = 0.02
+
+
 def test_stall_forwards_first_chunk_then_drops_bounded(proxy):
-    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": 0.3})
+    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
     started = time.monotonic()
     received = b""
     try:
@@ -295,16 +301,16 @@ def test_stall_forwards_first_chunk_then_drops_bounded(proxy):
     elapsed = time.monotonic() - started
     assert b"chatcmpl-fake" in received  # the first chunk reached the client
     assert b"[DONE]" not in received  # then the proxy went silent and dropped
-    assert 0.3 <= elapsed < 10
+    assert _STALL - _CLOCK_TICK <= elapsed < 10
 
 
 def test_stall_non_streaming_drops_bounded(proxy):
-    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": 0.3})
+    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
     started = time.monotonic()
     with pytest.raises(requests.RequestException):
         _chat(proxy.url)
     elapsed = time.monotonic() - started
-    assert 0.3 <= elapsed < 10
+    assert _STALL - _CLOCK_TICK <= elapsed < 10
 
 
 def test_https_upstream_is_refused():
@@ -602,6 +608,53 @@ def test_read_back_parses_last_run_status_from_the_session_endpoint(monkeypatch)
     assert _read_session_run_status("http://x/", "sess-1") == "failed"
     assert calls["url"] == "http://x/api/sessions/sess-1"
     assert calls["headers"]["Authorization"] == "Bearer test-agent-ui-token"
+
+
+@pytest.mark.parametrize("observed, status", [("done", "FAIL"), ("failed", "PASS")])
+def test_a_well_scored_reply_cannot_undo_the_recorded_outcome(
+    tmp_path, monkeypatch, observed, status
+):
+    """The runner's FAIL->PASS correction must not see this check's FAIL."""
+    scores = dict.fromkeys(runner_mod._SCORE_WEIGHTS, 9)
+    verdict = {
+        "scenario_id": "s1",
+        "status": "PASS",
+        "overall_score": 9.0,
+        "session_id": "sess-1",
+        "turns": [{"turn": 1, "scores": scores, "overall_score": 9.0, "pass": True}],
+    }
+    monkeypatch.setattr(runner_mod, "_driver_auth", lambda: ([], {}))
+    monkeypatch.setattr(runner_mod, "_stamp_agent_provenance", lambda *a, **k: None)
+    monkeypatch.setattr(runner_mod, "_stamp_agent_model", lambda *a, **k: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "_run_driver",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout=json.dumps(verdict), stderr=""
+        ),
+    )
+    stamp = runner_mod._stamp_last_run_status
+    monkeypatch.setattr(
+        runner_mod,
+        "_stamp_last_run_status",
+        lambda *a: stamp(*a, read_session_run_status=lambda *_: observed),
+    )
+    result = runner_mod.run_scenario_subprocess(
+        tmp_path / "s1.yaml",
+        {
+            "id": "s1",
+            "category": "rag_quality",
+            "setup": {"index_documents": [], "expect_last_run_status": "failed"},
+            "turns": [{"turn": 1, "objective": "x", "success_criteria": "ok"}],
+        },
+        tmp_path,
+        "http://127.0.0.1:9",
+        "m",
+        "1.00",
+        30,
+    )
+    assert result["overall_score"] == 9.0
+    assert result["status"] == status, result.get("error")
 
 
 def test_runner_module_has_no_stale_import_damage():

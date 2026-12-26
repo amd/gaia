@@ -10,10 +10,10 @@ import { pluralKey } from '@webui/i18n/registry';
 
 import { useDirection, useT } from '@/i18n/useT';
 import { contentDir, Button, Icon, IconButton, Ltr, Pressable, Row, SegmentedControl, Spacer, Stack, Surface, Text } from '@/ui';
-import { Circle, CircleCheck, Copy, Check, Lightbulb, Minus, Play, Plus, Share2, X } from '@/ui/icons';
+import { Circle, CircleCheck, Copy, Check, Minus, Play, Plus, Share2 } from '@/ui/icons';
 
 import { copyText, errorText, shareText } from './guideActions';
-import { dismissGuideTip, loadTicks, saveTicks, useGuideTipDismissed } from './guideStore';
+import { loadTicks, saveTicks } from './guideStore';
 import { GuidedView } from './GuidedView';
 import { StepTimers, useGuideTimers } from './GuideTimers';
 import { UnsupportedCard } from './UnsupportedCard';
@@ -37,7 +37,6 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
     const [session, setSession] = useState(0);
     const [notice, setNotice] = useState<string | null>(null);
     const timers = useGuideTimers();
-    const tipDismissed = useGuideTipDismissed();
     const state: GuideViewState = { servings, system, checked };
     const { features } = doc;
     const copiedNotice = t('cards.copied');
@@ -72,10 +71,6 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
     const other: UnitSystem = system === 'us' ? 'metric' : 'us';
     const systemBare = (s: UnitSystem) => t.bare(s === 'us' ? 'cards.system.us' : 'cards.system.metric');
     const showUnits = features.units && doc.convertible;
-    const used = (fn: () => void) => () => {
-        dismissGuideTip();
-        fn();
-    };
 
     return (
         <Surface tone="card" radius="md" border padding="md" testID="card-guide">
@@ -99,7 +94,7 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
                                 label={t('cards.fewerServings')}
                                 size="sm"
                                 disabled={servings <= 1}
-                                onPress={used(() => setServings((n) => Math.max(1, (n ?? 1) - 1)))}
+                                onPress={() => setServings((n) => Math.max(1, (n ?? 1) - 1))}
                                 testID="guide-fewer"
                             />
                             <Text role="label" weight="medium" accessibilityLabel={`${t('cards.servings')}: ${t.plural('cards.servingCount', servings)}`}>
@@ -110,7 +105,7 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
                                 label={t('cards.moreServings')}
                                 size="sm"
                                 disabled={servings >= MAX_SERVINGS}
-                                onPress={used(() => setServings((n) => Math.min(MAX_SERVINGS, (n ?? 1) + 1)))}
+                                onPress={() => setServings((n) => Math.min(MAX_SERVINGS, (n ?? 1) + 1))}
                                 testID="guide-more"
                             />
                         </Row>
@@ -127,7 +122,7 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
                             { value: 'metric', label: systemBare('metric') },
                         ]}
                         value={system}
-                        onChange={used(() => setSystem(other))}
+                        onChange={() => setSystem(other)}
                         accessibilityLabel={t.compose((say) => say('cards.unitsSwitch', { current: say(`cards.system.${system}`), other: say(`cards.system.${other}`) }))}
                         testID="guide-units"
                     />
@@ -146,10 +141,10 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
                         full
                         label={t.bare(features.startLabel)}
                         accessibilityLabel={t(features.startLabel)}
-                        onPress={used(() => {
+                        onPress={() => {
                             setSession((n) => n + 1);
                             setGuided(true);
-                        })}
+                        }}
                         testID="guide-start"
                     />
                 ) : null}
@@ -236,20 +231,6 @@ function Guide({ wire, startGuided }: { wire: GuideWire; startGuided: boolean })
                             {stepText(doc, doc.notes, system)}
                         </Text>
                     </Stack>
-                ) : null}
-
-                {features.tip && !tipDismissed ? (
-                    <Surface tone="recessed" radius="md" border padding="sm" testID="guide-tip">
-                        <Row gap="sm" align="start">
-                            <Icon icon={Lightbulb} tone="accent" size="sm" />
-                            <Stack flex={1}>
-                                <Text role="label" tone="secondary">
-                                    {t(features.tip)}
-                                </Text>
-                            </Stack>
-                            <IconButton icon={X} label={t('cards.dismissTip')} size="sm" onPress={dismissGuideTip} testID="guide-tip-dismiss" />
-                        </Row>
-                    </Surface>
                 ) : null}
             </Stack>
             {features.startLabel && doc.steps.length > 0 ? <GuidedView key={session} open={guided} doc={doc} state={state} timers={timers} onClose={() => setGuided(false)} /> : null}

@@ -7,12 +7,16 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <utility>
 
+#include "gaia/file_tools.h"
+#include "gaia/process.h"
 #include "gaia/types.h"
 #include "gaia/workspace.h"
+#include "long_option.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -23,6 +27,7 @@ namespace {
 
 constexpr size_t kMaxCommandBytes = 64 * 1024;
 constexpr int kMaxDepth = 6;
+constexpr int kMaxNesting = 64;  // { ! and commands that run their own words, inside one another
 constexpr size_t kMaxAlternatives = 32;
 constexpr size_t kMaxMatches = 4096;
 constexpr size_t kMaxDirEntries = 20000;
@@ -485,49 +490,50 @@ bool matches(const std::string& p, size_t pi, const std::string& s, size_t si) {
 }
 
 // {a,b} alternatives of a pattern (live braces only). False when there are too many.
-bool expandBraces(const std::string& pattern, std::vector<std::string>& out) {
-    size_t open = std::string::npos;
+bool expandBraces(const std::string& pattern, std::vector<std::string>& out, size_t depth = 0) {
+    // Each list adds an alternative, so a pattern with more lists than this has too many.
+    if (depth > kMaxAlternatives) return false;
+    struct Brace {
+        size_t open;
+        size_t close = std::string::npos;
+        std::vector<size_t> commas;
+    };
+    std::vector<Brace> braces;
+    std::vector<size_t> unclosed;
     for (size_t i = 0; i < pattern.size(); ++i) {
         if (pattern[i] == '\\') {
             ++i;
         } else if (pattern[i] == '{') {
-            open = i;
-            break;
+            unclosed.push_back(braces.size());
+            braces.push_back({i});
+        } else if (pattern[i] == ',' && !unclosed.empty()) {
+            braces[unclosed.back()].commas.push_back(i);
+        } else if (pattern[i] == '}' && !unclosed.empty()) {
+            braces[unclosed.back()].close = i;
+            unclosed.pop_back();
         }
     }
-    if (open == std::string::npos) {
-        out.push_back(pattern);
-        return out.size() <= kMaxAlternatives;
-    }
-    int depth = 0;
-    std::vector<size_t> commas;
-    size_t close = std::string::npos;
-    for (size_t i = open; i < pattern.size(); ++i) {
-        if (pattern[i] == '\\') {
-            ++i;
-        } else if (pattern[i] == '{') {
-            ++depth;
-        } else if (pattern[i] == '}' && --depth == 0) {
-            close = i;
-            break;
-        } else if (pattern[i] == ',' && depth == 1) {
-            commas.push_back(i);
+    // A brace that opens no list is a letter.
+    std::string before;
+    size_t from = 0;
+    for (const Brace& brace : braces) {
+        before.append(pattern, from, brace.open - from);
+        from = brace.open + 1;
+        if (brace.close == std::string::npos || brace.commas.empty()) {
+            before += "\\{";
+            continue;
         }
-    }
-    if (close == std::string::npos || commas.empty()) {
-        // Not a list: the brace is a letter. Step past it and keep looking.
-        std::vector<std::string> rest;
-        if (!expandBraces(pattern.substr(open + 1), rest)) return false;
-        for (const auto& r : rest) out.push_back(pattern.substr(0, open) + "\\{" + r);
+        std::vector<size_t> ends = brace.commas;
+        ends.push_back(brace.close);
+        for (const size_t end : ends) {
+            if (!expandBraces(before + pattern.substr(from, end - from) + pattern.substr(brace.close + 1), out, depth + 1)) {
+                return false;
+            }
+            from = end + 1;
+        }
         return out.size() <= kMaxAlternatives;
     }
-    commas.push_back(close);
-    size_t from = open + 1;
-    for (const size_t comma : commas) {
-        const std::string candidate = pattern.substr(0, open) + pattern.substr(from, comma - from) + pattern.substr(close + 1);
-        if (!expandBraces(candidate, out)) return false;
-        from = comma + 1;
-    }
+    out.push_back(before + pattern.substr(from));
     return out.size() <= kMaxAlternatives;
 }
 
@@ -664,6 +670,19 @@ const Names& networkPrograms() {
 const Names& fetchPrograms() {
     static const Names names = {"curl", "wget", "wget2", "fetch"};
     return names;
+}
+
+// `t` is the long option `option`, however it is spelled, or one that starts with it.
+bool longIs(const std::string& t, const std::string& option) {
+    return t.rfind(option, 0) == 0 || gaia::detail::mayBeLongOption(t, option);
+}
+
+// True when the option `t` takes the next word as its value: it is in `valued` (a long one under any spelling).
+bool takesNextWord(const std::string& t, const Names& valued) {
+    if (valued.count(t)) return true;
+    if (t.rfind("--", 0) != 0 || t.find('=') != std::string::npos) return false;
+    return std::any_of(valued.begin(), valued.end(),
+                       [&](const std::string& option) { return gaia::detail::mayBeLongOption(t, option); });
 }
 
 bool isLocalHost(std::string host) {
@@ -903,13 +922,15 @@ public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out)
         : ws_(ws), env_(env), out_(out) {
         // The folders programs are looked up in, as this process will hand them to the shell.
-        const std::string path = getEnvVar("PATH");
-        for (size_t from = 0; from <= path.size();) {
-            const size_t colon = (std::min)(path.find(':', from), path.size());
-            searchPath_.push_back(path.substr(from, colon - from));
-            from = colon + 1;
-        }
+        searchPath_ = searchPathFolders(getEnvVar("PATH"));
+#ifdef _WIN32
+        // Git Bash adds .exe whatever PATHEXT says.
+        endings_.push_back(".exe");
+        for (auto& ending : gaia::detail::splitNonEmpty(programExtensions(), ';')) endings_.push_back(std::move(ending));
+#endif
     }
+
+    bool branches() const { return control_; }
 
     void script(const std::string& text, State& st, int depth) {
         if (depth > kMaxDepth) {
@@ -934,6 +955,7 @@ private:
     // --- findings ---------------------------------------------------------
 
     void opaque(const std::string& why) {
+        out_.writes.complete = false;
         if (!out_.opaque.empty()) return;
         out_.opaque = why;
         out_.opaqueAt = current_;
@@ -971,7 +993,10 @@ private:
         if (mine != env_.end()) return {{mine->second}, false};
         // Not set anywhere this check can see: the shell or the command may give it a value.
         std::string inherited;
-        return readEnvVar(name.c_str(), inherited) ? Value{{inherited}, false} : Value{{}, true};
+        if (readEnvVar(name.c_str(), inherited)) return {{inherited}, false};
+        // A Windows app usually has no HOME; the session gives the shell this one.
+        if (name == "HOME") inherited = shellHomeFallback();
+        return inherited.empty() ? Value{{}, true} : Value{{inherited}, false};
     }
 
     // True when evaluating arithmetic text could run a command: a substitution in it, or in a variable it names.
@@ -1169,24 +1194,57 @@ private:
 
     // True when `folder` is one the shell looks programs up in.
     bool onSearchPath(const std::string& folder, const std::string& base) const {
+#ifdef _WIN32
+        // PATH is long on Windows and a command can write many files, so each folder is opened once.
+        std::set<std::string>& keys = searchPathKeys_[base];
+        if (keys.empty()) {
+            for (const auto& entry : searchPath_) {
+                keys.insert(pathKey(isAbsolute(entry) ? fs::u8path(entry) : fs::u8path(base) / fs::u8path(entry)));
+            }
+        }
+        return keys.count(pathKey(fs::u8path(folder))) > 0;
+#else
         std::error_code ec;
         for (const auto& entry : searchPath_) {
             const fs::path dir = entry.empty() || !isAbsolute(entry) ? fs::u8path(base) / fs::u8path(entry) : fs::u8path(entry);
             if (fs::equivalent(dir, fs::u8path(folder), ec) && !ec) return true;
         }
         return false;
+#endif
+    }
+
+    // True when `dir` holds a file called `name`.
+    bool holdsFile(const fs::path& dir, const std::string& name) const {
+        std::error_code ec;
+#ifdef _WIN32
+        // Listed once, since a long command looks up many programs in every folder on PATH.
+        const auto key = [](std::wstring s) {
+            for (wchar_t& c : s) c = c >= L'A' && c <= L'Z' ? c + 32 : c;
+            return s;
+        };
+        const auto [at, added] = filesIn_.try_emplace(dir.native());
+        if (added) {
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                at->second.insert(key(it->path().filename().native()));
+            }
+        }
+        return at->second.count(key(fs::u8path(name).native())) > 0;
+#else
+        return fs::exists(dir / fs::u8path(name), ec);
+#endif
     }
 
     // True when the shell would run a file inside the allowed folders for this bare program name.
     bool runsFromWorkspace(const std::string& program, const State& st) const {
-        std::error_code ec;
         for (const auto& entry : searchPath_) {
             const bool relative = entry.empty() || !isAbsolute(entry);
             for (const auto& base : relative ? st.folders : std::vector<std::string>{""}) {
                 const fs::path dir = relative ? fs::u8path(base) / fs::u8path(entry) : fs::u8path(entry);
-                if (!fs::exists(dir / fs::u8path(program), ec)) continue;
-                const Workspace::Place where = ws_->locate((dir / fs::u8path(program)).u8string(), "");
-                return where.allowed && !where.system;
+                for (const auto& ending : endings_) {
+                    if (!holdsFile(dir, program + ending)) continue;
+                    const Workspace::Place where = ws_->locate((dir / fs::u8path(program + ending)).u8string(), "");
+                    return where.allowed && !where.system;
+                }
             }
         }
         return false;
@@ -1263,8 +1321,70 @@ private:
         out_.refusal = ws_->sharedFileRefusal(word);
     }
 
+    // Every place `field` names, for ShellWrites. A wildcard is what it matches now.
+    std::vector<std::string> placesOf(const Field& field, const State& st) {
+        std::vector<std::string> places;
+        const std::string text = field.unknown ? "" : field.text();
+        if (field.unknown || (st.folderUnknown && !isAbsolute(text)) || (!text.empty() && text[0] == '~')) {
+            out_.writes.complete = false;
+            return places;
+        }
+        for (const auto& base : st.folders) {
+            if (!field.wildcard) places.push_back(joined(base, text));
+            else if (!glob(base, field.pattern, places)) out_.writes.complete = false;
+        }
+        for (auto& place : places) {
+            while (place.size() > 1 && place.back() == '/' && place[place.size() - 2] != ':') place.pop_back();
+        }
+        return places;
+    }
+
+    // Whether path() will see everything this program changes, and where cp and mv put things.
+    void noteWrites(const std::string& name, const std::vector<Field>& fields, size_t from, const State& st) {
+        // Programs whose every change is a file they name, with the options that keep it so.
+        static const std::map<std::string, std::string> letters = {
+            {"rm", "rRfivdI"}, {"unlink", ""}, {"rmdir", "pv"}, {"mv", "finuv"},    {"cp", "rRafinupvPdL"},
+            {"touch", "acm"},  {"mkdir", "pv"}, {"tee", "ai"},  {"echo", "*"},      {"printf", "*"},
+            {"cat", "*"},      {"ls", "*"},     {"pwd", "*"},   {"cd", "*"},        {"true", "*"},
+            {"false", "*"},    {"test", "*"},   {"[", "*"},     {"head", "*"},      {"tail", "*"},
+            {"wc", "*"},       {"grep", "*"},   {"stat", "*"},  {"basename", "*"},  {"dirname", "*"},
+            {"sleep", "*"},    {"sed", "*"}};
+        static const Names words = {"--recursive", "--force", "--verbose", "--append", "--no-clobber"};
+        const auto known = letters.find(name);
+        if (known == letters.end()) {
+            out_.writes.complete = false;
+            return;
+        }
+        std::vector<Field> operands;
+        bool only = false;
+        for (size_t i = from + 1; i < fields.size(); ++i) {
+            if (only || !isOption(fields[i])) {
+                operands.push_back(fields[i]);
+                continue;
+            }
+            const std::string t = fields[i].text();
+            if (t == "--") only = true;
+            else if (known->second == "*" || words.count(t) || (name == "mkdir" && t == "--parents")) continue;
+            else if (t[1] == '-' || t.find_first_not_of(known->second, 1) != std::string::npos) out_.writes.complete = false;
+        }
+        if ((name != "cp" && name != "mv") || operands.size() < 2) return;
+        std::vector<std::string> names;
+        for (size_t i = 0; i + 1 < operands.size(); ++i) {
+            // `cp -r src/. dst` puts the contents, not the folder, in dst.
+            const std::string text = operands[i].unknown ? "" : operands[i].text();
+            const std::string last = text.substr(text.find_last_of('/') == std::string::npos ? 0 : text.find_last_of('/') + 1);
+            if (last == "." || last == "..") names.push_back("");
+            for (const auto& source : placesOf(operands[i], st)) names.push_back(fs::u8path(source).filename().u8string());
+        }
+        for (const auto& dest : placesOf(operands.back(), st)) out_.writes.into.emplace_back(dest, names);
+    }
+
     // A word a program treats as a file or folder.
     void path(const Field& field, const State& st, bool write = false) {
+        if (write || alters_) {
+            auto& list = makes_ ? out_.writes.made : out_.writes.paths;
+            for (auto& place : placesOf(field, st)) list.push_back(std::move(place));
+        }
         if (write && !field.unknown && !field.wildcard && out_.written.size() < 64) {
             for (const auto& base : st.folders) out_.written.push_back(joined(base, field.text()));
         }
@@ -1508,7 +1628,10 @@ private:
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
             const size_t end = code.find_first_of(kBreaks, start);
             const std::string token = code.substr(start, end == std::string::npos ? end : end - start);
+            const char before = start > 0 ? code[start - 1] : '\0';
             start = end == std::string::npos ? end : code.find_first_not_of(kBreaks, end);
+            // (a+b)/n or xs[i]/n divides, so a lone word after ) or ] names no place.
+            if ((before == ')' || before == ']') && token.find('/', 1) == std::string::npos) continue;
             // `..` alone is a range in several languages, so only a path that climbs counts.
             const bool climbs = token.rfind("../", 0) == 0 || token.find("/../") != std::string::npos ||
                                 (token.size() > 3 && token.compare(token.size() - 3, 3, "/..") == 0);
@@ -1534,6 +1657,11 @@ private:
         if (fields.size() <= from) return;
         if (++words_ > 4000) {
             opaque("it is too long to check");
+            return;
+        }
+        const Nested level(nesting_);
+        if (nesting_ > kMaxNesting) {
+            hide("it nests commands too deep to read");
             return;
         }
         const Field& first = fields[from];
@@ -1580,6 +1708,7 @@ private:
         name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
 
+        noteWrites(name, fields, from, st);
         // A program this one runs (find -exec, a wrapper) is judged as itself, then this one again.
         struct KeepReader {
             bool& reader;
@@ -1724,13 +1853,17 @@ private:
             for (; i < fields.size(); ++i) {
                 const std::string t = text(i);
                 if (fields[i].unknown) break;
-                if (t == "-u" || t == "--unset") {
+                const bool letters = t.size() > 1 && t[0] == '-' && t[1] != '-';
+                // -u and -a take the rest of their word as a name, so an S or C after one is no option.
+                const size_t at = letters ? t.find_first_of("uaSC", 1) : std::string::npos;
+                const char letter = at == std::string::npos ? 0 : t[at];
+                const bool named = letter == 'u' || letter == 'a';
+                if ((named && at + 1 == t.size()) || takesNextWord(t, {"--unset", "--argv0"})) {
                     ++i;
-                } else if (t == "-S" || t.rfind("--split-string", 0) == 0 || t == "-C" || t.rfind("--chdir", 0) == 0) {
+                } else if (letter == 'S' || letter == 'C' || longIs(t, "--split-string") || longIs(t, "--chdir")) {
                     hide("env is told to split a string into a command, or to change folder");
                     return;
-                } else if (t == "-" || t == "-i" || t == "--" || t.rfind("--ignore-environment", 0) == 0 ||
-                           (t.size() > 1 && t[0] == '-')) {
+                } else if (t == "-" || (t.size() > 1 && t[0] == '-')) {
                     continue;
                 } else if (t.find('=') != std::string::npos && isName(t.substr(0, t.find('=')))) {
                     inner.prefixEnv.insert(t.substr(0, t.find('=')));
@@ -1760,11 +1893,12 @@ private:
                     ++i;
                     break;
                 }
-                if (name == "sudo" && (t == "-D" || t == "-R" || t == "--chdir" || t == "--chroot" || t == "-E" ||
-                                       t == "-i" || t == "-s" || t == "-e")) {
+                if (name == "sudo" && (t == "-D" || t == "-R" || t == "-E" || t == "-i" || t == "-s" || t == "-e" ||
+                                       longIs(t, "--chdir") || longIs(t, "--chroot") || longIs(t, "--preserve-env") ||
+                                       longIs(t, "--login") || longIs(t, "--shell") || longIs(t, "--edit"))) {
                     opaque("sudo is told to change folder, shell or environment");
                 }
-                if (found != valued.end() && found->second.count(t)) ++i;
+                if (found != valued.end() && takesNextWord(t, found->second)) ++i;
             }
             // timeout 5, taskset 0x3, chrt 10: the wrapper's own first word.
             if ((name == "timeout" || name == "gtimeout" || name == "taskset" || name == "chrt") && i < fields.size()) ++i;
@@ -1790,13 +1924,19 @@ private:
                 return;
             }
             static const Names valued = {"-n", "-I", "-L", "-P", "-d", "-E", "-s", "-a", "-J", "-R", "-S",
-                                         "--max-args", "--replace", "--max-lines", "--max-procs", "--delimiter",
-                                         "--arg-file", "--max-chars", "--eof"};
+                                         "--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-chars",
+                                         "--process-slot-var"};
             size_t i = from + 1;
             for (; i < fields.size() && isOption(fields[i]); ++i) {
                 const std::string t = text(i);
-                if (t == "-a" || t == "--arg-file") path(fields[i + 1 < fields.size() ? i + 1 : i], st);
-                if (valued.count(t)) ++i;
+                const bool next = takesNextWord(t, valued);
+                if (t == "-a" || longIs(t, "--arg-file")) {
+                    if (next) path(fields[i + 1 < fields.size() ? i + 1 : i], st);
+                    else path({escaped(t.substr(t.find('=') + 1)), false, false}, st);
+                } else if (t.rfind("-a", 0) == 0) {
+                    path({escaped(t.substr(2)), false, false}, st);
+                }
+                if (next) ++i;
             }
             // What xargs reads becomes words nobody can see here.
             fields.push_back({"", true, false});
@@ -1962,6 +2102,7 @@ private:
                      const std::string& name, const std::string& language) {
         opaque(name + " runs code, which can read and write anywhere you can");
         bool codeGiven = false, fileGiven = false;
+        bool moduleGiven = false;  // python -m: what follows is the module's to read, not a script to run
         for (size_t i = from + 1; i < fields.size(); ++i) {
             if (fields[i].unknown) continue;
             const std::string t = fields[i].text();
@@ -1987,7 +2128,16 @@ private:
                     // Standard modules that are a network client when run as a program.
                     static const Names clients = {"webbrowser", "urllib.request", "http.client", "ftplib", "telnetlib",
                                                   "smtplib", "poplib", "imaplib", "nntplib", "xmlrpc.client"};
-                    if (!fields[i + 1].unknown && clients.count(fields[i + 1].text())) network("python -m " + fields[i + 1].text());
+                    // Modules that test, compile or check the files named after them; any other may run one.
+                    static const Names checkers = {"pytest", "unittest", "py_compile", "compileall", "mypy", "pyright",
+                                                   "pylint", "flake8", "pyflakes", "pycodestyle", "ruff", "black",
+                                                   "isort", "autopep8", "yapf", "bandit", "ast", "tokenize",
+                                                   "tabnanny", "dis"};
+                    if (!moduleGiven && !fields[i + 1].unknown) {
+                        const std::string module = fields[i + 1].text();
+                        if (clients.count(module)) network("python -m " + module);
+                        moduleGiven = checkers.count(module) > 0;
+                    }
                     ++i;
                 } else if (t == "-m" || t == "-W" || t == "-X" || t == "-I" || t == "-l" || t == "-s") {
                     ++i;
@@ -2000,7 +2150,7 @@ private:
             if (!codeGiven && !fileGiven && t != "-" && language != "powershell") {
                 fileGiven = true;
                 path(fields[i], st);
-                noteScript(language, fields[i], st);
+                if (!moduleGiven) noteScript(language, fields[i], st);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);
@@ -2130,7 +2280,7 @@ private:
                       (sub == "bundle" && second == "fetch");
         for (size_t j = i + 1; j < fields.size(); ++j) {
             const std::string t = fields[j].unknown ? "" : fields[j].text();
-            if (sub == "archive" && t.rfind("--remote", 0) == 0) online = true;
+            if (sub == "archive" && longIs(t, "--remote")) online = true;
         }
         // A repository in a folder on this PC is not another computer: a path, not a host or a saved
         // name. Only the repository word counts: the first word that isn't an option, after options
@@ -2181,12 +2331,16 @@ private:
             // A patch or a pickaxe search converts file contents with the repository's programs.
             static const Names showsContent = {"-p", "-u", "--patch", "-c", "--cc", "-m", "--raw", "--stat",
                                                "--numstat", "--shortstat", "--dirstat", "--summary", "--check"};
+            static const Names runsPrograms = {"--ext-diff", "--textconv", "--exec", "--upload-pack",
+                                               "--open-files-in-pager", "--output", "--file", "--edit",
+                                               "--edit-description", "--show-signature", "--verify"};
+            const auto named = [&t](const std::string& option) { return longIs(t, option); };
+            if (t.substr(0, t.find('=')) == "--short") continue;  // an option of its own, not a short --shortstat
             if (showsContent.count(t) || t.rfind("-S", 0) == 0 || t.rfind("-G", 0) == 0 || t.rfind("-L", 0) == 0 ||
-                t.rfind("--ext-diff", 0) == 0 || t.rfind("--textconv", 0) == 0 || t.rfind("--exec", 0) == 0 ||
-                t.rfind("--upload-pack", 0) == 0 || t.rfind("--open-files-in-pager", 0) == 0 || t == "-O" ||
-                t.rfind("--output", 0) == 0 || t == "-F" || t == "--file" || t == "-e" || t == "--edit" ||
-                t == "--edit-description" || t.rfind("--show-signature", 0) == 0 || t.rfind("--verify", 0) == 0 ||
-                t.find("%G") != std::string::npos) {
+                t == "-O" || t == "-F" || t == "-e" || t.find("%G") != std::string::npos ||
+                std::any_of(showsContent.begin(), showsContent.end(), [&t](const std::string& option) {
+                    return gaia::detail::mayBeLongOption(t, option);
+                }) || std::any_of(runsPrograms.begin(), runsPrograms.end(), named)) {
                 plain = false;
             }
         }
@@ -2198,33 +2352,51 @@ private:
         const auto text = [&](size_t i) { return fields[i].unknown ? std::string() : fields[i].text(); };
         changing_ = changingPrograms().count(name) > 0;
         alters_ = alteringPrograms().count(name) > 0;
+        makes_ = name == "mkdir" || name == "touch";
         std::string shortFlags;
-        bool dereference = false, expression = false, scriptFile = false;
+        bool dereference = false, expression = false, scriptFile = false, recursive = false, keepsLinks = false, symbolic = false;
+        // Harmless options that are the start of one in the list below, by the programs that have them.
+        static const std::map<std::string, Names> ownOptions = {
+            {"grep", {"--exclude", "--include", "--file"}}, {"egrep", {"--exclude", "--include", "--file"}},
+            {"fgrep", {"--exclude", "--include", "--file"}}, {"rg", {"--file", "--files"}},
+            {"du", {"--exclude"}}, {"diff", {"--exclude"}}, {"tar", {"--exclude", "--compress", "--file"}},
+            {"sed", {"--file"}}, {"zip", {"--exclude", "--include"}},
+            {"touch", {"--reference"}}, {"truncate", {"--reference"}}, {"date", {"--reference"}},
+            {"chmod", {"--reference"}}, {"chown", {"--reference"}}, {"chgrp", {"--reference"}}};
+        const auto own = ownOptions.find(name);
         for (size_t i = from + 1; i < fields.size(); ++i) {
             if (!isOption(fields[i])) continue;
             const std::string t = text(i);
             if (t == "--") break;
+            const bool itsOwn = own != ownOptions.end() && own->second.count(t.substr(0, t.find('='))) > 0;
             // Options that run a program, or take their file names from a file or from input.
             for (const char* runs : {"--pre", "--hostname-bin", "--compress-program", "--filter", "--unzip-command",
+                                     "--names-stdin",
                                      "--files0-from", "--files-from", "--to-file", "--from-file", "--exclude-from",
                                      "--include-from", "--reference-file"}) {
-                if (t.rfind(runs, 0) == 0) opaque(name + " is given " + std::string(runs) + ", which names a program or a list of files");
+                if (!itsOwn && longIs(t, runs)) opaque(name + " is given " + std::string(runs) + ", which names a program or a list of files");
             }
             if ((name == "tar" && (t == "-T" || t == "-X")) || (name == "zip" && (t == "-@" || t == "-TT" || t == "-i@")) ||
-                (name == "file" && t == "-f")) {
+                (name == "file" && t == "-f") ||
+                ((name == "xz" || name == "unxz") && longIs(t, "--files"))) {
                 opaque(name + " " + t + " takes its file names from a file or from input");
             }
             if (t[1] != '-') shortFlags += t.substr(1);
-            if (t == "--dereference" || t == "--dereference-recursive" || t == "--follow" || t == "--recursive-dereference") dereference = true;
-            if (t == "-e" || t == "-f" || t.rfind("--regexp", 0) == 0 || t.rfind("--file", 0) == 0 || t.rfind("--expression", 0) == 0) expression = true;
-            if (t == "-f" || t.rfind("--file", 0) == 0) scriptFile = true;
+            for (const char* option : {"--dereference", "--dereference-recursive", "--follow", "--recursive-dereference"}) {
+                dereference = dereference || gaia::detail::mayBeLongOption(t, option);
+            }
+            recursive = recursive || longIs(t, "--recursive") || longIs(t, "--recurse-paths") || longIs(t, "--recurse-patterns");
+            keepsLinks = keepsLinks || longIs(t, "--archive") || longIs(t, "--no-dereference") || longIs(t, "--symlinks");
+            symbolic = symbolic || longIs(t, "--symbolic");
+            if (t == "-e" || t == "-f" || longIs(t, "--regexp") || longIs(t, "--file") || longIs(t, "--expression")) expression = true;
+            if (t == "-f" || longIs(t, "--file")) scriptFile = true;
         }
         const auto flag = [&](char c) { return shortFlags.find(c) != std::string::npos; };
         const bool grepLike = name == "grep" || name == "egrep" || name == "fgrep" || name == "rg";
         bool follows = dereference;
         if (grepLike) follows = follows || (name != "rg" && flag('R')) || (name == "rg" && flag('L'));
-        else if (name == "zip") follows = follows || (flag('r') && !flag('y'));
-        else if (name == "diff") follows = follows || flag('r');
+        else if (name == "zip") follows = follows || ((flag('r') || recursive) && !flag('y') && !keepsLinks);
+        else if (name == "diff") follows = follows || flag('r') || recursive;
         else if (name == "tar") follows = follows || flag('h') || flag('L');
         else if (name == "cp" || name == "du" || name == "ls" || name == "chmod" || name == "chown" || name == "chgrp" ||
                  name == "stat" || name == "file" || name == "tree") {
@@ -2238,7 +2410,7 @@ private:
             skipFirst = !expression;
         } else if (name == "sed") {
             const bool inPlace = flag('i') || std::any_of(fields.begin(), fields.end(), [](const Field& f) {
-                return !f.unknown && f.text().rfind("--in-place", 0) == 0;
+                return !f.unknown && longIs(f.text(), "--in-place");
             });
             std::vector<std::string> scripts;
             size_t operandAt = std::string::npos;
@@ -2248,14 +2420,22 @@ private:
                     opaque("a sed script or file name is worked out while the command runs");
                     return;
                 }
-                if (t == "-e" || t == "--expression") {
-                    if (i + 1 < fields.size()) scripts.push_back(text(++i));
-                } else if (t.rfind("--expression=", 0) == 0) {
-                    scripts.push_back(t.substr(13));
-                } else if (t == "-f" || t.rfind("--file", 0) == 0) {
+                // Its value follows = or the option's letter (-ne1p), else it is the next word.
+                const bool letters = t.size() > 1 && t[0] == '-' && t[1] != '-';
+                const size_t at = letters ? t.find_first_of("efil", 1) : t.find('=');
+                const std::string value = at == std::string::npos ? "" : t.substr(at + 1);
+                const char letter = letters && at != std::string::npos ? t[at] : 0;
+                // -i.bak keeps the old file under another name.
+                if ((letter == 'i' || longIs(t, "--in-place")) && !value.empty()) out_.writes.complete = false;
+                if (letter == 'e' || longIs(t, "--expression")) {
+                    if (!value.empty()) scripts.push_back(value);
+                    else if (i + 1 < fields.size()) scripts.push_back(text(++i));
+                } else if (letter == 'f' || longIs(t, "--file")) {
                     opaque("sed runs a script file, which GAIA does not read");
-                    if (t == "-f" && i + 1 < fields.size()) path(fields[++i], st);
+                    if (!value.empty()) path({escaped(value), false, false}, st);
+                    else if (i + 1 < fields.size()) path(fields[++i], st);
                 } else if (isOption(fields[i])) {
+                    if ((letter == 'l' && value.empty()) || takesNextWord(t, {"--line-length"})) ++i;
                     continue;
                 } else if (scripts.empty() && operandAt == std::string::npos && !scriptFile) {
                     scripts.push_back(t);
@@ -2277,17 +2457,32 @@ private:
             return;
         } else if (name == "awk" || name == "gawk" || name == "mawk" || name == "nawk") {
             bool programSeen = false;
+            // A letter that names a program or a file, unless -v or -F took the rest of the word first.
+            const auto steersAwk = [](const std::string& t) {
+                const size_t at = t.find_first_of("vFfeEildopDW", 1);
+                return at != std::string::npos && t[at] != 'v' && t[at] != 'F';
+            };
+            // Every other long option of gawk can name a program, a file to read or a file to write.
+            static const Names harmless = {"--assign", "--field-separator", "--posix", "--traditional", "--sandbox",
+                                           "--re-interval", "--characters-as-bytes", "--bignum", "--csv",
+                                           "--non-decimal-data", "--lint", "--optimize", "--no-optimize",
+                                           "--use-lc-numeric", "--version", "--help"};
             for (size_t i = from + 1; i < fields.size(); ++i) {
                 const std::string t = text(i);
                 if (fields[i].unknown) {
                     opaque("an awk program or file name is worked out while the command runs");
                     return;
                 }
-                if (!programSeen && (t == "-f" || t == "-i" || t == "-l" || t.rfind("--file", 0) == 0 ||
-                                     t.rfind("--include", 0) == 0 || t.rfind("--load", 0) == 0 || t == "-E" || t == "--exec")) {
+                if (!programSeen && (t == "-f" || t == "-i" || t == "-l" || t == "-E")) {
                     opaque("awk runs a program file, which GAIA does not read");
                     programSeen = true;
                     if (i + 1 < fields.size()) path(fields[++i], st);
+                } else if (!programSeen && t.size() > 1 && t[0] == '-' && t != "--" &&
+                           (t[1] == '-' ? !harmless.count(t.substr(0, t.find('='))) : steersAwk(t))) {
+                    opaque("awk is given " + t.substr(0, t.find('=')) + ", which can name a program or a file");
+                    for (size_t j = i; j < fields.size(); ++j) commandsInAwk(text(j), st);
+                    looseOperands(fields, i, st);
+                    return;
                 } else if (!programSeen && (t == "-v" || t == "-F" || t == "--assign" || t == "--field-separator")) {
                     ++i;
                 } else if (!programSeen && isOption(fields[i])) {
@@ -2319,16 +2514,20 @@ private:
             }
             for (size_t i = from + 1; i < fields.size(); ++i) {
                 const std::string t = text(i);
-                if (t.rfind("--to-command", 0) == 0 || t.rfind("--use-compress-program", 0) == 0 || t == "-I" ||
-                    t.rfind("--checkpoint-action", 0) == 0 || t.rfind("--rsh-command", 0) == 0 ||
-                    t.rfind("--absolute-names", 0) == 0 || t.rfind("--to-stdout", 0) == 0 || t.rfind("--transform", 0) == 0 ||
-                    t.rfind("--xform", 0) == 0 || t == "-s" || t.rfind("--strip", 0) == 0) {
+                static const Names steers = {"--to-command", "--use-compress-program", "--checkpoint-action",
+                                             "--rsh-command", "--info-script", "--new-volume-script",
+                                             "--absolute-names", "--to-stdout", "--transform", "--xform",
+                                             "--strip-components"};
+                if (t.substr(0, t.find('=')) == "--checkpoint") continue;
+                if (t == "-I" || t == "-s" ||
+                    std::any_of(steers.begin(), steers.end(), [&t](const std::string& o) { return longIs(t, o); })) {
                     opaque("tar is given an option that runs a program or changes where files land");
                 }
             }
             if (shortFlags.find('P') != std::string::npos) opaque("tar keeps absolute paths (-P)");
             if (shortFlags.find('x') != std::string::npos || std::any_of(fields.begin(), fields.end(), [](const Field& f) {
-                    return !f.unknown && (f.text() == "--extract" || f.text() == "--get");
+                    return !f.unknown && (gaia::detail::mayBeLongOption(f.text(), "--extract") ||
+                                          gaia::detail::mayBeLongOption(f.text(), "--get"));
                 })) {
                 unpacking();
             }
@@ -2347,12 +2546,13 @@ private:
                 if (!listed || extracts) unpacking();
             }
         } else if (name == "ln") {
-            link(fields, from, st, flag('s'));
+            link(fields, from, st, flag('s') || symbolic);
             return;
         } else if (name == "cp" || name == "mv" || name == "install") {
             // A link that is moved or copied as a link points somewhere new.
-            const bool keepsLinks = name == "mv" || flag('R') || flag('r') || flag('a') || flag('P') || flag('d');
-            if (ws_ && keepsLinks) {
+            const bool movesLinks = name == "mv" || recursive || keepsLinks || flag('R') || flag('r') || flag('a') ||
+                                    flag('P') || flag('d');
+            if (ws_ && movesLinks) {
                 for (size_t i = first; i < fields.size(); ++i) {
                     if (fields[i].unknown || isOption(fields[i])) continue;
                     for (const auto& base : st.folders) {
@@ -2372,10 +2572,14 @@ private:
         if (name == "sort" || name == "shuf" || name == "tree" || name == "iconv") {
             // -o FILE is written in place.
             for (size_t i = first; i + 1 < fields.size(); ++i) {
-                if (text(i) == "-o" || text(i) == "--output") path(fields[i + 1], st, true);
+                if (takesNextWord(text(i), {"-o", "--output"})) path(fields[i + 1], st, true);
             }
             for (size_t i = first; i < fields.size(); ++i) {
-                if (text(i).rfind("--output=", 0) == 0) path({escaped(text(i).substr(9)), false, false}, st, true);
+                const std::string t = text(i);
+                const size_t eq = t.find('=');
+                if (eq != std::string::npos && gaia::detail::mayBeLongOption(t, "--output")) {
+                    path({escaped(t.substr(eq + 1)), false, false}, st, true);
+                }
             }
         }
         if (name == "cp" || name == "install") {
@@ -2451,6 +2655,13 @@ private:
 
     // --- grammar ----------------------------------------------------------
 
+    // Counts how deep the command being read is nested. Each level uses stack.
+    struct Nested {
+        int& depth;
+        explicit Nested(int& d) : depth(d) { ++depth; }
+        ~Nested() { --depth; }
+    };
+
     static bool isOp(const std::vector<Token>& t, size_t i, const char* op) {
         return i < t.size() && t[i].kind == Token::Op && t[i].text == op;
     }
@@ -2514,6 +2725,12 @@ private:
 
     void command(const std::vector<Token>& t, size_t& i, State& st, bool pipedIn) {
         if (i >= t.size()) return;
+        const Nested level(nesting_);
+        if (nesting_ > kMaxNesting) {
+            hide("it nests commands too deep to read");
+            i = t.size();
+            return;
+        }
         if (isOp(t, i, "(")) {
             ++i;
             out_.compound = true;
@@ -2622,7 +2839,7 @@ private:
         const bool afterLeadingCd = leadingCd_;
         leadingCd_ = false;
         if (++commands_ > 1 && !afterLeadingCd) out_.compound = true;
-        changing_ = alters_ = false;
+        changing_ = alters_ = makes_ = false;
         // This command, for a refusal to quote; a substitution judged inside it restores it.
         std::string mine;
         for (const auto& [name, word] : assigns) mine += (mine.empty() ? "" : " ") + name + "=" + written(word);
@@ -2756,6 +2973,7 @@ private:
     const std::map<std::string, std::string>& env_;
     ShellJudgement& out_;
     int depth_ = 0;
+    int nesting_ = 0;
     int commands_ = 0;
     size_t words_ = 0;
     size_t entriesSeen_ = 0;
@@ -2764,8 +2982,14 @@ private:
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
+    bool makes_ = false;     // ...or only made: mkdir, touch
     bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
+    std::vector<std::string> endings_{""};  // what the shell may add to a program's name
+#ifdef _WIN32
+    mutable std::map<std::string, std::set<std::string>> searchPathKeys_;  // by the folder relative entries start from
+    mutable std::map<std::wstring, std::set<std::wstring>> filesIn_;  // lower-cased names, by folder
+#endif
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;
     std::string current_;  // the command being judged, roughly as written
@@ -2817,7 +3041,13 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         (void)value;
     }
     Judge judge(ws, env, out);
+#ifdef _WIN32
+    judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
+#else
     judge.script(command, st, 0);
+#endif
+    // Which branch runs, and what each round of a loop names, is not known here.
+    if (judge.branches()) out.writes.complete = false;
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
         out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"

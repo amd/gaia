@@ -423,21 +423,37 @@ def test_the_queued_state_reaches_the_turns_listener_while_it_waits(
 ):
     """Before: the wait notice fired after the grant, and only to stdout."""
     daemon_factory()
-    holder, released = _hold_in_thread("holder-model", 2.5)
+    granted = threading.Event()
+    heard_queued = threading.Event()
     events: List[dict] = []
 
+    def _hold():
+        with broker_client.model_lease("holder-model"):
+            granted.set()
+            # Release only once the waiter has heard it is queued, so the
+            # order is fixed by the events, not by a clock.
+            assert heard_queued.wait(30), "the waiter never heard it was queued"
+            events.append({"event": "holder-released"})
+
+    holder = threading.Thread(target=_hold, daemon=True)
+    holder.start()
+    assert granted.wait(10), "holder never got its lease"
+
     def _listen(event):
-        events.append({**event, "at": time.monotonic()})
+        events.append(dict(event))
+        if event["event"] == "queued":
+            heard_queued.set()
 
     with broker_client.lease_wait_listener(_listen):
         with broker_client.model_lease("waiter-model"):
             pass
-
-    queued = [e for e in events if e["event"] == "queued"]
-    assert queued and queued[0]["at"] < released["at"]
-    assert queued[0]["scope"] == "daemon" and queued[0]["position"] == 1
-    assert events[-1]["event"] == "granted" and events[-1]["waited_s"] >= 2
     holder.join(10)
+
+    kinds = [e["event"] for e in events]
+    assert kinds[0] == "queued", kinds
+    assert kinds.index("queued") < kinds.index("holder-released"), kinds
+    assert events[0]["scope"] == "daemon" and events[0]["position"] == 1
+    assert kinds[-1] == "granted" and events[-1]["waited_s"] > 0, kinds
 
 
 @pytest.mark.allow_network

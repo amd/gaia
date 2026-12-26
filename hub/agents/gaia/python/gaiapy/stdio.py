@@ -752,18 +752,61 @@ def _lemonade_health(base_url: Optional[str]) -> Dict[str, Any]:
         # resolves an omitted URL the same way, so report that, not None.
         tried = base_url or resolve_lemonade_base_url()
         logger.warning("[lemonade] client construction failed for %r: %s", tried, exc)
-        return {"lemonade_base_url": tried, "lemonade_reachable": False}
+        return {
+            "lemonade_base_url": tried,
+            "lemonade_reachable": False,
+            "lemonade_status": "bad-address",
+        }
     state: Dict[str, Any] = {"lemonade_base_url": client.base_url}
     try:
         health = client.health_check() or {}
         state["lemonade_reachable"] = True
+        state["lemonade_status"] = "ok"
         version = health.get("version")
         if version:
             state["lemonade_version"] = str(version)
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.debug("[lemonade] health probe failed: %s", exc)
         state["lemonade_reachable"] = False
+        status = _lemonade_failure_status(exc)
+        if status is not None:
+            state["lemonade_status"] = status
     return state
+
+
+def _lemonade_failure_status(exc: Exception) -> Optional[str]:
+    """Why the health probe failed, in words the TUI's chip can show.
+
+    The classes and the HTTP status come from the client's own error
+    taxonomy, so a key-locked server is not reported as a stopped one and a
+    busy one (5xx) is not reported as either. ``unreachable`` means only a
+    real transport failure; anything else unrecognised returns None and the
+    status ping leaves the field out rather than guess.
+    """
+    import requests
+
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeServerDownError,
+        LemonadeUnresponsiveError,
+    )
+
+    status = getattr(exc, "http_status", None)
+    if status is not None and status >= 500:
+        return "server-error"
+    if isinstance(exc, LemonadeAuthError) or status in (401, 403):
+        return "unauthorized"
+    if isinstance(exc, LemonadeServerDownError):
+        return "not-running"
+    if isinstance(exc, LemonadeUnresponsiveError):
+        return "unresponsive"
+    cause: Optional[BaseException] = exc
+    while cause is not None:
+        # ConnectTimeout is a ConnectionError too.
+        if isinstance(cause, requests.exceptions.ConnectionError):
+            return "unreachable"
+        cause = cause.__cause__
+    return None
 
 
 def switch_model(
@@ -2038,6 +2081,8 @@ def main(argv: Optional[list] = None) -> int:
             "silent_mode": True,
             "streaming": True,
             "surface": _surface(),
+            # Both apps on this transport draw update_plan's list as a checklist.
+            "step_list": True,
         }
         if args.developer_mode:
             # The flag decides for this launch; without it each rebuilt agent
@@ -2051,15 +2096,13 @@ def main(argv: Optional[list] = None) -> int:
             if args.claude_model:
                 config_kwargs["claude_model"] = args.claude_model
         agent = GaiaAgent(config=GaiaAgentConfig(**config_kwargs))
-        from pathlib import Path
         from uuid import uuid4
 
         from gaia.agents.base.history import SessionHistory
+        from gaia.home import tui_home
 
         history_path = args.history_file or str(
-            Path(os.environ.get("GAIA_TUI_HOME", str(Path.home() / ".gaia" / "tui")))
-            / "history"
-            / f"{uuid4().hex}.sqlite3"
+            tui_home() / "history" / f"{uuid4().hex}.sqlite3"
         )
         agent.conversation_history = SessionHistory(history_path)
         logger.info("Session transcript: %s", history_path)

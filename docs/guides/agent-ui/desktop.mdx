@@ -108,13 +108,13 @@ Chats, documents and schedules are saved on disk as you go. Closing the window o
 
 GAIA never re-runs an interrupted reply by itself: it may already have run tools, and running them twice is not safe. Send the message again to retry, or press **Try again** under the reply. While GAIA is still starting, Try again leaves the question and the reply as they are and says to try again in a moment.
 
-A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.
+A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.
 
 </Accordion>
 
 ## Browser pane
 
-The desktop app has a browser beside the chat, so you can read a page and talk to GAIA about it without switching windows. You can point at part of a page and ask about it, and GAIA can open, read and use pages in the pane too, for example to preview a page it just built. To show or hide it, click the globe button in the chat's title bar, or press **Cmd+Shift+B** (macOS) or **Ctrl+Shift+B** (Windows and Linux). The browser pane isn't in the web version of the Agent UI.
+The desktop app has a browser beside the chat, so you can read a page and talk to GAIA about it without switching windows. You can point at part of a page and ask about it, and GAIA can open, read and use pages in the pane too, for example to preview a page it just built. To show or hide it, click the globe button in the chat's title bar, press **Cmd+Shift+B** (macOS) or **Ctrl+Shift+B** (Windows and Linux), or type `/gaia-browser` (alias `/browser`) in the chat composer to open the pane and direct your message to it. The browser pane isn't in the web version of the Agent UI.
 
 <AccordionGroup>
 
@@ -247,6 +247,14 @@ browser tool result says which browser answered.
   **Delete**, **Place order** or **Create account**, you get an **Allow once**
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
+- **The prompt names what GAIA will press.** It reads like *Click the button
+  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
+  own name for the button, so check the site after them. If GAIA can't tell
+  what it would press, or the page has changed since it looked, the prompt says so.
+- **The GAIA window has to be open for clicks.** It can sit behind your other
+  windows while GAIA works. If it is minimized or in the tray, a page may not
+  get GAIA's clicks or typing; GAIA then stops after the first one and asks you
+  to open the window.
 - **Dev servers GAIA started need no approval.** A server GAIA started for
   this chat is read straight away, so previewing what it built just works.
 - **Any other site asks first, `localhost` included,** with **Allow once**,
@@ -424,6 +432,21 @@ line and offers **Send what's on screen to GAIA** instead.
 
 </Accordion>
 
+## Text size and zoom
+
+If GAIA's text is too small to read, zoom in: press `Ctrl` and `+` to make everything bigger. `Ctrl` and `-` makes everything smaller, and `Ctrl` and `0` puts it back to normal size. On a Mac, use `⌘` in place of `Ctrl`. Zoom is also how you change the font size; there is no separate setting for it.
+
+<Accordion title="How far it zooms, and what it leaves alone">
+
+- Zoom changes the whole window, not only the text.
+- On Windows and Linux, `Ctrl` and `=` also zooms in, so you don't need `Shift`. Each press is a step of about 10%, from about 60% to 250% of normal size.
+- On a Mac, the same three are in the **View** menu: **Zoom In**, **Zoom Out** and **Actual Size**.
+- GAIA remembers the size you chose, so it looks the same when you quit and reopen it.
+- Pages in the [browser pane](#browser-pane) keep their own size. If the keys do nothing, click in GAIA's own part of the window first.
+- These keys belong to the desktop app. If you use GAIA in a web browser, use the browser's own zoom.
+
+</Accordion>
+
 ## Keeping the PC awake
 
 GAIA keeps the PC from idle-sleeping while a chat is working; see [Notifications](/guides/agent-ui/control#notifications) for the battery level it stops at. If the PC does sleep mid-reply, see [Long responses](/guides/agent-ui/chat#long-responses).
@@ -452,8 +475,9 @@ GAIA downloads each new release in the background, then asks you to restart into
   - **Only tell me**. Nothing downloads until you click **Update now** on the chip or
     **Update to vX** here.
 - **Include release candidates** — off by default. On, GAIA also offers `vX.Y.Z-rcN`
-  test builds, handled the same way as any other update. A release candidate build
-  is offered newer candidates either way.
+  test builds, handled the same way as any other update. On a release candidate
+  build the switch shows on and can't be changed, because newer candidates are
+  offered either way.
 - **Check for updates**, then **Update to vX** or **Restart to install** when one is
   waiting.
 - **Not now** — the ✕ on the chip skips that version: the chip stays away for it,

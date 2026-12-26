@@ -4,6 +4,7 @@
 #include "gaia/tool_draft.h"
 #include "utf8_encode.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <exception>
@@ -24,6 +25,23 @@ size_t valueStart(const std::string& arguments, const std::string& key) {
         if (i < arguments.size() && arguments[i] == '"') return i + 1;
     }
     return std::string::npos;
+}
+
+/// Whether boolean `key` has fully arrived as true in `arguments`. A partly
+/// written value ("tru") is not true yet, and a false one never is.
+bool writtenTrue(const std::string& arguments, const std::string& key) {
+    const std::string quoted = "\"" + key + "\"";
+    for (size_t at = arguments.find(quoted); at != std::string::npos; at = arguments.find(quoted, at + 1)) {
+        size_t i = at + quoted.size();
+        while (i < arguments.size() && std::isspace(static_cast<unsigned char>(arguments[i]))) ++i;
+        if (i >= arguments.size() || arguments[i] != ':') continue;
+        ++i;
+        while (i < arguments.size() && std::isspace(static_cast<unsigned char>(arguments[i]))) ++i;
+        if (arguments.compare(i, 4, "true") != 0) continue;
+        const size_t end = i + 4;
+        if (end >= arguments.size() || !std::isalnum(static_cast<unsigned char>(arguments[end]))) return true;
+    }
+    return false;
 }
 
 /// Four hex digits at `at`, or nullopt when they are cut off or not hex.
@@ -105,6 +123,12 @@ std::optional<ToolCallDraft> toolCallDraft(const ToolInfo& tool, const std::stri
     auto text = partialJsonString(arguments, tool.draftArgument);
     if (!text || text->empty()) return std::nullopt;
     ToolCallDraft draft{std::move(*text), ""};
+    // An appending write's draft is only the new part: say so, so a preview
+    // can show it as added to the end rather than as the whole file.
+    const bool takesAppend = std::any_of(tool.parameters.begin(), tool.parameters.end(), [](const ToolParameter& p) {
+        return p.name == "append" && p.type == ToolParamType::BOOLEAN;
+    });
+    draft.append = takesAppend && writtenTrue(arguments, "append");
     if (!tool.draftTarget) return draft;
 
     // Only an argument written before the draft text is whole.

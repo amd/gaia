@@ -364,7 +364,7 @@ def test_run_switches_together_all_reach_gaiacpp_before_the_prompt(
         "--json-schema": '{"type":"object"}',
         "--disallowed-tools": "search_web",
         "--allowed-tools": "file_*",
-        "--max-turn-seconds": "90",
+        "--time-limit": "90",
         "--max-turn-tokens": "20000",
     }
     for flag, value in pairs.items():
@@ -389,9 +389,19 @@ def test_allowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
     ]
 
 
-def test_time_limit_reaches_gaiacpp_as_its_turn_seconds(monkeypatch, gaiacpp, started):
+def test_quiet_and_stream_json_reach_gaiacpp(monkeypatch, gaiacpp, started):
+    argv = ["-p", "hi", "--output-format", "stream-json", "--quiet"]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--output-format", "stream-json", "--quiet", "--", "hi"]
+    ]
+
+
+def test_time_limit_reaches_gaiacpp_as_its_own_time_limit(
+    monkeypatch, gaiacpp, started
+):
     assert _main(monkeypatch, ["-p", "hi", "--time-limit", "120"]) == 0
-    assert started == [[str(gaiacpp), "-p", "--max-turn-seconds", "120", "--", "hi"]]
+    assert started == [[str(gaiacpp), "-p", "--time-limit", "120", "--", "hi"]]
 
 
 def test_max_turn_tokens_zero_reaches_gaiacpp_to_lift_a_settings_limit(
@@ -757,14 +767,23 @@ def test_a_gaiacpp_switch_that_is_not_for_p_is_refused_by_name(
     assert started == []
 
 
-def test_time_limit_with_max_turn_seconds_is_a_usage_error(
-    monkeypatch, gaiacpp, started, capsys
+def test_time_limit_with_max_turn_seconds_reaches_gaiacpp_as_two_limits(
+    monkeypatch, gaiacpp, started
 ):
-    argv = ["-p", "hi", "--time-limit", "60", "--max-turn-seconds", "30"]
-    assert _main(monkeypatch, argv) == 2
-    err = capsys.readouterr().err
-    assert "--time-limit and --max-turn-seconds set the same limit" in err
-    assert started == []
+    argv = ["-p", "hi", "--time-limit", "60", "--max-turn-seconds", "90"]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--time-limit",
+            "60",
+            "--max-turn-seconds",
+            "90",
+            "--",
+            "hi",
+        ]
+    ]
 
 
 def test_max_turn_seconds_alone_reaches_gaiacpp_once(monkeypatch, gaiacpp, started):
@@ -1028,3 +1047,52 @@ def test_another_model_server_gets_no_reader_from_gaias_server(
     assert _main(monkeypatch, argv) == 0
     assert "--vision-model" not in started[0]
     assert reader.asked == []
+
+
+def _busy_server(monkeypatch, server):
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    def reached(*_args, **_kwargs):
+        LemonadeManager._busy_notice = "Lemonade Server at http://x is busy."
+        return "http://127.0.0.1:1/api/v1"
+
+    server.side_effect = reached
+    monkeypatch.setattr(LemonadeManager, "_busy_notice", None)
+
+
+def test_a_busy_model_server_skips_picking_a_reader_and_says_so(
+    monkeypatch, capsys, gaiacpp, started, reader, server
+):
+    """#11230: each reader check would wait out its own timeout on a busy server."""
+    _busy_server(monkeypatch, server)
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
+    assert started == [[str(gaiacpp), "-p", "--model", _CLOUD, "--", "hi"]]
+    assert reader.asked == []
+    err = capsys.readouterr().err
+    assert err.count("is busy") == 1
+    assert "No image reader was chosen for this run" in err
+    assert "Pass --vision-model <id> to choose one." in err
+
+
+def test_a_busy_model_server_still_passes_the_users_reader(
+    monkeypatch, capsys, gaiacpp, started, reader, server
+):
+    _busy_server(monkeypatch, server)
+    argv = ["-p", "hi", "--model", _CLOUD, "--vision-model", _GEMMA]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--model", _CLOUD, "--vision-model", _GEMMA, "--", "hi"]
+    ]
+    assert reader.asked == []
+    err = capsys.readouterr().err
+    assert err.count("is busy") == 1
+    assert "--vision-model" not in err
+
+
+def test_a_busy_model_server_keeps_stdout_for_the_answer(
+    monkeypatch, capsys, gaiacpp, started, server
+):
+    _busy_server(monkeypatch, server)
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert capsys.readouterr().out == ""

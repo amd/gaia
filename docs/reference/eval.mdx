@@ -223,7 +223,7 @@ failed scenarios and compares against the first pass, repeating until
 The evals on the self-hosted AMD runners (`eval_flagship.yml`, `eval_retrieval.yml`,
 `eval_code_retrieval.yml`) run on release and release-candidate tags (`v0.24.1`,
 `v0.25.0-rc14`) and on manual dispatch, never on pull requests. The flagship eval also
-runs one weekly backlog lane (below). The offline retrieval `pr` suite is the exception:
+runs one weekly backlog lane and the memory benchmark (below). The offline retrieval `pr` suite is the exception:
 it is part of the RAG tests in `test_rag.yml`. None of them blocks publishing. A flagship
 tag run compares with the committed baseline in report mode. It files an `eval-failure`
 issue only when it measured a regression: a scenario in the stable smoke set (each passed
@@ -249,7 +249,16 @@ each scenario is in one live in [`eval/ci_tiers.json`](https://github.com/amd/ga
 | RC tag with `[full eval]` in its annotation | full | Every lane except the weekly backlog's scenarios. Nominate the RC you will promote |
 | Final tag (`v0.25.0`) | verify | Nothing re-runs. The run checks that a full sweep measured this commit or one of its RCs, and says in its summary if none did (no issue: nothing was measured) |
 | Weekly, Sunday 06:17 UTC | backlog | Scenarios that always fail or flip on most runs, on 3 machines, with a trend artifact |
-| Dispatch | `tier` input | `smoke` by default; `full` or `backlog` on request |
+| Nightly, 07:41 UTC | memory | The cross-chat memory scenarios listed in `ci_tiers.json`'s `memory` block, on one machine |
+| Weekly, Saturday 06:53 UTC | memory-full | Every `gaia_memory` and `memory` scenario |
+| Dispatch | `tier` input | `smoke` by default; `full`, `backlog`, `memory` or `memory-full` on request |
+
+The two memory tiers run on gaiacpp, as tag runs do, and are the only ones that fail on
+their own: a category whose pass rate, over the scenarios the run scored, is more than
+`max_pass_rate_drop` (10 points) below its committed baseline fails the run, and so does a
+category with no baseline (`util/memory_eval_gate.py`). The margin absorbs the flips of a
+single run; a real regression moves several scenarios. Capture the baseline from a
+`memory-full` dispatch and commit its `scorecard_<category>.json` files unedited.
 
 The Strix Halo pool scores Qwen4-35B-A3B, the model `gaia init` installs on a 64 GB+
 Strix Halo. Each category's GAIA home pins it, and a scenario that ran another model is
@@ -305,6 +314,23 @@ lightweight tag, or one without the marker, runs the evals. A final release
 ```bash
 git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 ```
+
+### gaiacpp against the last release
+
+Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
+last final release's, on the same runner, for each model on the default ladder
+(`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
+prompt cache, then write a longer reply. The job fails when this build's first-turn
+prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
+decoding more than 10% slower than the release's on any model. Both run in the same hour
+on the same machine, so no stored timings go stale. The job summary has the table. A model
+that could not be measured also fails the job, as not measured rather than as a regression.
+
+Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
+in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
+`test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
+catalogue, which both harnesses send.
+Raise the budget only with a reason in the PR.
 
 ### What Claude spent
 
@@ -606,6 +632,14 @@ embedder. It measures what a real user gets, including what the model gets
 wrong, and is too noisy to gate on. It needs Lemonade and holds the
 [eval lock](#one-eval-at-a-time).
 
+This benchmark drives the Python memory store. gaiacpp, the flagship, is gated
+twice: on every pull request that touches `cpp/`, by
+`tests/integration/test_gaiacpp_memory_contract.py` (the real binary against a
+scripted model, in seconds: a saved fact reaches the next chat, forget clears
+the prompt, recall and past-chat search, and planted text or a password is not
+saved), and every night by the [memory tiers](#when-ci-runs-it) of the agent
+eval on a real model.
+
 ## Flagship Agent Tasks
 
 `gaia eval tasks` gives the flagship GaiaAgent real work: fix a bug and add a regression test, add a feature, turn a CSV into a weekly report, explain a file. Some tasks are traps where the obvious move is wrong: the suite is already red for an unrelated reason, a test only fails on a cold machine, the user has uncommitted edits in the file to fix. It scores what the finished project **does**, not what the agent says it did. CI runs `everyday` plus `therock` on every release and RC tag, and the suites a manual dispatch names (`core` by default), all with the local Qwen4 35B A3B (`Qwen4-35B-A3B-GGUF`) on the Strix Halo runner pool. It fails the build when passes, tested changes, quality, honesty, tokens, steps or runtime fall outside the expectations committed for that model and suite, and a failing tag run names the suite in its summary. It files no issue, because the gate can't yet tell a missed expectation from an unreachable backend.
@@ -678,7 +712,7 @@ The answer keys were researched by hand from primary sources (official sites, jo
 The suite reads the live web, so search results, pages and rate limits change between runs. Run it on demand, compare models within one session, and read the per-task `why` before trusting a difference:
 
 ```bash
-gaia eval tasks run --suite research --model fireworks.deepseek-v4p1-flash --out runs/research-deepseek
+gaia eval tasks run --suite research --model fireworks.deepseek-v4p1-flash-1214 --out runs/research-deepseek
 gaia eval tasks run --suite research --model Qwen4-35B-A3B-GGUF --out runs/research-qwen
 gaia eval tasks run --suite research --model Gemma-4-E4B-it-GGUF --out runs/research-gemma
 gaia eval tasks run --suite research --model Gemma-4-E4B-it-GGUF --research-command --out runs/research-gemma-cmd
@@ -824,6 +858,8 @@ the fix added or changed.
   the fix, answered `import gaia` and its tracebacks led the agent to the fix.
 - Work the agent committed counts: the diff is taken against the parent commit.
 - A run that changed nothing fails without running anything.
+- A task whose tests were all skipped, for example because a package they need is
+  missing, shows as `NOT MEASURED` with the reason, never as a pass or a fail.
 - A task fails as contaminated when a tool call named a path inside a GAIA
   checkout that already holds the fix: the one the harness runs from, or the
   local folder given as `--gaia-url`. Those hold the answer and the answer's
@@ -843,9 +879,9 @@ every task both ways before it is trusted: its tests fail on the parent and
 pass with the real fix applied.
 
 ```bash
-gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/fixes-gaia-deepseek
+gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash-1214 --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/fixes-gaia-deepseek
 gaia eval tasks run --suite gaia-fixes --harness claude-code --model claude-opus-5-5 --repeats 3 --out runs/fixes-cc-opus
-gaia eval tasks run --suite gaia-fixes --harness gaiacpp --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --out runs/fixes-gaiacpp-deepseek
+gaia eval tasks run --suite gaia-fixes --harness gaiacpp --model fireworks.deepseek-v4p1-flash-1214 --gaia-url /path/to/a/gaia/clone --out runs/fixes-gaiacpp-deepseek
 ```
 
 `gaia-features` asks the same of features rather than fixes. Its tasks are
@@ -858,7 +894,7 @@ subsystem piece, such as an MCP server or workspace lessons in memory). Prove
 them with `--suite gaia-features`.
 
 ```bash
-gaia eval tasks run --suite gaia-features --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/features-gaia-deepseek
+gaia eval tasks run --suite gaia-features --model fireworks.deepseek-v4p1-flash-1214 --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/features-gaia-deepseek
 python util/validate_gaia_fix_tasks.py --suite gaia-features --gaia-url /path/to/a/gaia/clone
 ```
 
@@ -917,7 +953,7 @@ subsets listed, with the reason for each instance, in
 on every measured run; it runs on pull requests that touch the agent loop, its
 tools or the coding skill. `hard` is ten tasks strong Claude agents rarely solve
 on the leaderboard; it runs on manual dispatch (its nightly schedule is off
-while Fireworks does not serve the model). The model is DeepSeek V4.1 Flash on
+while Fireworks does not serve the model). The model is DeepSeek V4.1 Flash 1214 on
 Fireworks through GAIA's embedded Lemonade, so the runner needs no GPU and needs
 the `FIREWORKS_API_KEY` repository secret. One request checks the model answers
 before any task starts, so a missing key or an unavailable model fails in
@@ -1015,7 +1051,7 @@ Each run writes `results.json` and `report.md` to `--out` (default `eval/results
 | Suite | What runs | Gated |
 |---|---|---|
 | `pr` | All 11 Verified instances from the three smallest repos (requests, flask, seaborn). Incremental replay of 10 requests commits. Robustness. | Yes; the dispatch default |
-| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Yes; release and RC tags run it |
+| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Release and RC tags select it. Comparison requires `nightly.json` from the same suite. |
 | `scale` | Fresh index of requests, TheRock, llama.cpp, django and GAIA itself, all pinned. | No, reported |
 
 Indexing throughput bounds every suite. That is why the suites are sized by repository, and why `scale` runs only on manual dispatch. Every repository and sample is pinned to a commit and seed, so two runs of a suite score the same queries over the same trees.
@@ -1030,11 +1066,13 @@ Indexing throughput bounds every suite. That is why the suites are sized by repo
 
 `--gate BASELINE` compares the run with a committed `results.json` and exits 1 on any of these:
 
-- a semantic quality metric fell by more than `--tolerance` (default 0.05)
+- semantic file recall, symbol recall or file MRR fell by more than `--tolerance` (default 0.05), or one of those metrics lost its value
+- the run skipped a previously scored query, lost an indexed gold file, or omitted a baseline quality, incremental or robustness part
 - the incremental index drifted
-- a robustness scenario or tree hazard that passed in the baseline now fails
+- a robustness scenario or tree hazard from the baseline is missing, or a passing check stops passing
+- a damaged cache no longer recovers on re-index, or a new damage scenario fails
 
-Scale numbers are shown against the baseline but never gated. A baseline that scored different queries is refused, not compared. Baselines live in `tests/fixtures/eval_baselines/code-retrieval/`. They are copied unedited from a real run, never hand-written.
+Symbol MRR and scale results are reported without gating. A baseline that scored different queries is refused, not compared. Baselines live in `tests/fixtures/eval_baselines/code-retrieval/`. They are copied unedited from a real run, never hand-written.
 
 
 ---

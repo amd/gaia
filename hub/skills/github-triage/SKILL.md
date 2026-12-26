@@ -2,7 +2,7 @@
 name: github-triage
 description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo — how or where its code does something, its PRs, issues, commits, CI runs or releases — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
 license: MIT
-version: 2.5.1
+version: 2.5.3
 metadata:
   gaia:
     security_tier: community
@@ -10,6 +10,7 @@ metadata:
       - shell:execute:gh
     tools_required:
       - run_shell_command
+      - sign_in_cli
     provenance:
       source: starter-pack
 ---
@@ -54,18 +55,17 @@ Any **other** `gh` failure is a bug in the command you sent, not a missing `gh`.
 Quote the error and fix the command. Never diagnose it as "not installed".
 
 Never refuse a GitHub request up front because you doubt `gh` is installed,
-signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`. Never
-promise the user that a read runs without asking, either: that depends on which
-GAIA agent is running you (see *What the grant allows*).
+signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`.
 
 ## What the grant allows
 
 Four tiers. Which one a command lands in is decided by GAIA, not by this skill.
 
-They apply on GAIA's Python agent. The native agent (gaiacpp) does not read this
-grant: there every `gh` command, read or write, runs only with Full access or
-the user's approval. When a `gh` command comes back held, that is why. Say so,
-and give the user the exact command, or ask them to turn on Full access.
+Both GAIA agents apply them. On the native agent (gaiacpp) an API write
+(`gh api -X POST`, `-f`/`--field`, `graphql`) is refused outright rather than
+offered once. A command GAIA can't place in a tier, such as one piped or chained
+to another, asks like any other shell command. On Windows without Git Bash,
+gaiacpp asks about every `gh` command it doesn't refuse.
 *Reading code* below is not part of the grant: clone first and keep each command
 pure `gh` on every agent, with or without Full access.
 
@@ -99,13 +99,14 @@ for one, don't run it to find out. Say plainly that GAIA isn't permitted to do
 it and that nothing changed, then give the user the exact command to run
 themselves. Never offer it for approval, in that reply or any later one.
 
-**Outside this skill's grant — approved one run at a time.** These are not part
+**Outside this skill's grant — GAIA asks the user first.** These are not part
 of a triage: don't run them. If one is truly needed, GAIA shows the user its
-exact text and a risk line, and they may approve that one run, never "always":
+exact text. They may approve that one run, never "always", for
 `gh auth token` and `gh auth status -t` (both print the credential), `gh alias`
-(defines a shell command), `gh extension` (installs and runs code),
-`gh config`, `gh codespace`, and any other API write (`gh api -X POST`,
-`-f`/`--field`, `graphql`). The same goes for these flags on any subcommand: `--body-file`
+(defines a shell command) and `gh extension` (installs and runs code). Any other
+API write (`gh api -X POST`, `-f`/`--field`, `graphql`) is approved one run at a
+time or refused. GAIA also asks about `gh config`, `gh codespace`, and these flags
+on any subcommand: `--body-file`
 (uploads a local file's contents), `--editor`, `--web` (opens a browser,
 returns you nothing), and `--watch` (blocks until the run finishes). The
 `repo`, `release`, `run`, `search`, and `auth` read commands accept only

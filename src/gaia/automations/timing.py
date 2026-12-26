@@ -70,14 +70,7 @@ def parse_when(text: str, now: datetime) -> datetime:
         return now + timedelta(seconds=seconds)
     clock = _CLOCK_RE.match(text)
     if clock:
-        hour, minute = int(clock.group("h")), int(clock.group("m") or 0)
-        ampm = (clock.group("ampm") or "").lower()
-        if ampm:
-            if not 1 <= hour <= 12:
-                raise TimingError(f"{text!r} is not a time; say it {examples}.")
-            hour = hour % 12 + (12 if ampm == "pm" else 0)
-        if hour > 23 or minute > 59:
-            raise TimingError(f"{text!r} is not a time; say it {examples}.")
+        hour, minute = _hour_minute(clock, text, examples)
         wall = now.replace(
             tzinfo=None, hour=hour, minute=minute, second=0, microsecond=0
         )
@@ -102,6 +95,50 @@ def parse_when(text: str, now: datetime) -> datetime:
     if (moment - now).total_seconds() > MAX_DELAY_SECONDS:
         raise TimingError(f"{text!r} is more than a year away.")
     return moment
+
+
+def _hour_minute(clock: re.Match, text: str, examples: str) -> Tuple[int, int]:
+    hour, minute = int(clock.group("h")), int(clock.group("m") or 0)
+    ampm = (clock.group("ampm") or "").lower()
+    if ampm:
+        if not 1 <= hour <= 12:
+            raise TimingError(f"{text!r} is not a time; say it {examples}.")
+        hour = hour % 12 + (12 if ampm == "pm" else 0)
+    if hour > 23 or minute > 59:
+        raise TimingError(f"{text!r} is not a time; say it {examples}.")
+    return hour, minute
+
+
+def typed_clock(text: str) -> str:
+    """The time of day *text* names, as ``"02:30:00"``; ``""`` when it names
+    none (``"10m"``, or an ISO time with its own offset).
+
+    Read from what was typed, not from :func:`parse_when`'s result: on a
+    spring-forward day 02:30 does not exist and that result says 03:30."""
+    text = text.strip()
+    clock = _CLOCK_RE.match(text)
+    if clock:
+        hour, minute = _hour_minute(clock, text, "like 17:30 or 5pm")
+        return f"{hour:02d}:{minute:02d}:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return ""
+    return "" if moment.tzinfo else moment.strftime("%H:%M:%S")
+
+
+_STORED_CLOCK_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})$")
+
+
+def parse_clock(clock: str) -> Tuple[int, int, int]:
+    """A stored ``"02:30:00"`` -> hour, minute, second."""
+    # A hand edit can leave a number or null here.
+    match = _STORED_CLOCK_RE.match(clock) if isinstance(clock, str) else None
+    if match:
+        hour, minute, second = (int(part) for part in match.groups())
+        if hour <= 23 and minute <= 59 and second <= 59:
+            return hour, minute, second
+    raise TimingError(f"{clock!r} is not a time of day written like 02:30:00.")
 
 
 def _local(wall: datetime) -> datetime:
@@ -166,12 +203,67 @@ def in_quiet_hours(quiet: str, local: datetime) -> bool:
     return minute >= start or minute < end
 
 
-def next_slot(slot: float, every: int) -> float:
-    """*slot* plus *every* seconds; whole days are counted on the local clock."""
+def quiet_end(quiet: str, local: datetime) -> datetime:
+    """When the *quiet* hours that hold *local* end; *local* itself outside them."""
+    if not in_quiet_hours(quiet, local):
+        return local
+    _, end = parse_quiet(quiet)
+    if end == 23 * 60 + 59:
+        end = 24 * 60
+    midnight = local.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    ends = midnight + timedelta(minutes=end)
+    if ends <= local.replace(tzinfo=None):
+        ends += timedelta(days=1)
+    return _local(ends)
+
+
+def _at_clock(wall: datetime, clock: str) -> datetime:
+    """*wall* moved to *clock* ("02:30:00"), or *wall* itself when unset."""
+    if not clock:
+        return wall
+    hour, minute, second = parse_clock(clock)
+    return wall.replace(hour=hour, minute=minute, second=second, microsecond=0)
+
+
+def next_slot(slot: float, every: int, clock: str = "") -> float:
+    """*slot* plus *every* seconds; whole days are counted on the local clock.
+
+    *clock* is the local time a whole-day repeat keeps. A slot the
+    spring-forward gap pushed an hour late (02:30 does not exist, so it ran
+    at 03:30) steps back to 02:30 the next day instead of staying late."""
     if every % 86400:
         return slot + every
-    wall = datetime.fromtimestamp(slot) + timedelta(days=every // 86400)
-    return wall.timestamp()
+    wall = _at_clock(datetime.fromtimestamp(slot), clock)
+    return (wall + timedelta(days=every // 86400)).timestamp()
+
+
+def on_allowed_day(slot: float, every: int, days: str, clock: str = "") -> float:
+    """The first slot from *slot* on that falls on one of *days*.
+
+    A repeat that never lands on one (weekly from a Saturday, mon-fri) moves
+    day by day instead, so it still runs. Whole-day steps move on the local
+    clock without converting each skipped day to a timestamp: a skipped
+    spring-forward Sunday has no 02:30, and converting it would normalize
+    the time to 03:30 and carry that into Monday."""
+
+    def allowed(at: float) -> bool:
+        return day_allowed(days, datetime.fromtimestamp(at).astimezone())
+
+    week = 7 * 86400
+    for step, tries in ((every, max(7, int(week // every) + 1)), (86400, 7)):
+        if step % 86400 == 0:
+            wall = _at_clock(datetime.fromtimestamp(slot), clock)
+            for _ in range(tries):
+                if day_allowed(days, wall):
+                    return wall.timestamp()
+                wall += timedelta(days=step // 86400)
+        else:
+            at = slot
+            for _ in range(tries):
+                if allowed(at):
+                    return at
+                at = next_slot(at, step)
+    return slot  # Only hand-edited days match nothing; take_due skips those.
 
 
 def format_interval(seconds: int) -> str:

@@ -8,7 +8,7 @@
     gap: 10px;
     padding: 10px 24px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     line-height: 1.5;
     flex-shrink: 0;
@@ -82,7 +82,7 @@
     padding: 5px 14px;
     border-radius: var(--radius-md);
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     transition: all var(--duration) var(--ease);
 }
@@ -111,7 +111,7 @@
     align-items: center;
     gap: 5px;
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     opacity: 0.7;
 }

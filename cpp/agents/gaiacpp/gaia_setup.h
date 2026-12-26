@@ -8,6 +8,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <stdexcept>
@@ -47,6 +48,7 @@ struct ServerOrigin {
     std::string label;  // e.g. "--base-url", "Settings file /x/config.json"
     std::string keyVar;  // the variable whose key requests carry, "" when none; never the key
     bool gaiaKey = false;  // requests carry GAIA's own server's key
+    bool envUrlOverridden = false;  // GAIA_LEMONADE_EMBEDDED=1 set LEMONADE_BASE_URL aside
 };
 
 /// GAIA's server for this user, and the key its running instance requires.
@@ -78,6 +80,22 @@ bool historyCompactionEnabled();
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);
 
+/// The effort to send the hosted model `modelId` when nothing else names one: `cloud_reasoning_effort`
+/// in GAIA's config.json, or "" when it is off or gateway.json's no_reasoning_models lists the model.
+/// Throws std::invalid_argument on any other value, naming the accepted ones.
+std::string savedCloudEffort(const std::string& modelId);
+
+/// Sets `cfg`'s reasoning effort to the one GAIA saved for its model: the thinking level, else, when
+/// `hosted()`, savedCloudEffort(). For a session with no effort of its own. Throws as those do.
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted);
+
+/// The window for the local model `modelId` when no flag, settings file or GAIA_CONTEXT_SIZE set one,
+/// in the Python agent's order: GAIA_CTX_SIZE, the size chosen for it in Settings (`context_sizes`),
+/// then `automatic`, which `max_context_tokens` lowers to the model's floor at most. A chosen size is
+/// held to the window `client`'s catalogue says the model was trained for; a model the catalogue says
+/// is hosted keeps `automatic`. Throws std::invalid_argument on a size that can't be used, saying why.
+int localWindowFor(LemonadeClient& client, const std::string& modelId, int automatic);
+
 /// GAIA's running server alone (<GAIA_HOME>/lemonade/state.json, its process
 /// alive): runningPort and runningKey, or 0 and "" when none runs.
 GaiaServer runningGaiaServer();
@@ -108,6 +126,13 @@ struct GaiaServerStartFailed : std::runtime_error {
 /// Throws when GAIA's config.json can't be read.
 bool isUsersServer(const std::string& url);
 
+/// True when `url` is a Lemonade Server other than `running`, GAIA's own: another app may be using
+/// the models loaded there, so a run of its own neither resizes them nor saves settings on it.
+bool isSharedLemonade(const std::string& url, const GaiaServer& running);
+
+/// The smallest window a run of its own accepts on a shared server before it reloads the model.
+constexpr int kSmallestSharedWindow = 8192;
+
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {
     LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it
@@ -130,7 +155,7 @@ std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's
 /// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).
-inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/deepseek-v4p1-flash";
+inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/hy4-flash";
 
 /// Fireworks' own id for a model GAIA names through Lemonade ("fireworks.x" or
 /// "fireworks.accounts/fireworks/models/x"); an "accounts/fireworks/..." id as
@@ -161,6 +186,10 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 /// neither, GAIA's own key to GAIA's own server. Notes the source in `origin`.
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);
+
+/// How serverDownReason() opens in the app; the remedy follows. A reply that was
+/// partly written keeps the remedy and drops this.
+constexpr const char* kServerStoppedUnanswered = "GAIA's model server stopped, so this message wasn't answered. ";
 
 /// "" when the model server answers its health check. Else why not, by what
 /// chose it: how to start it when nothing answers, or the key or address to

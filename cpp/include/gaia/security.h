@@ -45,32 +45,64 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
+/// Whether a yes to `command` covers that one run only (`gh auth token`, `git push`), so no "always".
+GAIA_API bool approvedOneTimeOnly(const std::string& command, bool posixShell = true);
+
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or
-/// a redirection, an expansion, a backslash bash would consume, an unbalanced
-/// quote, or a quoted program name. Under cmd.exe ; does not split segments:
+/// a redirection, an expansion, a backslash bash would consume (inside "..." it
+/// keeps one before most characters, as in "a\|b"), an unbalanced quote, or a quoted program name. Under cmd.exe ; does not split segments:
 /// words end at it, at , and =, and at cmd's other blanks; a control or
 /// non-ASCII character, or a cd folder holding , ; or =, is false there.
 GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
+/// `command` without the redirections that only discard output or merge stderr
+/// into it (2>/dev/null, >/dev/null, 2>&1; nul under cmd.exe and Git Bash), so what is left
+/// can go to splitShellCommand(). Any other redirection stays.
+GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixShell);
+
+/// `command` with each `$?` in the words of a bash `echo` written as a number, which is all
+/// it can expand to, so the line can go to splitShellCommand(). Every other `$` stays.
+GAIA_API std::string echoedExitStatusAsNumber(const std::string& command);
+
 /// True for a command that only reads: programs from a short list that have
 /// no flag that writes or runs code (ls, cat, grep, find without
-/// -exec/-delete...), piped or chained, no expansion, no network share, and no
+/// -exec/-delete...), or used in a form that has none (sort with ordering flags,
+/// uniq with flags only, sed -n '1,5p'), piped or chained, no expansion but `$?` in an echo, no network share, and no
 /// redirection except discarding output to that shell's own null device.
+/// A word that names a dot-file or dot-folder (.env.staging, .config/x) is false:
+/// no list of credential names keeps up with them. `.` and `./x` are plain.
 /// Under cmd.exe (`posixShell` false) only the built-ins dir, type, cd and
 /// echo. It says nothing about where the command reads; see
-/// Workspace::readsStayInside(). Anything uncertain is false.
-GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
+/// Workspace::readsStayInside(). Anything uncertain is false. `cwd` is where the shell stands
+/// (the process's folder when empty): on Windows a dot-folder written with backslashes is
+/// looked for there.
+GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true,
+                                     const std::string& cwd = "");
 
 /// Why `command` may not run because it reads a credential file, or "" when it names none.
 /// Counts a file given to a program that prints, searches, copies, encodes or uploads it
 /// (cat, grep, sed, cp, base64, openssl, Get-Content, curl -F x=@f...), one read with `<`,
 /// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
-/// word counts only when that file exists, since grep's pattern is no file. A wildcard
-/// is left to the workspace check, which asks. No approval lifts this refusal.
+/// word counts only when that file exists, since grep's pattern is no file. A wildcard or a
+/// folder search is left to shellFolderWideCredentialRefusal() in gaia/workspace.h.
+/// No approval lifts this refusal.
 GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
+
+/// Set to "1" in every process an agent's tool starts, and inherited by what that starts.
+/// `gaia skill`, `gaia trust` and `gaia project` refuse to run under it (gaia.skills.human_only).
+inline constexpr const char* kAgentChildEnvVar = "GAIA_AGENT_CHILD";
+
+/// The `gaia` command in `command` that only the user may run from their own terminal:
+/// "gaia skill", "gaia trust" or "gaia project", however `gaia` is spelled (a path, a shim,
+/// python -m gaia) and inside a script handed to an interpreter; kAgentChildEnvVar when the
+/// line names that variable; "" otherwise. An early check: the commands refuse an agent too.
+GAIA_API std::string humanOnlyShellCommand(const std::string& command);
+
+/// The refusal for `command`, which runs what humanOnlyShellCommand() gave as `spelled`.
+GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::string& spelled);
 
 /// The approval note for `command` when a fetcher on it (curl, wget, fetch, or a
 /// PowerShell Invoke-WebRequest/Invoke-RestMethod under any spelling) reaches
@@ -82,7 +114,8 @@ GAIA_API std::string shellCredentialReadRefusal(const std::string& command, cons
 /// localhost or a name that always answers locally. Honors
 /// GAIA_WEB_FETCH_ALLOW_PRIVATE and GAIA_WEB_ALLOWED_HOSTS as the web tools
 /// do. gaiacpp shows it on an approval card each time, never covered by a
-/// standing grant, as gaiapy asks once for the same command.
+/// standing grant, as gaiapy asks once for the same command, and refuses the
+/// command in a run nobody can approve, full access included.
 /// Words a fetcher does not connect to (an -o output file, a header, data)
 /// are not destinations.
 GAIA_API std::string shellPrivateFetchNote(const std::string& command);

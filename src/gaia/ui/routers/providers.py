@@ -23,7 +23,8 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import requests
@@ -94,9 +95,9 @@ def _provider_ids() -> Tuple[str, ...]:
 
 
 def _name(provider: str) -> str:
-    from gaia.llm.cloud_providers import name_of
+    from gaia.llm.cloud_providers import label
 
-    return _NAMES.get(provider) or name_of(provider) or provider
+    return _NAMES.get(provider) or label(provider)
 
 
 def _privacy(provider: str) -> str:
@@ -113,28 +114,26 @@ def _privacy(provider: str) -> str:
     )
 
 
-#: Model labels that are not chat models (the TUI's set, plus speech-to-text).
-_NON_CHAT_LABELS = {
-    "embeddings",
-    "embedding",
-    "image",
-    "reranker",
-    "audio",
-    "tts",
-    "stt",
-    "transcription",
-    "realtime-transcription",
-}
-
 _TIMEOUT = 60
 
 
 class ProviderError(Exception):
     """A provider call failed, with the remedy."""
 
-    def __init__(self, message: str, status: int = 502):
+    def __init__(
+        self,
+        message: str,
+        status: int = 502,
+        *,
+        waiting: bool = False,
+        reason: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status = status
+        # The OS is showing a key-store prompt: the screen asks again, nothing failed.
+        self.waiting = waiting
+        # A machine-readable cause the Agent UI words in the user's language.
+        self.reason = reason
 
 
 class _ModelListFailed(ProviderError):
@@ -177,7 +176,11 @@ def _require_loopback(base_url: str) -> None:
 
 
 def _lemonade(
-    method: str, path: str, payload: Optional[Dict[str, Any]] = None
+    method: str,
+    path: str,
+    payload: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: Any = _TIMEOUT,
 ) -> Tuple[int, Dict[str, Any]]:
     from gaia.llm.lemonade_choice import setup_change_refusal
     from gaia.llm.lemonade_client import lemonade_auth_headers, resolve_lemonade_api_key
@@ -195,7 +198,7 @@ def _lemonade(
                 "Content-Type": "application/json",
                 **lemonade_auth_headers(resolve_lemonade_api_key(base_url=base)),
             },
-            timeout=_TIMEOUT,
+            timeout=timeout,
             allow_redirects=False,
         )
     except requests.RequestException as e:
@@ -247,7 +250,7 @@ def _cloud_error(
         if not install and isinstance(message, str) and "is not installed" in message:
             return ProviderError(
                 f"Lemonade has no cloud provider registered for {name}, so it "
-                "cannot accept a key yet. Open Settings > Agent & model and connect it "
+                "cannot accept a key yet. Open Settings > Models > Model provider and connect it "
                 "again, then try again.",
                 409,
             )
@@ -271,14 +274,17 @@ def _cloud_error(
     return ProviderError(f"Lemonade could not configure {name}: {message}.", 502)
 
 
-def _cloud_entry(provider: str) -> Optional[Dict[str, Any]]:
+def _cloud_entries() -> Dict[str, Dict[str, Any]]:
+    """Every cloud provider Lemonade has registered, by name, in one request."""
     status, info = _lemonade("GET", "system-info")
     if status >= 400:
         raise ProviderError(f"Lemonade answered /system-info with HTTP {status}.")
-    for entry in (info.get("cloud") or {}).get("providers") or []:
-        if entry.get("name") == provider:
-            return entry
-    return None
+    listed = (info.get("cloud") or {}).get("providers") or []
+    return {entry["name"]: entry for entry in listed if entry.get("name")}
+
+
+def _cloud_entry(provider: str) -> Optional[Dict[str, Any]]:
+    return _cloud_entries().get(provider)
 
 
 def _registration(provider: str, body: "ConnectRequest") -> Dict[str, Any]:
@@ -542,12 +548,14 @@ def _with_network(view: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _is_chat_model(model: Dict[str, Any]) -> bool:
+    from gaia.installer.model_choice import NON_CHAT_LABELS
+
     labels = {str(label).lower() for label in model.get("labels") or []}
     if "single-turn" in labels:
         # FLM builds that answer one message at a time cannot hold a conversation.
         return False
     # ``chat`` wins: FLM omni models are labeled both ``chat`` and ``audio``.
-    return "chat" in labels or not labels & _NON_CHAT_LABELS
+    return "chat" in labels or not labels & NON_CHAT_LABELS
 
 
 def _suggested_local_models() -> set:
@@ -566,12 +574,23 @@ def _suggested_local_models() -> set:
     return {m.lower() for m in (*DEFAULT_MODEL_LADDER, default)}
 
 
-def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
-    """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
+def _list_models(
+    provider: str,
+    *,
+    offer_optional: bool = True,
+    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Chat models for *provider*; *offer_optional* adds the optional ones that fit.
+
+    *hardware* is a ``_read_hardware`` already under way.
+    """
     from gaia.installer import model_choice
-    from gaia.llm.backend_support import recipe_untested
+    from gaia.llm.backend_support import (
+        model_experimental,
+        npu_build_untested,
+        recipe_untested,
+    )
     from gaia.llm.lemonade_client import (
-        NPU_MODEL_LADDER,
         _model_ids_match,
         catalog_context_window,
         find_model_requirement,
@@ -586,17 +605,22 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
         failed = _ModelListFailed if status >= 500 else ProviderError
         raise failed(f"Lemonade answered /models with HTTP {status}.")
     listed = _model_entries(body)
+    experimental, saved = (
+        _untested_engines_offered() if provider == LOCAL else (True, [])
+    )
     offered: List[str] = []
     if provider == LOCAL:
         offered = [*_suggested_local_models()]
         if offer_optional:
-            offered += _optional_models_that_fit()
+            offered += _optional_models_that_fit(
+                [str(m.get("id")) for m in listed if m.get("id")],
+                experimental=experimental,
+                keep=saved,
+                hardware=hardware,
+            )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
-    npu_kept = [*NPU_MODEL_LADDER, *offered, *_last_local_model()]
-    experimental, saved = (
-        _untested_engines_offered() if provider == LOCAL else (True, [])
-    )
+    npu_kept = [*offered, *_last_local_model()]
     out: List[Dict[str, Any]] = []
     for m in listed:
         model_id = str(m.get("id") or "")
@@ -609,10 +633,8 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 or any(_model_ids_match(model_id, o) for o in offered)
             ):
                 continue
-            # Only NPU builds with evals on the NPU, or one the user already chose.
-            if runs_on_npu(model_id) and not any(
-                _model_ids_match(model_id, k) for k in npu_kept
-            ):
+            # Only the NPU builds GAIA offers, or one the user already chose.
+            if model_choice.withheld_npu_build(model_id, npu_kept):
                 continue
             # Setup's rule: an untested engine only when asked for, or already chosen.
             if not model_choice.is_chat_catalog_entry(
@@ -632,6 +654,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 "labels": list(m.get("labels") or []),
                 "recipe": m.get("recipe"),
                 "backend_untested": provider == LOCAL and recipe_untested(m),
+                "experimental": provider == LOCAL and model_experimental(model_id),
                 "size_gb": model_choice.download_size_gb(model_id, m.get("size")),
                 "rank": ranked[0] if ranked else None,
                 "note": ranked[1].note if ranked else None,
@@ -655,7 +678,8 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                     "labels": [],
                     "recipe": (req.recipe if req else None)
                     or ("flm" if runs_on_npu(model_id) else None),
-                    "backend_untested": False,
+                    "backend_untested": npu_build_untested(model_id),
+                    "experimental": model_experimental(model_id),
                     "size_gb": model_choice.download_size_gb(model_id, None),
                     "rank": None,
                     "note": None,
@@ -693,11 +717,11 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
 
 def _setup_chat_order() -> List[str]:
     """GAIA's chat models in the order setup lists them, NPU ones included."""
-    from gaia.llm.lemonade_client import NPU_MODEL_LADDER
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
     from gaia.ui.setup_plan import _known_chat_models
 
     order = _known_chat_models()
-    return [*order, *(m for m in NPU_MODEL_LADDER if m not in order)]
+    return [*order, *(m for m in NPU_OFFERED_MODELS if m not in order)]
 
 
 def _model_entries(body: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -752,21 +776,28 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit() -> List[str]:
-    """Optional local models to offer for download: only those this PC holds."""
+def _optional_models_that_fit(
+    listed: List[str],
+    *,
+    experimental: bool,
+    keep: List[str],
+    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+) -> List[str]:
+    """Optional local models to offer for download: only those this PC holds.
+    *listed* is the ids Lemonade lists; an untested NPU build also needs
+    *experimental* (the Experimental backends switch) or to be in *keep*."""
     from gaia.llm.lemonade_client import optional_chat_models_that_fit
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
-    status, info = _lemonade("GET", "system-info")
     try:
-        if status >= 400:
-            raise ModelFitError(f"Lemonade answered /system-info with HTTP {status}")
-        capacity = capacity_from_system_info(info)
-    except ModelFitError as e:
+        capacity = capacity_from_system_info((hardware or _read_hardware)())
+    except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
         return []
-    return optional_chat_models_that_fit(capacity)
+    return optional_chat_models_that_fit(
+        capacity, listed, experimental=experimental, keep=keep
+    )
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:
@@ -815,6 +846,22 @@ def cloud_provider_name(model_id: str) -> Optional[str]:
     return _name(cloud) if cloud else None
 
 
+def is_local_model(model_id: str) -> bool:
+    """Whether *model_id* is known to run on this PC; False when GAIA can't tell."""
+    from gaia.llm.model_origin import model_place
+
+    return is_hybrid_model(model_id) or model_place(model_id) == "local"
+
+
+def _saved_provider(model_id: str) -> Optional[str]:
+    """What ``last_provider`` records for *model_id*; None when GAIA can't tell."""
+    from .._chat_helpers import _ui_cloud_provider
+
+    if is_hybrid_model(model_id):
+        return LOCAL
+    return _ui_cloud_provider(model_id) or (LOCAL if is_local_model(model_id) else None)
+
+
 def _is_cloud_model(model_id: str) -> bool:
     """Whether *model_id* is a cloud model, asking Lemonade's list when only it can say.
 
@@ -849,7 +896,7 @@ def _is_cloud(model_id: str) -> bool:
 def model_label(model_id: str) -> str:
     cloud = cloud_provider_name(model_id)
     if cloud is None:
-        return f"{model_id} · local"
+        return f"{model_id} · local" if is_local_model(model_id) else model_id
     return f"{display_name(model_id)} · {cloud}"
 
 
@@ -860,7 +907,7 @@ def display_name(model_id: str) -> str:
     if is_hybrid_model(model_id):
         return "Hybrid"
     if cloud_provider_name(model_id) is None:
-        return friendly_name(model_id)
+        return friendly_name(model_id) if is_local_model(model_id) else model_id
     return model_id.split(".", 1)[1].rsplit("/", 1)[-1]
 
 
@@ -886,6 +933,7 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
             "provider_name": None,
             "is_default": True,
             "config_error": str(e),
+            "place": None,
         }
     return {
         # The provider tab; ``local`` for a cloud provider GAIA has no tab for.
@@ -897,6 +945,8 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
         "provider_name": cloud,
         "is_default": not chosen,
         "config_error": None,
+        # None when GAIA can't tell; ``remote`` alone would read as local.
+        "place": "cloud" if cloud else "local" if is_local_model(model) else None,
         **_new_chat_location(model, chosen or None),
     }
 
@@ -996,12 +1046,128 @@ _LOCAL_ONLY = "Local only is on, so cloud models can't run"
 _NO_KEY = "it has no working key"
 _NOT_LISTED = "the model is no longer listed"
 _NOT_DOWNLOADED = "the model is not downloaded"
+_PROVIDER_GONE = "its provider isn't connected any more"
+_NOT_OFFERED = "its provider no longer offers it"
+_NOT_FOUND = "GAIA can't find it"
 _REASON_CODES = {
+    _PROVIDER_GONE: "provider_gone",
+    _NOT_OFFERED: "not_offered",
+    _NOT_FOUND: "not_found",
     _LOCAL_ONLY: "local_only",
     _NO_KEY: "no_key",
     _NOT_LISTED: "not_listed",
     _NOT_DOWNLOADED: "not_downloaded",
 }
+
+
+def _why_lost(model_id: str, fresh: bool = False) -> Optional[str]:
+    """Why *model_id* is gone from the model server, or None when it isn't.
+
+    A model known to run on this PC is never lost, only not downloaded. The
+    server's list is read when memory doesn't settle it, or when *fresh*.
+
+    Raises:
+        ProviderError: the list couldn't be read, or isn't filled in yet.
+    """
+    from gaia.llm import lemonade_client
+    from gaia.llm.model_origin import provider_prefix
+    from gaia.run_modes import same_model
+
+    from .._chat_helpers import _ui_cloud_provider
+
+    if is_hybrid_model(model_id) or _known_local_without_catalog(model_id):
+        return None
+    if provider_prefix(model_id) is None:
+        return None
+
+    def siblings() -> List[str]:
+        prefix = f"{provider_prefix(model_id)}."
+        return [m for m in lemonade_client._CLOUD_MODELS if m.startswith(prefix)]
+
+    def offered() -> bool:
+        return any(same_model(m, model_id) for m in siblings())
+
+    if not fresh and offered():
+        return None
+    managed = provider_of(model_id) != LOCAL
+    if managed and (offered() or not siblings()):
+        # Set up in GAIA and listing nothing: it needs its key, it isn't gone.
+        return None
+    if _listed_as_cloud(model_id) or offered():
+        return None
+    if siblings():
+        return _NOT_OFFERED
+    provider = _ui_cloud_provider(model_id)
+    if provider is None:
+        return None if is_local_model(model_id) else _NOT_FOUND
+    if _key_still_settling(provider):
+        raise ProviderError(f"{_name(provider)} hasn't listed its models yet", 503)
+    return None if managed else _PROVIDER_GONE
+
+
+def lost_model_text(model_id: str, reason: str) -> str:
+    """What happened to a model :func:`_why_lost` gave *reason* for, and the next step."""
+    name, provider = display_name(model_id), cloud_provider_name(model_id)
+    if reason == _PROVIDER_GONE and cloud_blocked():
+        return (
+            f"{provider} isn't connected any more, so {name} can't run, and Local "
+            "only is on. Pick a model on this PC."
+        )
+    if reason == _PROVIDER_GONE:
+        return (
+            f"{provider} isn't connected any more, so {name} can't run. "
+            f"Reconnect {provider}, or pick another model."
+        )
+    if reason == _NOT_OFFERED:
+        return f"{provider} no longer offers {name}. Pick another model."
+    return (
+        f"GAIA can't find {name}. Its cloud provider may not be connected any "
+        "more, or the model was removed from this PC. Pick another model."
+    )
+
+
+def lost_model(
+    model_id: Optional[str], fresh: bool = False
+) -> Optional[Dict[str, Any]]:
+    """What to tell the user about a model that is gone, or None while it isn't.
+
+    None too while the model server can't say.
+    """
+    if not model_id:
+        return None
+    try:
+        reason = _why_lost(model_id, fresh)
+    except ProviderError as e:
+        logger.info("Could not tell whether %s is still there: %s", model_id, e)
+        return None
+    if reason is None:
+        return None
+    code = _REASON_CODES[reason]
+    if reason == _PROVIDER_GONE and cloud_blocked():
+        code = "provider_gone_local_only"
+    return {
+        "reason_code": code,
+        "message": lost_model_text(model_id, reason),
+        "name": display_name(model_id),
+        "provider_name": cloud_provider_name(model_id),
+    }
+
+
+def _adopt_cloud_answers(db: ChatDatabase) -> None:
+    """Learn from the chat history which providers answered here.
+
+    Older versions saved ``last_provider: local`` for a provider only the model
+    server knew, so a ``last_model`` the history shows was a cloud one is put right.
+    """
+    from gaia.config import GaiaConfig
+    from gaia.llm.model_origin import recorded_cloud_provider, remember_cloud_answers
+
+    remember_cloud_answers(db.cloud_answer_providers())
+    config = GaiaConfig.load()
+    if config.last_provider in (None, LOCAL):
+        provider = recorded_cloud_provider((config.last_model or "").strip())
+        if provider:
+            GaiaConfig.save_keys({"last_provider": provider})
 
 
 def _check_model_available(model_id: str) -> Optional[str]:
@@ -1016,10 +1182,14 @@ def _check_model_available(model_id: str) -> Optional[str]:
     cloud = _is_cloud(model_id)
     if cloud and cloud_blocked():
         return _LOCAL_ONLY
-    if cloud and provider == LOCAL:
-        # A provider GAIA has no tab for: Lemonade listed it and relays it.
-        return None
     try:
+        if provider == LOCAL:
+            lost = _why_lost(model_id)
+            if lost:
+                return lost
+        if cloud and provider == LOCAL:
+            # A provider GAIA has no tab for: Lemonade listed it and relays it.
+            return None
         if provider != LOCAL:
             base_url = _base_url()
             _require_loopback(base_url)
@@ -1044,7 +1214,7 @@ def _check_model_available(model_id: str) -> Optional[str]:
                 if cloud_blocked():
                     return _LOCAL_ONLY
                 return None
-            return _NOT_LISTED
+            return _NOT_LISTED if provider == LOCAL else _NOT_OFFERED
         if provider != LOCAL:
             return None
         if not found["downloaded"]:
@@ -1064,12 +1234,58 @@ def _check_model_available(model_id: str) -> Optional[str]:
         return str(e)
 
 
+#: ``moved_from``/``moved_to`` names once this run moved a retired choice.
+_retired_move: Dict[str, str] = {}
+
+
+def _move_retired_choice(db: ChatDatabase) -> None:
+    """Move saved choices off a model its provider is removing."""
+    from gaia.config import GaiaConfig
+    from gaia.llm.retired_models import FIREWORKS_PATH, RETIRED_MODELS, replacement
+
+    try:
+        moved = GaiaConfig.move_retired_models()
+    except OSError as e:
+        # Every load of the config already reads the replacement.
+        logger.warning("Could not save the replacement for a retired model: %s", e)
+        moved = []
+    for key in ("custom_model", PICKED_MODEL_SETTING):
+        old = db.get_setting(key) or ""
+        if replacement(old) != old:
+            db.set_setting(key, replacement(old))
+            moved.append((old, replacement(old)))
+    for old, new in RETIRED_MODELS.items():
+        db.replace_session_model(old, new)
+        db.replace_session_model(old.replace("fireworks.", FIREWORKS_PATH, 1), new)
+    if moved:
+        old, new = moved[0]
+        logger.info("Moved the saved model from %s to %s, which replaces it", old, new)
+        _retired_move.update(moved_from=_bare(old), moved_to=_bare(new))
+
+
+def _bare(model_id: str) -> str:
+    return model_id.partition(".")[2].rsplit("/", 1)[-1]
+
+
+#: The model itself is gone, so chat stops on it until the user picks another.
+_GONE = (_PROVIDER_GONE, _NOT_OFFERED, _NOT_FOUND, _NOT_LISTED, _NOT_DOWNLOADED)
+
+
+def _use_last_model(db: ChatDatabase, last: str) -> None:
+    """Make *last*, the user's newest pick, the model the app names and runs."""
+    if custom_model_override(db) is None:
+        # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
+        db.set_setting(PICKED_MODEL_SETTING, last)
+    db.set_setting("custom_model", last)
+
+
 def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
     """Apply ``last_model`` from config.json once per backend run.
 
-    Never runs a different model quietly: when the saved one cannot run, the
-    result says why and the UI asks the user to pick. A restore that changes
-    the model loads it, unless *load* is False (start-up loads it itself).
+    Never runs a different model quietly: when the saved one is gone it still
+    becomes the active one, so messages are refused until the user picks. The
+    result says why. A restore that changes the model loads it, unless *load*
+    is False (start-up loads it itself).
     """
     global _restore_result
     with _restore_lock:
@@ -1082,8 +1298,10 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
         try:
             from . import harness as features
 
+            _move_retired_choice(db)
             # The model server may only now be up: the text-only build can register.
             features.settle(free_models=False, db=db)
+            _adopt_cloud_answers(db)
             last = (GaiaConfig.load().last_model or "").strip()
         except (GaiaConfigError, ValueError) as e:
             _restore_result = {
@@ -1123,10 +1341,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 
             current = (db.get_setting("custom_model") or "").strip()
             unchanged = _model_ids_match(last, current or resolve_default_chat_model())
-            if custom_model_override(db) is None:
-                # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
-                db.set_setting(PICKED_MODEL_SETTING, last)
-            db.set_setting("custom_model", last)
+            _use_last_model(db, last)
             if load and not unchanged and provider_of(last) == LOCAL:
                 from gaia.ui import warmup
 
@@ -1138,17 +1353,24 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
                 "message": None if unchanged else "Restored your last model.",
             }
         else:
+            if reason in _GONE:
+                if (GaiaConfig.load().last_model or "").strip() != last:
+                    # Another model was picked during the check; look at that one.
+                    return {"status": "pending", "message": None}
+                _use_last_model(db, last)
             label = model_label(last)
             _restore_result = {
                 "status": "failed",
                 "message": (
-                    f"Couldn't restore your last model, {label}: {reason}. "
+                    lost_model_text(last, reason)
+                    if reason in (_PROVIDER_GONE, _NOT_OFFERED, _NOT_FOUND)
+                    else f"Couldn't restore your last model, {label}: {reason}. "
                     "Pick a model to continue."
                 ),
                 "model": label,
                 "reason": reason,
                 "reason_code": _REASON_CODES.get(reason),
-                "retry": provider_of(last) != LOCAL and not cloud_blocked(),
+                "retry": not is_local_model(last) and not cloud_blocked(),
                 "model_id": last,
             }
         return _restore_result
@@ -1157,6 +1379,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 def reset_restore_state() -> None:
     """Forget the once-per-run restore result. Tests only."""
     global _restore_result
+    _retired_move.clear()
     with _restore_lock:
         _restore_result = None
         _key_settle_started.clear()
@@ -1211,6 +1434,7 @@ class ProviderActiveView(WireModel):
     provider_name: Optional[str]
     is_default: bool
     config_error: Optional[str]
+    place: Optional[Literal["local", "cloud"]] = None
     inference_remote: Optional[bool] = None
     inference_description: Optional[str] = None
 
@@ -1229,12 +1453,27 @@ class ProviderRestoreNotice(WireModel):
     status: Literal["failed", "none", "restored", "pending"]
     message: Optional[str]
     retry: Optional[bool] = None
+    #: Set when the saved model is being retired and GAIA moved to another.
+    moved_from: Optional[str] = None
+    moved_to: Optional[str] = None
+
+
+class LostModel(WireModel):
+    """Why the active model is gone, worded for the user; the UI translates by code."""
+
+    reason_code: Literal[
+        "provider_gone", "provider_gone_local_only", "not_offered", "not_found"
+    ]
+    message: str
+    name: str
+    provider_name: Optional[str]
 
 
 class ActiveModelResponse(ProviderActiveView):
     """The active model, whether it is downloaded, and the restore notice."""
 
     downloaded: Optional[bool]
+    lost: Optional[LostModel]
     restore: ProviderRestoreNotice
 
 
@@ -1467,8 +1706,17 @@ class LocalRestartResponse(WireModel):
 # ── Routes ─────────────────────────────────────────────────────────────────
 
 
+OS_PROMPT_WAITING = "os_prompt_waiting"
+# A keyed cloud provider listed no models; Lemonade can't say if the key or the provider failed.
+CLOUD_NO_MODELS = "cloud_no_models"
+
+
 def _raise(e: ProviderError) -> None:
-    detail = surface_wording(str(e), "agent_ui")
+    detail: Any = surface_wording(str(e), "agent_ui")
+    if e.waiting:
+        detail = {"status": OS_PROMPT_WAITING, "message": detail}
+    elif e.reason:
+        detail = {"status": e.reason, "message": detail}
     raise HTTPException(status_code=e.status, detail=detail) from e
 
 
@@ -1507,8 +1755,10 @@ def list_providers(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     lemonade_error = None
     cloud_ids = _cloud_ids()
     try:
+        # /system-info can take seconds, so one answer serves every provider.
+        entries = _cloud_entries()
         for provider in cloud_ids:
-            entry = _cloud_entry(provider)
+            entry = entries.get(provider)
             view = _provider_view(provider, entry)
             # Hand a kept or environment key to a Lemonade that lacks it.
             if _needs_key(provider, entry, view["key_source"]):
@@ -1579,11 +1829,10 @@ class ProviderSummaryList(BaseModel):
 )
 def list_provider_summaries() -> Dict[str, Any]:
     """Every provider and whether it is set up, with no key or address."""
-    entries: Dict[str, Optional[Dict[str, Any]]] = {}
+    entries: Dict[str, Dict[str, Any]] = {}
     lemonade_error = None
     try:
-        for provider in (FIREWORKS, AMD):
-            entries[provider] = _cloud_entry(provider)
+        entries = _cloud_entries()
     except ProviderError as e:
         lemonade_error = str(e)
     blocked = cloud_blocked()
@@ -1649,9 +1898,12 @@ def _no_models_message(provider: str, view: Dict[str, Any]) -> str:
 
 def _register_on_gaias_server(provider: str, base_url: str) -> None:
     from gaia.llm.cloud_keys import users_server_provider_message
-    from gaia.llm.lemonade_choice import is_users_server
+    from gaia.llm.lemonade_choice import (
+        is_users_server,
+        provider_allowed_on_users_server,
+    )
 
-    if is_users_server(base_url):
+    if is_users_server(base_url) and not provider_allowed_on_users_server(provider):
         raise ProviderError(users_server_provider_message(base_url, provider), 409)
     _install(provider, ConnectRequest())
 
@@ -1683,12 +1935,18 @@ def active_model(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """The model new turns run, plus the once-per-run restore notice."""
     restore = restore_last_model(db, load=False)
     view = _active_view(db)
-    return {**view, "downloaded": _local_downloaded(view), "restore": restore}
+    return {
+        **view,
+        "downloaded": _local_downloaded(view),
+        "lost": lost_model(view["model"]),
+        "restore": {**restore, **_retired_move},
+    }
 
 
 def _local_downloaded(view: Dict[str, Any]) -> Optional[bool]:
-    """Whether the active local model is on disk; None for cloud or while the server starts."""
-    if view["remote"] or not view["model"]:
+    """Whether the active local model is on disk; None for cloud, for one GAIA
+    can't place, or while the server starts."""
+    if view["remote"] or not view["model"] or not is_local_model(view["model"]):
         return None
     try:
         models = _list_models(LOCAL, offer_optional=False)
@@ -1714,6 +1972,8 @@ class ConnectRequest(BaseModel):
     base_url: Optional[str] = None
     auth_header_name: Optional[str] = None
     auth_header_prefix: Optional[str] = None
+    # The user said yes to setting the provider up on their own Lemonade Server.
+    allow_server_change: bool = False
 
 
 @router.post(
@@ -1733,8 +1993,6 @@ def connect_provider(
         )
     # A new key gets its own settle window.
     _key_settle_started.pop(provider, None)
-    from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
-
     _known(provider)
     if provider == LOCAL:
         raise HTTPException(status_code=422, detail="Local models need no connection.")
@@ -1770,8 +2028,25 @@ def connect_provider(
             ) from e
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
+    granted = False
     if _uses_users_server():
-        return _connect_on_users_server(provider)
+        settled, granted = _connect_on_users_server(provider, body.allow_server_change)
+        if settled is not None:
+            return settled
+    try:
+        return _connect_here(provider, body, key)
+    except (
+        Exception
+    ) as failure:  # pylint: disable=broad-exception-caught  # re-raised below
+        # A yes counts only once the provider works on their server.
+        _take_back_from_users_server(provider, granted, failure)
+        raise
+
+
+def _connect_here(provider: str, body: ConnectRequest, key: str) -> Dict[str, Any]:
+    """Register *provider* on the Lemonade GAIA may set up, hand it the key, and check it."""
+    from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
+
     try:
         _require_loopback(_base_url())
         if key and _known_models_active(provider):
@@ -1809,7 +2084,7 @@ def connect_provider(
                 raise ProviderError(str(e), 423) from e
             except CredentialStoreWaiting as e:
                 # 409, not a failure: the screen shows this and asks again.
-                raise ProviderError(str(e), 409) from e
+                raise ProviderError(str(e), 409, waiting=True) from e
             except (CloudKeyError, requests.RequestException) as e:
                 raise ProviderError(str(e), 502) from e
             if provider == FIREWORKS and not (_cloud_entry(provider) or {}).get(
@@ -1820,7 +2095,7 @@ def connect_provider(
                 except CredentialStoreLocked as e:
                     raise ProviderError(str(e), 423) from e
                 except CredentialStoreWaiting as e:
-                    raise ProviderError(str(e), 409) from e
+                    raise ProviderError(str(e), 409, waiting=True) from e
                 if stored:
                     env = _env_key(provider)
                     # Do not copy a GAIA environment key into the credential
@@ -1944,28 +2219,60 @@ def _uses_users_server() -> bool:
         _raise(e)
 
 
-def _connect_on_users_server(provider: str) -> Dict[str, Any]:
-    """Use the provider as the user's own server already has it; change nothing.
+USERS_SERVER_ASK = "users_server_ask"
 
-    A key typed here is not sent anywhere: handing it to the user's server
-    would change that server's setup.
+
+def _connect_on_users_server(
+    provider: str, allow_change: bool
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Connect on the user's own server.
+
+    Returns ``(view, granted)``: a view when their server already serves the
+    provider, else None to set it up as on GAIA's own; ``granted`` is True when
+    this call saved the user's yes, which the caller takes back if the connect
+    fails. Without the yes, a missing provider gets a question, not a change.
     """
-    from gaia.llm.cloud_keys import provider_usable, users_server_provider_message
+    from gaia.llm.cloud_keys import provider_usable, users_server_ask_message
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
 
+    if provider_allowed_on_users_server(provider):
+        return None, False
     try:
         entry = _cloud_entry(provider)
     except ProviderError as e:
         _raise(e)
-    if not provider_usable(entry):
+    if provider_usable(entry):
+        return (
+            {
+                **_provider_view(provider, entry),
+                "remembered": False,
+                "remember_error": None,
+            },
+            False,
+        )
+    return None, _ask_or_allow(
+        provider, allow_change, users_server_ask_message(_base_url(), provider)
+    )
+
+
+def _ask_or_allow(provider: str, allow_change: bool, question: str) -> bool:
+    """Ask before changing the user's server; on their yes, save it and return True.
+
+    A server GAIA can't hand a key to (another PC) is refused before the question.
+    """
+    from gaia.llm.lemonade_choice import allow_provider_on_users_server
+
+    try:
+        _require_loopback(_base_url())
+    except ProviderError as e:
+        _raise(e)
+    if not allow_change:
         raise HTTPException(
             status_code=409,
-            detail=users_server_provider_message(_base_url(), provider),
+            detail={"status": USERS_SERVER_ASK, "message": question},
         )
-    return {
-        **_provider_view(provider, entry),
-        "remembered": False,
-        "remember_error": None,
-    }
+    allow_provider_on_users_server(provider)
+    return True
 
 
 @router.delete(
@@ -2008,6 +2315,8 @@ class AddProviderRequest(BaseModel):
     api_key: str
     auth_header_name: Optional[str] = None
     auth_header_prefix: Optional[str] = None
+    # The user said yes to setting the provider up on their own Lemonade Server.
+    allow_server_change: bool = False
 
 
 @router.post("/api/providers", dependencies=[Depends(require_ui_header)])
@@ -2050,26 +2359,19 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
                 "another name, or remove that one first."
             ),
         )
-    if _uses_users_server():
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"GAIA is using your own Lemonade Server at {_base_url()}, and does "
-                "not change its setup, so it can't add providers to it. Add "
-                f"{entry['name']} on that server yourself, or switch GAIA back to "
-                "its own model server under Settings > Agent & model."
-            ),
-        )
+    consented = _consent_to_add_on_users_server(entry, body.allow_server_change)
     try:
         cloud_providers.save(entry)
     except cloud_providers.CloudProviderError as e:
+        _forget_consent(entry["id"], consented)
         raise HTTPException(status_code=409, detail=str(e)) from e
     except GaiaConfigError as e:
+        _forget_consent(entry["id"], consented)
         raise HTTPException(status_code=500, detail=str(e)) from e
     try:
         return connect_provider(entry["id"], ConnectRequest(api_key=key), request)
     except HTTPException as e:
-        left = _undo_add(entry["id"])
+        left = _undo_add(entry["id"], consented)
         if left:
             raise HTTPException(
                 status_code=e.status_code, detail=f"{e.detail} {left}"
@@ -2077,11 +2379,55 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
         raise
     except Exception:  # pylint: disable=broad-exception-caught  # re-raised below
         # Not an answer the route words itself: take the provider back, then let it surface.
-        _undo_add(entry["id"])
+        _undo_add(entry["id"], consented)
         raise
 
 
-def _undo_add(provider: str) -> Optional[str]:
+def _consent_to_add_on_users_server(entry: Dict[str, Any], allow_change: bool) -> bool:
+    """On the user's own server, ask before adding; True when this add saved their yes."""
+    from gaia.llm.cloud_keys import users_server_ask_message
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
+
+    if not _uses_users_server() or provider_allowed_on_users_server(entry["id"]):
+        return False
+    return _ask_or_allow(
+        entry["id"],
+        allow_change,
+        users_server_ask_message(_base_url(), entry["id"], entry["name"]),
+    )
+
+
+def _take_back_from_users_server(
+    provider: str, consented: bool, failure: Exception
+) -> None:
+    """Leave the user's server as it was after a connect their yes allowed failed.
+
+    The provider was not there before the yes, so what GAIA added comes off again,
+    then the yes is dropped. A connect still waiting on the OS keeps the setup.
+    """
+    if not consented:
+        return
+    if not getattr(failure, "waiting", False):
+        try:
+            _unregister(provider)
+        except (ProviderError, requests.RequestException) as e:
+            logger.warning(
+                "Could not remove %s from the user's Lemonade Server after a failed "
+                "connect; remove it there by hand: %s",
+                provider,
+                e,
+            )
+    _forget_consent(provider, consented)
+
+
+def _forget_consent(provider: str, consented: bool) -> None:
+    from gaia.llm.lemonade_choice import forget_provider_on_users_server
+
+    if consented:
+        forget_provider_on_users_server(provider)
+
+
+def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
     """Take back a provider whose connection failed.
 
     Each step runs on its own, so one failure doesn't leave the rest behind.
@@ -2106,6 +2452,11 @@ def _undo_add(provider: str) -> Optional[str]:
         ("its registration in Lemonade", lambda: _unregister(provider)),
         ("its saved key", lambda: _forget_saved_key(provider)),
         ("its entry in config.json", lambda: forget(provider)),
+        # Last: the registration above needs this yes to reach the user's server.
+        (
+            "your permission to set it up on your Lemonade Server",
+            lambda: _forget_consent(provider, consented),
+        ),
     ):
         try:
             step()
@@ -2116,13 +2467,18 @@ def _undo_add(provider: str) -> Optional[str]:
         return None
     return (
         f"GAIA could not remove {', '.join(left)}; remove the provider under "
-        "Settings > Agent & model."
+        "Settings > Models > Model provider."
     )
 
 
 def _unregister(provider: str) -> None:
-    """Drop *provider* and its key from GAIA's own Lemonade; the user's server is left alone."""
-    if _uses_users_server():
+    """Drop *provider* and its key from Lemonade.
+
+    The user's own server is left alone unless they let GAIA set *provider* up there.
+    """
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
+
+    if _uses_users_server() and not provider_allowed_on_users_server(provider):
         return
     status, body = _lemonade("DELETE", f"cloud/auth/{provider}")
     if status >= 400 and status != 404:
@@ -2154,6 +2510,7 @@ def remove_provider(
     from gaia.config import GaiaConfigError
     from gaia.connectors.errors import ConnectorsError
     from gaia.llm import cloud_providers
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
 
     _known(provider)
     if not cloud_providers.is_added(provider):
@@ -2166,6 +2523,8 @@ def remove_provider(
         _unregister(provider)
         _forget_saved_key(provider)
         cleared = cloud_providers.forget(provider)
+        # A provider added again later asks again before touching the user's server.
+        _forget_consent(provider, provider_allowed_on_users_server(provider))
     except ProviderError as e:
         _raise(e)
     except ConnectorsError as e:
@@ -2181,7 +2540,7 @@ def remove_provider(
         if after:
             try:
                 _write_config_keys(
-                    {"last_provider": provider_of(after), "last_model": after}
+                    {"last_provider": _saved_provider(after), "last_model": after}
                 )
             except ProviderError as e:
                 _raise(e)
@@ -2228,10 +2587,96 @@ def provider_models(
             "blocked_reason": "Local only is on; turn it off in Settings to use cloud models.",
         }
     try:
-        models = _list_models(provider)
         if provider != LOCAL:
+            models = _list_models(provider)
             return {"provider": provider, "models": models, "blocked": False}
-        return {"provider": provider, **_local_report(models, db)}
+        # Each read can take seconds on a busy model server, so they overlap.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            hardware = pool.submit(_read_hardware).result
+            health = pool.submit(_read_health).result
+            models = _list_models(LOCAL, hardware=hardware)
+            return {
+                "provider": LOCAL,
+                **_local_report(models, db, hardware=hardware, health=health),
+            }
+    except ProviderError as e:
+        _raise(e)
+
+
+def _no_models_on_refresh(provider: str) -> ProviderError:
+    # Lemonade reports a count, not why discovery failed, so name both causes.
+    return ProviderError(
+        f"{_name(provider)} found no models: the key may be wrong, "
+        f"or {_name(provider)} didn't answer. Try again, or check "
+        "the key in Settings.",
+        502,
+        reason=CLOUD_NO_MODELS,
+    )
+
+
+def _refreshed(provider: str) -> Dict[str, Any]:
+    """The provider's model list after a refresh; an empty one is a failed refresh."""
+    models = _list_models(provider)
+    if not models:
+        raise _no_models_on_refresh(provider)
+    return {"provider": provider, "models": models, "blocked": False}
+
+
+@router.post(
+    "/api/providers/{provider}/refresh",
+    response_model=ProviderModelsResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(require_ui_header)],
+)
+def refresh_provider_models(provider: str) -> Dict[str, Any]:
+    """Re-query a connected cloud provider's model list via Lemonade and return it."""
+    _known(provider)
+    if provider == LOCAL:
+        raise HTTPException(status_code=422, detail="Local models need no refresh.")
+    if cloud_blocked():
+        raise HTTPException(
+            status_code=409,
+            detail=surface_wording(local_only_key_message(_name(provider)), "agent_ui"),
+        )
+    if _uses_users_server():
+        try:
+            return _refreshed(provider)
+        except ProviderError as e:
+            _raise(e)
+    from gaia.connectors.credential_wait import (
+        CredentialStoreLocked,
+        CredentialStoreWaiting,
+    )
+    from gaia.llm.cloud_keys import CloudKeyError
+
+    try:
+        _require_loopback(_base_url())
+        # Re-auth would replace the known list with the outage's empty one.
+        if _known_models_active(provider):
+            return _refreshed(provider)
+        try:
+            key = _usable_key(provider)
+        except CredentialStoreLocked as e:
+            raise ProviderError(str(e), 423) from e
+        except CredentialStoreWaiting as e:
+            raise ProviderError(str(e), 409) from e
+        except CloudKeyError as e:
+            raise ProviderError(str(e), 502) from e
+        if key:
+            status, result = _lemonade(
+                "POST", "cloud/auth", {"provider": provider, "api_key": key}
+            )
+            del key
+            if status >= 400:
+                raise _cloud_error(provider, status, result, echo_body=False)
+            if not result.get("models_discovered"):
+                raise _no_models_on_refresh(provider)
+        elif not (_cloud_entry(provider) or {}).get("env_var_set"):
+            raise ProviderError(
+                f"No saved key for {_name(provider)}. Connect it in Settings first.",
+                409,
+            )
+        return _refreshed(provider)
     except ProviderError as e:
         _raise(e)
 
@@ -2244,6 +2689,47 @@ def _read_system_info() -> Dict[str, Any]:
             f"Lemonade answered /system-info with HTTP {status}.",
             503 if status >= 500 else 502,
         )
+    return info
+
+
+def _read_hardware() -> Dict[str, Any]:
+    """This PC's devices, memory and engines, within seconds even with no internet.
+
+    See :mod:`gaia.llm.hardware_facts`. It may lack disk, download and cloud
+    state; :func:`_read_system_info` has those.
+    """
+    from gaia.llm.hardware_facts import read_system_info
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeClientError,
+        LemonadeUnresponsiveError,
+    )
+
+    def fetch(timeout: Any) -> Dict[str, Any]:
+        # A chat may be waiting on this same request, so it fails with the
+        # client's own errors, not this router's.
+        try:
+            status, body = _lemonade("GET", "system-info", timeout=timeout)
+        except ProviderError as e:
+            unanswered = isinstance(e.__cause__, requests.ReadTimeout)
+            kind = LemonadeUnresponsiveError if unanswered else LemonadeClientError
+            raise kind(str(e)) from (e.__cause__ or e)
+        if status >= 400:
+            refused = status in (401, 403)
+            error = (LemonadeAuthError if refused else LemonadeClientError)(
+                f"Lemonade answered /system-info with HTTP {status}."
+            )
+            error.http_status = status
+            raise error
+        return body
+
+    try:
+        info, _live = read_system_info(_base_url(), fetch)
+    except LemonadeClientError as e:
+        answered = getattr(e, "http_status", None)
+        raise ProviderError(
+            str(e), 502 if answered is not None and answered < 500 else 503
+        ) from e
     return info
 
 
@@ -2271,6 +2757,8 @@ def _annotate_local(
     *,
     preferred_backend: Optional[str],
     speeds: Dict[str, float],
+    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+    health: Optional[Callable[[], Dict[str, Any]]] = None,
 ):
     """``annotate_local_models`` over this Lemonade's state.
 
@@ -2280,8 +2768,8 @@ def _annotate_local(
 
     from ..local_models import annotate_local_models
 
-    system_info = _read_system_info()
-    health = _read_health()
+    system_info = (hardware or _read_hardware)()
+    health_body = (health or _read_health)()
     capacity, capacity_error = None, None
     try:
         capacity = capacity_from_system_info(system_info)
@@ -2289,7 +2777,7 @@ def _annotate_local(
         capacity_error = str(e)
     annotated = annotate_local_models(
         models,
-        health=health,
+        health=health_body,
         system_info=system_info,
         capacity=capacity,
         preferred_backend=preferred_backend,
@@ -2315,7 +2803,9 @@ def _local_unavailable(models: List[Dict[str, Any]], model_id: str) -> Optional[
         return None
     return model_choice.cant_run_reason(
         model_choice.backend_fit(
-            model_choice.memory_fit(row["id"], row["size_gb"], capacity),
+            model_choice.memory_fit(
+                row["id"], row["size_gb"], capacity, row.get("recipe")
+            ),
             row.get("recipe"),
             system_info,
         )
@@ -2337,7 +2827,7 @@ def device_unavailable_reason(recipe: str) -> Optional[str]:
         npu_not_ready_reason,
     )
 
-    system_info = _read_system_info()
+    system_info = _read_hardware()
     if recipe == "flm":
         try:
             capacity = capacity_from_system_info(system_info)
@@ -2365,7 +2855,13 @@ def local_unavailable_reason(model_id: str) -> Optional[str]:
     return _local_unavailable(_list_models(LOCAL, offer_optional=False), model_id)
 
 
-def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, Any]:
+def _local_report(
+    models: List[Dict[str, Any]],
+    db: ChatDatabase,
+    *,
+    hardware: Callable[[], Dict[str, Any]],
+    health: Callable[[], Dict[str, Any]],
+) -> Dict[str, Any]:
     from gaia.installer.model_choice import to_decimal_gb
 
     from ..local_models import measured_speeds
@@ -2375,6 +2871,8 @@ def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, A
         models,
         preferred_backend=_preferred_backend(),
         speeds=measured_speeds(db.recent_inference_stats()),
+        hardware=hardware,
+        health=health,
     )
     for m in annotated:
         m["download_progress"] = _get_download_progress(m["id"])
@@ -2445,12 +2943,18 @@ def _save_pick(model_id: str, leaving: Optional[str]) -> None:
         if leaving and remote is not None:
             try:
                 left = _is_cloud_model(leaving)
+                if not left and not is_local_model(leaving):
+                    left = None  # filing it under Local would claim it runs here
             except ProviderError as e:
                 # Bookkeeping for the mode being left; never a reason to refuse the pick.
                 logger.info("Not remembering %s for its run mode: %s", leaving, e)
 
         def _apply(doc: dict) -> None:
-            doc["last_provider"] = provider_of(model_id)
+            provider = _saved_provider(model_id)
+            if provider:
+                doc["last_provider"] = provider
+            else:
+                doc.pop("last_provider", None)
             doc["last_model"] = model_id
             if remote is None:
                 return
@@ -2677,7 +3181,7 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
-        capacity = capacity_from_system_info(_read_system_info())
+        capacity = capacity_from_system_info(_read_hardware())
         loaded_ctx = _loaded_ctx(_read_health(), model_id)
         chosen = saved_context_size(model_id)
         trained = _trained_window(model_id)
@@ -2744,7 +3248,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
-        capacity = capacity_from_system_info(_read_system_info())
+        capacity = capacity_from_system_info(_read_hardware())
         trained = _trained_window(model_id) if body.ctx_size is not None else None
         save_context_size(model_id, body.ctx_size, capacity, trained)
     except ProviderError as e:
@@ -3118,7 +3622,7 @@ def remove_custom_model(
         if after:
             try:
                 _write_config_keys(
-                    {"last_provider": provider_of(after), "last_model": after}
+                    {"last_provider": _saved_provider(after), "last_model": after}
                 )
             except ProviderError as e:
                 _raise(e)
@@ -3182,6 +3686,7 @@ def _memory_view(
         kv_cache_gb,
         read_os_memory,
         required_memory_gb,
+        runtime_extra_gb,
     )
 
     capacity = capacity_from_system_info(system_info)
@@ -3193,17 +3698,18 @@ def _memory_view(
     )
     req = find_model_requirement(model_id) if model_id else None
     model_gb = None
-    if req is not None and req.size_gb:
+    if req is not None and req.loaded_gb:
         model_gb = required_memory_gb(
-            req.size_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
+            req.loaded_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
         )
     elif model_id:
-        # Unknown KV cost: weights plus the shared margin, from Lemonade's size.
-        size = (_listed(_list_models(LOCAL, offer_optional=False), model_id) or {}).get(
-            "size_gb"
-        )
+        # Unknown KV cost: weights, the shared margin and Loom's own runtime.
+        row = _listed(_list_models(LOCAL, offer_optional=False), model_id) or {}
+        size = row.get("size_gb")
         if isinstance(size, (int, float)) and size > 0:
-            model_gb = required_memory_gb(size)
+            model_gb = required_memory_gb(
+                size, runtime_extra_gb(row.get("recipe"), size)
+            )
     return {
         "source": capacity.memory_source,
         "total_gb": round(capacity.memory_gb, 1),
@@ -3211,7 +3717,10 @@ def _memory_view(
         # the pool has left once this model is in it.
         "free_gb": (
             round(
-                min(free.free_gb, max(0.0, capacity.memory_gb - (model_gb or 0.0))), 1
+                min(
+                    free.total_free_gb, max(0.0, capacity.memory_gb - (model_gb or 0.0))
+                ),
+                1,
             )
             if free
             else None
@@ -3286,7 +3795,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["base_url"] = _base_url()
         view["owner"] = _server_owner(view["base_url"])
         health = _read_health()
-        system_info = _read_system_info()
+        system_info = _read_hardware()
     except ProviderError as e:
         down = e.status == 503 and view["base_url"]
         view["error"] = (

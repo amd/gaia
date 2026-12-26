@@ -11,6 +11,9 @@ export interface ApiSchemas {
   ActivationRequest: ActivationRequest;
   ActivationSaved: ActivationSaved;
   ActiveModelResponse: ActiveModelResponse;
+  ActiveRunActivity: ActiveRunActivity;
+  ActiveRunAsk: ActiveRunAsk;
+  ActiveRunStep: ActiveRunStep;
   ActiveRunsResponse: ActiveRunsResponse;
   ActiveSkill: ActiveSkill;
   AddProviderRequest: AddProviderRequest;
@@ -28,11 +31,16 @@ export interface ApiSchemas {
   ArtifactContent: ArtifactContent;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
+  ArtifactPreview: ArtifactPreview;
+  ArtifactPreviews: ArtifactPreviews;
   ArtifactSave: ArtifactSave;
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutomationDeliveryList: AutomationDeliveryList;
+  AutomationDeliveryRow: AutomationDeliveryRow;
   AutomationList: AutomationList;
+  AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
@@ -87,6 +95,7 @@ export interface ApiSchemas {
   CustomModelRequest: CustomModelRequest;
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
+  DeliveryMarked: DeliveryMarked;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -99,6 +108,7 @@ export interface ApiSchemas {
   DiscordStatus: DiscordStatus;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DiskShort: DiskShort;
   DismissDownloadRequest: DismissDownloadRequest;
   DocumentCancelResponse: DocumentCancelResponse;
   DocumentDeleteResponse: DocumentDeleteResponse;
@@ -163,8 +173,11 @@ export interface ApiSchemas {
   ImageModel: ImageModel;
   ImageSettings: ImageSettings;
   ImageSettingsUpdate: ImageSettingsUpdate;
+  IndexFolderJobResponse: IndexFolderJobResponse;
   IndexFolderRequest: IndexFolderRequest;
-  IndexFolderResponse: IndexFolderResponse;
+  IndexJobCancelResponse: IndexJobCancelResponse;
+  IndexJobFile: IndexJobFile;
+  IndexJobListResponse: IndexJobListResponse;
   IndexProgressResponse: IndexProgressResponse;
   InferenceCommit: InferenceCommit;
   InferenceCommitItem: InferenceCommitItem;
@@ -196,6 +209,7 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
+  LostModel: LostModel;
   MCPServerStatus: MCPServerStatus;
   MCPStatusResponse: MCPStatusResponse;
   MarkdownExportResponse: MarkdownExportResponse;
@@ -208,6 +222,7 @@ export interface ApiSchemas {
   MemoryConversationTurn: MemoryConversationTurn;
   MemoryEmbeddingCoverage: MemoryEmbeddingCoverage;
   MemoryEntity: MemoryEntity;
+  MemoryHealthResponse: MemoryHealthResponse;
   MemoryKnowledgeItem: MemoryKnowledgeItem;
   MemoryKnowledgePage: MemoryKnowledgePage;
   MemoryKnowledgeStats: MemoryKnowledgeStats;
@@ -218,6 +233,7 @@ export interface ApiSchemas {
   MemoryRebuildFtsResponse: MemoryRebuildFtsResponse;
   MemoryReconcileResponse: MemoryReconcileResponse;
   MemoryReinitializeResponse: MemoryReinitializeResponse;
+  MemoryRepairResponse: MemoryRepairResponse;
   MemorySession: MemorySession;
   MemorySettingsBody: MemorySettingsBody;
   MemorySettingsResponse: MemorySettingsResponse;
@@ -461,7 +477,9 @@ export interface ActiveModelResponse {
   inference_remote?: boolean | null;
   is_default: boolean;
   label: string | null;
+  lost: LostModel | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -469,18 +487,68 @@ export interface ActiveModelResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * Why the active model is gone, worded for the user; the UI translates by code.
+ */
+export interface LostModel {
+  message: string;
+  name: string;
+  provider_name: string | null;
+  reason_code: "provider_gone" | "provider_gone_local_only" | "not_offered" | "not_found";
+  [k: string]: unknown | undefined;
+}
+/**
  * Whether last run's model was restored; ``retry`` is set only on a failure.
  */
 export interface ProviderRestoreNotice {
   message: string | null;
+  moved_from?: string | null;
+  moved_to?: string | null;
   retry?: boolean | null;
   status: "failed" | "none" | "restored" | "pending";
+  [k: string]: unknown | undefined;
+}
+/**
+ * How long a turn has run, and its step when known.
+ */
+export interface ActiveRunActivity {
+  ask?: ActiveRunAsk | null;
+  elapsed_ms: number;
+  step?: ActiveRunStep | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What a paused turn wants from the user.
+ */
+export interface ActiveRunAsk {
+  model_title?: boolean | null;
+  narration?: string | null;
+  path_kind?: string | null;
+  question?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The step a turn is on, with what the chat's own live line needs to word it.
+ */
+export interface ActiveRunStep {
+  detail?: string | null;
+  kind: "thinking" | "writing" | "tool" | "status";
+  mcp_server?: string | null;
+  mcp_server_label?: string | null;
+  mcp_tool?: string | null;
+  model_title?: boolean | null;
+  narration?: string | null;
+  status?: string | null;
+  tool?: string | null;
   [k: string]: unknown | undefined;
 }
 /**
  * Chats with a turn in flight, those waiting in line, and those paused on the user.
  */
 export interface ActiveRunsResponse {
+  activity: {
+    [k: string]: ActiveRunActivity | undefined;
+  };
   awaiting_user: {
     [k: string]: "permission" | "question" | undefined;
   };
@@ -492,7 +560,7 @@ export interface ActiveRunsResponse {
  * A skill loaded in the chat, and how it came to be.
  */
 export interface ActiveSkill {
-  how: "model" | "auto" | "always";
+  how: "model" | "auto" | "always" | "user";
   name: string;
   [k: string]: unknown | undefined;
 }
@@ -500,6 +568,7 @@ export interface ActiveSkill {
  * An OpenAI-compatible provider to add: its name, API address and key.
  */
 export interface AddProviderRequest {
+  allow_server_change?: boolean;
   api_key: string;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -615,6 +684,7 @@ export interface AgentMcpsResponse {
  */
 export interface AgentStepResponse {
   active?: boolean;
+  autoApproved?: ("full_access" | "accept_edits") | null;
   autoDeclined?: boolean | null;
   commandOutput?: CommandOutputResponse | null;
   currentStep?: number | null;
@@ -632,6 +702,7 @@ export interface AgentStepResponse {
   mcpServer?: string | null;
   mcpServerLabel?: string | null;
   mcpTool?: string | null;
+  modelTitle?: boolean | null;
   narration?: string | null;
   needsModel?: string | null;
   params?: {
@@ -647,6 +718,7 @@ export interface AgentStepResponse {
   result?: string | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
+  stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;
@@ -720,6 +792,20 @@ export interface ArtifactList {
   items: ArtifactItem[];
   session_id: string;
 }
+export interface ArtifactPreview {
+  path: string;
+  /**
+   * 'ok', or why there is no text.
+   */
+  status: string;
+  /**
+   * The file's first lines.
+   */
+  text?: string;
+}
+export interface ArtifactPreviews {
+  items: ArtifactPreview[];
+}
 export interface ArtifactSave {
   /**
    * The version the edit started from; a mismatch is a 409.
@@ -746,12 +832,29 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutomationDeliveryList {
+  deliveries: AutomationDeliveryRow[];
+  [k: string]: unknown | undefined;
+}
 /**
- * Every automation; ``delivers`` is null when Discord's state can't be read.
+ * One message an automation delivered in the app.
  */
+export interface AutomationDeliveryRow {
+  announced: boolean;
+  delivered_at: number;
+  due_at: number;
+  failed: boolean;
+  id: string;
+  kind: string;
+  late: boolean;
+  name: string;
+  read: boolean;
+  session_id: string | null;
+  text: string;
+  [k: string]: unknown | undefined;
+}
 export interface AutomationList {
   automations: AutomationRow[];
-  delivers: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -774,6 +877,15 @@ export interface AutomationRow {
   runs: number;
   say: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * The automation a message came from, and when it was due (epoch seconds).
+ */
+export interface AutomationOrigin {
+  due_at: number;
+  kind: string;
+  late: boolean;
+  name: string;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
@@ -894,6 +1006,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  replace_from?: number | null;
   session_id: string;
   stream?: boolean;
 }
@@ -1041,6 +1154,7 @@ export interface ConfirmToolResponse {
  * Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.
  */
 export interface ConnectRequest {
+  allow_server_change?: boolean;
   api_key?: string | null;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -1429,6 +1543,13 @@ export interface DefaultPermissionModeResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * ``first`` is false when it was marked before, e.g. by another window.
+ */
+export interface DeliveryMarked {
+  first: boolean;
+  [k: string]: unknown | undefined;
+}
+/**
  * What the PC shows about access from the home network. Carries no secret.
  */
 export interface DeviceAccessStatus {
@@ -1599,6 +1720,16 @@ export interface DiscoveryCommitItem {
   entity?: string | null;
   sensitive?: boolean;
 }
+/**
+ * A drive setup needs more free space on, in decimal GB.
+ */
+export interface DiskShort {
+  free_gb: number;
+  free_up_gb: number;
+  model?: string | null;
+  need_gb: number;
+  path: string;
+}
 export interface DismissDownloadRequest {
   model_name: string;
 }
@@ -1658,7 +1789,7 @@ export interface DocumentStatusResponse {
  */
 export interface IndexProgressResponse {
   done: number;
-  phase: "reading" | "embedding";
+  phase: "starting" | "reading" | "embedding";
   total: number | null;
   [k: string]: unknown | undefined;
 }
@@ -2162,25 +2293,45 @@ export interface ImageSettingsUpdate {
   steps?: number | null;
 }
 /**
- * Request to index all supported documents in a folder.
+ * A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.
+ *
+ * ``POST /api/documents/index-folder`` answers with it at once, while
+ * ``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``
+ * returns the same shape as the job goes on. ``documents`` lists the files
+ * indexed so far, and the library lists them as soon as each finishes.
  */
-export interface IndexFolderRequest {
-  folder_path: string;
-  recursive?: boolean;
-}
-/**
- * Response from folder indexing operation.
- */
-export interface IndexFolderResponse {
+export interface IndexFolderJobResponse {
   documents?: DocumentResponse[];
+  error?: string | null;
   errors?: string[];
   failed?: number;
   failures?: FolderFailure[];
+  files?: IndexJobFile[];
+  folder: string;
   indexed?: number;
+  job_id: string;
+  recursive?: boolean;
   skipped?: number;
   skipped_files?: SkippedFile[];
   skipped_files_truncated?: boolean;
   skipped_images?: number;
+  state: "running" | "done" | "cancelled" | "failed";
+  total?: number;
+}
+/**
+ * One file of a folder indexing job, and how far it has got.
+ */
+export interface IndexJobFile {
+  chunk_count?: number;
+  chunks_done?: number | null;
+  chunks_total?: number | null;
+  doc_id?: string | null;
+  error?: string | null;
+  error_kind?: string | null;
+  file: string;
+  pages_done?: number | null;
+  pages_total?: number | null;
+  state: "queued" | "extracting" | "embedding" | "done" | "failed" | "cancelled";
 }
 /**
  * One file left out of folder indexing, with the reason it was left out.
@@ -2188,6 +2339,26 @@ export interface IndexFolderResponse {
 export interface SkippedFile {
   file: string;
   reason: "unsupported_type" | "credential_file";
+}
+/**
+ * Request to index all supported documents in a folder.
+ */
+export interface IndexFolderRequest {
+  folder_path: string;
+  recursive?: boolean;
+}
+/**
+ * Confirmation that a folder job was told to stop; files already added stay.
+ */
+export interface IndexJobCancelResponse {
+  cancelled: boolean;
+  job_id: string;
+}
+/**
+ * The folder jobs the server knows, running ones first.
+ */
+export interface IndexJobListResponse {
+  jobs?: IndexFolderJobResponse[];
 }
 export interface InferenceCommit {
   insights: InferenceCommitItem[];
@@ -2380,6 +2551,7 @@ export interface LoadedModelInfo {
   backend_source?: string | null;
   ctx_size?: number | null;
   device?: string | null;
+  experimental?: boolean;
   model_type?: string | null;
   name?: string | null;
   recipe?: string | null;
@@ -2622,6 +2794,15 @@ export interface MemoryEntity {
   [k: string]: unknown | undefined;
 }
 /**
+ * The damaged memory file, or nulls when it is sound.
+ */
+export interface MemoryHealthResponse {
+  damaged: boolean;
+  path?: string | null;
+  reason?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
  * One knowledge row (the embedding BLOB is never sent).
  */
 export interface MemoryKnowledgeItem {
@@ -2748,6 +2929,14 @@ export interface MemorySystemContextRefresh {
   [k: string]: unknown | undefined;
 }
 /**
+ * Where the damaged file is kept, and how many memories came back.
+ */
+export interface MemoryRepairResponse {
+  kept_at: string;
+  memories: number;
+  [k: string]: unknown | undefined;
+}
+/**
  * A conversation session summary.
  */
 export interface MemorySession {
@@ -2863,14 +3052,17 @@ export interface MessageListResponse {
 export interface MessageResponse {
   agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
+  automation?: AutomationOrigin | null;
   content: string;
   created_at: string;
   failed?: boolean;
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  no_answer?: boolean;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retry_of?: number | null;
   retryable?: boolean | null;
   role: string;
   session_id: string;
@@ -3208,6 +3400,7 @@ export interface PreflightReport {
   compatible?: boolean;
   detected_platform?: string | null;
   disk_free_gb?: number | null;
+  disk_short?: DiskShort | null;
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;
@@ -3265,6 +3458,7 @@ export interface ProviderActiveView {
   is_default: boolean;
   label: string | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -3730,6 +3924,9 @@ export interface SessionResponse {
   device?: string;
   document_ids?: string[];
   effective_model?: string | null;
+  icon?: string;
+  icon_hue?: string;
+  icon_is_custom?: boolean;
   id: string;
   inference_description?: string | null;
   inference_provider?: string | null;
@@ -4575,6 +4772,7 @@ export interface WarmUpStatus {
   device?: string | null;
   elapsed_seconds?: number | null;
   error?: string | null;
+  error_cause?: string | null;
   model?: string | null;
   prompt_tokens?: number | null;
   state: string;
@@ -4608,12 +4806,14 @@ export interface ThinkingRequest {
  * ``always`` answers "allow" and grants this exact invocation for the rest of
  * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
  * grant is kept for every chat, across restarts, instead
- * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
- * answered, so a late click cannot approve a newer prompt.
+ * (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+ * in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+ * prompt being answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
+  changes?: boolean;
   confirm_id?: string | null;
   everywhere?: boolean;
   session_id: string;
@@ -4750,6 +4950,8 @@ export interface UpdateSessionRequest {
   agent_type?: string | null;
   device?: string | null;
   document_ids?: string[] | null;
+  icon?: string | null;
+  icon_hue?: string | null;
   mail_provider?: string | null;
   private?: boolean | null;
   system_prompt?: string | null;

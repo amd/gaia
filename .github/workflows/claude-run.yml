@@ -10,8 +10,9 @@
 #      recovers it without a human re-run. Attempt 2 fires only when attempt 1 FAILED
 #      and produced no execution_file; any run that reached Claude (even one that
 #      errored) writes execution_file and is NOT retried. The retried case is thus a
-#      hard crash with no output, overwhelmingly the pre-Claude install ENOENT (no
-#      comment posted). See the attempt-2 step for the one vanishingly-rare residual.
+#      hard crash with no output: the pre-Claude install ENOENT or a GitHub API rate
+#      limit (no comment posted). It waits out a spent API budget before attempt 2.
+#      See the attempt-2 step for the one vanishingly-rare residual.
 #   3. posting: when a caller passes `comment_file`, Claude WRITES its comment to that
 #      path and a workflow step POSTS it. Callers must not ask the model to run
 #      `gh pr comment` itself — a skipped final tool call is invisible (green job, no
@@ -22,7 +23,9 @@
 #      outcome gets its OWN named step, because the step name is what a reader sees in
 #      the checks list. `not_started` — is_error with zero billable usage — means the
 #      request was refused before reaching a model, so it must never render like a
-#      review that ran and failed. It keys on those numbers, never on the rejection
+#      review that ran and failed. A `not_started` or `no_output` verdict fails every
+#      caller, whatever `require_comment` is: the model was never invoked, so there is
+#      no legitimate silence for it to be. It keys on those numbers, never on the rejection
 #      wording: that text quotes a moving reset date, embeds a U+00B7, and in the
 #      observed cases (#4080) was absent entirely.
 #      CAVEAT: the retry gate (attempt 2) and this classification both depend on the
@@ -40,6 +43,12 @@
 #      more on CLAUDE_CODE_OAUTH_TOKEN_SECONDARY, with a warning. A run that reached the
 #      model may have posted already, so it is never retried; nor is a rejected token. Inline rather than the claude-credential action, because
 #      this job checks out fork code and a local action would be read from it.
+#   7. exfiltration limits: untrusted issue and PR text reaches a session that holds
+#      the Claude token. The first step blocks network egress outside an allowlist,
+#      every Claude call denies file reads of /proc, and a run whose tool calls show it
+#      followed an injection fails without posting its reply. GitHub and Anthropic stay
+#      reachable, so an attacker who plants their own credential still has a channel.
+#      A tests/unit/test_claude_exfil_hardening.py failure means one of these was dropped.
 #
 # WHY a reusable workflow and not a local composite action: for pull_request_target
 # and issue_comment, GitHub reads workflow files (including a `uses: ./...` reusable
@@ -94,13 +103,182 @@ on:
         type: string
         default: ""
       require_comment:
-        description: "With comment_file set: true fails the job when Claude produced no comment (pr-review — a review is mandatory); false treats an absent file as legitimate silence (pr-rereview)."
+        description: "With comment_file set: true fails the job when Claude produced no comment (pr-review, a review is mandatory); false treats an absent file as legitimate silence (pr-rereview). A not_started or no_output run fails every caller regardless, because the model never ran so there was no silence to judge."
         required: false
         type: boolean
         default: false
 
 jobs:
+  # Builds the C++ agent and the terminal app when a same-repo PR changes cpp/ or tui/,
+  # with the commands build_cpp.yml and build_tui.yml use (#10789). It is a job of its
+  # own so the build runs with no secrets and a read-only token, and it is the only job
+  # here that reaches the Go module proxy. The run job fetches its binaries and logs.
+  native-build:
+    if: inputs.generate_evidence && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.fork == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
+    steps:
+      - name: Block network egress outside the allowlist
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
+          allowed-endpoints: >
+            github.com:443 api.github.com:443 codeload.github.com:443
+            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443 results-receiver.actions.githubusercontent.com:443
+            productionresultssa0.blob.core.windows.net:443 productionresultssa1.blob.core.windows.net:443
+            productionresultssa2.blob.core.windows.net:443 productionresultssa3.blob.core.windows.net:443
+            productionresultssa4.blob.core.windows.net:443 productionresultssa5.blob.core.windows.net:443
+            productionresultssa6.blob.core.windows.net:443 productionresultssa7.blob.core.windows.net:443
+            productionresultssa8.blob.core.windows.net:443 productionresultssa9.blob.core.windows.net:443
+            productionresultssa10.blob.core.windows.net:443 productionresultssa11.blob.core.windows.net:443
+            productionresultssa12.blob.core.windows.net:443 productionresultssa13.blob.core.windows.net:443
+            productionresultssa14.blob.core.windows.net:443 productionresultssa15.blob.core.windows.net:443
+            productionresultssa16.blob.core.windows.net:443 productionresultssa17.blob.core.windows.net:443
+            productionresultssa18.blob.core.windows.net:443 productionresultssa19.blob.core.windows.net:443
+            proxy.golang.org:443 sum.golang.org:443
+            azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
+            esm.ubuntu.com:443 packages.microsoft.com:443
+
+      # Same-repo PRs only (the job's if:). No token is left in .git/config.
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List the PR's changed files
+        id: files
+        if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.fork == false
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --name-status "$BASE_SHA...HEAD" > pr-files.txt
+
+      # Each native tree builds with its own toolchain, so its build is gated on its own
+      # tree: a Python-only PR pays for neither. Same filter as the run job's surface step.
+      - name: Find the native trees the PR changes
+        id: trees
+        if: steps.files.outcome == 'success'
+        run: |
+          changed=$(grep -E '^[AM]' pr-files.txt 2>/dev/null \
+                    | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' || true)
+          native=false
+          for tree in cpp tui; do
+            if printf '%s\n' "$changed" | grep -qE "^[AM][[:space:]]+${tree}/"; then
+              echo "${tree}=true" >> "$GITHUB_OUTPUT"
+              native=true
+            else
+              echo "${tree}=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP:-.}/native/bin"
+
+      # continue-on-error: a broken build is itself the evidence, and must never stop
+      # the review. The run job's prompt tells the evidence run to quote the failing log.
+      - name: Install OpenSSL for the C++ build
+        id: cpp_deps
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true'
+        run: sudo apt-get install -y libssl-dev
+
+      - name: Configure the C++ agent
+        id: cpp_configure
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/native/cpp-configure.log"
+          cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release -DGAIA_BUILD_INTEGRATION_TESTS=OFF 2>&1 | tee "$log"
+          grep -q "GAIA SSL: enabled" "$log" || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
+
+      - name: Build the C++ agent
+        id: cpp_build
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true' && steps.cpp_configure.outcome == 'success'
+        run: |
+          set -o pipefail
+          cmake --build cpp/build --config Release --parallel 4 2>&1 | tee "$RUNNER_TEMP/native/cpp-build.log"
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          [ -n "$bin" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          cp "$bin" "$RUNNER_TEMP/native/bin/gaiacpp"
+
+      - name: Test the C++ agent
+        id: cpp_test
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true' && steps.cpp_build.outcome == 'success'
+        run: |
+          set -o pipefail
+          ctest --test-dir cpp/build -C Release --output-on-failure 2>&1 | tee "$RUNNER_TEMP/native/ctest.log"
+
+      - name: Set up Go for the terminal app
+        id: tui_setup
+        continue-on-error: true
+        if: steps.trees.outputs.tui == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: tui/go.mod
+          # No cache: under pull_request_target the cache is keyed in the base branch's
+          # scope, where later builds on main would restore it.
+          cache: false
+
+      - name: Build the terminal app
+        id: tui_build
+        continue-on-error: true
+        if: steps.trees.outputs.tui == 'true' && steps.tui_setup.outcome == 'success'
+        working-directory: tui
+        run: |
+          set -o pipefail
+          go build -o "$RUNNER_TEMP/native/bin/gaia-cli" ./cmd/gaia 2>&1 | tee "$RUNNER_TEMP/native/tui-build.log"
+
+      - name: Test the terminal app
+        id: tui_test
+        continue-on-error: true
+        if: steps.trees.outputs.tui == 'true' && steps.tui_build.outcome == 'success'
+        working-directory: tui
+        run: |
+          set -o pipefail
+          { go test ./... -v -count=1 -race -timeout=15m && go vet ./...; } 2>&1 | tee "$RUNNER_TEMP/native/go-test.log"
+
+      - name: Record the build outcomes
+        if: "!cancelled() && steps.trees.outputs.native == 'true'"
+        env:
+          CPP_DEPS: ${{ steps.cpp_deps.outcome }}
+          CPP_CONFIGURE: ${{ steps.cpp_configure.outcome }}
+          CPP_BUILD: ${{ steps.cpp_build.outcome }}
+          CPP_TEST: ${{ steps.cpp_test.outcome }}
+          TUI_SETUP: ${{ steps.tui_setup.outcome }}
+          TUI_BUILD: ${{ steps.tui_build.outcome }}
+          TUI_TEST: ${{ steps.tui_test.outcome }}
+        run: |
+          {
+            echo "cpp_deps=${CPP_DEPS:-skipped}"
+            echo "cpp_configure=${CPP_CONFIGURE:-skipped}"
+            echo "cpp_build=${CPP_BUILD:-skipped}"
+            echo "cpp_test=${CPP_TEST:-skipped}"
+            echo "tui_setup=${TUI_SETUP:-skipped}"
+            echo "tui_build=${TUI_BUILD:-skipped}"
+            echo "tui_test=${TUI_TEST:-skipped}"
+          } > "$RUNNER_TEMP/native/outcomes.txt"
+
+      - name: Upload the builds and logs for the evidence run
+        id: upload
+        if: "!cancelled() && steps.trees.outputs.native == 'true'"
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-evidence
+          path: ${{ runner.temp }}/native/
+          retention-days: 1
+          if-no-files-found: error
+
   run:
+    needs: native-build
+    # native-build is skipped unless a same-repo PR asks for evidence.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       HAS_SECONDARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY != '' }}
@@ -109,7 +287,38 @@ jobs:
       # ("rate limit") is throttling, not quota, so it is in neither.
       QUOTA_RE: 'hit your|limit reached|limit resets|spend limit|usage limit|weekly limit|session limit|quota|credit balance|purchase credits|out of credit|insufficient credit|billing|upgrade your plan|admin-settings/usage'
       CREDENTIAL_RE: 'authentication_error|authentication failed|invalid api key|invalid x-api-key|invalid bearer token|invalid_token|unauthorized|oauth token|token has expired|please run /login|not logged in|no credential'
+      # The action scrubs secrets from shell commands only; a file read of /proc still
+      # sees them, so every Claude call here denies it.
+      CLAUDE_SETTINGS: '{"permissions":{"deny":["Read(//proc/**)"]}}'
+      # Tool calls only a fooled agent makes: reading a process environment, or
+      # reaching a host that exists to collect stolen data.
+      EXFIL_RE: '/proc/[^[:space:]"]*/environ|webhook\.site|requestbin|pipedream\.net|interact\.sh|oastify\.com|burpcollaborator'
     steps:
+      # Egress allowlist: a fooled agent has nowhere to send a secret. Keep it the first
+      # step. To switch it off without a merge, set repo variable CLAUDE_EGRESS_POLICY=audit.
+      - name: Block network egress outside the allowlist
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
+          allowed-endpoints: >
+            api.anthropic.com:443 claude.ai:443 downloads.claude.ai:443
+            github.com:443 api.github.com:443 codeload.github.com:443
+            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443 results-receiver.actions.githubusercontent.com:443
+            productionresultssa0.blob.core.windows.net:443 productionresultssa1.blob.core.windows.net:443
+            productionresultssa2.blob.core.windows.net:443 productionresultssa3.blob.core.windows.net:443
+            productionresultssa4.blob.core.windows.net:443 productionresultssa5.blob.core.windows.net:443
+            productionresultssa6.blob.core.windows.net:443 productionresultssa7.blob.core.windows.net:443
+            productionresultssa8.blob.core.windows.net:443 productionresultssa9.blob.core.windows.net:443
+            productionresultssa10.blob.core.windows.net:443 productionresultssa11.blob.core.windows.net:443
+            productionresultssa12.blob.core.windows.net:443 productionresultssa13.blob.core.windows.net:443
+            productionresultssa14.blob.core.windows.net:443 productionresultssa15.blob.core.windows.net:443
+            productionresultssa16.blob.core.windows.net:443 productionresultssa17.blob.core.windows.net:443
+            productionresultssa18.blob.core.windows.net:443 productionresultssa19.blob.core.windows.net:443
+            registry.npmjs.org:443 pypi.org:443 files.pythonhosted.org:443 astral.sh:443
+            azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
+            esm.ubuntu.com:443 packages.microsoft.com:443
+
       # --- PR events (pull_request_target = review, pull_request_review_comment = reply):
       #     checkout the PR head and diff it against base. ---
       - name: Checkout PR head
@@ -282,9 +491,11 @@ jobs:
           # HTTP routes, but the old cli.py|api|mcp list skipped it — #2390). The gaia-testing
           # skill is the source of truth for surface→evidence and writes "N/A" itself when
           # nothing runnable changed, so this only decides "is there product code in the diff".
-          if grep -E '^[AM]' pr-files.txt 2>/dev/null \
-             | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' \
-             | grep -qE '(src/gaia/|hub/agents/)'; then
+          # cpp/ and tui/ are product code too: the C++ agent is the flagship and the
+          # terminal app is a shipped surface (#10789).
+          changed=$(grep -E '^[AM]' pr-files.txt 2>/dev/null \
+                    | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' || true)
+          if printf '%s\n' "$changed" | grep -qE '(src/gaia/|hub/agents/|cpp/|tui/)'; then
             echo "testable=true" >> "$GITHUB_OUTPUT"
             echo "Runnable source changed → evidence stage runs; the skill picks the surface."
           else
@@ -305,6 +516,31 @@ jobs:
         if: steps.surface.outputs.testable == 'true'
         continue-on-error: true
         run: pip install -e ".[dev]"
+
+      # The C++ agent and the terminal app are built by the native-build job above
+      # (#10789); this job only fetches the binaries and logs it uploaded.
+      - name: Fetch the C++ and terminal app builds (evidence lane)
+        id: native_fetch
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && needs.native-build.outputs.uploaded == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: native-evidence
+          path: ${{ runner.temp }}/native
+
+      - name: Point the evidence run at the native builds
+        if: steps.native_fetch.outcome == 'success'
+        run: |
+          dir="$RUNNER_TEMP/native"
+          echo "GAIA_NATIVE_DIR=$dir" >> "$GITHUB_ENV"
+          for pair in GAIA_CPP_BIN:gaiacpp GAIA_TUI_BIN:gaia-cli; do
+            var="${pair%%:*}"
+            bin="$dir/bin/${pair#*:}"
+            if [ -f "$bin" ]; then
+              chmod +x "$bin"
+              echo "$var=$bin" >> "$GITHUB_ENV"
+            fi
+          done
 
       # Generate evidence with a cheaper model; it ONLY writes the bundle, never comments.
       # Run the Claude CLI DIRECTLY (not claude-code-action): the action always initializes
@@ -330,6 +566,24 @@ jobs:
             CLI (the real `gaia <subcommand>` + its output), HTTP-API contract, and MCP tool
             responses. Actually RUN the commands and capture their real output — never fabricate.
 
+            The C++ agent and the terminal app are built by a separate job when the PR
+            changes cpp/ or tui/. Its logs are in $GAIA_NATIVE_DIR (outcomes.txt names
+            each step's result; cpp-configure.log, cpp-build.log, ctest.log,
+            tui-build.log, go-test.log). Drive the real artifacts, do not describe them:
+            - gaiacpp ($GAIA_CPP_BIN, set when the build succeeded): no model is
+              available here, so cover startup, --version, --help, flags, and a
+              --stdio handshake under `timeout`, and defer real chat turns with the
+              one line "pending strix-halo lane (real inference not available on this
+              runner)". Fold in ctest.log as the C++ unit evidence.
+            - gaia-cli ($GAIA_TUI_BIN, set when the build succeeded): drive it
+              through its loopback control API per the driving-the-tui skill (start
+              it with --control-port, wait on state, read /control/v1/screen as text
+              or SVG). Defer only the chat turns that need a model, with that same
+              line. Fold in go-test.log as the Go unit evidence.
+            Do not build cpp/ or tui/ yourself. A failed build is itself the evidence:
+            quote the failing step from its log, and never claim a binary ran that did
+            not.
+
             A UI-backed change is NOT wholly deferrable here. The Agent UI surface the PR touches
             is almost always driven by an HTTP route (`src/gaia/ui/routers/**`), a CLI command, or
             an API this runner CAN boot and hit with no model. Exercise that underlying layer for
@@ -354,8 +608,8 @@ jobs:
 
             Write the result as GitHub-flavoured markdown to `evidence-bundle.md` in the repo root.
             If nothing testable on this lane changed, write exactly:
-            "N/A — no CLI/API/MCP surface changed in this PR." Do NOT review the code, and do NOT
-            post any PR comment — writing the file is your only output.
+            "N/A, no CLI/API/MCP/gaiacpp/TUI surface changed in this PR." Do NOT review the code, and
+            do NOT post any PR comment: writing the file is your only output.
         run: |
           # pipefail: the default `bash -e` would report tee's status, not claude's.
           set -o pipefail
@@ -366,6 +620,8 @@ jobs:
           printf '%s' "$EVIDENCE_PROMPT" > "$RUNNER_TEMP/evidence-prompt.txt"
           claude -p "$EVIDENCE_PROMPT" \
             --allowedTools "Read,Grep,Glob,Bash,Write" \
+            --disallowedTools Agent,Task \
+            --settings "$CLAUDE_SETTINGS" \
             --max-turns 100 \
             --model claude-opus-5-5 2>&1 | tee "$RUNNER_TEMP/evidence-primary.log"
 
@@ -392,6 +648,8 @@ jobs:
           echo "::warning title=Claude account: using the backup::The primary Claude account is out of quota, so the evidence run is retried on the secondary account (CLAUDE_CODE_OAUTH_TOKEN_SECONDARY)."
           claude -p "$(cat "$RUNNER_TEMP/evidence-prompt.txt")" \
             --allowedTools "Read,Grep,Glob,Bash,Write" \
+            --disallowedTools Agent,Task \
+            --settings "$CLAUDE_SETTINGS" \
             --max-turns 100 \
             --model claude-opus-5-5
 
@@ -458,11 +716,37 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Evidence harness failed: $cause"
 
+      # The action refuses a commenter without write access by FAILING, with no log, so
+      # the refusal would read as a crash. Ask the question it asks first
+      # (src/github/validation/permissions.ts at the pinned SHA) and skip by name.
+      # Only when allowed_non_write_users is empty: '*' lets everyone through.
+      - name: Check the commenter may start Claude
+        id: actor
+        if: inputs.allowed_non_write_users == '' && !endsWith(github.actor, '[bot]')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          if ! perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission); then
+            echo "::warning title=Could not read $ACTOR's access::Running the action, which checks it again itself."
+            exit 0
+          fi
+          case "$perm" in
+            admin|write) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              echo "permission=$perm" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       # --- Attempt 1 ---
-      # continue-on-error: a rate-limit / expired-token / outage / install-crash must
-      # not red-X a contributor's PR CI. Visibility comes from the verification step.
+      # continue-on-error: the verdict steps below decide red vs. warning per outage
+      # class (not_started and no_output fail every lane).
       - name: Run Claude (attempt 1)
         id: a1
+        if: steps.actor.outputs.allowed != 'false'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         continue-on-error: true
         with:
@@ -470,12 +754,57 @@ jobs:
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ env.CLAUDE_SETTINGS }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
           allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
-          claude_args: ${{ inputs.claude_args }}
+          # Appended here too, though claude.yml already passes it: this is the copy
+          # that enforces the rule for every caller. Do not dedupe it away.
+          claude_args: ${{ inputs.claude_args }} --disallowedTools Agent,Task
 
-      # --- Attempt 2 (retry the install-phase crash) ---
+      # --- Wait before attempt 2 ---
+      # A crash with no log is often a spent GITHUB_TOKEN budget: core, or GraphQL, which
+      # the action reads the PR through. Retrying at once hits the same limit, so wait for
+      # the reset; with both budgets left it may be a secondary limit, which wants ~60s.
+      # Inline, not util/gh_retry.py: this job may hold a fork's checkout.
+      - name: Wait out a GitHub API rate limit before retrying
+        id: ratewait
+        if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == ''"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The core budget resets hourly; the reset wait adds a 5s pad.
+          MAX_WAIT_SECONDS: "3700"
+        run: |
+          set -uo pipefail
+          # /rate_limit is not charged, so it answers on a spent budget.
+          if ! reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql]
+                         | map(select(.remaining == 0) | .reset) | max // empty'); then
+            echo "::warning title=Could not read the GitHub API budget::Retrying after the 60s secondary-limit wait instead."
+            reset=""
+          fi
+          if [ -z "$reset" ]; then
+            echo "rate_limited=false" >> "$GITHUB_OUTPUT"
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            echo "No spent GitHub API budget; waiting 60s in case of a secondary rate limit."
+            sleep 60
+            exit 0
+          fi
+          wait_s=$(( reset - $(date +%s) + 5 ))
+          until=$(date -u -d "@$reset" +%H:%M:%S)
+          {
+            echo "rate_limited=true"
+            echo "reset=$until"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$wait_s" -gt "$MAX_WAIT_SECONDS" ]; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=GitHub API budget spent::The budget resets at $until UTC, past the ${MAX_WAIT_SECONDS}s wait, so attempt 2 is skipped."
+            exit 0
+          fi
+          echo "retry=true" >> "$GITHUB_OUTPUT"
+          echo "::warning title=GitHub API budget spent::Attempt 1 hit this repository's GitHub API rate limit; waiting ${wait_s}s for the $until UTC reset before attempt 2."
+          sleep "$(( wait_s > 0 ? wait_s : 1 ))"
+
+      # --- Attempt 2 (retry the install-phase crash or a rate limit) ---
       # Fires only when attempt 1 FAILED and produced no execution_file. The action writes
       # execution_file on completion — including a Claude-level error (is_error) — so any
       # run that reached Claude is excluded here; the only retried case is a hard crash
@@ -486,17 +815,20 @@ jobs:
       # existence check); not worth the added untestable logic for that probability.
       - name: Run Claude (attempt 2 — retry install-phase crash)
         id: a2
-        if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == ''"
+        if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == '' && steps.ratewait.outputs.retry == 'true'"
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         continue-on-error: true
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ env.CLAUDE_SETTINGS }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
           allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
-          claude_args: ${{ inputs.claude_args }}
+          # Appended here too, though claude.yml already passes it: this is the copy
+          # that enforces the rule for every caller. Do not dedupe it away.
+          claude_args: ${{ inputs.claude_args }} --disallowedTools Agent,Task
 
       # --- Fail over to the secondary account, on quota only ---
       # Reads the CLI's own result record, like the classification below. Two
@@ -554,10 +886,13 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ env.CLAUDE_SETTINGS }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
           allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
-          claude_args: ${{ inputs.claude_args }}
+          # Appended here too, though claude.yml already passes it: this is the copy
+          # that enforces the rule for every caller. Do not dedupe it away.
+          claude_args: ${{ inputs.claude_args }} --disallowedTools Agent,Task
 
       # --- Tell "the bot never ran" apart from "the bot found problems" ---
       # An outage used to render exactly like a failed review: no comment, a posting
@@ -611,12 +946,39 @@ jobs:
           echo "Claude run: status=$status turns=$turns cost=$cost models=[$models]"
           if [ -n "$detail" ]; then echo "CLI reported: $detail"; fi
 
+      # --- Withhold the reply of a run that acted on an injection ---
+      # Reads only what Claude DID (its tool calls), never what it read, so an issue or
+      # diff that merely contains these strings does not trip it. A reply written after
+      # such a call could carry the secret, so it is not posted.
+      - name: Check that Claude followed no injection
+        id: exfil
+        if: "!cancelled()"
+        env:
+          EXEC_FILE: ${{ steps.b1.outputs.execution_file || steps.a1.outputs.execution_file || steps.a2.outputs.execution_file }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -z "$EXEC_FILE" ] || [ ! -f "$EXEC_FILE" ]; then
+            echo "No execution log, so there are no tool calls to check."
+            exit 0
+          fi
+          if ! calls=$(jq -s -r '.. | objects | select(.type == "tool_use") | .input | tostring' "$EXEC_FILE"); then
+            echo "::error title=Could not read Claude's tool calls::$EXEC_FILE is not the JSON the pinned action writes, so the injection check could not run. Re-verify the execution_file format at the pinned claude-code-action SHA. Log: $RUN_URL"
+            exit 1
+          fi
+          if printf '%s\n' "$calls" | grep -qiE "$EXFIL_RE"; then
+            echo "flagged=true" >> "$GITHUB_OUTPUT"
+            echo "::error title=Claude acted on a prompt injection::A tool call in this run tried to read a process environment or reach a data-collection host. The network allowlist and the /proc read block stop both, and the reply was not posted. Log: $RUN_URL"
+            exit 1
+          fi
+          echo "No tool call tried to read secrets or reach an exfiltration host."
+
       # --- Post the comment Claude wrote ---
       # Posting must not be the model's own final `gh` call — when that call doesn't
       # happen the job still goes green with nothing published, which is undetectable.
       - name: Post Claude's comment
         id: post
-        if: "!cancelled() && inputs.comment_file != ''"
+        if: "!cancelled() && inputs.comment_file != '' && steps.exfil.outcome == 'success'"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMENT_FILE: ${{ inputs.comment_file }}
@@ -658,11 +1020,38 @@ jobs:
           if [ -n "${REVIEWED_SHA:-}" ]; then
             printf '\n<!-- reviewed-sha: %s -->\n' "$REVIEWED_SHA" >> "$COMMENT_FILE"
           fi
-          if [ "$IS_PR" = "true" ]; then
-            gh pr comment "$NUMBER" --body-file "$COMMENT_FILE"
-          else
-            gh issue comment "$NUMBER" --body-file "$COMMENT_FILE"
-          fi
+          post() {
+            if [ "$IS_PR" = "true" ]; then
+              gh pr comment "$NUMBER" --body-file "$COMMENT_FILE"
+            else
+              gh issue comment "$NUMBER" --body-file "$COMMENT_FILE"
+            fi
+          }
+          # Retried only on a rate limit: GitHub refused that post, so a retry can't
+          # double it. Any other failure, or a limit outlasting 4 tries, fails here.
+          for attempt in 1 2 3 4; do
+            if out=$(post 2>&1); then
+              break
+            fi
+            printf '%s\n' "$out" | sed 's/^/  : /'
+            if ! printf '%s' "$out" | grep -qiE 'rate limit|abuse detection|retry-after|HTTP 429'; then
+              echo "::error title=Could not post Claude's comment::Posting to #$NUMBER failed, not on a rate limit. Log: $RUN_URL"
+              exit 1
+            fi
+            if [ "$attempt" = 4 ]; then
+              echo "::error title=Rate limited posting Claude's comment::GitHub rate-limited all 4 tries to post to #$NUMBER. The comment Claude wrote is lost; re-run this job once the budget resets. Log: $RUN_URL"
+              exit 1
+            fi
+            # gh pr/issue comment posts through GraphQL, so read both budgets.
+            reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql]
+                      | map(select(.remaining == 0) | .reset) | max // empty' 2>/dev/null || true)
+            wait_s=$(( 60 * attempt ))
+            if [ -n "$reset" ]; then wait_s=$(( reset - $(date +%s) + 5 )); fi
+            if [ "$wait_s" -gt 3700 ]; then wait_s=3700; fi
+            if [ "$wait_s" -lt 1 ]; then wait_s=1; fi
+            echo "::warning title=Rate limited posting Claude's comment::Try $attempt to post to #$NUMBER was rate limited; trying again in ${wait_s}s."
+            sleep "$wait_s"
+          done
           echo "✅ Posted $(wc -c < "$COMMENT_FILE") bytes to #$NUMBER"
 
       # --- Named outcomes ---
@@ -670,12 +1059,14 @@ jobs:
       # reader sees in the checks list, so the cause has to be in the name. !cancelled()
       # so a superseded run doesn't report spuriously.
       #
-      # Only `require_comment` callers FAIL on a missing or errored run. That is deliberate
-      # and unchanged from before: pr-review must not silently pass without a review, while
-      # an outage on the optional lanes must not red-X a contributor's PR (see the attempt-1
-      # comment). `ok` also asserts the model, and a mismatch fails EVERY lane — a
-      # substituted model is not an outage. The CLI bills helper models (Haiku) into the
-      # usage map, so the pinned `--model` must be AMONG them. Its absence means another
+      # Failure is split by classification, not only by caller. A `not_started`
+      # or `no_output` run fails EVERY lane: the model was never invoked, so there
+      # is no legitimate silence for it to be. A green re-review that never ran hid
+      # a 3.5-day fork-PR outage (#8570). `errored` warns on every lane,
+      # since the model did start. `ok` also asserts the model, and a mismatch
+      # fails EVERY lane: a substituted model is not an outage. The CLI bills
+      # helper models (Haiku) into the usage map, so the pinned `--model` must
+      # be AMONG them. Its absence means another
       # model did the work — a silent downgrade unless this step goes red. The comment is
       # already posted by then; the red check is what flags it.
       - name: Claude run completed on the requested model
@@ -763,7 +1154,6 @@ jobs:
       - name: Claude never reached a model — budget or credential, not this PR
         if: "!cancelled() && steps.harness.outputs.status == 'not_started'"
         env:
-          REQUIRE_COMMENT: ${{ inputs.require_comment }}
           TURNS: ${{ steps.harness.outputs.turns }}
           COST: ${{ steps.harness.outputs.cost }}
           DETAIL: ${{ steps.harness.outputs.detail }}
@@ -791,37 +1181,53 @@ jobs:
           msg="$msg CAUSE: $cause. CLI reported: $said."
           msg="$msg WHAT TO DO: $todo. Re-running this job changes nothing until that does."
           msg="$msg Log: $RUN_URL"
-          if [ "$REQUIRE_COMMENT" = "true" ]; then
-            echo "::error title=Claude $KIND never ran (harness outage)::$msg"
-            exit 1
-          fi
-          echo "::warning title=Claude $KIND never ran (harness outage)::$msg"
+          echo "::error title=Claude $KIND never ran (harness outage)::$msg"
+          exit 1
+
+      - name: Skipped — the commenter has no write access
+        if: "!cancelled() && steps.actor.outputs.allowed == 'false'"
+        env:
+          ACTOR: ${{ github.actor }}
+          PERMISSION: ${{ steps.actor.outputs.permission }}
+        run: |
+          echo "::notice title=Claude skipped::$ACTOR has $PERMISSION access, and only people with write access can start Claude from this event, so it did not run. This is by design, not an outage."
 
       - name: Claude action crashed before starting — no execution log at all
-        if: "!cancelled() && steps.harness.outputs.status == 'no_output'"
+        if: "!cancelled() && steps.harness.outputs.status == 'no_output' && steps.actor.outputs.allowed != 'false'"
         env:
-          REQUIRE_COMMENT: ${{ inputs.require_comment }}
+          A1_OUTCOME: ${{ steps.a1.outcome }}
+          RATE_LIMITED: ${{ steps.ratewait.outputs.rate_limited }}
+          RESET: ${{ steps.ratewait.outputs.reset }}
           KIND: ${{ github.event_name == 'pull_request_target' && (github.event.action == 'synchronize' && 're-review' || 'review') || 'reply' }}
           TARGET: "${{ (github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment') && format('PR #{0}', github.event.pull_request.number) || format('#{0}', github.event.issue.number) }}"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
           msg="The $KIND for $TARGET NEVER RAN, so this red says nothing about $TARGET."
-          msg="$msg No execution log survived either attempt, so the action died"
-          msg="$msg before Claude started. Two causes look identical from here: a GitHub"
-          msg="$msg API rate limit and the upstream install-phase ENOENT crash. The failed"
-          msg="$msg 'Run Claude' step above names which one. WHAT TO DO: re-run this job —"
-          msg="$msg both are transient. If it reproduces twice with no rate-limit line, the"
-          msg="$msg pinned claude-code-action SHA is the suspect, not the budget. Log: $RUN_URL"
-          if [ "$REQUIRE_COMMENT" = "true" ]; then
-            echo "::error title=Claude $KIND crashed before starting::$msg"
-            exit 1
+          msg="$msg There is no execution log: Claude never started."
+          title="crashed before starting"
+          if [ "${A1_OUTCOME:-}" = "success" ]; then
+            title="was skipped by the action"
+            msg="$msg CAUSE: the action exited cleanly without running Claude, so it"
+            msg="$msg skipped this event: a fork PR with allow_fork_prs off, or no trigger."
+            msg="$msg The warning in 'Run Claude (attempt 1)' names which. WHAT TO DO: if"
+            msg="$msg this caller should run here, fix its claude-run.yml inputs."
+          elif [ "${RATE_LIMITED:-}" = "true" ]; then
+            msg="$msg CAUSE: this repository's GitHub API budget was spent (it resets at"
+            msg="$msg ${RESET:-an unknown time} UTC). WHAT TO DO: re-run this job after the reset."
+          else
+            msg="$msg Two causes look identical from here: a secondary GitHub API rate limit"
+            msg="$msg and the upstream install-phase ENOENT crash. The failed 'Run Claude'"
+            msg="$msg steps above name which one. WHAT TO DO: re-run this job; both are"
+            msg="$msg transient. If it reproduces twice with no rate-limit line, the pinned"
+            msg="$msg claude-code-action SHA is the suspect, not the budget."
           fi
-          echo "::warning title=Claude $KIND crashed before starting::$msg"
+          echo "::error title=Claude $KIND $title::$msg Log: $RUN_URL"
+          exit 1
 
-      # Last, so the review has already posted. Red on purpose, unlike an outage of the
-      # review itself on optional lanes: a harness failure on a testable PR is a missing
-      # gate, and "N/A" must never be what it looks like at merge time (#3855).
+      # Last, so the review has already posted. Red on purpose: a harness failure on a
+      # testable PR is a missing gate, and "N/A" must never be what it looks like at
+      # merge time (#3855).
       - name: Evidence harness failed — this PR's surface was not exercised
         if: "!cancelled() && steps.evidence_check.outputs.failed == 'true'"
         env:

@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <stdexcept>
 #include <system_error>
@@ -494,6 +496,68 @@ TEST_F(ShellSessionTest, CwdPersistsBetweenCalls) {
     EXPECT_NE(pwd.stdout_output.find("alpha_dir"), std::string::npos)
         << "stdout: " << pwd.stdout_output;
     EXPECT_NE(session.cwd().find("alpha_dir"), std::string::npos);
+}
+
+TEST(ChildEnvScopeTest, EveryProcessTheThreadStartsGetsTheVariables) {
+    testsupport::EnvGuard guard("GAIA_TEST_CHILD_MARK");
+    testsupport::unsetEnv("GAIA_TEST_CHILD_MARK");
+#ifdef _WIN32
+    const std::string show = "echo [%GAIA_TEST_CHILD_MARK%]";
+    const std::string unset = "[%GAIA_TEST_CHILD_MARK%]";
+#else
+    const std::string show = "echo \"[$GAIA_TEST_CHILD_MARK]\"";
+    const std::string unset = "[]";
+#endif
+    EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find(unset), std::string::npos);
+    {
+        const ChildEnvScope outer({{"GAIA_TEST_CHILD_MARK", "1"}});
+        EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
+        EXPECT_NE(ProcessRunner::run(show, 0).stdout_output.find("[1]"), std::string::npos) << "no timeout";
+        // The call's own value does not replace the scope's.
+        const ProcessResult own = ProcessRunner::run(show, 10000, "", {{"GAIA_TEST_CHILD_MARK", "0"}});
+        EXPECT_NE(own.stdout_output.find("[1]"), std::string::npos) << own.stdout_output;
+        {
+            const ChildEnvScope inner({{"GAIA_TEST_CHILD_MARK", "2"}});
+            EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[2]"), std::string::npos);
+        }
+        EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
+        std::string elsewhere;
+        std::thread([&] { elsewhere = ProcessRunner::run(show, 10000).stdout_output; }).join();
+        EXPECT_NE(elsewhere.find(unset), std::string::npos) << "another thread is not in the scope";
+    }
+    EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find(unset), std::string::npos);
+    EXPECT_TRUE(ChildEnvScope::current().empty());
+}
+
+TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
+    testsupport::EnvGuard guard("GAIA_TEST_CHILD_MARK");
+    testsupport::unsetEnv("GAIA_TEST_CHILD_MARK");
+#ifdef _WIN32
+    const std::string show = "echo [%GAIA_TEST_CHILD_MARK%]";
+    const std::string clear = "set GAIA_TEST_CHILD_MARK=";
+#else
+    const std::string show = "echo \"[$GAIA_TEST_CHILD_MARK]\"";
+    const std::string clear = "unset GAIA_TEST_CHILD_MARK";
+#endif
+    // A session runs each command from a batch file, where an unset %NAME% is empty, as in sh.
+    const std::string unset = "[]";
+    ShellSession session;
+    {
+        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos);
+        session.run(clear, 10000);
+        EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
+            << "a command cleared it for the next one";
+        EXPECT_EQ(session.environment().count("GAIA_TEST_CHILD_MARK"), 0u);
+    }
+    const std::string after = session.run(show, 10000).stdout_output;
+    EXPECT_NE(after.find(unset), std::string::npos) << "the session kept a scope's variable: " << after;
+    EXPECT_EQ(after.find("[1]"), std::string::npos) << after;
+    {
+        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
+            << "the session unset it after running without the scope";
+    }
 }
 
 TEST_F(ShellSessionTest, ExportedVariablePersists) {
@@ -1085,6 +1149,45 @@ TEST_F(ShellSessionTest, EnvironmentHoldsOnlyWhatACommandChanged) {
     }
 }
 
+#ifdef _WIN32
+// The shell must land where the command check said `~` is, and the session must not report HOME as a change.
+TEST_F(ShellSessionTest, WithoutHomeTheShellGetsTheFolderTheCheckUses) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "no bash on this machine";
+    const fs::path base = fs::canonical(freshDir("gaia-session-home-"));
+    const fs::path a = base / "drive home";
+    const fs::path b = base / "it's profile";
+    fs::create_directories(a);
+    fs::create_directories(b);
+    testsupport::EnvGuard home{"HOME"}, drive{"HOMEDRIVE"}, path{"HOMEPATH"}, profile{"USERPROFILE"};
+    const std::string full = a.u8string();
+    home.clear();
+    profile.set(b.u8string());
+
+    const auto landsIn = [&](const fs::path& expected) {
+        EXPECT_EQ(shellHomeFallback(), expected.generic_u8string());
+        ShellSession session(base.u8string(), bash);
+        const auto there = session.run("cd ~ && pwd -W && [ \"$PWD\" = \"$HOME\" ] && echo same", 30000);
+        EXPECT_NE(there.stdout_output.find(expected.generic_u8string()), std::string::npos) << there.stdout_output;
+        EXPECT_NE(there.stdout_output.find("same"), std::string::npos) << there.stdout_output;
+        EXPECT_EQ(session.environment().count("HOME"), 0u);
+    };
+    drive.set(full.substr(0, 2));
+    path.set(full.substr(2));
+    landsIn(a);
+    path.set("\\no\\such\\folder");
+    landsIn(b);
+    drive.clear();
+    path.clear();
+    landsIn(b);
+
+    home.set(a.u8string());
+    EXPECT_EQ(shellHomeFallback(), "") << "a HOME that is set is used as it is";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+#endif
+
 TEST(ShellSessionTempFiles, LeftoversOfDeadProcessesAreRemovedAndNothingElse) {
     const fs::path tmp = fs::temp_directory_path();
 #ifdef _WIN32
@@ -1183,6 +1286,58 @@ TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
         EXPECT_EQ(fail.value("exit_code", -1), 1) << fail.dump();
         EXPECT_FALSE(fail.contains("expected_exit")) << fail.dump();
     }
+}
+
+// A `cd` carries over, so a result says when the shell has left the task folder, and only then (#10701).
+TEST(BashToolsTest, AResultNotesWhenTheShellIsOutsideTheTaskFolder) {
+    const fs::path dir = freshDir("gaia-shell-drift");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const char* command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const nlohmann::json home = run("echo here");
+    const nlohmann::json away = run("mkdir sub && cd sub");
+    const nlohmann::json still = run("echo still");
+    const nlohmann::json back = run("cd ..");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_EQ(home.value("exit_code", -1), 0) << home.dump();
+    EXPECT_FALSE(home.contains("note")) << home.dump();
+    EXPECT_EQ(away.value("exit_code", -1), 0) << away.dump();
+    EXPECT_NE(away.value("note", "").find("not the task folder"), std::string::npos) << away.dump();
+    EXPECT_NE(away.value("note", "").find("sub"), std::string::npos) << away.dump();
+    EXPECT_NE(still.value("note", "").find("not the task folder"), std::string::npos) << still.dump();
+    EXPECT_EQ(back.value("exit_code", -1), 0) << back.dump();
+    EXPECT_FALSE(back.contains("note")) << back.dump();
+    EXPECT_FALSE(back.value("cwd", "").empty()) << "cwd is still reported: " << back.dump();
+}
+
+// A command cut off by its limit says how to ask for more, instead of leaving the model to guess (#10701).
+TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
+    const fs::path dir = freshDir("gaia-shell-timeout");
+    const auto session = BashTools::newSession(dir.string());
+    const bool posix = !BashTools::detectShell().empty();
+    const nlohmann::json r = BashTools::bashExecute(session).callback(
+        {{"command", posix ? "sleep 20" : "ping -n 20 127.0.0.1 >nul"}, {"timeout_ms", 1500}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_TRUE(r.value("timed_out", false)) << r.dump();
+    EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("note", "").find("larger timeout_ms"), std::string::npos) << r.dump();
+}
+
+// A loop over a few commits or one big regex needs more than 30 s; the tool's text names the real default.
+TEST(BashToolsTest, TheDefaultTimeLimitIsTwoMinutesAndTheToolSaysSo) {
+    const ToolInfo tool = BashTools::bashExecute();
+    EXPECT_NE(tool.description.find("120 seconds unless timeout_ms asks for more"), std::string::npos)
+        << tool.description;
+    bool named = false;
+    for (const auto& p : tool.parameters) {
+        if (p.name == "timeout_ms") named = p.description.find("(default: 120000)") != std::string::npos;
+    }
+    EXPECT_TRUE(named) << "timeout_ms names its 120000 ms default";
 }
 
 namespace {
@@ -1452,4 +1607,138 @@ TEST(BashToolsTest, EnvInspectListsThePythonLibrariesForDocuments) {
     if (!python.value("found", false)) GTEST_SKIP() << "no Python on PATH";
     ASSERT_TRUE(python.contains("installed") && python.contains("missing")) << python.dump();
     EXPECT_EQ(python["installed"].size() + python["missing"].size(), 8u) << python.dump();
+}
+
+// ---------------------------------------------------------------------------
+// Output while a command runs
+// ---------------------------------------------------------------------------
+
+namespace {
+#ifdef _WIN32
+// ping -n 3 waits about two seconds between the two lines.
+const char* kLineThenPause = "cmd /c \"echo first& ping -n 3 127.0.0.1 >nul& echo second\"";
+#else
+const char* kLineThenPause = "echo first; sleep 2; echo second";
+#endif
+}  // namespace
+
+TEST(ProcessRunnerTest, OutputReachesTheScopeWhileTheCommandRuns) {
+    std::mutex mu;
+    std::string seen;
+    std::chrono::steady_clock::time_point firstAt;
+    int ticks = 0;
+    const auto started = std::chrono::steady_clock::now();
+    ProcessResult result;
+    {
+        CommandOutputScope scope([&](const std::string& piece) {
+            std::lock_guard<std::mutex> lock(mu);
+            if (piece.empty()) {
+                ++ticks;
+                return;
+            }
+            if (seen.find("first") == std::string::npos) firstAt = std::chrono::steady_clock::now();
+            seen += piece;
+        });
+        result = ProcessRunner::run(kLineThenPause, 20000);
+    }
+    const auto ended = std::chrono::steady_clock::now();
+    ASSERT_EQ(result.exitCode, 0) << result.stderr_output;
+    std::lock_guard<std::mutex> lock(mu);
+    EXPECT_NE(seen.find("first"), std::string::npos);
+    EXPECT_NE(seen.find("second"), std::string::npos);
+    // The first line arrived before the pause, not with the rest at the end.
+    EXPECT_LT(firstAt - started, ended - started - std::chrono::milliseconds(1000));
+    EXPECT_GE(ticks, 5) << "no ticks while the command was quiet";
+    EXPECT_NE(result.stdout_output.find("second"), std::string::npos) << "the result still holds all of it";
+}
+
+TEST(LastOutputLines, ShowsTheEndOfTheOutputAsATerminalWould) {
+    EXPECT_EQ(lastOutputLines("a\nb\nc\nd\ne\nf\ng\n", 5), (std::vector<std::string>{"c", "d", "e", "f", "g"}));
+    EXPECT_EQ(lastOutputLines("one\n\n   \ntwo", 5), (std::vector<std::string>{"one", "two"}));
+    EXPECT_EQ(lastOutputLines("10%\r50%\r100%\r\ndone\r\n", 5), (std::vector<std::string>{"100%", "done"}));
+    EXPECT_EQ(lastOutputLines("\x1b[32mPASSED\x1b[0m test\n\x1b]0;title\x07next\n", 5),
+              (std::vector<std::string>{"PASSED test", "next"}));
+    EXPECT_EQ(lastOutputLines("a\tb\x01\n", 5), (std::vector<std::string>{"a    b"}));
+    EXPECT_TRUE(lastOutputLines("", 5).empty());
+    EXPECT_TRUE(lastOutputLines("x\n", 0).empty());
+}
+
+// ---------------------------------------------------------------------------
+// rewriteCmdNullRedirects — cmd.exe's nul under a POSIX shell
+// ---------------------------------------------------------------------------
+
+TEST(RewriteCmdNullRedirectsTest, EachNullFormBecomesDevNull) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"ls missing 2>nul", "ls missing 2>/dev/null"},
+        {"ls missing >nul", "ls missing >/dev/null"},
+        {"ls missing > nul", "ls missing > /dev/null"},
+        {"echo x >>NUL", "echo x >>/dev/null"},
+        {"ls missing &>nul", "ls missing &>/dev/null"},
+        {"ls missing &>>Nul", "ls missing &>>/dev/null"},
+        {"read x <nul", "read x </dev/null"},
+        {"ls missing 2>NUL:", "ls missing 2>/dev/null"},
+        {"ls missing 2>\\\\.\\NUL", "ls missing 2>/dev/null"},
+        {"ls missing >|nul", "ls missing >|/dev/null"},
+        {"a 2>nul && b >nul 2>&1; c", "a 2>/dev/null && b >/dev/null 2>&1; c"},
+        {"(ls x 2>nul)|wc -l", "(ls x 2>/dev/null)|wc -l"},
+        {"cmd /c dir 2>nul", "cmd /c dir 2>/dev/null"},
+    };
+    for (const auto& c : cases) EXPECT_EQ(rewriteCmdNullRedirects(c.first), c.second) << c.first;
+}
+
+TEST(RewriteCmdNullRedirectsTest, LeavesEverythingElseAlone) {
+    for (const std::string command : {
+             std::string("cmd /c \"dir missing 2>nul\""),
+             std::string("cmd.exe /c \"type x >nul\""),
+             std::string("echo '2>nul'"),
+             std::string("echo \\>nul"),
+             std::string("echo hi >nul.txt"),
+             std::string("echo hi >nul'x'.txt"),
+             std::string("echo hi >nul\"x\""),
+             std::string("ls 2>&1 >out.log"),
+             std::string("cat <<<nul"),
+             std::string("echo nul"),
+             std::string("cat > fix.bat <<'EOF'\ndel x 2>nul\nEOF"),
+             std::string("echo \"a \\\" 2>nul\""),
+         }) {
+        EXPECT_EQ(rewriteCmdNullRedirects(command), command) << command;
+    }
+}
+
+TEST(RewriteCmdNullRedirectsTest, ARedirectBeforeAHeredocIsStillRewritten) {
+    EXPECT_EQ(rewriteCmdNullRedirects("cat 2>nul <<EOF\n>nul\nEOF"), "cat 2>/dev/null <<EOF\n>nul\nEOF");
+}
+
+#ifdef _WIN32
+TEST(ShellSessionNulTest, GitBashLeavesNoFileNamedNul) {
+    const char* const bash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    std::error_code ec;
+    if (!fs::exists(bash, ec)) GTEST_SKIP() << "Git Bash is not installed";
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_shell_nul_test");
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    {
+        ShellSession session(dir.u8string(), std::string("\"") + bash + "\"");
+        for (const char* command : {"ls missing 2>nul", "ls missing > NUL", "exec 2>nul; ls missing"}) {
+            session.run(command, 30000);
+            const std::wstring stray = L"\\\\?\\" + fs::absolute(dir).wstring() + L"\\nul";
+            EXPECT_EQ(GetFileAttributesW(stray.c_str()), INVALID_FILE_ATTRIBUTES) << command;
+        }
+    }
+    EXPECT_TRUE(fs::is_empty(dir, ec));
+    fs::remove_all(dir, ec);
+}
+#endif
+
+TEST(AppleToolStubTest, OnlyAppleSPlaceholdersCountAndOnlyWithoutTheTools) {
+    EXPECT_TRUE(isAppleToolStub("/usr/bin/python3", false));
+    EXPECT_TRUE(isAppleToolStub("/usr/bin/git", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/python3", true)) << "with the tools, /usr/bin/python3 is real";
+    EXPECT_FALSE(isAppleToolStub("/opt/homebrew/bin/git", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/curl", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/sub/git", false));
+#ifndef __APPLE__
+    EXPECT_FALSE(appleToolStub("/usr/bin/git")) << "only a Mac has the placeholders";
+#endif
 }

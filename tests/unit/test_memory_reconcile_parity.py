@@ -136,10 +136,7 @@ def _run_router(store: MemoryStore, classify=_classify, max_pairs: int = 20):
     try:
         with (
             patch("gaia.llm.create_client", return_value=llm),
-            patch(
-                "gaia.llm.lemonade_client.resolve_local_chat_model",
-                return_value=MODEL,
-            ),
+            patch.object(memory_router_mod, "local_chat_model", return_value=MODEL),
             TestClient(app, headers={"X-Gaia-UI": "1"}) as client,
         ):
             resp = client.post(f"/api/memory/reconcile?max_pairs={max_pairs}")
@@ -315,3 +312,33 @@ def test_a_malformed_marker_fails_the_run(stores):
     with pytest.raises(ValueError, match="not a list"):
         reconcile_memories(store, classify, embedding_dim=DIM)
     classify.assert_not_called()
+
+
+def test_a_model_that_is_not_downloaded_refuses_before_any_llm_call(stores):
+    from gaia.llm.local_model import LocalModelNotDownloadedError
+
+    store = stores("router")
+    _seed(store, FIXTURE)
+    app = FastAPI()
+    app.include_router(memory_router_mod.router)
+    memory_router_mod._store = store
+    memory_router_mod._reconcile_fn = None
+    try:
+        with (
+            patch("gaia.llm.create_client") as create,
+            patch.object(
+                memory_router_mod,
+                "local_chat_model",
+                side_effect=LocalModelNotDownloadedError(MODEL),
+            ),
+            TestClient(app, headers={"X-Gaia-UI": "1"}) as client,
+        ):
+            resp = client.post("/api/memory/reconcile")
+    finally:
+        memory_router_mod._store = None
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail.startswith("Memory reconciliation runs only on a local model")
+    assert "isn't downloaded on this PC" in detail
+    create.assert_not_called()

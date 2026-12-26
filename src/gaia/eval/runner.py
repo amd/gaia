@@ -1488,6 +1488,11 @@ def _validate_turn_scores(result: dict) -> list:
     return warnings
 
 
+#: The step the app shows while it indexes a chat's attached documents; the
+#: model never chose it, so it is not one of the agent's tool calls.
+_APP_INDEX_STEP = "index_documents"
+
+
 def _aggregate_performance(result: dict, scenario_id: str) -> None:
     """Aggregate per-turn performance data into a scenario-level performance_summary.
 
@@ -1529,7 +1534,8 @@ def _aggregate_performance(result: dict, scenario_id: str) -> None:
     # for every turn whether or not the backend reported inference stats — so
     # this is available even when performance is flagged no_stats.
     tool_calls_per_turn = [
-        len(turn.get("agent_tools") or []) for turn in result.get("turns", [])
+        sum(1 for tool in (turn.get("agent_tools") or []) if tool != _APP_INDEX_STEP)
+        for turn in result.get("turns", [])
     ]
     total_tool_calls = sum(tool_calls_per_turn)
 
@@ -2057,7 +2063,8 @@ def _apply_skills_absent(scenario_data: dict) -> Optional[str]:
             f"setup.skills_absent deletes installed skills, but the eval home's "
             f"skills ({skills_root}) lead into the real home "
             f"({default_gaia_home()}). Run the category under an eval home, e.g. "
-            "`python util/run_eval_lane.py --category "
+            "`python util/run_eval_lane.py --harness-binary <path-to-gaiacpp> "
+            "--category "
             f"{scenario_data.get('category', '<category>')}`."
         )
     manager = SkillManager(user_skills_root=skills_root)
@@ -2439,7 +2446,8 @@ def _apply_provider_fault(scenario_data: dict) -> Optional[str]:
             f"this scenario faults the model provider ({value}), but "
             f"{PROVIDER_FAULT_URL_ENV} is not set, so no fault proxy is "
             "running for the backend to talk to. Run the category through "
-            "`python util/run_eval_lane.py --category "
+            "`python util/run_eval_lane.py --harness-binary <path-to-gaiacpp> "
+            "--category "
             f"{scenario_data.get('category', '<category>')}` (or eval_flagship.yml "
             "in CI), which starts src/gaia/eval/provider_fault.py and points "
             "LEMONADE_BASE_URL at it."
@@ -2931,7 +2939,6 @@ def run_scenario_subprocess(
     # Provenance: which agent answered, not which one the runner asked for.
     _stamp_agent_provenance(result, scenario_data, agent_type, backend_url)
     _stamp_agent_model(result, scenario_data, agent_model, backend_url)
-    _stamp_last_run_status(result, scenario_data, backend_url)
 
     # Trust dimension scores, not LLM arithmetic — overwrite per-turn overall_score
     # with the recomputed weighted sum.  Log when the LLM's value differed by > 0.25.
@@ -3055,6 +3062,9 @@ def run_scenario_subprocess(
                 "verify this is a genuine architectural block and not an eval agent error",
                 file=sys.stderr,
             )
+
+    # After the re-derivation above, which would turn this FAIL back into a PASS.
+    _stamp_last_run_status(result, scenario_data, backend_url)
 
     # After overwrite, warn on turns where dimensions were missing (recompute returned -1)
     score_warnings = _validate_turn_scores(result)
@@ -4056,7 +4066,7 @@ class AgentEvalRunner:
                 f"[WARN] Developer settings force the '{forced}' tool set on every "
                 "model, so this scorecard will not compare with the committed "
                 "baseline. Set Tools for small models back to Follow the model "
-                "(Settings > Developer) to score the shipped behaviour."
+                "(Settings > Advanced) to score the shipped behaviour."
             )
 
         if audit_only:

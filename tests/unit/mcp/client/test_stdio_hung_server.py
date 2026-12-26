@@ -13,6 +13,7 @@ import sys
 import textwrap
 import threading
 import time
+import timeit
 
 import pytest
 
@@ -332,9 +333,15 @@ def test_a_timed_out_request_is_cancelled_on_the_server(tmp_path):
     try:
         with pytest.raises(TimeoutError):
             transport.send_request("slow")
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and "cancelled" not in log.read_text():
+        # A server slower to start than the request's timeout has no log yet; it
+        # still reads both lines from the pipe once it is up.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if _written(log) and "cancelled" in log.read_text():
+                break
             time.sleep(0.05)
+        else:
+            pytest.fail("the server never read the cancellation")
     finally:
         transport.disconnect()
 
@@ -1701,9 +1708,8 @@ def test_redaction_stays_linear_on_long_non_ascii_secrets():
     ]
     for secret, text in cases:
         t = StdioTransport(sys.executable, args=["--api-key", secret])
-        started = time.perf_counter()
-        t.redact(text)
-        took = time.perf_counter() - started
+        # Best of three: a busy runner slows one try, backtracking slows them all.
+        took = min(timeit.repeat(lambda: t.redact(text), number=1, repeat=3))
         assert took < 0.25, f"{took:.2f}s for a {len(secret)}-character secret"
 
 

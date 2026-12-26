@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Features on the Python agent: parts that are off are not built or offered."""
+"""Settings › Abilities on the Python agent: parts that are off are not built or offered."""
 
 import pytest
 from gaiapy.agent import GaiaAgent, GaiaAgentConfig
@@ -55,7 +55,7 @@ def test_light_never_starts_memory_and_says_where_to_turn_it_on():
     agent, _ = _build("light")
     assert agent._memory_store is None
     assert agent._memory_unavailable_reason == MEMORY_UNAVAILABLE_TURNED_OFF
-    assert "Settings › Features" in agent.memory_unavailable_message()
+    assert "Settings › Abilities" in agent.memory_unavailable_message()
 
 
 def test_light_turns_off_skill_discovery_and_media_setup():

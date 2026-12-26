@@ -171,11 +171,17 @@ def test_no_security_setting_is_a_control():
         ("turn on dark mode", "Settings › General"),
         ("turn off memory", "Settings › Memory"),
         ("connect Gmail", "Connectors"),
-        ("switch model", "Switching models"),
+        ("switch model", "Settings › Model provider"),
         ("what does full access mean", "Permissions"),
         ("pin a chat", "Your chats"),
         ("where are the logs", "Logs"),
         ("export a chat", "Export a chat"),
+        ("How do I make GAIA's text bigger?", "Text size and zoom"),
+        ("bigger text", "Text size and zoom"),
+        ("larger font", "Text size and zoom"),
+        ("change the font size", "Text size and zoom"),
+        ("text too small to read", "Text size and zoom"),
+        ("zoom in", "Text size and zoom"),
     ],
 )
 def test_a_question_finds_its_guide_section(topic, title_part):
@@ -203,6 +209,40 @@ def test_a_choice_offers_what_the_app_labels_it():
     assert app_help.CONTROLS["appearance"].choices == tuple(english[k] for k in themes)
     card = app_help.app_help_card(["appearance"], [])
     assert '"Appearance" (Light, Dark, Match system)' in app_help.describe_card(card)
+
+
+def test_settings_groups_match_the_app():
+    source = (WEBUI / "components" / "settings" / "settingsGroups.ts").read_text(
+        encoding="utf-8"
+    )
+    english = _english()
+    groups = re.findall(
+        r"id: '(\w+)',\s+label: '([\w.]+)',\s+shown: \[([^\]]+)\]", source
+    )
+    own_page = source[source.index("const OWN_PAGE") :]
+    own_page = re.findall(r"(\w+): '(\w+)'", own_page[: own_page.index("};")])
+    want = {
+        english[label]: re.findall(r"'(\w+)'", shown)
+        + [tab for tab, home in own_page if home == group]
+        for group, label, shown in groups
+    }
+    assert {name: list(tabs) for name, tabs in app_help.SETTINGS_GROUPS.items()} == want
+
+
+@pytest.mark.parametrize(
+    "text, tabs",
+    [
+        ("**Settings → Models → Model provider** picks it", ("settings.model",)),
+        ("Settings › Model provider, by its older path", ("settings.model",)),
+        ("Settings › Models", ("settings.agent",)),
+        ("Settings → General → Updates", ("settings.general",)),
+        ("Settings → Safety and privacy → Privacy", ("settings.privacy",)),
+        ("Settings › Advanced › Custom model ID", ("settings.advanced",)),
+        ("Settings → Apps → Installed apps", ()),
+    ],
+)
+def test_a_path_in_the_guide_names_its_tab(text, tabs):
+    assert app_help._tabs_named(text) == tabs
 
 
 def test_every_settings_tab_is_a_place_a_button_can_open():

@@ -18,9 +18,13 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -239,9 +243,190 @@ bool MCPToolSchema::requiresConfirmation() const {
     return mcpToolRequiresConfirmation(name, annotations);
 }
 
+namespace {
+
+// A parameter with a larger schema is sent as its bare type: the model would pay for it on every step.
+constexpr int kMaxSchemaParts = 300;
+constexpr int kMaxSchemaDepth = 64;
+
+// What "#/$defs/Name" names inside `root`, or null when the reference leads elsewhere.
+const json* localRef(const json& root, const std::string& ref) {
+    if (ref.rfind("#/", 0) != 0) return nullptr;
+    try {
+        const json::json_pointer at(ref.substr(1));
+        return root.contains(at) ? &root.at(at) : nullptr;
+    } catch (const json::exception&) {
+        return nullptr;
+    }
+}
+
+// `schema` with each $ref replaced by what it names. The model is sent a parameter on its own,
+// without the server's $defs. A reference back into one being replaced keeps only its type.
+// `parts` passes kMaxSchemaParts when the result is too large or too deep to use.
+json withoutRefs(const json& schema, const json& root, std::vector<std::string>& open, int& parts, int depth = 0) {
+    if (!schema.is_structured()) return schema;
+    if (depth > kMaxSchemaDepth) parts = kMaxSchemaParts;
+    if (++parts > kMaxSchemaParts) return json::object();
+    if (schema.is_array()) {
+        json out = json::array();
+        for (const auto& item : schema) out.push_back(withoutRefs(item, root, open, parts, depth + 1));
+        return out;
+    }
+    json out = json::object();
+    const auto ref = schema.find("$ref");
+    const bool refers = ref != schema.end() && ref->is_string();
+    if (refers) {
+        const std::string name = ref->get<std::string>();
+        const json* target = localRef(root, name);
+        if (target && target->is_object()) {
+            if (std::find(open.begin(), open.end(), name) == open.end()) {
+                open.push_back(name);
+                out = withoutRefs(*target, root, open, parts, depth + 1);
+                open.pop_back();
+            } else if (target->contains("type")) {
+                out["type"] = (*target)["type"];
+            }
+        }
+    }
+    for (const auto& [key, value] : schema.items()) {
+        if (refers && key == "$ref") continue;
+        out[key] = withoutRefs(value, root, open, parts, depth + 1);
+    }
+    return out;
+}
+
+// Gives each part inside `schema` that accepts anything a type list saying so. Some model servers
+// refuse the whole request over a part with no type. A part that is `false` accepts nothing and is
+// said another way, since some refuse a bare `false` too.
+void typeOpenParts(json& schema) {
+    const auto isFalse = [](const json& part) { return part.is_boolean() && !part.get<bool>(); };
+    const auto visit = [](json& part) {
+        if (part == true) part = json::object();
+        if (!part.is_object()) return;
+        static const char* const kShapes[] = {"type", "anyOf", "oneOf", "allOf", "enum", "const", "properties", "items"};
+        if (std::none_of(std::begin(kShapes), std::end(kShapes), [&](const char* key) { return part.contains(key); })) {
+            part["type"] = {"string", "number", "boolean", "object", "null"};
+        }
+        typeOpenParts(part);
+    };
+    if (!schema.is_object()) return;
+    if (schema.contains("items") && isFalse(schema["items"])) {  // no items past the listed ones
+        schema["maxItems"] = schema.contains("prefixItems") ? schema["prefixItems"].size() : 0;
+        schema.erase("items");
+    }
+    if (schema.contains("items")) visit(schema["items"]);
+    if (schema.contains("additionalProperties") && schema["additionalProperties"].is_object()) {
+        visit(schema["additionalProperties"]);
+    }
+    for (const char* key : {"anyOf", "oneOf", "allOf", "properties"}) {
+        const auto inner = schema.find(key);
+        if (inner == schema.end() || !inner->is_structured()) continue;
+        // A field that may not be given, or a choice nothing matches, is left out.
+        if (inner->is_object()) {
+            for (auto it = inner->begin(); it != inner->end();) it = isFalse(*it) ? inner->erase(it) : std::next(it);
+        } else if (std::string(key) != "allOf" && !std::all_of(inner->begin(), inner->end(), isFalse)) {
+            inner->erase(std::remove_if(inner->begin(), inner->end(), isFalse), inner->end());
+        }
+        for (auto& part : *inner) visit(part);
+    }
+}
+
+// The types a value of `schema` may have, "null" among them, or "" where the schema names none.
+void namedTypes(const json& schema, std::set<std::string>& types) {
+    if (!schema.is_object()) {
+        types.insert("");
+        return;
+    }
+    const auto type = schema.find("type");
+    if (type != schema.end() && type->is_string()) {
+        types.insert(type->get<std::string>());
+        return;
+    }
+    if (type != schema.end() && type->is_array()) {
+        for (const auto& one : *type) types.insert(one.is_string() ? one.get<std::string>() : "");
+        return;
+    }
+    for (const char* key : {"anyOf", "oneOf"}) {
+        const auto branches = schema.find(key);
+        if (branches == schema.end() || !branches->is_array() || branches->empty()) continue;
+        for (const auto& branch : *branches) namedTypes(branch, types);
+        return;
+    }
+    const auto all = schema.find("allOf");
+    if (all != schema.end() && all->is_array() && all->size() == 1) {
+        namedTypes(all->front(), types);
+        return;
+    }
+    const auto choices = schema.find("enum");
+    if (choices != schema.end() && choices->is_array() && !choices->empty()) {
+        for (const auto& choice : *choices) {
+            types.insert(choice.is_string()           ? "string"
+                         : choice.is_null()           ? "null"
+                         : choice.is_number_integer() ? "integer"
+                         : choice.is_number()         ? "number"
+                         : choice.is_boolean()        ? "boolean"
+                                                      : "");
+        }
+        return;
+    }
+    types.insert(schema.contains("properties") ? "object" : schema.contains("items") ? "array" : "");
+}
+
+// The one type every value has apart from null; UNKNOWN when there is none, so any value is passed on.
+ToolParamType paramTypeOf(const json& schema) {
+    std::set<std::string> types;
+    namedTypes(schema, types);
+    types.erase("null");
+    if (types.size() != 1) return ToolParamType::UNKNOWN;
+    const std::string& name = *types.begin();
+    if (name == "string") return ToolParamType::STRING;
+    if (name == "integer") return ToolParamType::INTEGER;
+    if (name == "number") return ToolParamType::NUMBER;
+    if (name == "boolean") return ToolParamType::BOOLEAN;
+    if (name == "array") return ToolParamType::ARRAY;
+    if (name == "object") return ToolParamType::OBJECT;
+    return ToolParamType::UNKNOWN;
+}
+
+// True when `schema` says more than a type and a description.
+bool describesShape(const json& schema) {
+    if (!schema.is_object()) return false;
+    std::set<std::string> types;
+    namedTypes(schema, types);
+    if (types.count("")) return false;
+    for (const auto& [key, value] : schema.items()) {
+        if (key == "type" ? !value.is_string() : key != "title") return true;
+    }
+    return false;
+}
+
+// MCP allows dots and more in a tool's name; model servers take ^[a-zA-Z0-9_-]{1,64}$
+// and refuse the whole request over one bad name.
+std::string modelSafeToolName(const std::string& serverName, const std::string& toolName) {
+    constexpr size_t kMaxFunctionName = 64;
+    const std::string full = "mcp_" + serverName + "_" + toolName;
+    std::string safe = full;
+    bool ascii = true;
+    for (char& c : safe) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x80) ascii = false;
+        if (byte >= 0x80 || (!std::isalnum(byte) && c != '_' && c != '-')) c = '_';
+    }
+    // An over-long name goes on as it is, for registerTool() to refuse.
+    if (full.size() > detail::kMaxToolName || (ascii && safe.size() <= kMaxFunctionName)) return safe;
+    // Shortened or non-English names would look alike, so a hash of the full name tells them apart.
+    uint32_t hash = 2166136261u;
+    for (const char c : full) hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+    char suffix[10];
+    std::snprintf(suffix, sizeof(suffix), "_%08x", static_cast<unsigned>(hash));
+    return safe.substr(0, kMaxFunctionName - 9) + suffix;
+}
+
+}  // namespace
+
 ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     ToolInfo info;
-    info.name = "mcp_" + serverName + "_" + name;
+    info.name = modelSafeToolName(serverName, name);
     info.description = "[MCP:" + serverName + "] " + description;
     info.atomic = true;
     info.mcpServer = serverName;
@@ -256,35 +441,23 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     if (inputSchema.is_object() && inputSchema.contains("properties") && inputSchema["properties"].is_object()) {
         auto required = inputSchema.value("required", json::array());
         for (auto& [paramName, paramSchema] : inputSchema["properties"].items()) {
+            if (paramSchema == false) continue;  // an argument that may not be given
             ToolParameter param;
             param.name = paramName;
-            // A schema may be `true`, and a nullable field's type is a list such as ["string","null"].
-            std::string typeStr = "string";
-            if (paramSchema.is_object()) {
-                const auto description = paramSchema.find("description");
-                if (description != paramSchema.end() && description->is_string()) {
-                    param.description = description->get<std::string>();
-                }
-                const auto type = paramSchema.find("type");
-                if (type != paramSchema.end() && type->is_string()) {
-                    typeStr = type->get<std::string>();
-                } else if (type != paramSchema.end() && type->is_array()) {
-                    for (const auto& one : *type) {
-                        if (one.is_string() && one != "null") {
-                            typeStr = one.get<std::string>();
-                            break;
-                        }
-                    }
+            // A schema may be `true`, or refer to a part the server keeps under $defs.
+            std::vector<std::string> open;
+            int parts = 0;
+            json schema = withoutRefs(paramSchema, inputSchema, open, parts);
+            if (schema.is_object()) {
+                const auto description = schema.find("description");
+                if (description != schema.end()) {
+                    if (description->is_string()) param.description = description->get<std::string>();
+                    schema.erase(description);  // sent from param.description
                 }
             }
-
-            // Map JSON Schema types to ToolParamType
-            if (typeStr == "string")       param.type = ToolParamType::STRING;
-            else if (typeStr == "integer") param.type = ToolParamType::INTEGER;
-            else if (typeStr == "number")  param.type = ToolParamType::NUMBER;
-            else if (typeStr == "boolean") param.type = ToolParamType::BOOLEAN;
-            else if (typeStr == "array")   param.type = ToolParamType::ARRAY;
-            else if (typeStr == "object")  param.type = ToolParamType::OBJECT;
+            typeOpenParts(schema);
+            param.type = paramTypeOf(schema);
+            if (parts <= kMaxSchemaParts && describesShape(schema)) param.schema = std::move(schema);
 
             // Check if parameter is required
             param.required = false;
@@ -827,14 +1000,14 @@ bool StdioTransport::connect() {
         return quoteArgument(arg, false);
 #endif
     };
-    std::string cmdLine;
-    if (args_.empty()) {
-        cmdLine = command_;
-    } else {
-        cmdLine = command_;
-        for (const auto& arg : args_) {
-            cmdLine += " " + quoteArg(arg);
-        }
+    std::string cmdLine = command_;
+#ifndef _WIN32
+    // /bin/sh would split a program's path at its spaces. Any other command may carry its own arguments.
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(command_, ec)) cmdLine = quoteArg(command_);
+#endif
+    for (const auto& arg : args_) {
+        cmdLine += " " + quoteArg(arg);
     }
 
 #ifdef _WIN32
@@ -1704,8 +1877,18 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     }
 
     // A server that can't list its tools is broken, not tool-less.
-    auto result = request("tools/list", json::object());
-    auto toolsData = result.value("tools", json::array());
+    json toolsData = json::array();
+    std::string cursor;
+    for (int page = 0; page < 100; ++page) {
+        json params = json::object();
+        if (!cursor.empty()) params["cursor"] = cursor;
+        const json result = request("tools/list", params);
+        for (auto& item : result.value("tools", json::array())) toolsData.push_back(item);
+        const auto next = result.find("nextCursor");
+        if (next == result.end() || !next->is_string() || *next == cursor) break;
+        cursor = next->get<std::string>();
+        if (cursor.empty()) break;
+    }
 
     std::vector<MCPToolSchema> tools;
     for (const auto& toolJson : toolsData) {
@@ -1888,7 +2071,7 @@ json MCPClient::listResources() {
         if (!cursor.empty()) params["cursor"] = cursor;
         json r = request("resources/list", params);
         for (auto& item : r.value("resources", json::array())) all.push_back(item);
-        cursor = r.value("nextCursor", "");
+        cursor = stringField(r, "nextCursor");
         if (cursor.empty()) break;
     }
     return all;
@@ -1906,7 +2089,7 @@ json MCPClient::listPrompts() {
         if (!cursor.empty()) params["cursor"] = cursor;
         json r = request("prompts/list", params);
         for (auto& item : r.value("prompts", json::array())) all.push_back(item);
-        cursor = r.value("nextCursor", "");
+        cursor = stringField(r, "nextCursor");
         if (cursor.empty()) break;
     }
     return all;
