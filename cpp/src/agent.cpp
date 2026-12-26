@@ -1124,6 +1124,10 @@ bool engineDied(const std::exception& e) {
            text.find("crashed before streaming") != std::string::npos || relayedConnectionDrop(e);
 }
 
+constexpr const char* kEngineReloads =
+    "The model stopped working and is being loaded again. The request is then sent once more; "
+    "this can take a few minutes.";
+
 /// Why a reply broke off, for the user. The address and socket error belong in the log.
 std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
     const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -2558,9 +2562,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
+            // Lemonade loads a dead engine again before it answers; a dropped connection may need no reload.
+            const bool reloads = died && !(http && http->transport() == TransportFailure::Dropped);
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             // An engine that dies again at another length would only be reloaded to die once more.
-            const int allowed = died && !http ? std::min(cfg.llmRetries, 1)
+            const int allowed = reloads ? std::min(cfg.llmRetries, 1)
                                 : fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
@@ -2593,13 +2599,17 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
-            if (!dropped.empty() && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
-            console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
-                                                    : dropped + " Retry ") +
-                                   std::to_string(attempt) + "/" +
-                                   std::to_string(allowed) + " in " +
-                                   std::to_string((waitMs + 999) / 1000) + "s" +
-                                   (retryAfter ? " (Retry-After)" : ""));
+            if ((reloads || !dropped.empty()) && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
+            if (reloads) {
+                console_->printWarning(kEngineReloads);
+            } else {
+                console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
+                                                        : dropped + " Retry ") +
+                                       std::to_string(attempt) + "/" +
+                                       std::to_string(allowed) + " in " +
+                                       std::to_string((waitMs + 999) / 1000) + "s" +
+                                       (retryAfter ? " (Retry-After)" : ""));
+            }
             // Woken by the clock, not by counting naps: a runner that oversleeps each nap (macOS
             // timer coalescing) turned a 2.5 s wait into 4 s.
             const auto wakeAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);

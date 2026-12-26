@@ -231,6 +231,17 @@ TEST(AgentResilience, AnEngineThatDiesAgainIsNotAskedAThirdTime) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST(AgentResilience, AnEngineReportedDeadWithAnHttpErrorAlsoGetsOneResend) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 5;
+    for (int i = 0; i < 4; ++i) mock.pushResponse(json{{"error", {{"message", kWatchdog}}}}.dump(), 500);
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
 TEST(AgentResilience, OnlyADeadEngineGetsTheLongerRequest) {
     for (const json& error : {json{{"code", 400}, {"message", "bad grammar"}},
                               json{{"code", 500}, {"message", "ErrorOutOfDeviceMemory: out of memory"}}}) {
@@ -3213,6 +3224,24 @@ struct WarningsConsole : SilentConsole {
         if (onWarning) onWarning();
     }
 };
+
+}  // namespace
+
+TEST(AgentResilience, AReloadAfterACrashIsSaidOnceAndPlainly) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    mock.pushSseStream(streamedAnswer("Hello!"));
+    ResilienceAgent agent(cfg);
+    std::vector<std::string> said;
+    agent.setOutputHandler(std::make_unique<WarningsConsole>(&said));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    EXPECT_EQ(said, std::vector<std::string>{"The model stopped working and is being loaded again. The request is "
+                                             "then sent once more; this can take a few minutes."});
+}
+
+namespace {
 
 std::string addCallSse() {
     json fields = json::object();
