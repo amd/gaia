@@ -4123,7 +4123,7 @@ export const enMessages = {
     'settings.connectors.accounts': 'Accounts',
     'settings.connectors.accountsHint': 'Sign in so GAIA can reach your mail, calendar and files.',
     'settings.connectors.servers': 'Tools and services',
-    'settings.connectors.serversHint': 'GitHub, Slack, databases and more, over MCP.',
+    'settings.connectors.serversHint': 'GitHub, Slack, Notion and more, over MCP.',
     'settings.connectors.customServer': 'You added this server in {file}. Edit or remove it there.',
     'settings.connectors.agentServers': 'Custom agent servers',
     'settings.connectors.unavailable': 'Unavailable',

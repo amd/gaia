@@ -4063,7 +4063,7 @@ const messages: Messages = {
     'settings.connectors.accounts': 'Contas',
     'settings.connectors.accountsHint': 'Faça login para que o GAIA possa acessar seu e-mail, agenda e arquivos.',
     'settings.connectors.servers': 'Ferramentas e serviços',
-    'settings.connectors.serversHint': 'GitHub, Slack, bancos de dados e mais, via MCP.',
+    'settings.connectors.serversHint': 'GitHub, Slack, Notion e mais, via MCP.',
     'settings.connectors.customServer': 'Você adicionou este servidor em {file}. Edite-o ou remova-o lá.',
     'settings.connectors.agentServers': 'Servidores de agentes personalizados',
     'settings.connectors.unavailable': 'Indisponível',

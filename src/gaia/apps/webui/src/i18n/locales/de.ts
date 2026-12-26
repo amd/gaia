@@ -3774,7 +3774,7 @@ const messages: Messages = {
     'settings.connectors.accounts': 'Konten',
     'settings.connectors.accountsHint': 'Melde dich an, damit GAIA auf deine E-Mails, deinen Kalender und deine Dateien zugreifen kann.',
     'settings.connectors.servers': 'Tools und Dienste',
-    'settings.connectors.serversHint': 'GitHub, Slack, Datenbanken und mehr, über MCP.',
+    'settings.connectors.serversHint': 'GitHub, Slack, Notion und mehr, über MCP.',
     'settings.connectors.customServer': 'Du hast diesen Server in {file} hinzugefügt. Bearbeite oder entferne ihn dort.',
     'settings.connectors.agentServers': 'Eigene Agent-Server',
     'settings.connectors.unavailable': 'Nicht verfügbar',

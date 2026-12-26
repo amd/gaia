@@ -71,7 +71,7 @@ describe('ConnectorsSection groups', () => {
         fireEvent.click(document.querySelector('.configure-actions .btn-primary, .configure-actions button')!);
 
         await waitFor(() => expect(mocked.getConnector).toHaveBeenCalledWith('Git'));
-        // Still under MCP servers, where the pointer was, not moved to a "Connected" group above.
+        // Still under Tools and services, where the pointer was, not moved to a "Connected" group above.
         const servers = group('Tools and services');
         expect(within(servers).getByText('Git')).toBeInTheDocument();
         expect(screen.queryByText('Connected', { selector: '.settings-disclosure-title' })).not.toBeInTheDocument();

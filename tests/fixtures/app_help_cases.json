@@ -225,7 +225,7 @@
             "where": [
               "Settings › Connectors"
             ],
-            "text_bytes": 840
+            "text_bytes": 992
           },
           {
             "app": "GAIA desktop app",
@@ -293,7 +293,7 @@
             "where": [
               "Settings › Connectors"
             ],
-            "text_bytes": 840
+            "text_bytes": 992
           },
           {
             "app": "GAIA terminal app",

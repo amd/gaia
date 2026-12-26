@@ -4119,7 +4119,7 @@ const messages: Messages = {
     'settings.connectors.accounts': 'الحسابات',
     'settings.connectors.accountsHint': 'سجّل الدخول ليصل GAIA إلى بريدك وتقويمك وملفاتك.',
     'settings.connectors.servers': 'الأدوات والخدمات',
-    'settings.connectors.serversHint': 'GitHub وSlack وقواعد البيانات وغيرها، عبر MCP.',
+    'settings.connectors.serversHint': 'GitHub وSlack وNotion وغيرها، عبر MCP.',
     'settings.connectors.customServer': 'أضفتَ هذا الخادم في {file}. عدِّله أو أزله من هناك.',
     'settings.connectors.agentServers': 'خوادم الوكلاء المخصصين',
     'settings.connectors.unavailable': 'غير متاحة',
