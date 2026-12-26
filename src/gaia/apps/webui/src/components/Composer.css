@@ -187,6 +187,8 @@
 
 .composer-status .composer-chip-label { flex-shrink: 0; max-width: 100%; }
 
+.composer-chip-agent .composer-chip-detail::before { content: '·'; margin-inline-end: 6px; }
+
 @container composer-status (max-width: 700px) {
     .run-mode-customize-word { display: none; }
 }
