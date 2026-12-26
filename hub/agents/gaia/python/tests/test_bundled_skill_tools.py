@@ -166,9 +166,10 @@ def test_the_send_email_skill_asks_before_any_mail_leaves_on_the_flagship(
     flagship, tmp_path
 ):
     """The drafting and sending tools stay off the list until the skill loads;
-    then every send, draft edit and draft deletion waits for a person, and a
-    new draft or a draft listing does not."""
+    then every send and every new, changed or deleted draft waits for a person,
+    and a draft listing does not."""
     gated = (
+        "create_draft",
         "send_now",
         "send_draft",
         "reply_to_message",
@@ -186,8 +187,7 @@ def test_the_send_email_skill_asks_before_any_mail_leaves_on_the_flagship(
     try:
         for name in gated:
             assert flagship._tool_requires_confirmation(f"send-email/{name}", {})
-        for name in ("create_draft", "list_drafts"):
-            assert not flagship._tool_requires_confirmation(f"send-email/{name}", {})
+        assert not flagship._tool_requires_confirmation("send-email/list_drafts", {})
     finally:
         assert flagship.unload_skill("send-email")
 

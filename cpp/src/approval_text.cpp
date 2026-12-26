@@ -356,6 +356,14 @@ CardCall cardCall(const std::string& tool, const json& args) {
     return {argOf(args, "skill") + "/" + argOf(args, "tool"), args["_shown"]};
 }
 
+std::string savedFileOf(const CardCall& call) {
+    if (call.tool == "file_write" || call.tool == "file_edit") return argOf(call.args, "path");
+    if (call.tool.find('/') == std::string::npos) return "";
+    const std::string output = argOf(call.args, "output_path");
+    const bool changesDeck = call.tool == "slide-decks/add_slide" || call.tool == "slide-decks/update_slide";
+    return output.empty() && changesDeck ? argOf(call.args, "deck_path") : output;
+}
+
 std::string approvalSummary(const std::string& tool, const json& args, const std::string& shellNote) {
     // The person reads the summary as the card's body, so the warning goes under the command.
     return promptSummary(tool, args) + (shellNote.empty() ? "" : "\n\n" + visible(shellNote, Shown::Line));

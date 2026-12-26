@@ -9501,6 +9501,17 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     checked["_shown"] = {{"to", "dana@example.com"}, {"_exact_text", "To: dana@example.com\nHello"}, {"_needs_person", true}};
     EXPECT_EQ(cardCall("run_skill_tool", checked).tool, "send-email/send_now");
     EXPECT_EQ(cardCall("run_skill_tool", checked).args, checked["_shown"]);
+    // A path a call only reads is never named as a file it failed to save.
+    const json paths = {{"path", "in.pptx"}, {"deck_path", "deck.pptx"}};
+    EXPECT_EQ(savedFileOf({"file_write", paths}), "in.pptx");
+    EXPECT_EQ(savedFileOf({"file_read", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/export_slide_image", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/verify_deck", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", paths}), "deck.pptx");
+    json saved = paths;
+    saved["output_path"] = "new.pptx";
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", saved}), "new.pptx");
+    EXPECT_EQ(savedFileOf({"slide-decks/build_deck", saved}), "new.pptx");
     EXPECT_TRUE(needsPersonToApprove("run_skill_tool", checked));
     EXPECT_NE(approvalSummary("run_skill_tool", checked).find("Hello"), std::string::npos);
     checked["_shown"].erase("_needs_person");

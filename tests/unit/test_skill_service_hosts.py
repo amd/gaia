@@ -355,6 +355,22 @@ def test_replacing_a_deck_waits_for_approval_and_respects_cancel(service):
     assert path.read_bytes() == original
 
 
+def test_with_nobody_there_only_a_new_deck_is_saved_unasked(service):
+    pptx = pytest.importorskip("pptx")
+
+    def asks(path):
+        args = {"outline": DECK, "output_path": str(path)}
+        params = _params(service, "slide-decks/build_deck", args, attended=False)
+        return service.dispatch("prepare_skill_tool", params)["asks"]
+
+    theirs = service.work / "theirs.pptx"
+    pptx.Presentation().save(theirs)
+    assert asks(service.work / "new.pptx") is False
+    assert asks(theirs) is True
+    with pytest.raises(PermissionError, match="not in allowed paths"):
+        asks(service.work.parent / "elsewhere.pptx")
+
+
 def _mail_tool(host, name):
     registry = {}
     host.register_email_tools(registry=registry)

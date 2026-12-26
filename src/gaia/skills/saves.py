@@ -1,12 +1,13 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""When a skill tool that saves files needs no more asking than ``write_file``.
+"""When a skill tool that saves files may do so without asking.
 
 A tool names the files a call would write with ``@tool(preflight=SavesFiles(...))``.
 A call that only adds files to the chat's folders, or replaces ones GAIA made
 there and nobody changed since, carries them as :data:`NEW_FILES_ARG`. Auto,
 accept-edits and workspace access then treat it as they treat a file edit, and
-a run with nobody to ask goes ahead. Anything else asks, or is refused there.
+a run with nobody to ask goes ahead, where ``write_file`` would stop it. Anything
+else asks, or is refused there.
 
 The answer covers only the files named: :meth:`SkillCall.check_save` holds the
 running tool to them.

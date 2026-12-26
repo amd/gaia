@@ -1365,12 +1365,7 @@ private:
                 run->refusedAction = shownCall.tool;
                 run->refusedNeedsPerson = personal;
                 if (tool == "install_cli" && args.is_object()) run->refusedBinary = args.value("binary", "");
-                if (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool") {
-                    for (const char* name : {"output_path", "deck_path", "path"}) {
-                        if (run->refusedFile.empty() && shownCall.args.contains(name) && shownCall.args[name].is_string())
-                            run->refusedFile = visible(shownCall.args[name].get<std::string>(), Shown::Line);
-                    }
-                }
+                run->refusedFile = visible(savedFileOf(shownCall), Shown::Line);
             }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
