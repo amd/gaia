@@ -799,6 +799,13 @@ jobs:
           set -euo pipefail
           python -I util/check_lemonade_bump.py --repo . --patch "$BUMP/bump.patch" --target "$TARGET"
 
+      # What the new Lemonade can load ships with GAIA, so adding a model needs no GitHub.
+      - name: Refresh the shipped model support lists
+        run: |
+          set -euo pipefail
+          python -I util/gen_lemonade_model_support.py
+          git add src/gaia/llm/lemonade_model_support.py
+
       - name: Write the PR body
         env:
           BUMP: ${{ runner.temp }}/lemonade-bump
