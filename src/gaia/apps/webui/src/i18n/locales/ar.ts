@@ -2876,6 +2876,7 @@ const messages: Messages = {
     'setup.key.localSearchOff': 'متوقف: تبقى الذاكرة والبحث في المستندات متوقفين.',
     'setup.key.placeholder': 'الصق مفتاح API (اتركه فارغًا لاستخدام مفتاح حفظته من قبل)',
     'setup.key.placeholderNew': 'الصق مفتاح API',
+    'setup.key.retryLocked': 'اترك هذا الحقل فارغًا واختر «{action}» لطلب الإذن من نظام التشغيل مرة أخرى.',
     'setup.key.testAvailable': 'اترك هذا الحقل فارغًا لاختباره.',
     'setup.key.foundEnv': 'وُجد مفتاح ⁦{name}⁩ في متغيرات البيئة (ينتهي بـ ⁦…{hint}⁩). اختر «اختبار واتصال» لاستخدامه.',
     'setup.key.labelFor': 'مفتاح API لـ {provider}',

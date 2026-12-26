@@ -617,7 +617,7 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(GEMMA), on(EMBED)]));
         renderSetup();
         expect(await screen.findByText(/Your models are already on this PC\./)).toBeInTheDocument();
-        expect(screen.queryByText(/No models have downloaded yet/)).not.toBeInTheDocument();
+        expect(screen.queryByText('No models have been downloaded yet.')).not.toBeInTheDocument();
     });
 
     it('says some models are on this PC when only part of the plan is downloaded', async () => {
@@ -630,15 +630,14 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED, FLM]));
         renderSetup();
         expect(await screen.findByText(/Some models are on this PC, but none are in your plan yet\./)).toBeInTheDocument();
-        expect(screen.queryByText(/No models have downloaded yet/)).not.toBeInTheDocument();
+        expect(screen.queryByText('No models have been downloaded yet.')).not.toBeInTheDocument();
     });
 
-    it('shows no on-this-PC lede when nothing is on this PC', async () => {
+    it('says no models have been downloaded when the model folder is empty', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED]));
         renderSetup();
-        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
-        expect(screen.queryByText(/No models have downloaded yet/)).not.toBeInTheDocument();
-        expect(screen.queryByText(/already on this PC/)).not.toBeInTheDocument();
+        expect(await screen.findByText('No models have been downloaded yet.')).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Use models already on this PC' })).toBeInTheDocument();
     });
 
     it('offers Test and start when there is nothing to download', async () => {
@@ -2004,6 +2003,24 @@ describe('SetupScreen: cloud', () => {
         expect(mockedApi.listProviderModels).toHaveBeenCalledWith('amd', expect.any(AbortSignal));
         expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1');
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
+    });
+
+    it('explains how to ask the OS again without entering a key when the store is locked', async () => {
+        providers([{ ...GATEWAY_UP, key_state: 'store_locked' }]);
+        connects('amd');
+        await open();
+        await toGateway();
+        const field = screen.getByLabelText('AMD LLM Gateway API key');
+        expect(field).toHaveAccessibleDescription(
+            "The OS key store is locked, so GAIA can't read your saved key. Leave this field blank and choose Test and connect to ask the OS again.",
+        );
+        expect(field).toHaveValue('');
+        expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Test and connect' }));
+        await screen.findByText('Connected to AMD LLM Gateway · using m1');
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith(
+            'amd', { api_key: undefined }, expect.any(Function), expect.any(Function), expect.any(AbortSignal),
+        );
     });
 
     it('allows a replacement after a saved gateway key fails the test', async () => {

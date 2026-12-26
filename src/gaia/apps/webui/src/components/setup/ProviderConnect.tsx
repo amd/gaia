@@ -300,7 +300,13 @@ export function ProviderConnect({
                     </div>
                     {gateway && keyReadFailed ? <GatewayKeyRetry onRetry={onRecheckGateway} /> : keyStatus && (
                         <p className="setup-hint" id="setup-key-status" role="status">
-                            {t.compose((say) => info?.key_source ? `${say(keyStatus)} ${say('setup.key.testAvailable')}` : say(keyStatus))}
+                            {t.compose((say) => {
+                                const status = say(keyStatus);
+                                if (info?.key_state === 'store_locked') {
+                                    return `${status} ${say('setup.key.retryLocked', { action: say('setup.key.connect') })}`;
+                                }
+                                return info?.key_source ? `${status} ${say('setup.key.testAvailable')}` : status;
+                            })}
                         </p>
                     )}
                 </>

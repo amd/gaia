@@ -2570,6 +2570,7 @@ const messages: Messages = {
     'setup.key.localSearchOff': 'Aus: Gedächtnis und Dokumentsuche bleiben aus.',
     'setup.key.placeholder': 'Füge deinen API-Schlüssel ein (leer lassen, um einen zuvor gespeicherten zu verwenden)',
     'setup.key.placeholderNew': 'Füge deinen API-Schlüssel ein',
+    'setup.key.retryLocked': 'Lass dieses Feld leer und wähle „{action}“, um das Betriebssystem erneut zu fragen.',
     'setup.key.testAvailable': 'Lass dieses Feld leer, um ihn zu testen.',
     'setup.key.labelFor': 'API-Schlüssel für {provider}',
     'setup.key.show': 'Schlüssel anzeigen',

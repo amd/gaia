@@ -2878,6 +2878,7 @@ export const enMessages = {
     'setup.key.localSearchOff': 'Off: memory and document search stay off.',
     'setup.key.placeholder': 'Paste your API key (leave blank to use one you saved before)',
     'setup.key.placeholderNew': 'Paste your API key',
+    'setup.key.retryLocked': 'Leave this field blank and choose {action} to ask the OS again.',
     'setup.key.testAvailable': 'Leave this field blank to test it.',
     'setup.key.labelFor': '{provider} API key',
     'setup.key.show': 'Show key',

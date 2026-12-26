@@ -2830,6 +2830,7 @@ const messages: Messages = {
     'setup.key.localSearchOff': 'Desactivado: la memoria y la búsqueda en documentos siguen desactivadas.',
     'setup.key.placeholder': 'Pega tu clave de API (déjalo vacío para usar una que guardaste antes)',
     'setup.key.placeholderNew': 'Pega tu clave de API',
+    'setup.key.retryLocked': 'Deja este campo en blanco y selecciona «{action}» para volver a pedir permiso al sistema operativo.',
     'setup.key.testAvailable': 'Deja este campo en blanco para probarla.',
     'setup.key.labelFor': 'Clave de API de {provider}',
     'setup.key.show': 'Mostrar la clave',
