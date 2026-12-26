@@ -309,7 +309,7 @@ jobs:
       - Windows
       - xsj-dispatch
       - strix-point
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
     # What kind of failure this was, so the summary can tell a broken runner from a
     # failing test (issue #9837).
     outputs:
