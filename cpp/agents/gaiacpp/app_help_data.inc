@@ -2110,7 +2110,8 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 Your chats \342\200\272 Search chats",
      "- Large groups from before yesterday show their total and the first 30 chats.\n"
          "  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n"
-         "  when you haven't opened the rest. Your current chat, unread chats and chats\n"
+         "  when you haven't opened the rest. Large search results also appear in batches.\n"
+         "  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats\n"
          "  still working or queued stay visible.\n"
          "- **Search chats** (`Ctrl+K`, `\342\214\230K` on macOS): finds a chat by its title or by\n"
          "  anything said in it, ignoring case and accents, so `resume` also finds `R\303\251sum\303\251`. A chat that\n"

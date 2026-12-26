@@ -86,7 +86,7 @@ function readShowAutomated(): boolean {
 const resultRowId = (id: string) => `sb-result-${id}`;
 
 /** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
-const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, isTwin, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, isTwin, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, searchText, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
@@ -105,7 +105,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     rowId?: string;
     kbdActive?: boolean;
     /** Where the search query sits in the title, and in the chat's text. */
-    titleMatch?: MatchParts | null;
+    searchText: string;
     snippet?: MatchParts | null;
     status: RowStatus | null;
     /** What a waiting chat wants from you. */
@@ -187,6 +187,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
     const shownTitle = shownChatTitle(t, session);
+    const titleMatch = searchText ? splitMatch(session.title, searchText) : null;
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
 
     return (
@@ -384,10 +385,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const showNotifications = useNotificationStore((s) => s.showPanel);
     const setShowNotifications = useNotificationStore((s) => s.setShowPanel);
 
+    const [searchLimits, setSearchLimits] = useState<Partial<Record<ListGroup['label'], number>>>({});
     const [query, setQuery] = useState('');
     const [hits, setHits] = useState<{ query: string; results: SessionSearchResult[]; truncated: boolean } | null>(null);
     const [searchError, setSearchError] = useState<string | null>(null);
-    const [activeIdx, setActiveIdx] = useState(-1);
+    const [pickedId, setPickedId] = useState<string | null>(null);
     const [deleteError, setDeleteError] = useState<string | null>(null);
     // A deleted chat stays on the server until its Undo runs out, as in the document library.
     const [pendingRemoval, setPendingRemoval] = useState<{ id: string } | null>(null);
@@ -442,7 +444,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     // Titles filter on every keystroke; message text comes from the backend.
     const q = query.trim();
     useEffect(() => {
-        setActiveIdx(-1);
+        setPickedId(null);
         setSearchError(null);
         if (!q) {
             setHits(null);
@@ -492,11 +494,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         [shownSessions, showAutomated, today, t],
     );
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
-    const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
+    // Message matches can arrive above the title the user just selected.
+    const picked = pickedId ? results.find((row) => row.id === pickedId) : undefined;
 
     useEffect(() => {
         if (picked) document.getElementById(resultRowId(picked.id))?.scrollIntoView?.({ block: 'nearest' });
-    }, [picked]);
+    }, [picked, results]);
 
     const toggleAutomated = useCallback(() => {
         setShowAutomated((on) => {
@@ -643,10 +646,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         const at = picked ? results.indexOf(picked) : -1;
         if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setActiveIdx(Math.min(at + 1, results.length - 1));
+            setPickedId(results[Math.min(at + 1, results.length - 1)].id);
         } else if (e.key === 'ArrowUp') {
             e.preventDefault();
-            setActiveIdx(Math.max(at - 1, 0));
+            setPickedId(results[Math.max(at - 1, 0)].id);
         } else if (e.key === 'Enter') {
             e.preventDefault();
             select((picked ?? results[0]).id);
@@ -796,7 +799,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             ref={searchRef}
                             type="search"
                             value={query}
-                            onChange={(e) => setQuery(e.target.value)}
+                            onChange={(e) => {
+                                setQuery(e.target.value);
+                                setSearchLimits({});
+                                setPickedId(null);
+                            }}
                             onKeyDown={onSearchKey}
                             onFocus={(e) => { if (e.relatedTarget instanceof HTMLElement) beforeSearch.current = e.relatedTarget; }}
                             {...CLAIMS_ESCAPE}
@@ -843,9 +850,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => {
-                        // Search and keyboard navigation share the complete result set.
-                        const paged = !q && OLD_GROUPS.has(g.label) && g.sessions.length > HISTORY_PAGE;
-                        const limit = historyLimits[g.label] ?? HISTORY_PAGE;
+                        // A broad query can match the entire archive. Arrow keys still
+                        // traverse every hit, revealing the next page as they reach it.
+                        const paged = (!!q || OLD_GROUPS.has(g.label)) && g.sessions.length > HISTORY_PAGE;
+                        const pick = paged && picked ? g.sessions.indexOf(picked) : -1;
+                        const limit = Math.max((q ? searchLimits : historyLimits)[g.label] ?? HISTORY_PAGE,
+                            Math.ceil((pick + 1) / HISTORY_PAGE) * HISTORY_PAGE);
                         const next: Session[] = [];
                         const visible = !paged ? g.sessions : g.sessions.filter((s, i) => {
                             if (i < limit || s.unread || messageQueues[s.id]?.length ||
@@ -894,7 +904,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         onContextMenu={openContextMenu}
                                         rowId={q ? resultRowId(s.id) : undefined}
                                         kbdActive={picked?.id === s.id}
-                                        titleMatch={q ? splitMatch(s.title, q) : null}
+                                        searchText={q}
                                         snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
                                     />
                                     );
@@ -903,7 +913,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             {next.length > 0 && (
                                 <button type="button" className="sb-filter" onClick={() => {
                                     const end = g.sessions.indexOf(next[next.length - 1]) + 1;
-                                    setHistoryLimits((prev) => ({ ...prev, [g.label]: end }));
+                                    const setLimit = q ? setSearchLimits : setHistoryLimits;
+                                    setLimit((prev) => ({ ...prev, [g.label]: end }));
                                     setRestoreFocusId(next[0].id);
                                 }}>
                                     {t('out.more', { n: next.length })}

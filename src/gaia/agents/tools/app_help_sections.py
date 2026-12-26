@@ -928,7 +928,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › Search chats",
-        "- Large groups from before yesterday show their total and the first 30 chats.\n  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n  when you haven't opened the rest. Your current chat, unread chats and chats\n  still working or queued stay visible.\n- **Search chats** (`Ctrl+K`, `⌘K` on macOS): finds a chat by its title or by\n  anything said in it, ignoring case and accents, so `resume` also finds `Résumé`. A chat that\n  matched inside a message shows the line around the match. Use the arrow keys\n  and `Enter` to open a result, `Escape` to clear. Private chats are searched\n  too; the search runs on your PC and nothing is sent anywhere.",
+        "- Large groups from before yesterday show their total and the first 30 chats.\n  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n  when you haven't opened the rest. Large search results also appear in batches.\n  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats\n  still working or queued stay visible.\n- **Search chats** (`Ctrl+K`, `⌘K` on macOS): finds a chat by its title or by\n  anything said in it, ignoring case and accents, so `resume` also finds `Résumé`. A chat that\n  matched inside a message shows the line around the match. Use the arrow keys\n  and `Enter` to open a result, `Escape` to clear. Private chats are searched\n  too; the search runs on your PC and nothing is sent anywhere.",
     ),
     (
         "agent_ui",
