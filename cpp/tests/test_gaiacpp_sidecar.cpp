@@ -2826,6 +2826,18 @@ TEST_F(GaiacppSidecar, AlwaysOnACommandHoldsWhenTheNextOneStartsWithCdAndStillAs
 }
 #endif
 
+static void expectQuestionWait(Turn& turn, double minimumSeconds) {
+    const auto events = turn.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    const auto& performance = events.back().at("performance");
+    const auto& tools = performance.at("conversation").at(0).at("content").at("tools");
+    ASSERT_EQ(tools.size(), 1u) << performance.dump();
+    ASSERT_EQ(tools[0].at("name"), "request_user_input");
+    const double waited = tools[0].value("approval_wait_seconds", 0.0);
+    EXPECT_GE(waited, minimumSeconds) << performance.dump();
+    EXPECT_LE(waited, tools[0].at("seconds").get<double>()) << performance.dump();
+}
+
 TEST_F(GaiacppSidecar, QuestionAcceptsOnlyItsOwnAnswerAndContinuesOnTheSameStream) {
     mock().pushResponse(toolReply("request_user_input", {{"message", "Which color?"},
                                                         {"choices", json::array({"Red", "Blue"})}}));
@@ -2852,6 +2864,7 @@ TEST_F(GaiacppSidecar, QuestionAcceptsOnlyItsOwnAnswerAndContinuesOnTheSameStrea
     auto approved = decideFor("run-ask", "allow", id.get<std::string>());
     ASSERT_TRUE(approved);
     EXPECT_EQ(approved->status, 409);
+    std::this_thread::sleep_for(milliseconds(50));
     auto sent = reply(id, "green-123");
     ASSERT_TRUE(sent);
     EXPECT_EQ(sent->status, 200);
@@ -2860,7 +2873,7 @@ TEST_F(GaiacppSidecar, QuestionAcceptsOnlyItsOwnAnswerAndContinuesOnTheSameStrea
     EXPECT_TRUE(duplicate->status == 409 || duplicate->status == 404);
     ASSERT_TRUE(t.waitDone()) << t.describe();
     EXPECT_NE(t.raw().find("green-123"), std::string::npos) << t.describe();
-    EXPECT_NE(indexOf(t.events(), "final"), -1);
+    expectQuestionWait(t, 0.045);
 }
 
 TEST_F(GaiacppSidecar, QuestionTimeoutNeverSelectsTheSuggestedDefault) {
@@ -2874,6 +2887,7 @@ TEST_F(GaiacppSidecar, QuestionTimeoutNeverSelectsTheSuggestedDefault) {
     EXPECT_NE(indexOf(t.events(), "needs_input"), -1) << t.describe();
     EXPECT_NE(t.raw().find("__NO_RESPONSE__"), std::string::npos) << t.describe();
     EXPECT_EQ(t.raw().find(R"("answer":"Blue")"), std::string::npos);
+    expectQuestionWait(t, 0.19);
 }
 
 TEST_F(GaiacppSidecar, QuestionCancellationWakesTheWaitingTurn) {

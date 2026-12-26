@@ -1054,8 +1054,8 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 The line under an answer \342\200\272 What the line shows and what you can click",
      "- **The line under an answer** says how long it took and where it ran\n"
          "  (\"Answered in 40 s on your GPU\", or \"via Fireworks AI\" for a cloud model).\n"
-         "  Time a permission prompt spent waiting for you is left out of that figure and\n"
-         "  listed on its own (\"Waited 1 min 20 s for you\").\n"
+         "  GAIA leaves out the time you spend answering a question or a permission\n"
+         "  prompt and lists it separately (\"Waited 1 min 20 s for you\").\n"
          "  Hover or click it for the rest: when the first word came, how many steps GAIA\n"
          "  took, and the exact numbers, including the tokens the whole turn read and\n"
          "  wrote across every model call. \"Steps\" is the agent's own count, the same\n"
