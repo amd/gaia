@@ -1495,7 +1495,9 @@ gaia discord always-allowed
 <Note>
 Each chat completion starts a fresh `gaiacpp` process. Install a matching native
 engine with `gaia agent-program download` or set `GAIA_GAIACPP_PATH` to a build
-that supports `--stdio --api-request`.
+that supports `--stdio --api-request`. With a wheel or a GAIA installer,
+`gaia api start` checks for the engine before opening the port, even with
+`--no-lemonade-check`.
 </Note>
 
 ### Quick Start
