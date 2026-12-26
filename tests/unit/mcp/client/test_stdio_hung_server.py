@@ -1969,6 +1969,21 @@ def test_ordinary_escapes_beside_a_secret_shape_stay(tmp_path):
     assert t.redact(text) == text
 
 
+@pytest.mark.parametrize(
+    "url, secret",
+    [
+        ("postgres://app:hunter@2@db/x", "hunter@2"),
+        ("postgres://app:p?ssw0rd9@db/x", "p?ssw0rd9"),
+        ("postgres://app:p#ssw0rd9@db/x", "p#ssw0rd9"),
+    ],
+)
+def test_launch_url_password_with_special_chars_is_redacted(url, secret):
+    t = StdioTransport(sys.executable, args=["--url", url])
+    redacted = t.redact(f"connecting to {url}")
+    assert secret not in redacted
+    assert "db/x" in redacted
+
+
 def test_a_stderr_line_with_no_end_does_not_grow_memory(tmp_path):
     """A server streaming one endless line must not be buffered whole."""
     psutil = pytest.importorskip("psutil")
