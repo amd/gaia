@@ -35,6 +35,7 @@ export const SHORTCUTS: ReadonlyArray<ShortcutEntry> = [
     { label: 'shortcuts.zoomIn', keys: 'Mod++', needs: 'desktop' },
     { label: 'shortcuts.zoomOut', keys: 'Mod+-', needs: 'desktop' },
     { label: 'shortcuts.zoomReset', keys: 'Mod+0', needs: 'desktop' },
+    { label: 'shortcuts.quit', keys: 'Mod+Q', needs: 'desktop' },
     { label: 'shortcuts.send', keys: 'Enter' },
     { label: 'shortcuts.newLine', keys: 'Shift+Enter' },
     { label: 'shortcuts.editLast', keys: '↑' },

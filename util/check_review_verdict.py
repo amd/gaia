@@ -12,6 +12,7 @@ The verdict is read from the ``review-verdict`` artifact that claude-run.yml upl
 from a review run of claude.yml, never from comment text: a comment proves nothing
 about which job wrote it. The artifact exists only when the review job finished on
 the requested model and posted what it wrote (or, on a re-review, chose silence).
+Silence never clears a Request changes: the re-review has to say it is fixed.
 
 Reads run records and labels, and posts a status; it never runs PR code. stdlib only.
 """
@@ -35,8 +36,10 @@ REVIEW_WORKFLOW = "claude.yml"
 VERDICT = re.compile(r"^\*\*Verdict: ([A-Za-z ]+?)\*\*", re.MULTILINE)
 SHA = re.compile(r"^[0-9a-f]{40}$")
 BLOCKING = "Request changes"
-#: Silent re-review: the reviewer finished and found nothing blocking.
+#: Silent re-review: the reviewer finished and wrote nothing.
 CLEAR = "clear"
+#: Silence after a Request changes, which says nothing about whether it was fixed.
+UNANSWERED = "unanswered"
 VERDICTS = {"Approve", "Approve with suggestions", BLOCKING, CLEAR}
 #: A review ran but its record aged out of artifact retention.
 EXPIRED = "expired"
@@ -75,7 +78,10 @@ def parse_record(text: str, number: int) -> tuple[str, str] | None:
         data = json.loads(text)
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict) or data.get("pr") != number:
+    if not isinstance(data, dict):
+        return None
+    pr = data.get("pr")
+    if not isinstance(pr, int) or isinstance(pr, bool) or pr != number:
         return None
     sha, verdict = data.get("sha"), data.get("verdict")
     if not isinstance(sha, str) or not SHA.match(sha) or not isinstance(verdict, str):
@@ -101,7 +107,7 @@ def review_runs(repo: str, branch: str, head_repo: str) -> list[dict]:
         for r in runs
         if r["head"] == head_repo and r["conclusion"] in ("success", "failure")
     ]
-    return sorted(runs, key=lambda r: r["created_at"], reverse=True)
+    return sorted(runs, key=lambda r: (r["created_at"], r["id"]), reverse=True)
 
 
 def read_artifact(repo: str, run_id: int) -> str | None:
@@ -125,18 +131,29 @@ def read_artifact(repo: str, run_id: int) -> str | None:
 def latest_review(
     repo: str, number: int, branch: str, head_repo: str
 ) -> tuple[str, str] | str | None:
-    """The newest ``(reviewed_sha, verdict)``, EXPIRED, or None if never reviewed."""
+    """The newest ``(reviewed_sha, verdict)``, EXPIRED, or None if never reviewed.
+
+    A silent re-review leaves the verdict before it standing, so silence after a
+    Request changes is UNANSWERED, not a pass.
+    """
+    silent: tuple[str, str] | None = None
     for run in review_runs(repo, branch, head_repo):
         text = read_artifact(repo, run["id"])
         if text is None:
             continue
         # Its verdict can't be read, so an older record must not stand in for it.
         if text == EXPIRED:
-            return EXPIRED
+            return silent or EXPIRED
         record = parse_record(text, number)
-        if record is not None:
+        if record is None:
+            continue
+        if record[1] == CLEAR:
+            silent = silent or record
+            continue
+        if silent is None:
             return record
-    return None
+        return (silent[0], UNANSWERED) if record[1] in (BLOCKING, "") else silent
+    return silent
 
 
 def override_by_maintainer(repo: str, number: int, labels: set[str]) -> bool:
@@ -183,6 +200,11 @@ def decide(
     reviewed_sha, verdict = review
     if not verdict:
         return "failure", "The latest review has no verdict line, so re-run the review"
+    if verdict == UNANSWERED:
+        return "failure", (
+            "Earlier changes remain unconfirmed. "
+            f"A maintainer can verify the fix and add {OVERRIDE_LABEL}"
+        )
     if verdict != BLOCKING:
         return "success", f"Review verdict: {verdict}"
     if reviewed_sha == head_sha:

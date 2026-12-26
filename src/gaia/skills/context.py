@@ -519,12 +519,19 @@ def list_readable(
 # ----------------------------------------------------------------------
 
 
+#: Longest folder for a call's temporary files on Windows. Programs such as
+#: LibreOffice crash once the paths they build below it pass 260 characters.
+_MAX_TEMP_BASE = 100
+
+
 def _temp_root(call: SkillCall) -> Path:
     call.require("scratch:write", "use a temporary folder")
     if call._temp_root is None:
         from gaia.config import gaia_home
 
         base = gaia_home() / "skill-temp" / call.skill_name
+        if os.name == "nt" and len(str(base)) > _MAX_TEMP_BASE:
+            base = Path(tempfile.gettempdir()) / "gaia-skill-temp" / call.skill_name
         base.mkdir(parents=True, exist_ok=True)
         # Resolved, so _inside compares like with like when GAIA_HOME is a link.
         call._temp_root = Path(tempfile.mkdtemp(prefix="call-", dir=base)).resolve()

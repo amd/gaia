@@ -50,7 +50,7 @@ $logs = "$work\logs"
 
 $rel = Get-Content $env:RELEASE_JSON -Raw | ConvertFrom-Json
 $version = $rel.version
-# gaia-cli stamps the tag itself: `gaia-cli version` -> "gaia v0.25.1-rc2 (...)".
+# Older raw binaries used the tag spelling, e.g. v0.25.1-rc2.
 $tuiVersion = $rel.tui_version
 $pep440 = $rel.pep440
 
@@ -193,9 +193,7 @@ function Tui-Exe {
     return "$tuiDir\gaia-cli.exe"
 }
 
-# A release stamps gaia-cli in two spellings today: the raw binaries say the
-# tag (v0.25.1-rc2), the setup's copy the package version (0.25.1-rc.2).
-# Either names this release.
+# Older releases could spell the same RC as v0.25.1-rc2 or 0.25.1-rc.2.
 function Check-TuiVersion([string[]]$Expected) {
     $out = & (Tui-Exe) version 2>&1 | Out-String
     Write-Host "gaia-cli version -> $out"
