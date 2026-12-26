@@ -7,14 +7,14 @@ import { REMOVE_UNDO_MS } from '../utils/undo';
 /**
  * A delete that waits on its Undo: the item leaves the screen at once, and *commit* runs when the
  * time is up, when another item is deleted, or when the view closes. Undo is exact, because
- * nothing has been deleted yet. *commit* reports its own failure.
+ * nothing has been deleted yet. *commit* reports its own failure and can return a reason to stop a dependent action.
  */
-export function useUndoableDelete<T>(commit: (item: T, keepalive: boolean) => Promise<void>) {
+export function useUndoableDelete<T>(commit: (item: T, keepalive: boolean) => Promise<string | void>) {
     const [pending, setPending] = useState<T | null>(null);
     // Waiting or being deleted: a row must not come back while its delete is on its way.
     const [gone, setGone] = useState<readonly T[]>([]);
     const waiting = useRef<{ item: T; timer: number } | null>(null);
-    const running = useRef<Promise<void>>(Promise.resolve());
+    const running = useRef(new Set<Promise<string | void>>());
     const commitRef = useRef(commit);
     commitRef.current = commit;
 
@@ -27,14 +27,18 @@ export function useUndoableDelete<T>(commit: (item: T, keepalive: boolean) => Pr
         return held.item;
     }, []);
 
-    /** Deletes the waiting item now; resolves once every delete sent so far has finished. */
-    const flush = useCallback((keepalive = false): Promise<void> => {
+    /** Wait for all current deletes. A failure stops this action, not a later, deliberate retry. */
+    const flush = useCallback(async (keepalive = false): Promise<string | void> => {
         const item = take();
         if (item !== null) {
-            const sent = commitRef.current(item, keepalive).finally(() => setGone((g) => g.filter((x) => x !== item)));
-            running.current = Promise.all([running.current, sent]).then(() => undefined);
+            const sent = commitRef.current(item, keepalive).finally(() => {
+                running.current.delete(sent);
+                setGone((g) => g.filter((x) => x !== item));
+            });
+            running.current.add(sent);
         }
-        return running.current;
+        const results = await Promise.all(running.current);
+        return results.find((error) => !!error);
     }, [take]);
 
     const remove = useCallback((item: T) => {

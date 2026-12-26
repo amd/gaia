@@ -94,7 +94,7 @@ import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import { stripToolCallJson } from '../utils/toolCallJson';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
-import { useUndoableDelete } from '../hooks/useUndoableDelete';
+import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
@@ -122,12 +122,6 @@ const historyNotices = new Map<number, string>();
 
 interface ChatViewProps {
     sessionId: string;
-}
-
-/** A message just deleted, with the ids that were below it. */
-interface DeletedMessage {
-    message: Message;
-    after: number[];
 }
 
 interface SendOptions {
@@ -213,7 +207,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const [showScrollBtn, setShowScrollBtn] = useState(false);
     // Store agent steps snapshot for completed messages
     const attach = useAttachments();
-    const [deletingMsgId, setDeletingMsgId] = useState<number | null>(null);
     const { policyToast, showPolicyToast, dismissPolicyToast } = usePolicyToast();
     const [pendingReceiptScroll, setPendingReceiptScroll] = useState<string | null>(null);
     const { exportChat, exportError, clearExportError } = useChatExport(sessionId, session?.title);
@@ -336,6 +329,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load messages on mount, then poll for external changes (MCP, API)
     const lastMsgCountRef = useRef<number>(0);
+    const { deletedMessage, deletingMsgId, handleDeleteMessage, undoDeleteMessage, flushMessageDelete, hasDeletes, revision: deleteRevision, lastFailure: deleteFailure } =
+        useMessageDeletion(sessionId, isStale, setActionError);
     // What the running resend took off the screen, until its answer is in.
     const replacedRef = useRef<{ sessionId: string; rows: Message[]; retryOf?: number } | null>(null);
     const restoreReplaced = useCallback(() => {
@@ -364,7 +359,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let loading = false;
 
         const loadMessages = async (isInitial = false) => {
-            if (cancelled || loading) return;
+            if (cancelled || loading || (!isInitial && hasDeletes())) return;
+            const revision = deleteRevision.current;
             loading = true;
             const sentBefore = sentRef.current;
             try {
@@ -375,6 +371,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 }
                 const data = await (isInitial ? openMessages(sessionId) : api.getMessages(sessionId));
                 if (cancelled) return;
+                if (hasDeletes() || revision !== deleteRevision.current) {
+                    // Reconcile even if the count is unchanged once Undo settles.
+                    lastMsgCountRef.current = -1;
+                    if (isInitial) setHistoryLoaded(true);
+                    return;
+                }
                 const msgs = fromApiMessages(data.messages);
                 if (isInitial && sentRef.current !== sentBefore) {
                     // A message went out while this loaded; the turn's refetch, or after an error the next poll, syncs the list.
@@ -412,7 +414,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             cancelled = true;
             stopPoll();
         };
-    }, [sessionId, setMessages, setLoadingMessages]);
+    }, [sessionId, setMessages, setLoadingMessages, hasDeletes, deleteRevision]);
 
     // Load indexed documents on mount (so context bar is always up to date)
     useEffect(() => {
@@ -496,31 +498,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
     const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
-    // A deleted message waits on its Undo; `after` holds the ids below it, so Undo puts it back in place.
-    const { pending: deletedMessage, gone: deletedMessages, remove: deleteMessage, undo: takeBackMessage, flush: flushMessageDelete } = useUndoableDelete<DeletedMessage>(
-        async ({ message }, keepalive) => {
-            log.chat.info(`Deleting message ${message.id} from session=${sessionId}`);
-            removeMessage(message.id);
-            try {
-                await api.deleteMessage(sessionId, message.id, { keepalive });
-            } catch (err) {
-                log.chat.error(`Failed to delete message ${message.id}`, err);
-                if (isStale()) return;
-                setActionError(t('msg.deleteFailed', { error: requestErrorParam(err) }));
-                try {
-                    const data = await api.getMessages(sessionId);
-                    if (!isStale()) setMessages(fromApiMessages(data.messages));
-                } catch (reloadErr) {
-                    log.chat.error(`Could not reload messages for session=${sessionId}`, reloadErr);
-                }
-            }
-        },
-    );
-    const deletedMessageRef = useRef(deletedMessage);
-    deletedMessageRef.current = deletedMessage;
-    const deletesUnsettledRef = useRef(false);
-    deletesUnsettledRef.current = deletedMessages.length > 0;
-
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
         useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext, settleDeletes: flushMessageDelete });
 
@@ -679,11 +656,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
      * Resolves false when the message was neither sent nor queued.
      */
     const sendMessage = useCallback(async (givenText?: string, options?: SendOptions): Promise<boolean> => {
-        // attach=true re-subscribes to a run already in flight server-side
-        // (revisiting a backgrounded session, #1580). It reuses the entire
-        // stream-event handling below but skips composing/sending a new turn:
-        // no optimistic user message, no input/attachment handling, and the
-        // controller comes from api.attachToRun instead of api.sendMessageStream.
+        // Reattaching to a background run (#1580) starts no new turn and leaves the draft alone.
+        const failureBefore = deleteFailure.current;
         const reattach = options?.attach === true;
         const fromQueue = options?.queued === true;
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
@@ -722,7 +696,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             inputRef.current?.focus();
             return composed;
         };
-        const queueForLeftChat = () => {
+        const queueForLeftChat = async () => {
+            if (deleteFailure.current !== failureBefore || (hasDeletes() && await flushMessageDelete())) return false;
             const queued = takeDraft();
             if (fromComposer && !session?.private) clearSavedDraft(chatDraftKey(sessionId));
             setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
@@ -781,14 +756,24 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
 
         // The model reads the chat as the server has it, so a message just deleted goes first.
-        if (!reattach && deletesUnsettledRef.current) {
+        // A delete may have expired and failed during model selection or skill loading.
+        if (!reattach && deleteFailure.current && deleteFailure.current !== failureBefore) {
+            notTaken({ kind: 'failed', error: deleteFailure.current.error });
+            return false;
+        }
+        if (!reattach && hasDeletes()) {
             if (checkingModelRef.current) {
                 notTaken({ kind: 'busy' });
                 return false;
             }
             checkingModelRef.current = true;
             try {
-                await flushMessageDelete();
+                const failure = await flushMessageDelete();
+                if (failure) {
+                    notTaken({ kind: 'failed', error: failure });
+                    return false;
+                }
+                if (fromComposer && inputNowRef.current !== input) return false;
             } finally {
                 checkingModelRef.current = false;
             }
@@ -1336,15 +1321,18 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // The server has no copy of this reply: a refetch would wipe it off the screen.
                 if (event.not_saved) return;
 
-                // Refresh messages from DB to replace optimistic IDs with real
-                // DB IDs.  Without this, delete/resend on user messages fails
-                // because the optimistic Date.now() ID doesn't match the DB's
-                // auto-increment ID.
+                // Delete and resend need the server ids in place of the temporary ones.
                 setTimeout(() => {
+                    const revision = deleteRevision.current;
                     api.getMessages(sessionId)
                         .then((data) => {
                             // A queued message may already be streaming; its own end refetches.
                             if (isStale() || useChatStore.getState().isStreaming) return;
+                            if (hasDeletes() || revision !== deleteRevision.current) {
+                                // The next idle poll will replace optimistic ids even after Undo.
+                                lastMsgCountRef.current = -1;
+                                return;
+                            }
                             // Only cards a tool step persisted come back from the
                             // backend; keep the live ones (e.g. confirmations) by
                             // id, else role+content.
@@ -1533,7 +1521,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -1581,29 +1569,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [isStreaming]);
 
-    const handleDeleteMessage = useCallback((messageId: number) => {
-        const shown = useChatStore.getState().messages;
-        const at = shown.findIndex((m) => m.id === messageId);
-        if (isStreaming || at < 0) return;
-        setDeletingMsgId(messageId);
-        deleteMessage({ message: shown[at], after: shown.slice(at + 1).map((m) => m.id) });
-        // Animate first, then remove, unless Undo came sooner.
-        setTimeout(() => {
-            if (deletedMessageRef.current?.message.id === messageId) removeMessage(messageId);
-            setDeletingMsgId((id) => (id === messageId ? null : id));
-        }, 250);
-    }, [isStreaming, deleteMessage, removeMessage]);
-    const undoDeleteMessage = useCallback(() => {
-        const deleted = takeBackMessage();
-        inputRef.current?.focus();
-        setDeletingMsgId(null);
-        const shown = useChatStore.getState().messages;
-        if (!deleted || shown.some((m) => m.id === deleted.message.id)) return;
-        const next = shown.findIndex((m) => deleted.after.includes(m.id));
-        const at = next < 0 ? shown.length : next;
-        setMessages([...shown.slice(0, at), deleted.message, ...shown.slice(at)]);
-    }, [takeBackMessage, setMessages]);
-
     // Resend a user message, or its edited text. It and everything below stay until the new answer is in.
     const resendingRef = useRef(false);
     // True once the text went out; false when nothing was sent.
@@ -1614,6 +1579,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             return false;
         }
         resendingRef.current = true;
+        const failureBefore = deleteFailure.current;
         const text = editedText ?? message.content;
         log.chat.info(`Resending message ${message.id} from session=${sessionId}`, { preview: text.slice(0, 80) });
 
@@ -1661,7 +1627,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 }
             }
             if (!modelKnownReady('chat') && !(await ensureModel('chat'))) return false;
-            await flushMessageDelete();
+            if (deleteFailure.current !== failureBefore || await flushMessageDelete()) return false;
             // The shown id may still be the temporary one; the server needs its own row's.
             const data = await api.getMessages(sessionId);
             if (isStale()) return false;
@@ -1704,7 +1670,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             notify(err instanceof Error ? classifyChatError(err).text : t('chat.unknownError'));
             return false;
         }
-    }, [sessionId, isStreaming, setMessages, setStreaming, isStale, addNotification, flushMessageDelete, t]);
+    }, [sessionId, isStreaming, setMessages, setStreaming, isStale, addNotification, flushMessageDelete, deleteFailure, t]);
 
     // This view sends its chat's queue while open; the background dispatcher does it otherwise.
     useEffect(() => claimView(sessionId), [sessionId]);
@@ -2248,7 +2214,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 )}
                 <div className="input-column">
                     {deletedMessage && (
-                        <UndoBar key={deletedMessage.message.id} onUndo={undoDeleteMessage}>{t('msg.deleted')}</UndoBar>
+                        <UndoBar key={deletedMessage.message.id} onUndo={() => { undoDeleteMessage(); inputRef.current?.focus(); }}>{t('msg.deleted')}</UndoBar>
                     )}
                     <ExportErrorBar message={exportError} onDismiss={clearExportError} dismissLabel={t('chat.dismissExportError')} />
                     <ExportErrorBar message={actionError} onDismiss={() => setActionError(null)} dismissLabel={t('chat.dismissError')} />
