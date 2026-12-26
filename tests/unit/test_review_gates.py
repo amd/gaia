@@ -129,6 +129,7 @@ class FakeGh:
         (record(verdict="clear"), (HEAD, "clear")),
         (record(verdict="Looks great"), (HEAD, "")),
         (record(pr=8), None),
+        (record(pr=7.0), None),
         (record(sha="not-a-sha"), None),
         ("not json", None),
     ],
@@ -190,6 +191,7 @@ def test_a_rereview_that_left_no_record_does_not_clear_the_block(verdict, monkey
     [
         (["Request changes", "clear"], "failure"),
         (["Request changes", "clear", "clear"], "failure"),
+        (["Request changes", "Unreadable", "clear"], "failure"),
         (["Request changes", "Approve"], "success"),
         (["Request changes", "Approve", "clear"], "success"),
         (["Request changes", "Approve", "Request changes", "clear"], "failure"),
@@ -207,6 +209,17 @@ def test_silence_never_clears_a_request_changes(verdict, monkeypatch, verdicts, 
     monkeypatch.setattr(verdict, "_gh", gh)
     verdict.evaluate("amd/gaia", 7)
     assert f"state={state}" in gh.status()
+
+
+def test_a_run_in_the_same_second_uses_the_newer_run_id(verdict, monkeypatch):
+    same_time = "2026-01-01T00:00:00Z"
+    gh = FakeGh(
+        runs=[(1, same_time), (2, same_time)],
+        artifacts={1: record(verdict="Approve"), 2: record()},
+    )
+    monkeypatch.setattr(verdict, "_gh", gh)
+    verdict.evaluate("amd/gaia", 7)
+    assert "state=failure" in gh.status()
 
 
 def test_silence_after_an_expired_record_still_passes(verdict, monkeypatch):

@@ -443,7 +443,7 @@ jobs:
   # pr-rereview, which would let one job cancel the other).
   # Trade-off: a pure base-branch merge skips semantic conflicts (e.g., main renamed a
   # symbol this PR calls). REVIEW.md and scripts/audit/missed_bug_classes.md changes on
-  # base still trigger a re-review, and a latest verdict of Request changes is never
+  # base still trigger a re-review, and an unanswered Request changes is never
   # skipped so PR review verdict can clear.
   pr-rereview-gate:
     if: |
@@ -531,6 +531,9 @@ jobs:
                   if r.get("head") == head_repo and r.get("conclusion") in ("success", "failure")
               ]
               runs.sort(key=lambda r: (r.get("created_at", ""), r.get("id", 0)), reverse=True)
+              # Match util/check_review_verdict.py. A silent review covers its
+              # SHA but cannot answer an earlier request for changes.
+              silent = None
               for run in runs[:MAX_RUNS_TO_CHECK]:
                   run_id = run["id"]
                   expired = gh(
@@ -543,7 +546,7 @@ jobs:
                       continue
                   # Never let an older record stand in for an expired review artifact.
                   if "false" not in expired:
-                      return "expired"
+                      return silent or "expired"
                   with tempfile.TemporaryDirectory() as tmp:
                       gh("run", "download", str(run_id), "--repo", repo, "-n", ARTIFACT, "-D", tmp)
                       verdict_path = Path(tmp) / "verdict.json"
@@ -563,8 +566,15 @@ jobs:
                       and SHA_RE.match(sha)
                       and isinstance(verdict, str)
                   ):
+                      if verdict == "clear":
+                          silent = silent or (sha, verdict)
+                          continue
+                      if silent is not None:
+                          return (silent[0], verdict)
                       return (sha, verdict)
-              return None
+              # Looking back is bounded here, unlike the merge check. If a
+              # block could be beyond that window, ask for a fresh review.
+              return silent if len(runs) <= MAX_RUNS_TO_CHECK else None
 
 
           before_sha = os.environ.get("BEFORE_SHA", "")

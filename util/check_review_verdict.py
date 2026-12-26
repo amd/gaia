@@ -78,7 +78,10 @@ def parse_record(text: str, number: int) -> tuple[str, str] | None:
         data = json.loads(text)
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict) or data.get("pr") != number:
+    if not isinstance(data, dict):
+        return None
+    pr = data.get("pr")
+    if not isinstance(pr, int) or isinstance(pr, bool) or pr != number:
         return None
     sha, verdict = data.get("sha"), data.get("verdict")
     if not isinstance(sha, str) or not SHA.match(sha) or not isinstance(verdict, str):
@@ -104,7 +107,7 @@ def review_runs(repo: str, branch: str, head_repo: str) -> list[dict]:
         for r in runs
         if r["head"] == head_repo and r["conclusion"] in ("success", "failure")
     ]
-    return sorted(runs, key=lambda r: r["created_at"], reverse=True)
+    return sorted(runs, key=lambda r: (r["created_at"], r["id"]), reverse=True)
 
 
 def read_artifact(repo: str, run_id: int) -> str | None:
@@ -149,7 +152,7 @@ def latest_review(
             continue
         if silent is None:
             return record
-        return (silent[0], UNANSWERED) if record[1] == BLOCKING else silent
+        return (silent[0], UNANSWERED) if record[1] in (BLOCKING, "") else silent
     return silent
 
 
