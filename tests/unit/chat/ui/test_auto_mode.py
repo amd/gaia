@@ -589,33 +589,17 @@ class TestAModeChangeDuringTheCheck:
         )
         assert [e for e in _events(handler) if e["type"] == "permission_request"]
 
-    @pytest.mark.parametrize(
-        "verdict",
-        [
-            Verdict(True, checked=True),
-            Verdict(False, "Pushes over main.", checked=True, code="flagged"),
-            Verdict(False, "Couldn't check.", checked=True, code="check_failed"),
-        ],
-    )
-    def test_full_access_picked_meanwhile_never_asks(self, verdict):
-        decisions, events = self._relay(permissions.MODE_FULL_ACCESS, verdict)
+    def test_full_access_picked_meanwhile_keeps_what_the_check_decided(self):
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS)
         assert decisions == [("r1", "allow", "c-1")]
         assert not [e for e in events if e["type"] == "permission_request"]
-        [ran] = [e for e in events if e.get("auto_approved")]
-        assert ran["auto_approved"]["mode"] == "full_access"
 
-        handler = switching_handler(permissions.MODE_FULL_ACCESS, verdict)
-        assert handler.confirm_tool_execution(
-            "run_shell_command", {"command": "git push --force"}
-        )
-        assert not [e for e in _events(handler) if e["type"] == "permission_request"]
-
-    def test_a_stopped_turn_runs_nothing_in_full_access(self):
+        # The person hasn't seen the warning yet, so a flagged call still asks.
         flagged = Verdict(False, "Pushes over main.", checked=True, code="flagged")
-        handler = switching_handler(permissions.MODE_FULL_ACCESS, flagged)
-        handler.cancelled.set()
-        decisions, _ = TestRelayedGate()._dispatch(handler)
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS, flagged)
         assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert asked[0]["auto_reason"] == "Pushes over main."
 
 
 class TestRelayedGate:

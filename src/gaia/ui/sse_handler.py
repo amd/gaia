@@ -21,7 +21,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
@@ -719,8 +719,6 @@ class SSEOutputHandler(OutputHandler):
     #: The arguments the model sent for the call about to be confirmed, when
     #: the prompt shows more than that (see :meth:`note_call_args`).
     _noted_call: Optional["tuple[str, Dict[str, Any]]"] = None
-    #: Whether only a person may approve that call, asked again in a new mode.
-    _noted_person_check: Optional["tuple[str, Callable[[], bool]]"] = None
 
     #: Auto mode is on for this chat (:mod:`gaia.ui.permissions`): GAIA decides
     #: which gated calls need the person. Read per call, so switching applies
@@ -2477,23 +2475,6 @@ class SSEOutputHandler(OutputHandler):
         """
         self._noted_call = (tool_name, dict(call_args))
 
-    def note_person_check(self, tool_name: str, check: Callable[[], bool]) -> None:
-        """Record how to ask whether only a person may approve the next call.
-
-        A tool marks such a call for the mode its prompt was built in, so the
-        answer is read again when the mode changes while Auto checks the call.
-        """
-        self._noted_person_check = (tool_name, check)
-
-    def _deny_without_person(self, tool_name: str) -> bool:
-        return self.deny_tool_execution(
-            tool_name,
-            f"'{tool_name}' needs your approval and nobody can answer on "
-            "this run. Start the request from the GAIA terminal UI or "
-            "Agent UI to approve it there.",
-            unattended=True,
-        )
-
     def confirm_tool_execution(
         self,
         tool_name: str,
@@ -2520,7 +2501,6 @@ class SSEOutputHandler(OutputHandler):
             timeout = self.confirm_timeout_seconds
         self._answered_prompt = None
         noted, self._noted_call = self._noted_call, None
-        person_check, self._noted_person_check = self._noted_person_check, None
         call_args = noted[1] if noted is not None and noted[0] == tool_name else None
 
         # A call only a person may approve: pre-approval never answers it.
@@ -2530,7 +2510,13 @@ class SSEOutputHandler(OutputHandler):
         if needs_person:
             tool_args = {k: v for k, v in tool_args.items() if k != NEEDS_PERSON_ARG}
             if not self.answers_confirmations:
-                return self._deny_without_person(tool_name)
+                return self.deny_tool_execution(
+                    tool_name,
+                    f"'{tool_name}' needs your approval and nobody can answer on "
+                    "this run. Start the request from the GAIA terminal UI or "
+                    "Agent UI to approve it there.",
+                    unattended=True,
+                )
 
         # A re-run of a call the user declined (#9855). What the card says is
         # not an argument of the call, so it is lifted off ``args`` here and put
@@ -2565,7 +2551,16 @@ class SSEOutputHandler(OutputHandler):
             and not widens_scope
             and not needs_person
         ):
-            self._note_full_access_ran(tool_name, tool_args)
+            self.log_auto_approval(tool_name)
+            self._emit(
+                {
+                    "type": "status",
+                    "status": "warning",
+                    "message": unasked_notice("full_access", tool_name, tool_args),
+                    # A mark on the call's own step, not a row of its own.
+                    "auto_approved": {"action": tool_name, "mode": "full_access"},
+                }
+            )
             return True
 
         if self.edit_is_auto_accepted(tool_name, tool_args):
@@ -2605,15 +2600,6 @@ class SSEOutputHandler(OutputHandler):
             verdict = self.auto_verdict(
                 tool_name, tool_args, call_risk(tool_name, tool_args)
             )
-            if (
-                self.full_access  # picked while the check ran
-                and person_check is not None
-                and person_check[0] == tool_name
-                and person_check[1]()
-            ):
-                if self.nobody_answers or self.background_mode:
-                    return self._deny_without_person(tool_name)
-                verdict = None
             if verdict is not None and verdict.allow:
                 self.note_auto_ran(tool_name, tool_args)
                 return True
@@ -2804,33 +2790,14 @@ class SSEOutputHandler(OutputHandler):
             ),
             stopped=self.cancelled.is_set,
         )
-        # The check takes seconds: the mode the chat is in now decides.
-        if self.full_access and not self.cancelled.is_set():
-            from gaia.ui.auto_mode import Verdict
-
-            return Verdict(True)
-        return verdict if self.auto_mode else None
-
-    def _note_full_access_ran(self, tool_name: str, tool_args: Any) -> None:
-        self.log_auto_approval(tool_name)
-        self._emit(
-            {
-                "type": "status",
-                "status": "warning",
-                "message": unasked_notice("full_access", tool_name, tool_args),
-                # A mark on the call's own step, not a row of its own.
-                "auto_approved": {"action": tool_name, "mode": "full_access"},
-            }
-        )
+        # The check takes seconds; a switch to a mode that asks counts at once.
+        return verdict if self.auto_mode or self.full_access else None
 
     def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
         """Say in the activity that Auto ran a gated call without asking.
 
         A warning, like Full access's line, so the turn's saved record keeps it.
         """
-        if self.full_access:  # picked while the check ran
-            self._note_full_access_ran(tool_name, tool_args)
-            return
         self._last_denial = None
         self._emit(
             {
