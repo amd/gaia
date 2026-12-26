@@ -811,6 +811,40 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     EXPECT_EQ(unknown->status, 404);
 }
 
+TEST_F(GaiacppSidecar, FinalElapsedIncludesSavingTheAnswer) {
+    mock().pushResponse(answerReply("Ready."));
+    Hold& answer = hold();
+    const auto memory = (root_ / "home" / "memory.db").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", memory}}));
+    const json chat = {{"session_id", "timing"}, {"surface", "tui"}, {"memory", "on"}};
+    Turn warm(port_, queryBody("warm", "hello", chat));
+    ASSERT_TRUE(warm.waitDone()) << warm.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(warm.events(), "final"));
+
+    const auto submitted = std::chrono::steady_clock::now();
+    Turn t(port_, queryBody("save", "hello again", chat));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() == 2; }, seconds(30))) << t.describe();
+    // A competing writer delays only the memory write after the model has answered.
+    gaia::Database db(memory);
+    gaia::Transaction writer(db, gaia::Transaction::Behavior::Immediate);
+    const auto start = std::chrono::steady_clock::now();
+    answer.release();
+    EXPECT_FALSE(t.waitType("final", seconds(1))) << t.describe();
+    const double blocked = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    writer.commit();
+
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    const auto& final = events.back();
+    const double elapsed = final.at("usage").at("elapsed").get<double>();
+    EXPECT_GE(elapsed, blocked) << final.dump();
+    EXPECT_LE(elapsed, std::chrono::duration<double>(std::chrono::steady_clock::now() - submitted).count());
+    auto saved = db.prepare("SELECT 1 FROM conversations WHERE session_id = 'timing' AND role = 'assistant' "
+                            "AND content = ?");
+    EXPECT_TRUE(saved.bindAll(final.at("answer").get<std::string>()).step()) << final.dump();
+}
+
 // The app sets the reply limit itself, so its user is never told to pass --max-tokens.
 TEST_F(GaiacppSidecar, AReplyThatRunsOutWhileReasoningNamesSomethingAnAppUserCanDo) {
     mock().enableSseStreaming(true);
