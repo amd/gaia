@@ -47,6 +47,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace gaia {
 
@@ -1103,6 +1104,16 @@ bool relayedConnectionDrop(const std::exception& e) {
     return fault && fault->said == kReplyProviderClosed;
 }
 
+/// Whether the model's engine died under the request or its connection dropped. Lemonade says so in
+/// words, inside a stream that began with HTTP 200; every other failure keeps its own message.
+bool engineDied(const std::exception& e) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (http && http->transport() == TransportFailure::Dropped) return true;
+    const std::string text = detail::lowerAscii(relayedText(e));
+    return text.find("backend watchdog") != std::string::npos ||
+           text.find("crashed before streaming") != std::string::npos || relayedConnectionDrop(e);
+}
+
 /// Why a reply broke off, for the user. The address and socket error belong in the log.
 std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
     const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -2052,6 +2063,24 @@ bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long windo
            used >= window - window / 50;
 }
 
+// The same request, one token longer. A graphics driver can crash the model server on a prompt of one
+// exact length, so the same request sent again would crash it again.
+std::vector<Message> lengthened(std::vector<Message> messages) {
+    constexpr const char* kOneToken = "\xE2\x80\x8B";  // zero-width space: chat templates trim a newline
+    if (messages.empty()) return messages;
+    Message& last = messages.back();
+    if (!last.parts) {
+        last.content += kOneToken;
+    } else {
+        for (auto part = last.parts->rbegin(); part != last.parts->rend(); ++part) {
+            if (part->kind != ContentPart::Kind::TEXT) continue;
+            part->text += kOneToken;
+            break;
+        }
+    }
+    return messages;
+}
+
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
 size_t trimLongReplies(std::vector<Message>& messages) {
     constexpr size_t kKeepHead = 600, kKeepTail = 300, kLong = 1500;
@@ -2292,10 +2321,14 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         if (paidBy_) paidBy_->addTokens(spent);
         discardedUsage_ += usage;
     };
+    std::vector<Message> longer;  // what the next request sends instead, never kept in the conversation
+    bool triedLonger = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
+        const std::vector<Message> once = std::exchange(longer, {});
         try {
-            LlmResult r = callLlm(messages, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            LlmResult r = callLlm(once.empty() ? messages : once, sysPrompt, plain ? *plain : cfg, allowTools,
+                                  thinkingOverride);
             // Asking again with the history as it is would leave the reply no more room than this one had.
             // Text someone watched arrive stands; so does a call that came through whole.
             const bool wholeCall = std::any_of(r.toolCalls.begin(), r.toolCalls.end(), [](const auto& call) {
@@ -2447,7 +2480,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
-            const bool transient = refusal == WindowRefusal::SharedPool || isTransientLlmFailure(e) ||
+            // Only a model on this PC, before anything of the reply arrived.
+            const bool died = refusal == WindowRefusal::None && !partial && !(cfg.streaming && firstPieceAt_) &&
+                              engineDied(e) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+            const bool transient = refusal == WindowRefusal::SharedPool || died || isTransientLlmFailure(e) ||
                                    (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
@@ -2455,7 +2491,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 throw;
             }
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
-            const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
+            // An engine that dies again at another length would only be reloaded to die once more.
+            const int allowed = died && !http ? std::min(cfg.llmRetries, 1)
+                                : fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
             if (attempt >= allowed) {
@@ -2465,6 +2503,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             ++attempt;
             ++turnLlmRetries_;
+            if (died && !triedLonger) {
+                triedLonger = true;
+                longer = lengthened(messages);
+            }
             std::optional<int> retryAfter;
             if (http && (http->status() == 429 || http->status() == 503)) {
                 retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
