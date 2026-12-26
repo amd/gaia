@@ -3817,7 +3817,7 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
 
 // The same table the browser pane's own tests and the Python client run.
 TEST(BrowserPaneActOnceTest, WhatThePageGotIsWhatTheModelHears) {
-    std::ifstream in(fs::path(GAIA_TEST_FIXTURES_DIR) / "browser_pane" / "bridge" / "step_outcomes.json");
+    std::ifstream in(fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "tests" / "fixtures" / "browser_pane" / "bridge" / "step_outcomes.json");
     const auto rows = gaia::json::parse(in);
     const std::map<std::string, std::pair<std::string, gaia::json>> steps = {
         {"click", {"browser_click", {{"ref", "g1e3"}}}},
