@@ -232,7 +232,7 @@ def install_skill(
             artifact_path(
                 workdir,
                 artifact.filename,
-                origin=f"hub manifest for '{name}' {version}",
+                origin=f"manifest for '{name}' {version}",
             ),
             base_url=base_url,
             fetcher=fetcher,
@@ -244,19 +244,20 @@ def install_skill(
         skill_markdown = fetch_skill_doc(
             name, version, base_url=base_url, fetcher=fetcher
         )
-        skill = parse_skill(skill_markdown, source=f"hub:{name}@{version}")
-        validate_skill(skill, source=f"hub:{name}@{version}")
+        source = f"Downloaded SKILL.md for '{name}' {version}"
+        skill = parse_skill(skill_markdown, source=source)
+        validate_skill(skill, source=source)
         _assert_matches_bundle(skill, source_dir, name=name, version=version)
 
         if skill.name != name:
             raise SkillBundleMismatchError(
-                f"The hub served SKILL.md for '{skill.name}' under the name "
-                f"'{name}'. Refusing to install a skill whose manifest disagrees "
-                "with the catalog — report this with both names."
+                f"The downloaded SKILL.md names '{skill.name}', which disagrees with "
+                f"the requested skill '{name}'. Refusing to install. Report this "
+                "with both names."
             )
         if skill.version and skill.version != version:
             raise SkillBundleMismatchError(
-                f"The SKILL.md the hub served for '{name}' {version} declares "
+                f"The downloaded SKILL.md for '{name}' {version} declares "
                 f"version {skill.version!r}. Refusing to install a version "
                 "mismatch — report this with the skill name and both versions."
             )
@@ -614,7 +615,7 @@ def _assert_matches_bundle(
     ):
         raise SkillBundleMismatchError(
             f"The {SKILL_FILENAME} inside the bundle for '{name}' {version} "
-            "disagrees with the one the hub serves (name, security_tier, or "
+            "disagrees with the published copy (name, security_tier, or "
             "permissions differ). One of them was modified after publish — "
             "refusing to install either. Report this with the skill name and "
             "version."

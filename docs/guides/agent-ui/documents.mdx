@@ -321,8 +321,9 @@ change applies from GAIA's next step, without a restart:
   covers the folders listed above, and says here when commands still ask
   because this PC has no sandbox for them.
 - **Internet:** this is a filter, not a firewall. Turn it off and GAIA
-  refuses recognised web, browser, connector, mailbox, Agent Hub and
-  network-command tools (such as `git push`, `pip install` or `npx`).
+  blocks web, browser, connector and mailbox tools, searches for published
+  skills, skill downloads and recognised network commands such as `git push`,
+  `pip install` or `npx`.
   Commands that talk only to this PC, such as `curl http://localhost:3000`,
   still run. Skill tools, scripts and commands that hide their destination
   may still reach the network because GAIA cannot inspect every operation.
@@ -334,7 +335,7 @@ change applies from GAIA's next step, without a restart:
   time you turn mobile access on, scan the new QR code, and if the
   home-screen app no longer connects, open the new link and add it again.
 
-A Hub-installed GAIA, which runs as its own process, is held to the
+The GAIA agent runs in a separate process and respects the chat's
 internet setting. It can be given another folder, but a folder can't be
 taken away from it. Turning the internet off while it is working,
 or while your message is still starting, stops its next web search, not

@@ -34,6 +34,16 @@ PYTHON_ROOTS = (
     "src/gaia/agents",
     "hub/agents/gaia/python/gaiapy",
 )
+#: Skill search and install share their errors with the CLI. The native
+#: agent sends its descriptions, approval prompts and narration to both apps.
+SKILL_TEXT = (
+    "src/gaia/hub/catalog.py",
+    "src/gaia/skills/hub.py",
+    "src/gaia/skills/install.py",
+    "src/gaia/skills/capture.py",
+    "cpp/agents/gaiacpp/skill_packages.cpp",
+    "cpp/src/approval_text.cpp",
+)
 #: A copy of docs/guides, which name commands for readers who have a terminal.
 #: ``app_help`` hands it to the model with its command blocks removed and the
 #: rule that an app user gets the way inside the app, never a command to type
@@ -66,8 +76,9 @@ RULES = {
     # Lemonade 10.7 removed it; see CLAUDE.md.
     "dead command": re.compile(r"lemonade-server\s+serve"),
     "removed feature": re.compile(
-        r"gaia agent list|agent catalog|agent hub|\bgaia hub\b|\bgaia email\b"
-        r"|\bemail agent\b",
+        r"gaia agent list|\b(?:agent|skill) (?:catalog(?:ue)?|hub)\b"
+        r"|\bhub (?:skills?|manifest)\b"
+        r"|\bgaia hub\b|\bgaia email\b|\bemail agent\b",
         re.IGNORECASE,
     ),
 }
@@ -77,9 +88,6 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
     "hub/agents/gaia/python/gaiapy/entry.py": {
         "pip": (2, "amd/gaia#7338"),
         "terminal command": (1, "amd/gaia#7338"),
-    },
-    "hub/agents/gaia/python/gaiapy/tool_bundles.py": {
-        "removed feature": (1, "amd/gaia#7339"),
     },
     "src/gaia/agents/base/bootstrap.py": {
         "terminal command": (2, "amd/gaia#7338"),
@@ -113,9 +121,6 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
     },
     "src/gaia/ui/setup_runner.py": {
         "terminal command": (3, "amd/gaia#7338"),
-    },
-    "tui/internal/catalog/hub.go": {
-        "removed feature": (2, "amd/gaia#7339"),
     },
 }
 
@@ -175,16 +180,17 @@ def _python_strings(path: Path):
             yield node.lineno, node.value
 
 
-_GO_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
-_GO_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"|`([^`]*)`')
+_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"|`([^`]*)`')
 
 
-def _go_strings(path: Path):
+def _quoted_strings(path: Path):
+    """Ordinary quoted strings in Go and C++, plus Go raw strings."""
     text = path.read_text(encoding="utf-8", errors="replace")
     # Blank comments out, keeping line numbers; a URL's // sits inside a string.
-    code = _GO_STRING.sub(lambda m: m.group(0).replace("//", "\x00\x00"), text)
-    code = _GO_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), code)
-    for match in _GO_STRING.finditer(code):
+    code = _STRING.sub(lambda m: m.group(0).replace("//", "\x00\x00"), text)
+    code = _COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), code)
+    for match in _STRING.finditer(code):
         literal = (match.group(1) or match.group(2) or "").replace("\x00\x00", "//")
         yield code.count("\n", 0, match.start()) + 1, literal
 
@@ -200,6 +206,10 @@ def _sources():
             if path.relative_to(REPO).as_posix() in GUIDE_COPIES:
                 continue
             yield path, tuple(RULES), _python_strings(path)
+    for source in SKILL_TEXT:
+        path = REPO / source
+        read = _python_strings if path.suffix == ".py" else _quoted_strings
+        yield path, ("removed feature",), read(path)
     locale = REPO / LOCALE
     assert locale.is_file(), f"{LOCALE} is gone; update LOCALE"
     lines = locale.read_text(encoding="utf-8").splitlines()
@@ -209,7 +219,7 @@ def _sources():
     for path in sorted(tui.rglob("*.go")):
         if path.name.endswith("_test.go") or "test" in path.relative_to(tui).parts:
             continue
-        yield path, TUI_RULES, _go_strings(path)
+        yield path, TUI_RULES, _quoted_strings(path)
 
 
 def _violations() -> dict[tuple[str, str], list[str]]:
@@ -296,6 +306,11 @@ def test_the_rules_catch_what_rc18_shipped():
         "Start it with: lemonade-server serve",
         "See `gaia agent list` for what is available to install.",
         "Browse the agent catalog to add one.",
+        "Search the Agent Hub for new skills.",
+        "Searching the skill hub",
+        "Searching the skill catalog",
+        "Install this Hub skill for future chats.",
+        "Could not fetch the hub manifest for this skill.",
         "The email agent is not installed.",
     ):
         hit = [rule for rule, pattern in RULES.items() if pattern.search(text)]
@@ -311,6 +326,8 @@ def test_the_rules_leave_ordinary_text_alone():
         "Open Settings > Connectors and connect your Google account.",
         "It installs packages into the project's own environment.",
         "Send it as an email to the agent's owner.",
+        "Search for skills or install a GitHub skill.",
+        "search_skill_hub",
     ):
         hit = [rule for rule, pattern in RULES.items() if pattern.search(text)]
         assert not hit, f"{hit} wrongly catches: {text!r}"

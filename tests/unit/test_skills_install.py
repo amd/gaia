@@ -860,8 +860,10 @@ def test_install_refuses_a_bundle_whose_skill_md_disagrees_with_the_hub_object(
     )
     marketplace.hub.put_skill_doc("web-research", "1.0.0", doctored)
 
-    with pytest.raises(SkillValidationError, match="disagrees with"):
+    with pytest.raises(SkillValidationError, match="disagrees with") as failure:
         marketplace.install("web-research")
+    assert "the hub" not in str(failure.value).lower()
+    assert "refusing to install either" in str(failure.value)
 
 
 def test_nothing_is_written_when_a_gate_refuses(marketplace, tmp_path):

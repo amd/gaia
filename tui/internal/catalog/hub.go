@@ -211,11 +211,12 @@ func (h *HubClient) Catalog(ctx context.Context, start, installedOnly, refresh b
 		path += sep + "refresh=true"
 	}
 
+	const op = "check the GAIA installation"
 	var out HubCatalog
 	code, detail, err := h.call(ctx, start, daemon.Request{
 		Method: http.MethodGet,
 		Path:   path,
-		Op:     "read the agent catalog",
+		Op:     op,
 	}, &out)
 	if err != nil {
 		// This one call has a way through that needs no daemon at all.
@@ -227,7 +228,7 @@ func (h *HubClient) Catalog(ctx context.Context, start, installedOnly, refresh b
 		return nil, err
 	}
 	if code != http.StatusOK {
-		return nil, &HubError{Op: "read the agent catalog", Status: code, Detail: detail}
+		return nil, &HubError{Op: op, Status: code, Detail: detail}
 	}
 	return &out, nil
 }

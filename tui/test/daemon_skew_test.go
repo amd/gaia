@@ -50,9 +50,11 @@ func TestAMissingDaemonRouteIsNotBlamedOnTheAgentHub(t *testing.T) {
 	if !strings.Contains(text, "gaia-cli status") {
 		t.Errorf("the error does not mention the offline way through:\n%s", text)
 	}
-	// And it must NOT send the user to the Agent Hub.
-	if strings.Contains(text, "could not read the Agent Hub catalog (HTTP 404)") {
-		t.Errorf("the failure is still attributed to the Agent Hub:\n%s", text)
+	if !strings.Contains(text, "check the GAIA installation") {
+		t.Errorf("the error does not say what the user was checking:\n%s", text)
+	}
+	if strings.Contains(text, "Agent Hub") || strings.Contains(text, "agent catalog") {
+		t.Errorf("the error still names a removed feature:\n%s", text)
 	}
 }
 

@@ -794,6 +794,7 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
     EXPECT_EQ(toolResultPreview("x", json::object()), "Done");
     EXPECT_EQ(toolResultPreview("x", std::string(300, 'y')), std::string(200, 'y') + "…");
     EXPECT_EQ(toolNarration("delegate_task", {{"tasks", json::array({1, 2})}}), "Handing 2 tasks to helpers");
+    EXPECT_EQ(toolNarration("search_skill_hub", json::object()), "Searching skills");
     EXPECT_EQ(toolNarration("unknown_tool", json::object()), "");
 }
 
@@ -1333,6 +1334,8 @@ TEST(JsonEventCard, AShellCardCarriesTheWarningUnderTheCommand) {
 
 TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(approvalSummary("take_screenshot", json::object()), "The whole screen");
+    EXPECT_EQ(approvalSummary("install_skill", {{"name", "notes"}, {"version", "1.2.0"}}),
+              "Install this skill for future chats: notes 1.2.0");
     EXPECT_EQ(approvalSummary("take_screenshot", {{"output_path", "s.png"}}), "The whole screen, saved to s.png");
     EXPECT_EQ(approvalSummary("generate_image", {{"prompt", "a cat\non a mat"}, {"output_path", "c.png"}}),
               "a cat[U+000A]on a mat\nSaved to c.png");

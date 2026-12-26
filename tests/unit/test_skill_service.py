@@ -3,13 +3,18 @@
 """Native package helper delegates only audited operations."""
 
 import base64
+import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import requests
 
 from gaia.skill_service import SkillService
 from gaia.skills import hub, install
+
+_REMOVED_LABEL = re.compile(r"\b(?:hub|catalog)\b", re.IGNORECASE)
 
 
 @pytest.fixture
@@ -37,6 +42,44 @@ def test_service_refuses_other_methods_and_offline_fetches(packages, tmp_path):
     assert result["status"] == "error" and "GAIA_ALLOWED_PATHS" in result["error"]
 
 
+@pytest.mark.parametrize("tool", ["search_skill_hub", "install_skill", "remove_skill"])
+def test_skill_descriptions_use_the_names_users_see(packages, tool):
+    description = packages._tools[tool]["description"].lower()
+    assert "skill" in description
+    assert not _REMOVED_LABEL.search(description)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (None, "connection refused"),
+        (b"{", "invalid JSON"),
+        (b"{}", "missing its 'name'"),
+        (b'{"name":"example"}', "no published versions"),
+        (b'{"name":"example","versions":{"1.0.0":{}}}', "cannot be verified"),
+    ],
+)
+def test_install_reports_manifest_failures_in_chat(packages, monkeypatch, body, reason):
+    server = "https://skills.invalid"
+    monkeypatch.setenv("GAIA_HUB_URL", server)
+    get = Mock(return_value=Mock(content=body))
+    if body is None:
+        get.side_effect = requests.ConnectionError(reason)
+    monkeypatch.setattr(requests, "get", get)
+
+    failed = packages.dispatch(
+        "install_skill", {"args": {"name": "example"}, "online": True}
+    )
+    get.assert_called_once()
+    assert get.call_args.args[0] == f"{server}/skills/example/manifest.json"
+    assert failed["status"] == "error"
+    message = failed["error"]
+    assert "example" in message and reason in message
+    assert not _REMOVED_LABEL.search(message)
+    if body is None:
+        assert "GAIA_HUB_URL" in message
+
+
 def test_catalog_offline_warning_and_install_verification(packages, monkeypatch):
     monkeypatch.setattr(
         hub,
@@ -50,6 +93,8 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
     params = {"args": {"query": "example"}, "online": True}
     found = packages.dispatch("search_skill_hub", params)
     assert "offline" in found["warning"]
+    assert "2026-01-02" in found["warning"]
+    assert not _REMOVED_LABEL.search(found["warning"])
     assert found["results"][0]["version"] == "1.2.0"
 
     def refuse(reference, manager, confirm):
@@ -62,6 +107,8 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
     failed = packages.dispatch("install_skill", params)
     assert failed["status"] == "error"
     assert "invalid checksum" in failed["error"]
+    assert "GAIA hub" not in failed["error"]
+    assert "must not be obtained any other way" in failed["error"]
     assert "example" in packages._skills_failed_verification[1]
 
 

@@ -76,7 +76,7 @@ var toolPhrases = map[string]toolPhrase{
 	// Skill library (the flagship agent's own tools)
 	"list_skills":              {Without: "Checking your installed skills"},
 	"skill_status":             {Without: "Checking which skills are active"},
-	"search_skill_hub":         {With: "Searching the skill hub for %s", Without: "Browsing the skill hub", Arg: "query"},
+	"search_skill_hub":         {With: "Searching skills for %s", Without: "Browsing skills", Arg: "query"},
 	"run_skill_tool":           {With: "Running %s", Without: "Running a skill tool", Arg: "tool"},
 	"review_skill_suggestion":  {Without: "Reviewing a skill correction"},
 	"dismiss_skill_suggestion": {Without: "Dismissing a skill correction"},

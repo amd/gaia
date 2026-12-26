@@ -160,7 +160,7 @@ NOT_HUB_URLS = [
 def test_hub_urls_are_refused_before_any_fetch(url, manager):
     client = _Client(_markdown("meeting-notes").encode("utf-8"))
 
-    with pytest.raises(SkillCaptureError, match="GAIA hub") as raised:
+    with pytest.raises(SkillCaptureError, match="published") as raised:
         capture_skill(url, manager=manager, web_client=client)
 
     assert client.calls == [], "a hub URL must be refused before it is fetched"
@@ -174,9 +174,8 @@ def test_a_hub_skill_url_names_the_skill_in_the_refusal():
 
     assert str(raised.value) == published_on_hub_message(PUBLISHED)
     assert str(raised.value) == (
-        "rss-digest is published on the GAIA hub. Install it with `gaia skill "
-        "install rss-digest` (or ask GAIA to install it), which checks its "
-        "signature."
+        "rss-digest is published. Ask GAIA to install it or run `gaia skill "
+        "install rss-digest`. Installation checks its signature."
     )
 
 
@@ -222,7 +221,7 @@ class TestConfiguredHub:
         ],
     )
     def test_refused(self, url):
-        with pytest.raises(SkillCaptureError, match="GAIA hub"):
+        with pytest.raises(SkillCaptureError, match="published"):
             refuse_hub_url(url)
 
     @pytest.mark.parametrize(
@@ -332,7 +331,7 @@ class TestPublishedName:
             capture_skill(_markdown("meeting-notes"), manager=manager)
 
         message = str(raised.value)
-        assert "Could not read the GAIA hub catalog" in message
+        assert "Could not check whether this skill is published" in message
         assert "GAIA_HUB_URL" in message
         assert "no network and no cache" in message
         assert _nothing_landed(manager)
@@ -372,7 +371,9 @@ def test_the_offline_catalog_cache_answers_when_the_hub_is_down(
     )
 
     cache.unlink()
-    with pytest.raises(SkillCaptureError, match="Could not read the GAIA hub catalog"):
+    with pytest.raises(
+        SkillCaptureError, match="Could not check whether this skill is published"
+    ):
         capture_skill(_markdown("other-notes"), manager=manager)
 
 
