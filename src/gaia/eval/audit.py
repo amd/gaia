@@ -18,18 +18,23 @@ GAIA_ROOT = Path(__file__).parent.parent.parent.parent  # src/gaia/eval/ -> repo
 _HISTORY_CONSTANTS = ("_RELAY_CONTEXT_PAIRS",)
 
 
+def _read_chat_helpers(path: Optional[Path] = None) -> str:
+    """Return the audited source, or raise: a missing file is not a finding."""
+    if path is None:
+        path = GAIA_ROOT / "src" / "gaia" / "ui" / "_chat_helpers.py"
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError as e:
+        raise FileNotFoundError(
+            f"The architecture audit reads {path}, which does not exist. Run it "
+            "from a GAIA source checkout installed in editable mode. "
+            "See https://amd-gaia.ai/docs/guides/eval#prerequisites"
+        ) from e
+
+
 def audit_chat_helpers() -> dict:
     """Read _chat_helpers.py and extract key constants."""
-    path = GAIA_ROOT / "src" / "gaia" / "ui" / "_chat_helpers.py"
-    try:
-        source = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return {}
+    tree = ast.parse(_read_chat_helpers(), filename="_chat_helpers.py")
 
     # Only captures constants whose names start with _MAX.
     # If _chat_helpers.py adds non-_MAX constants that affect eval behavior,
@@ -54,12 +59,7 @@ def audit_agent_persistence(chat_helpers_path: Optional[Path] = None) -> str:
     ChatAgent is instantiated in _chat_helpers.py (inside async request handlers),
     not in routers/chat.py.
     """
-    if chat_helpers_path is None:
-        chat_helpers_path = GAIA_ROOT / "src" / "gaia" / "ui" / "_chat_helpers.py"
-    try:
-        source = chat_helpers_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return "unknown"
+    source = _read_chat_helpers(chat_helpers_path)
     # ChatAgent( inside _chat_helpers.py means it's created per-request call
     if "ChatAgent(" in source:
         return "stateless_per_message"
@@ -72,12 +72,7 @@ def audit_tool_results_in_history(chat_helpers_path: Optional[Path] = None) -> b
     Looks for agent_steps being merged into the messages list passed to the LLM,
     which is the pattern used to include tool results in multi-turn context.
     """
-    if chat_helpers_path is None:
-        chat_helpers_path = GAIA_ROOT / "src" / "gaia" / "ui" / "_chat_helpers.py"
-    try:
-        source = chat_helpers_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return False
+    source = _read_chat_helpers(chat_helpers_path)
     # Check for agent_steps content being added to the messages/history structure
     return (
         "agent_steps" in source
