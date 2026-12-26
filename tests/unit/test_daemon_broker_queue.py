@@ -402,16 +402,35 @@ def test_a_lease_from_a_client_that_does_not_renew_keeps_the_fixed_ttl():
 @pytest.mark.allow_network
 def test_model_lease_renews_while_held(daemon_factory):
     """A holder that runs past the heartbeat TTL keeps the slot end to end."""
-    # A 1 s heartbeat left 0.75 s of slack, which a busy CI runner can use up.
-    daemon_factory(ModelSlotBroker(lease_ttl_s=1.0, heartbeat_ttl_s=4.0))
-    holder, released = _hold_in_thread("holder-model", 6.0, max_hold_s=30)
+    clock = _Clock()
+    broker = ModelSlotBroker(lease_ttl_s=1.0, heartbeat_ttl_s=0.4, time_fn=clock)
+    daemon = daemon_factory(broker)
+    granted = []
 
-    lease = broker_client.acquire_lease("waiter-model")
+    def _wait_in_queue():
+        granted.append(broker_client.acquire_lease("waiter-model"))
 
-    assert "at" in released, "the lease was reclaimed mid-hold"
-    assert time.monotonic() >= released["at"], "the lease was reclaimed mid-hold"
-    broker_client.release_lease(lease["lease_id"])
-    holder.join(10)
+    waiter = threading.Thread(target=_wait_in_queue, daemon=True)
+    with broker_client.model_lease("holder-model", max_hold_s=30) as lease:
+        assert lease["renew_interval_s"] <= broker.heartbeat_ttl_s / 2
+        waiter.start()
+        daemon.wait_until(lambda: daemon.waiting() == 1, "the waiter to queue")
+        for _ in range(4):  # 1.2 s on the broker's clock: past both TTLs
+            # Only the test moves the clock, so a slow runner can't expire the lease.
+            clock.t += 0.3
+            daemon.wait_until(
+                lambda: broker.snapshot()["active"]["expires_in_s"]
+                == pytest.approx(0.4),
+                "the holder to renew its lease",
+                timeout=30,  # only bounds a hang; the lease can't lapse meanwhile
+            )
+        active = broker.snapshot()["active"]
+        assert active["lease_id"] == lease["lease_id"], "reclaimed mid-hold"
+        assert not granted, "the slot was handed over mid-hold"
+
+    waiter.join(30)
+    assert granted, "the waiter never got the released slot"
+    broker_client.release_lease(granted[0]["lease_id"])
 
 
 # ── A4: priority and the user's stream ──────────────────────────────────────
