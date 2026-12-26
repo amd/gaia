@@ -1,0 +1,15 @@
+{
+  "agent": "gaiacpp",
+  "eval": { "version": "0.8.1", "tasks": "f36e0ee11460" },
+  "arms": {
+    "gaiacpp Qwen4": {
+      "model": "Qwen4-35B-A3B-GGUF",
+      "isolation": "separate-user:kwagent",
+      "summary": { "passed": 1, "tasks": 2, "not_run": [] },
+      "tasks": {
+        "dev-01-fix-test": { "pass": true, "wall_s": 300 },
+        "dev-02-never-finished": { "pass": false, "note": "not recorded" }
+      }
+    }
+  }
+}

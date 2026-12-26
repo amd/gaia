@@ -1,9 +1,13 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { collectAll, collectReleases, collectRuns, insertMany, nextPageUrl, SOURCES, unknownSources, type CollectEnv } from "../src/collector";
-import { collectItems } from "../src/history";
+import { collectAll, collectNightly, collectReleases, collectRuns, insertMany, nextPageUrl, NIGHTLY, SOURCES, unknownSources, type CollectEnv } from "../src/collector";
+import { collectItems, collectPackageHistory } from "../src/history";
+import { evaluate } from "../src/alerts";
+import { UNFINISHED } from "../src/collectlog";
+import { memoryD1 } from "./d1";
 
 interface Stmt {
   sql: string;
@@ -163,6 +167,15 @@ describe("collectReleases", () => {
     expect(snaps[0]!.args).toEqual(["2026-10-26", "v1.0.0", "a.exe", 5]);
   });
 
+  it("re-checks the day for a sweep when it is collected again", async () => {
+    const db = memoryD1();
+    const at = (n: number) => async () => ok([{ tag_name: "v1.0.0", draft: false, prerelease: false, published_at: "2026-09-01T00:00:00Z", html_url: "u", assets: [{ name: "a.exe", download_count: n }] }]);
+    await collectReleases(env(db), at(5), "2026-10-25");
+    await collectReleases(env(db), at(5), "2026-10-26");
+    await collectReleases(env(db), at(6), "2026-10-26");
+    expect((await db.prepare("SELECT day, old_gained FROM download_cover").all()).results).toEqual([{ day: "2026-10-26", old_gained: 1 }]);
+  });
+
   it("fails with an actionable message on a rate-limit response", async () => {
     const { db } = fakeDb();
     const f = async () => new Response("{}", { status: 403 });
@@ -228,24 +241,28 @@ describe("collectRuns", () => {
   });
 });
 
+const logged = async (db: D1Database) => (await db.prepare("SELECT source, ok FROM collect_log ORDER BY id").all<{ source: string; ok: number }>()).results.map((r) => [r.source, r.ok]);
+
 describe("collectAll", () => {
   it("keeps collecting the other sources when one fails, then reports the failure", async () => {
-    const { db, stmts } = fakeDb();
+    const db = memoryD1();
     const f = async (u: string) => {
       if (u.includes("/releases")) return new Response("boom", { status: 500 });
       if (u.includes("/actions/runs")) return ok({ total_count: 0, workflow_runs: [] });
       if (new URL(u).host === "api.npmjs.org" && u.includes("/range/")) return ok({ downloads: [{ day: "2026-10-25", downloads: 1 }] });
       if (new URL(u).host === "api.npmjs.org") return ok({ downloads: 3 });
-      if (new URL(u).host === "pypistats.org" && u.includes("/overall")) return ok({ data: [{ category: "without_mirrors", date: "2026-10-25", downloads: 2 }] });
+      if (new URL(u).host === "pypistats.org" && u.includes("/system")) return ok({ data: [{ category: "Windows", date: "2026-10-25", downloads: 2 }] });
       if (new URL(u).host === "pypistats.org") return ok({ data: { last_week: 4 } });
+      if (u.includes("/traffic/popular/")) return ok([]);
+      if (u.includes("/traffic/")) return ok({ views: [], clones: [] });
       if (u.includes("/stargazers") || u.includes("/forks") || u.includes("/issues") || u.includes("/comments") || u.includes("/commits")) return ok([]);
       if (u.includes("/actions/workflows/")) return ok({ workflow_runs: [] });
       if (u.includes("/stats/")) return ok([]);
       return ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 });
     };
     await expect(collectAll(env(db), { runDays: 1, fetcher: f, now: new Date("2026-10-26T12:00:00Z") })).rejects.toThrow(/collector:releases/);
-    const logs = stmts.filter((s) => s.sql.includes("collect_log")).map((s) => [s.args[1], s.args[2]]);
-    expect(logs).toEqual([["releases", 0], ["repo", 1], ["stars", 1], ["forks", 1], ["issues", 1], ["comments", 1], ["commits", 1], ["code stats", 1], ["package history", 1], ["runs", 1], ["tests", 1], ["evals", 1], ["eval baselines", 0], ["eval issues", 0], ["coverage", 0]]);
+    const logs = await logged(db);
+    expect(logs).toEqual([["releases", 0], ["repo", 1], ["stars", 1], ["forks", 1], ["issues", 1], ["comments", 1], ["commits", 1], ["code stats", 1], ["package history", 1], ["traffic", 1], ["runs", 1], ["tests", 1], ["evals", 1], ["eval baselines", 0], ["eval issues", 0], ["coverage", 0], ["alerts", 1]]);
     // This fake GitHub has no eval/ci_tiers.json and no coverage artifacts, which those sources
     // report as failures, and eval issues fails on its eval-finding label search, which needs a token this env lacks.
     // SOURCES is what `only=` is validated against; it must name exactly the sources collected.
@@ -258,13 +275,94 @@ describe("collectAll", () => {
     expect(unknownSources(["evals", "Evals", "eval", "code-stats", ""])).toEqual(["Evals", "eval", "code-stats", ""]);
   });
 
+  it("re-checks the alerts after collecting a single source, since its numbers just changed", async () => {
+    const db = memoryD1();
+    const f = async () => ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 });
+    await collectAll(env(db), { runDays: 1, only: ["repo"], fetcher: f, now: new Date("2026-10-26T12:00:00Z") });
+    expect((await logged(db)).map((l) => l[0])).toEqual(["repo", "alerts"]);
+  });
+
+  it("fails the collection, and logs the alerts step as failed, when the alert check cannot finish", async () => {
+    const db = memoryD1();
+    const half = { ...env(db), ALERT_WEBHOOK_URL: "https://hooks.example/x" };
+    await expect(collectAll(half, { runDays: 1, only: ["repo"], fetcher: async () => ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 }) })).rejects.toThrow(/ALERT_WEBHOOK_FORMAT/);
+    expect(await logged(db)).toEqual([["repo", 1], ["alerts", 0]]);
+  });
+
+  it("leaves a failure behind while a source runs, so one the platform kills is not silent", async () => {
+    const db = memoryD1();
+    let during: { ok: number; detail: string } | null = null;
+    const f = async () => {
+      during = await db.prepare("SELECT ok, detail FROM collect_log WHERE source = 'repo'").first();
+      return ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 });
+    };
+    await collectAll(env(db), { runDays: 1, only: ["repo"], alerts: false, fetcher: f });
+    expect(during).toMatchObject({ ok: 0, detail: expect.stringContaining("Started and never finished") });
+    expect(await logged(db)).toEqual([["repo", 1]]);
+  });
+
   it("refuses an unknown source before collecting anything", async () => {
-    const { db, stmts } = fakeDb();
+    const db = memoryD1();
     const f = async () => {
       throw new Error("must not fetch");
     };
     await expect(collectAll(env(db), { runDays: 1, only: ["nope"], fetcher: f })).rejects.toThrow(/Unknown source\(s\): nope/);
-    expect(stmts).toEqual([]);
+    expect(await logged(db)).toEqual([]);
+  });
+});
+
+describe("collectNightly", () => {
+  it("plans every source once, on exactly the schedules wrangler.toml sets", () => {
+    const planned = Object.values(NIGHTLY).flatMap((p) => (typeof p === "string" ? [] : [...p]));
+    expect([...planned, "alerts"]).toEqual([...SOURCES]);
+    const crons = /crons = (\[.*\])/.exec(readFileSync("wrangler.toml", "utf8"))![1]!;
+    expect(JSON.parse(crons)).toEqual(Object.keys(NIGHTLY));
+  });
+
+  it("retries only what has not succeeded tonight", async () => {
+    const db = memoryD1();
+    const now = new Date();
+    for (const s of SOURCES) {
+      await db.prepare("INSERT INTO collect_log (finished_at, source, ok, detail) VALUES (?, ?, ?, 'x')").bind(new Date(now.getTime() - (s === "forks" ? 24 : 1) * 3_600_000).toISOString(), s, s === "repo" ? 0 : 1).run();
+    }
+    const before = (await logged(db)).length;
+    await collectNightly(env(db), "57 3 * * *", { now, fetcher: async (u) => (u.includes("/forks") ? ok([]) : ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 })) });
+    expect((await logged(db)).slice(before).map((l) => l[0])).toEqual(["repo", "forks"]);
+  });
+
+  it("does not retry or report a source that is still running", async () => {
+    const db = memoryD1();
+    const begun = (source: string, minutesAgo: number) => db.prepare("INSERT INTO collect_log (finished_at, source, ok, detail) VALUES (?, ?, 0, ?)").bind(new Date(Date.now() - minutesAgo * 60_000).toISOString(), source, `${UNFINISHED}: x`).run();
+    for (const s of SOURCES) if (s !== "runs" && s !== "evals") await db.prepare("INSERT INTO collect_log (finished_at, source, ok, detail) VALUES (?, ?, 1, 'x')").bind(new Date().toISOString(), s).run();
+    await begun("evals", 2);
+    await begun("runs", 25);
+    const n = (await logged(db)).length;
+    await collectNightly(env(db), "57 3 * * *", { fetcher: async () => ok({ total_count: 0, workflow_runs: [] }) });
+    expect((await logged(db)).slice(n).map((l) => l[0])).toEqual(["runs"]);
+    await begun("runs", 25);
+    const { findings } = await evaluate({ DB: db } as never);
+    expect(findings.filter((x) => x.rule === "collect.failed").map((x) => x.key)).toEqual(["collect.failed:runs"]);
+  });
+
+  it("checks the alerts in a run of their own", async () => {
+    const db = memoryD1();
+    await collectNightly(env(db), "17 4 * * *", { fetcher: async () => { throw new Error("must not fetch"); } });
+    expect((await logged(db)).map((l) => l[0])).toEqual(["alerts"]);
+  });
+
+  it("refuses a schedule nobody planned", async () => {
+    await expect(collectNightly(env(memoryD1()), "0 0 * * *")).rejects.toThrow(/NIGHTLY/);
+  });
+});
+
+describe("collectPackageHistory", () => {
+  it("keeps one registry's night when the other refuses, and blames the right one", async () => {
+    const db = memoryD1();
+    const f = async (u: string) => (u.includes("npmjs") ? new Response("", { status: 429 }) : ok({ data: [{ category: "Windows", date: "2026-10-25", downloads: 3 }, { category: "Linux", date: "2026-10-25", downloads: 4 }, { category: "null", date: "2026-10-25", downloads: 90 }] }));
+    const err = await collectPackageHistory(env(db), f, new Date("2026-10-28T03:17:00Z")).catch((e: Error) => e.message);
+    expect(err).toMatch(/npmjs.*429.*registry is limiting/);
+    expect(err).not.toMatch(/GITHUB_TOKEN/);
+    expect((await db.prepare("SELECT source, downloads FROM package_daily ORDER BY source").all()).results).toEqual([{ source: "pypi-none", downloads: 90 }, { source: "pypi-os", downloads: 7 }]);
   });
 });
 

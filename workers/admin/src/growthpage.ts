@@ -53,8 +53,8 @@ var INFO={` + INFO_COMMON + String.raw`
 'g-ret':['Newcomer retention','Of the people whose first pull request was 90 to 180 days ago, the share who opened another within 90 days of it. It does not follow the range: everyone counted has had the full 90 days. Hermes Agent keeps 30 to 34%; research finds under 20% of newcomers stay. Green: __RET_GOOD__ or more. Amber: __RET_WARN__ or more. Red: below.'],
 'g-ext':['Outside contributions','Share of merged pull requests opened by people outside the core team. The core team is the maintainer accounts configured for this dashboard plus GitHub organisation members and collaborators; bots are left out of both counts. Green: __EXT_GOOD__ or more. Amber: __EXT_WARN__ or more. Red: below.'],
 'g-bus':['Bus factor','How many people the project depends on: the fewest people who together made at least half of the commits in the window. The name comes from asking how many people would have to be hit by a bus before work stalls (CHAOSS calls it contributor absence factor). 1 means a single person writes most of the code, so losing them would halve the work. Accounts joined with + in the maintainer list count as one person; any other second account counts separately. A small core team usually sits at 1 or 2, so 1 is amber, not red. Green: __BUS_GOOD__ or more. Amber: __BUS_WARN__.'],
-'g-pypi':['PyPI download growth','Downloads of the Python package in the window against the window before, both ending on the last day PyPI has reported (it publishes a day late). Includes mirrors and CI installs, so read it as a trend, not a user count. Absolute numbers are on the Users page. Green: flat or up, or down less than 10%. Amber: down 10 to 30%. Red: down more than 30%.'],
-'g-inst':['Install growth','GitHub release installs (update checks left out) in the window against the window before. GitHub keeps only running totals, so daily installs exist from the first nightly snapshot on; the comparison appears once two full windows are collected. Same colours as PyPI.'],
+'g-pypi':['PyPI download growth','Downloads of the Python package in the window against the window before, both ending on the last day PyPI has reported (it publishes a day late). Only downloads that name an operating system, which leaves out mirrors and scanners. Still includes other people’s CI, so read it as a trend, not a user count. Absolute numbers are on the Users page. Green: flat or up, or down less than 10%. Amber: down 10 to 30%. Red: down more than 30%.'],
+'g-inst':['Installer download growth','Installer downloads of final releases, without our own workflows, bot sweeps, release candidates and the components GAIA fetches itself, in the window against the window before. GitHub keeps only running totals, so daily downloads exist from the first nightly snapshot on; the comparison appears once two full windows are collected. Same colours as PyPI.'],
 'rate':['Stars and forks','Added in each period as a share of the total when the period began. The dashed line is the star target (__STAR_GOOD__ a month) converted to the period length; forks aim higher, at __FORK_GOOD__. Click a legend entry to hide it.'],
 'momentum':['Momentum','Each period against the average of the four before it, so a release spike or a quiet week stands out without week-to-week noise. Above the zero line is faster than the recent pace. The period in progress is left out. Active contributors are people who committed or opened a PR; downloads are PyPI and GitHub installs.'],
 'retention':['Newcomers who came back','People whose first pull request fell in each period, split by whether they opened another within 90 days. Periods less than 90 days old stay blank until their newcomers have had the full time.'],
@@ -76,32 +76,32 @@ function nowKey(g){return g.gran==='week'?weekKey(today()):today().slice(0,7)+'-
 function inRange(){var g=D.growth;if(!g)return [];var s=startKey(g);return g.periods.filter(function(p){return p.start>=s;});}
 function signed(x){return x==null?'—':(x>=0?'+':'')+pct(x,Math.abs(x)<.1?1:0);}
 function drawKpis(){var g=D.growth;if(!g){el('ov').innerHTML='<div class="card empty">Could not load growth data.</div>';el('hv').innerHTML='';return;}
-  var through=new Date(Date.parse(g.from)+(g.days-1)*864e5).toISOString().slice(0,10),mo=g.days>=30;
-  var c=g.current,p=g.previous,rt=S.range==='all'?'all time':g.days+' days to '+shortLab(through,'day'),h='',short=g.days<7,rl=function(v,t){return short?'':level(v,rule(t));},was=function(v,f){return v!=null?' · was '+f(v):'';};
+  var mo=g.days>=30;
+  var c=g.current,p=g.previous,h='',short=g.days<7,rl=function(v,t){return short?'':level(v,rule(t));},was=function(v,f){return v!=null?' · was '+f(v):'';};
   if(short){el('ov').innerHTML='<div class="card empty">Growth rates need at least 7 days. Pick 7d or longer.</div>';el('hv').innerHTML='';return;}
-  h+=kpi('g-stars','Star growth',mo?pct(c.starRate30):pct(c.starGrowth),(mo?'a month · ':'in '+g.days+' days · ')+'+'+fmt(c.stars)+' stars · '+rt+(mo?was(p&&p.starRate30,function(v){return pct(v)+'/mo';}):was(p&&p.starGrowth,pct)),mo?rl(c.starRate30,T.starRate):'','stars grew '+pct(c.starRate30)+' a month (target '+pct(T.starRate.good,0)+')');
-  h+=kpi('g-forks','Fork growth',mo?pct(c.forkRate30):pct(c.forkGrowth),(mo?'a month · ':'in '+g.days+' days · ')+'+'+fmt(c.forks)+' forks · '+rt+(mo?was(p&&p.forkRate30,function(v){return pct(v)+'/mo';}):was(p&&p.forkGrowth,pct)),mo?rl(c.forkRate30,T.forkRate):'','forks grew '+pct(c.forkRate30)+' a month (target '+pct(T.forkRate.good,0)+')');
+  h+=kpi('g-stars','Star growth',mo?pct(c.starRate30):pct(c.starGrowth),(mo?'a month · ':'in '+g.days+' days · ')+'+'+fmt(c.stars)+' stars'+(mo?was(p&&p.starRate30,function(v){return pct(v)+'/mo';}):was(p&&p.starGrowth,pct)),mo?rl(c.starRate30,T.starRate):'','stars grew '+pct(c.starRate30)+' a month (target '+pct(T.starRate.good,0)+')');
+  h+=kpi('g-forks','Fork growth',mo?pct(c.forkRate30):pct(c.forkGrowth),(mo?'a month · ':'in '+g.days+' days · ')+'+'+fmt(c.forks)+' forks'+(mo?was(p&&p.forkRate30,function(v){return pct(v)+'/mo';}):was(p&&p.forkGrowth,pct)),mo?rl(c.forkRate30,T.forkRate):'','forks grew '+pct(c.forkRate30)+' a month (target '+pct(T.forkRate.good,0)+')');
   var ac=p&&p.active?c.active/p.active-1:null;
-  h+=kpi('g-active','Contributor growth',signed(ac),fmt(c.active)+' active'+(p?', were '+fmt(p.active):'')+' · '+rt,level(ac,{good:T.activeRatio.good-1,warn:T.activeRatio.warn-1}),ac==null?'':'active contributors '+signed(ac)+' against the window before');
+  h+=kpi('g-active','Contributor growth',signed(ac),fmt(c.active)+' active'+(p?', were '+fmt(p.active):''),level(ac,{good:T.activeRatio.good-1,warn:T.activeRatio.warn-1}),ac==null?'':'active contributors '+signed(ac)+' against the window before');
   var n30=c.newContributors*30/g.days;
-  h+=kpi('g-new','Newcomers',fmt(mo?Math.round(n30):c.newContributors),(mo?'a month · '+fmt(c.newContributors)+' first-time contributors · ':'first-time contributors · ')+rt+(p?', were '+fmt(p.newContributors):''),mo?rl(n30,T.newPer30):'',Math.round(n30)+' new contributors a month (target '+T.newPer30.good+')');
+  h+=kpi('g-new','Newcomers',fmt(mo?Math.round(n30):c.newContributors),(mo?'a month · '+fmt(c.newContributors)+' first-time contributors':'first-time contributors')+(p?', were '+fmt(p.newContributors):''),mo&&g.hasItems?rl(n30,T.newPer30):'',Math.round(n30)+' new contributors a month (target '+T.newPer30.good+')');
   var d=g.downloads;
   if(d){var dl=function(key,label,w){var ok=w.growth!=null;
       return kpi(key,label,signed(w.growth),ok?fmt(w.total)+' vs '+fmt(w.previous)+' · to '+shortLab(w.through,'day'):w.previous===0?fmt(w.total)+', none in the window before':w.first?'collecting since '+shortLab(w.first,'day')+'; needs two full windows':'no data yet',ok&&!short?level(w.growth,rule(T.downloads)):'',ok?label+' '+signed(w.growth)+' against the window before':'');};
-    h+=dl('g-pypi','PyPI growth',d.pypi)+dl('g-inst','Install growth',d.installs);}
-  el('ov').innerHTML='<div class="strip">'+h+'</div>';
+    h+=dl('g-pypi','PyPI growth',d.pypi)+dl('g-inst','Installer download growth',d.installs);}
+  el('ov').innerHTML=strip(h);
   var nc=g.newcomers,hh='';
   hh+=kpi('g-ret','Newcomer retention',pct(nc.rate,0),nc.rate==null?'no newcomers 3 to 6 months ago':fmt(nc.returned)+' of '+fmt(nc.cohort)+' newcomers from 3–6 months ago came back',level(nc.rate,rule(T.retention)),nc.rate==null?'':pct(nc.rate,0)+' of newcomers opened another PR within 90 days');
-  hh+=kpi('g-ext','Outside PRs',pct(c.externalShare,0),'of '+fmt(c.prsMerged)+' merged PRs · '+rt+(MINE.length?'':' · <a href="/admin/developers">set the core team</a>'),level(c.externalShare,rule(T.external)),pct(c.externalShare,0)+' of merged PRs came from outside the core team');
-  hh+=kpi('g-bus','Bus factor',c.busFactor==null?'—':fmt(c.busFactor),c.busFactor==null?'no commits in the window':(c.busFactor===1?'person':'people')+' made half the commits · '+rt,level(c.busFactor,rule(T.busFactor)),c.busFactor==null?'':fmt(c.busFactor)+(c.busFactor===1?' person made':' people made')+' half the commits');
-  var rs=g.responses,resp=function(key,label,s,ps,noun){if(!s.opened)return kpi(key,label,'—','no outside '+noun+' opened · '+rt,'','');
+  hh+=kpi('g-ext','Outside PRs',pct(c.externalShare,0),'of '+fmt(c.prsMerged)+' merged PRs'+(MINE.length?'':' · <a href="/admin/developers">Set the core team</a>'),level(c.externalShare,rule(T.external)),pct(c.externalShare,0)+' of merged PRs came from outside the core team');
+  hh+=kpi('g-bus','Bus factor',c.busFactor==null?'—':fmt(c.busFactor),c.busFactor==null?'no commits in the window':(c.busFactor===1?'person':'people')+' made half the commits',level(c.busFactor,rule(T.busFactor)),c.busFactor==null?'':fmt(c.busFactor)+(c.busFactor===1?' person made':' people made')+' half the commits');
+  var rs=g.responses,resp=function(key,label,s,ps,noun){if(!s.opened)return kpi(key,label,'—','no outside '+noun+' opened','','');
       var sub=pct(s.within2d,0)+' answered within 2 days · '+fmt(s.waiting)+' unanswered · of '+fmt(s.opened)+was(ps&&ps.opened?ps.medianHours:null,hrs);
       return kpi(key,label,hrs(s.medianHours),sub,level(s.within2d,rule(T.answered2d)),s.within2d==null?'':pct(s.within2d,0)+' of outside '+noun+' answered within 2 days (target '+pct(T.answered2d.good,0)+')');};
   if(rs)hh+=resp('g-resp-i','Issue first response',rs.current.issue,rs.previous&&rs.previous.issue,'issues')+resp('g-resp-p','PR first response',rs.current.pr,rs.previous&&rs.previous.pr,'pull requests');
   else hh+=kpi('g-resp-i','First response','—','comments not collected yet','','');
   var cc=g.concentration;
-  hh+=kpi('g-conc','Outside concentration',pct(cc.topTwoShare,0),cc.topTwoShare!=null?'of '+fmt(cc.merged)+' merged outside PRs came from 2 people · '+rt:cc.merged?'only '+plural(cc.people,'person','people')+' had outside PRs merged · '+rt:'no outside PRs merged · '+rt,level(cc.topTwoShare,rule(T.concentration,false)),cc.topTwoShare==null?'':pct(cc.topTwoShare,0)+' of merged outside PRs came from the top two people');
-  el('hv').innerHTML='<div class="strip">'+hh+'</div>';}
+  hh+=kpi('g-conc','Outside concentration',pct(cc.topTwoShare,0),cc.topTwoShare!=null?'of '+fmt(cc.merged)+' merged outside PRs came from 2 people':cc.merged?'only '+plural(cc.people,'person','people')+' had outside PRs merged':'no outside PRs merged',level(cc.topTwoShare,rule(T.concentration,false)),cc.topTwoShare==null?'':pct(cc.topTwoShare,0)+' of merged outside PRs came from the top two people');
+  el('hv').innerHTML=strip(hh);}
 function hrs(h){return h==null?'—':ddur(h/24);}
 /* Each period against the mean of the up-to-four before it (at least two); null for the period in progress. */
 function trail(keys,val,now){var out=[];for(var i=0;i<keys.length;i++){var v=val(keys[i]);if(v==null||keys[i]===now){out.push(null);continue;}
@@ -116,7 +116,7 @@ function drawCharts(){var g=D.growth,rows=inRange();
   var all=g.periods.map(function(r){return r.start;}),act={},py={},ins={};g.periods.forEach(function(r){act[r.start]=r.active;});
   g.downloadPeriods.forEach(function(r){py[r.start]=r.pypi;ins[r.start]=r.installs;});
   var pick2=function(m){var t=trail(all,function(k){return m[k]==null?null:m[k];},now),o={};all.forEach(function(k,i){o[k]=t[i];});return K.map(function(k){return o[k]==null?null:o[k];});};
-  var se=[{name:'Active contributors',color:'var(--s1)',vals:pick2(act)},{name:'PyPI downloads',color:'var(--s4)',vals:pick2(py)},{name:'GitHub installs',color:'var(--s2)',vals:pick2(ins)}].filter(function(x){return x.vals.some(function(y){return y!=null;});});
+  var se=[{name:'Active contributors',color:'var(--s1)',vals:pick2(act)},{name:'PyPI downloads',color:'var(--s4)',vals:pick2(py)},{name:'Installer downloads',color:'var(--s2)',vals:pick2(ins)}].filter(function(x){return x.vals.some(function(y){return y!=null;});});
   var mins=[0];se.forEach(function(x){x.vals.forEach(function(y){if(y!=null)mins.push(y);});x.fmt=signed;});
   if(!se.length)emptyBox('momentum','Not enough periods yet to compare with the four before.');
   else chart('momentum',{keys:K,gran:gr,type:'line',title:'Momentum',h:240,ymin:Math.floor(Math.min.apply(null,mins)*4)/4,yfmt:signed,target:0,targetLabel:'recent pace',series:se});
@@ -141,7 +141,7 @@ function drawEngagement(K,gr){var g=D.growth,rs=g.responses;
   var c=g.concentration,box=el('conc');
   if(!c.top.length){box.innerHTML='<div class="empty">No outside pull requests were merged in this range.</div>';return;}
   box.innerHTML='<div class="scroll" style="max-height:420px"><table><tr><th>Person</th><th class="n">Merged PRs</th><th class="n">Share</th><th class="n">Last opened anything</th></tr>'+c.top.map(function(p){var quiet=ageDays(p.lastSeen);
-    return '<tr><td class="trunc mono" style="max-width:220px;font-size:12px"><a href="https://github.com/'+encodeURIComponent(p.author)+'" target="_blank" rel="noopener">'+esc(p.author)+'</a></td><td class="n">'+fmt(p.merged)+'</td><td class="n">'+pct(p.merged/c.merged,0)+'</td><td'+cellLv(quiet,{good:14,warn:30,higher:false})+'>'+(quiet<1?'today':ddur(quiet)+' ago')+'</td></tr>';}).join('')+'</table></div>';}
+    return '<tr><td class="trunc mono" style="max-width:220px;font-size:13px"><a href="https://github.com/'+encodeURIComponent(p.author)+'" target="_blank" rel="noopener">'+esc(p.author)+'</a></td><td class="n">'+fmt(p.merged)+'</td><td class="n">'+pct(p.merged/c.merged,0)+'</td><td'+cellLv(quiet,{good:14,warn:30,higher:false})+'>'+(quiet<1?'today':ddur(quiet)+' ago')+'</td></tr>';}).join('')+'</table></div>';}
 function ageDays(iso){return Math.max(0,(asOfMs()-Date.parse(iso))/864e5);}
 function drawBench(){var g=D.growth,box=el('bench');if(!g){box.innerHTML='';return;}var c=g.current,last=g.periods[g.periods.length-1],n30=c.newContributors*30/g.days;
   var wk=g.days<7?'pick 7d or longer':null;
@@ -177,8 +177,7 @@ export function renderGrowthPage(people: string[][] = []): string {
     .replace(/__CONC_WARN__/g, pc(TARGETS.concentration.warn))
     .replace(/__ANS_GOOD__/g, pc(TARGETS.answered2d.good))
     .replace(/__ANS_WARN__/g, pc(TARGETS.answered2d.warn));
-  const body = `<style>#ov .strip,#hv .strip{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}</style>
-<div id="ov"><div class="skel"></div></div>
+  const body = `<div id="ov"><div class="skel"></div></div>
 <section class="stack"><div class="head"><h2>Rate of change</h2></div>
 <div class="grid2">${card("rate", "Stars and forks", "Added per period, as a share of the total.")}${card("momentum", "Momentum", "Each period against the average of the four before.")}</div>
 </section>
@@ -194,7 +193,7 @@ export function renderGrowthPage(people: string[][] = []): string {
   return shell(
     "growth",
     "Growth",
-    "Is the project growing, and growing healthily? Rates of change only; absolute counts are on the Users and Developers pages.",
+    "Whether the project is growing, and growing healthily. Rates of change only.",
     body,
     js,
   );

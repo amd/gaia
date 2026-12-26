@@ -4,6 +4,7 @@
  * the nightly run reports it; nothing is filled in with a guessed value.
  */
 
+import type { AlertEnv } from "./alerts";
 import { CHANNELS, CODE_STATS, EVAL_ARTIFACT_DAYS, EVAL_WORKFLOWS, NETWORK_RETRIES, PACKAGES, PROJECT, STAR_HISTORY, TESTS, TRAFFIC } from "./config";
 import { collectChannels } from "./channels";
 import { collectEvals } from "./evals";
@@ -11,7 +12,7 @@ import { collectTraffic } from "./traffic";
 import { collectTests } from "./tests";
 import { collectCodeStats, collectCommits, collectForks, collectItems, collectPackageHistory, collectStars } from "./history";
 
-export interface CollectEnv {
+export interface CollectEnv extends AlertEnv {
   DB: D1Database;
   GITHUB_TOKEN?: string;
 }
@@ -81,15 +82,22 @@ export async function githubDownload(env: CollectEnv, f: Fetcher, url: string): 
   return res;
 }
 
+/** What a refusal means and what to do, by who refused. */
+export function refusal(res: Response, url: string): string {
+  if (new URL(url).hostname !== "api.github.com") {
+    return res.status === 429 ? "That registry is limiting requests; the next collection tries again." : "Check the package name and that the registry is up.";
+  }
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) {
+    return "The GitHub rate limit is used up: set the GITHUB_TOKEN secret, or wait an hour (see README.md).";
+  }
+  if (res.status === 403) return "GITHUB_TOKEN lacks a permission this needs: see the token's permissions in README.md.";
+  return "Check the URL and the token's permissions.";
+}
+
 export async function getJson<T>(f: Fetcher, url: string, init?: RequestInit): Promise<T> {
   const res = await f(url, init);
   if (!res.ok) {
-    throw new Error(
-      `GET ${url} returned HTTP ${res.status}. ` +
-        (res.status === 403 || res.status === 429
-          ? "This is usually the GitHub rate limit: set the GITHUB_TOKEN secret (see README.md)."
-          : "Check the URL and the token's permissions."),
-    );
+    throw new Error(`GET ${url} returned HTTP ${res.status}. ${refusal(res, url)}`);
   }
   return (await res.json()) as T;
 }
@@ -320,6 +328,7 @@ export const SOURCES: string[] = [
   "runs",
   ...(TESTS.workflow ? ["tests"] : []),
   ...(EVAL_WORKFLOWS.length ? ["evals"] : []),
+  "alerts",
 ];
 
 /** A source's name now, for collect_log rows written under an older name (which had spaces, so did not work in ?only=). */
@@ -362,12 +371,14 @@ export async function collectAll(
     }],
     // Eval artifacts expire after 14 days; reading the last 14 every night keeps a missed night recoverable.
     ["evals", () => collectEvals(env, f, EVAL_ARTIFACT_DAYS, now, opts.fullHistory ?? false)],
+    // Last, and after any collection, even of one source, so the rules read what was just stored; imported here because alerts reads collector.
+    ["alerts", async () => (await import("./alerts")).checkAlerts(env, raw, now.getTime())],
   ];
   // Independent sources: one failing must not stop the others from recording.
   const unknown = unknownSources(opts.only);
   if (unknown.length) throw new Error(`Unknown source(s): ${unknown.join(", ")}. Known: ${SOURCES.join(", ")}.`);
   for (const [name, fn] of steps) {
-    if (!SOURCES.includes(name) || (opts.only && !opts.only.includes(name))) continue;
+    if (!SOURCES.includes(name) || (opts.only && name !== "alerts" && !opts.only.includes(name))) continue;
     attempted.push(name);
     try {
       await step(env.DB, name, fn);

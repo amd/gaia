@@ -73,6 +73,11 @@
 #                      packages rebuilt with the PR's build scripts. A change to
 #                      what an installer contains is proven when the next release
 #                      candidate is cut.
+#                      Every asset download adds to GAIA's public download count,
+#                      so a PR run fetches a shared file once (mirror-scripts,
+#                      mirror-installers), installs from those verified copies
+#                      (installer/headless/release_mirror.py), and turns off the
+#                      app's update check. Tag and dispatch runs download live.
 #
 # Safety: the journey scripts refuse to run outside GitHub Actions, keep
 # everything under $RUNNER_TEMP, and point HOME/USERPROFILE at a fresh sandbox
@@ -100,6 +105,7 @@ on:
     paths:
       - '.github/workflows/test_installers_headless.yml'
       - 'tests/fixtures/github/releases.json'
+      - '.github/actions/release-mirror/**'
       - 'installer/**'
       - 'LICENSE.md'
       - 'src/gaia/version.py'
@@ -136,6 +142,7 @@ jobs:
       core_version: ${{ steps.r.outputs.core_version }}
       prev_tag: ${{ steps.r.outputs.prev_tag }}
       tui_packages_published: ${{ steps.r.outputs.tui_packages_published }}
+      core_published: ${{ steps.r.outputs.core_published }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -288,9 +295,89 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Pull requests only: one download of each release file that several rows, or
+  # the install scripts, use. The scripts' files come from the Actions cache
+  # when it has them; the installers are too big for the repository's 10 GB.
+  mirror-scripts:
+    name: Release files the install scripts fetch
+    needs: resolve
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/release-mirror
+      - name: Split them by platform
+        run: |
+          set -euo pipefail
+          for platform in linux-x64 win32-x64 darwin-arm64 darwin-x64; do
+            python installer/headless/release_mirror.py pick --dir release-mirror --out "picked/${platform}" "scripts:${platform}"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-mirror-linux-x64
+          path: picked/linux-x64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-mirror-win32-x64
+          path: picked/win32-x64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-mirror-darwin-arm64
+          path: picked/darwin-arm64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-mirror-darwin-x64
+          path: picked/darwin-x64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  mirror-installers:
+    name: Release installer (${{ matrix.installer }})
+    needs: resolve
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The installers more than one row uses; a row fetches its own otherwise.
+        installer: [win-setup, agent-ui-deb, agent-ui-appimage, tui-deb]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python installer/headless/release_mirror.py fill --dir release-mirror "${INSTALLER}"
+        env:
+          INSTALLER: ${{ matrix.installer }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-mirror-${{ matrix.installer }}
+          path: release-mirror/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   windows:
     name: ${{ matrix.row }}
-    needs: resolve
+    needs: [resolve, mirror-scripts, mirror-installers]
+    # The mirror jobs are skipped outside pull requests. On one, a row whose
+    # files they could not fetch fails at the download, naming them.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 75
     strategy:
@@ -302,39 +389,50 @@ jobs:
             kind: win-setup
             components: ui
             setup: true
+            mirror_installer: win-setup
+            mirror_scripts: win32-x64
             phases: download install launch health quit uninstall leftovers
           - row: win-setup-tui
             title: One setup, terminal only
             kind: win-setup
             components: tui
+            mirror_installer: win-setup
             phases: download install launch health preflight uninstall leftovers
           - row: win-setup-both
             title: One setup, desktop app and terminal
             kind: win-setup
             components: ui,tui
             setup: true
+            mirror_installer: win-setup
+            mirror_scripts: win32-x64
             phases: download install launch health preflight quit uninstall leftovers
           - row: win-agent-ui-exe
             title: Desktop app's own setup
             kind: agent-ui-exe
             components: ''
             setup: true
+            mirror_scripts: win32-x64
             phases: download install launch health quit uninstall leftovers
           - row: win-setup-upgrade
             title: Upgrade from the previous stable release (installed and launched once) to the one setup
             kind: win-setup-upgrade
             components: ''
+            mirror_installer: win-setup
+            mirror_scripts: win32-x64
             phases: download install upgrade launch health quit uninstall leftovers
           - row: win-install-ps1
             title: install.ps1 in a sandbox profile
             kind: install-ps1
             components: ''
+            mirror_scripts: win32-x64
             phases: install launch health preflight uninstall leftovers
     env:
       ROW: ${{ matrix.row }}
       KIND: ${{ matrix.kind }}
       COMPONENTS: ${{ matrix.components }}
       SETUP_PHASE: ${{ matrix.setup == true && ((github.event_name == 'push' && github.ref_type == 'tag') || inputs.setup_journey == true) }}
+      # Ten seconds after launch the app downloads the newest release's installer.
+      GAIA_DISABLE_UPDATE: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -344,6 +442,22 @@ jobs:
         with:
           name: release-json
           path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'pull_request' && matrix.mirror_installer
+        with:
+          name: release-mirror-${{ matrix.mirror_installer }}
+          path: ${{ runner.temp }}/release-mirror
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'pull_request' && matrix.mirror_scripts
+        with:
+          name: release-mirror-${{ matrix.mirror_scripts }}
+          path: ${{ runner.temp }}/release-mirror
+      - name: Check this row's release files
+        if: github.event_name == 'pull_request' && (matrix.mirror_installer || matrix.mirror_scripts)
+        run: |
+          set -euo pipefail
+          python installer/headless/release_mirror.py check --dir "${RUNNER_TEMP}/release-mirror"
+          echo "RELEASE_MIRROR=${RUNNER_TEMP}/release-mirror" >> "${GITHUB_ENV}"
       - uses: actions/setup-node@v7
         if: env.SETUP_PHASE == 'true'
         with:
@@ -352,6 +466,7 @@ jobs:
         env:
           TITLE: ${{ matrix.title }}
           PHASES: ${{ matrix.phases }}
+          CORE_PUBLISHED: ${{ needs.resolve.outputs.core_published }}
         run: |
           set -uo pipefail
           export WORK="${RUNNER_TEMP}/journey" RELEASE_JSON="${RUNNER_TEMP}/release/release.json"
@@ -368,7 +483,7 @@ jobs:
           # release from before it shipped has none: those rows wait for one.
           case "${KIND}" in install-sh|install-ps1)
             tag="$(python -c "import json;print(json.load(open(r'${RELEASE_JSON}'))['tag'])")"
-            if ! curl -fsIL -o /dev/null "https://github.com/amd/gaia/releases/download/${tag}/gaia-core-SHA256SUMS.txt"; then
+            if [ "${CORE_PUBLISHED}" = false ]; then
               python "$J" note --results "$R" --text "${tag} carries no gaia-core files, which this ref's install script fetches; the first release that ships them runs this row."
               for p in ${PHASES}; do skip+=(--skip "${p}=${tag} carries no gaia-core files"); done
             fi
@@ -415,9 +530,9 @@ jobs:
 
   posix:
     name: ${{ matrix.row }}
-    needs: [resolve, rebuild-packages, previous-deb]
-    # Not gated on rebuild-packages or previous-deb: a row that needs their
-    # artifact fails at the download, naming it, and every other row still runs.
+    needs: [resolve, rebuild-packages, previous-deb, mirror-scripts, mirror-installers]
+    # Not gated on rebuild-packages, previous-deb or the mirror jobs: a row that
+    # needs their artifact fails at the download, naming it, and every other row still runs.
     if: ${{ !cancelled() && needs.resolve.result == 'success' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
@@ -425,26 +540,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {row: mac-arm64-agent-ui-dmg, os: macos-latest, os_label: macOS arm64, kind: agent-ui-dmg, setup: true, title: Desktop app .dmg, phases: download install launch health quit uninstall leftovers}
+          - {row: mac-arm64-agent-ui-dmg, os: macos-latest, os_label: macOS arm64, kind: agent-ui-dmg, setup: true, mirror_scripts: darwin-arm64, title: Desktop app .dmg, phases: download install launch health quit uninstall leftovers}
           - {row: mac-arm64-tui-pkg, os: macos-latest, os_label: macOS arm64, kind: tui-pkg, tui_platform: darwin-arm64, packages: macos, title: Terminal .pkg, phases: download install launch health preflight uninstall leftovers}
           - {row: mac-x64-tui-pkg, os: macos-15-intel, os_label: macOS x64, kind: tui-pkg, tui_platform: darwin-x64, packages: macos, title: Terminal .pkg, phases: download install launch health preflight uninstall leftovers}
-          - {row: mac-arm64-install-sh, os: macos-latest, os_label: macOS arm64, kind: install-sh, title: install.sh in a sandbox home, phases: install launch health preflight uninstall leftovers}
-          - {row: mac-x64-install-sh, os: macos-15-intel, os_label: macOS x64, kind: install-sh, title: install.sh in a sandbox home, phases: install launch health preflight uninstall leftovers}
-          - {row: ubuntu22-agent-ui-deb, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: agent-ui-deb, setup: true, title: Desktop app .deb, phases: download install launch health quit uninstall leftovers}
-          - {row: ubuntu24-agent-ui-deb, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: agent-ui-deb, setup: true, title: Desktop app .deb, phases: download install launch health quit engine uninstall leftovers}
-          - {row: ubuntu22-appimage, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: appimage, setup: true, title: Desktop app .AppImage, phases: download install launch health quit uninstall leftovers}
-          - {row: ubuntu24-appimage, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: appimage, setup: true, title: Desktop app .AppImage, phases: download install launch health quit engine uninstall leftovers}
-          - {row: ubuntu22-tui-deb, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: tui-deb, packages: linux, title: Terminal .deb, phases: download install launch health preflight uninstall leftovers}
-          - {row: ubuntu24-tui-deb, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: tui-deb, packages: linux, title: Terminal .deb, phases: download install launch health preflight uninstall leftovers}
-          - {row: ubuntu24-tui-deb-upgrade, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: tui-deb-upgrade, packages: linux, title: Terminal .deb upgrade from the previous stable release, phases: download install upgrade launch health uninstall leftovers}
-          - {row: fedora-tui-rpm, os: ubuntu-latest, os_label: Fedora (container), kind: tui-rpm, packages: linux, title: Terminal .rpm, phases: download install launch health preflight engine uninstall leftovers}
-          - {row: ubuntu22-install-sh, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: install-sh, title: install.sh in a sandbox home, phases: install launch health preflight uninstall leftovers}
-          - {row: ubuntu24-install-sh, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: install-sh, title: install.sh in a sandbox home, phases: install launch health preflight engine uninstall leftovers}
+          - {row: mac-arm64-install-sh, os: macos-latest, os_label: macOS arm64, kind: install-sh, mirror_scripts: darwin-arm64, title: install.sh in a sandbox home, phases: install launch health preflight uninstall leftovers}
+          - {row: mac-x64-install-sh, os: macos-15-intel, os_label: macOS x64, kind: install-sh, mirror_scripts: darwin-x64, title: install.sh in a sandbox home, phases: install launch health preflight uninstall leftovers}
+          - {row: ubuntu22-agent-ui-deb, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: agent-ui-deb, setup: true, mirror_installer: agent-ui-deb, mirror_scripts: linux-x64, title: Desktop app .deb, phases: download install launch health quit uninstall leftovers}
+          - {row: ubuntu24-agent-ui-deb, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: agent-ui-deb, setup: true, mirror_installer: agent-ui-deb, mirror_scripts: linux-x64, title: Desktop app .deb, phases: download install launch health quit engine uninstall leftovers}
+          - {row: ubuntu22-appimage, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: appimage, setup: true, mirror_installer: agent-ui-appimage, mirror_scripts: linux-x64, title: Desktop app .AppImage, phases: download install launch health quit uninstall leftovers}
+          - {row: ubuntu24-appimage, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: appimage, setup: true, mirror_installer: agent-ui-appimage, mirror_scripts: linux-x64, title: Desktop app .AppImage, phases: download install launch health quit engine uninstall leftovers}
+          - {row: ubuntu22-tui-deb, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: tui-deb, packages: linux, mirror_installer: tui-deb, title: Terminal .deb, phases: download install launch health preflight uninstall leftovers}
+          - {row: ubuntu24-tui-deb, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: tui-deb, packages: linux, mirror_installer: tui-deb, title: Terminal .deb, phases: download install launch health preflight uninstall leftovers}
+          - {row: ubuntu24-tui-deb-upgrade, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: tui-deb-upgrade, packages: linux, mirror_installer: tui-deb, title: Terminal .deb upgrade from the previous stable release, phases: download install upgrade launch health uninstall leftovers}
+          - {row: fedora-tui-rpm, os: ubuntu-latest, os_label: Fedora (container), kind: tui-rpm, packages: linux, mirror_scripts: linux-x64, title: Terminal .rpm, phases: download install launch health preflight engine uninstall leftovers}
+          - {row: ubuntu22-install-sh, os: ubuntu-22.04, os_label: Ubuntu 22.04, kind: install-sh, mirror_scripts: linux-x64, title: install.sh in a sandbox home, phases: install launch health preflight uninstall leftovers}
+          - {row: ubuntu24-install-sh, os: ubuntu-24.04, os_label: Ubuntu 24.04, kind: install-sh, mirror_scripts: linux-x64, title: install.sh in a sandbox home, phases: install launch health preflight engine uninstall leftovers}
     env:
       ROW: ${{ matrix.row }}
       KIND: ${{ matrix.kind }}
       TUI_PLATFORM: ${{ matrix.tui_platform }}
       SETUP_PHASE: ${{ matrix.setup == true && ((github.event_name == 'push' && github.ref_type == 'tag') || inputs.setup_journey == true) }}
+      # Ten seconds after launch the app downloads the newest release's installer.
+      GAIA_DISABLE_UPDATE: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -464,6 +581,22 @@ jobs:
         with:
           name: previous-deb
           path: ${{ runner.temp }}/prev
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'pull_request' && matrix.mirror_installer
+        with:
+          name: release-mirror-${{ matrix.mirror_installer }}
+          path: ${{ runner.temp }}/release-mirror
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'pull_request' && matrix.mirror_scripts
+        with:
+          name: release-mirror-${{ matrix.mirror_scripts }}
+          path: ${{ runner.temp }}/release-mirror
+      - name: Check this row's release files
+        if: github.event_name == 'pull_request' && (matrix.mirror_installer || matrix.mirror_scripts)
+        run: |
+          set -euo pipefail
+          python installer/headless/release_mirror.py check --dir "${RUNNER_TEMP}/release-mirror"
+          echo "RELEASE_MIRROR=${RUNNER_TEMP}/release-mirror" >> "${GITHUB_ENV}"
       - uses: actions/setup-node@v7
         if: env.SETUP_PHASE == 'true'
         with:
@@ -496,6 +629,7 @@ jobs:
         env:
           TITLE: ${{ matrix.title }}
           PHASES: ${{ matrix.phases }}
+          CORE_PUBLISHED: ${{ needs.resolve.outputs.core_published }}
           OS_LABEL: ${{ matrix.os_label }}
           PUBLISHED: ${{ needs.resolve.outputs.tui_packages_published }}
           HAS_PACKAGES: ${{ matrix.packages && 'true' || 'false' }}
@@ -526,7 +660,7 @@ jobs:
           # release from before it shipped has none: those rows wait for one.
           case "${KIND}" in install-sh|install-ps1)
             tag="$(python -c "import json;print(json.load(open(r'${RELEASE_JSON}'))['tag'])")"
-            if ! curl -fsIL -o /dev/null "https://github.com/amd/gaia/releases/download/${tag}/gaia-core-SHA256SUMS.txt"; then
+            if [ "${CORE_PUBLISHED}" = false ]; then
               python "$J" note --results "$R" --text "${tag} carries no gaia-core files, which this ref's install script fetches; the first release that ships them runs this row."
               for p in ${PHASES}; do skip+=(--skip "${p}=${tag} carries no gaia-core files"); done
             fi
@@ -534,7 +668,7 @@ jobs:
           tui-rpm)
             # The Fedora row's engine phase installs the frozen gaia with install.sh.
             tag="$(python -c "import json;print(json.load(open(r'${RELEASE_JSON}'))['tag'])")"
-            if ! curl -fsIL -o /dev/null "https://github.com/amd/gaia/releases/download/${tag}/gaia-core-SHA256SUMS.txt"; then
+            if [ "${CORE_PUBLISHED}" = false ]; then
               skip+=(--skip "engine=${tag} carries no gaia-core files")
             fi
             ;;

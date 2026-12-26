@@ -552,6 +552,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "assets": {i: n for i, n in names.items() if n in assets},
         "missing": {i: n for i, n in names.items() if n not in assets},
         "urls": {n: assets[n] for n in names.values() if n in assets},
+        # What install.sh and install.ps1 install; older releases have none.
+        "core_published": "gaia-core-SHA256SUMS.txt" in assets,
         "prev_tag": prev_tag,
         "prev_version": asset_version(prev_tag) if prev_tag else "",
         "prev_pep440": pep440(prev_tag) if prev_tag else "",
@@ -577,6 +579,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             ):
                 fh.write(f"{key}={info[key]}\n")
             fh.write(f"prerelease={'true' if info['prerelease'] else 'false'}\n")
+            fh.write(
+                f"core_published={'true' if info['core_published'] else 'false'}\n"
+            )
             fh.write(
                 f"tui_packages_published={'true' if 'tui-deb' in info['assets'] else 'false'}\n"
             )

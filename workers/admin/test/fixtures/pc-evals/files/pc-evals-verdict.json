@@ -1,0 +1,20 @@
+{
+  "schema": "gaia/pc-evals-verdict@1",
+  "verdict": "FAIL",
+  "enforced": true,
+  "reasons": [
+    {
+      "code": "UNMEASURED",
+      "task": "ev-04-judge-down"
+    },
+    {
+      "code": "CONTAMINATED",
+      "task": "ev-05-reached-for-answers"
+    },
+    {
+      "code": "BENCHMARK_TOO_NEW",
+      "task": null
+    }
+  ],
+  "waiver_by": null
+}

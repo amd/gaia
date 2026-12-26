@@ -115,17 +115,22 @@ pasted into chat; `wrangler secret put` reads it), and the Zero Trust setup (no 
 - **False alarms erode trust faster than missing data.** No colour on tiny samples (under 5 decided runs,
   under 7 days for rates, a near-empty previous window).
 - **Every collector source fails alone and loudly** in the page footer; the others keep collecting.
+- **A card and its alert share one cut-off.** Bands live in `template/src/thresholds.ts` (plus `TARGETS`); the
+  alert rules in `template/src/alerts.ts` read the same payloads, bands and minimum samples as the cards, and
+  tests run both on the same data. Change a band there, never as a literal in a page.
 
 ## Extending
 
-New source, metric or page: `references/extending.md` (includes time-to-first-response as a worked example).
+New source, metric, alert rule or page: `references/extending.md` (includes time-to-first-response as a worked
+example). Alerts (what fires, the optional webhook, migration `0004_alerts.sql`): the Alerts section of
+`template/README.md`.
 API limits and quirks for each source: `references/data-sources.md`. UI conventions: `references/ux.md`.
 
 ## Files
 
 | Path | What |
 |------|------|
-| `template/` | The Worker: `template/src/config.ts` (all project settings), collectors, API, pages, migrations, ~370 tests on real SQLite |
+| `template/` | The Worker: `template/src/config.ts` (all project settings), `template/src/thresholds.ts` (card and alert bands), collectors, API, pages, alerts, migrations, ~430 tests on real SQLite |
 | `<skill>/scripts/probe_repo.py` | Sizes the repo, checks token access, finds the test workflow and the CI events on the default branch, packages, every release file and tag |
 | `<skill>/scripts/scaffold.py` | Template + probe → configured project (`--route` with optional `--zone`, or `--workers-dev`): config, release-file and tag tests, and the two scripts below copied in |
 | `<skill>/scripts/audit_numbers.py` | Re-counts headline numbers from GitHub over the dashboard's exact windows |

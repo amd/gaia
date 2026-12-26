@@ -307,7 +307,7 @@ describe("/api/evals", () => {
     expect(e.selected).toBe(3);
     // Run 2 (gaiacpp) is newer than run 1 but is a different agent; the previous result comes from run 1.
     expect(e.scenarios[0]).toMatchObject({ status: "PASS", previous: "FAIL", previousRun: 1 });
-    expect(e.focus).toEqual({ harness: "gaiapy", agent_model: "m" });
+    expect(e.focus).toEqual({ harness: "gaiapy", agent_model: "m", hardware: "Strix Halo" });
   });
 
   it("filters by harness and says which runs have no baseline to be compared against", async () => {

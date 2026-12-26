@@ -1,0 +1,34 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+name: 'Release files for pull requests'
+description: >-
+  Fills release-mirror/ with everything install.sh, install.ps1 and the desktop
+  app's setup download, on every platform, from the release
+  tests/fixtures/github/releases.json names (installer/headless/release_mirror.py).
+  Restored from the Actions cache when it is there, checked against the
+  fixture's SHA-256 either way. Needs Python and a checkout.
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Restore the release files
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: release-mirror
+        # The script names the files, so a change to it needs a new entry too.
+        key: release-mirror-${{ hashFiles('tests/fixtures/github/releases.json', 'installer/headless/release_mirror.py') }}
+
+    - name: Verify them, and download what is missing
+      shell: bash
+      run: >-
+        python installer/headless/release_mirror.py fill --dir release-mirror
+        scripts:linux-x64 scripts:win32-x64 scripts:darwin-arm64 scripts:darwin-x64
+
+    - name: Save the release files
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: release-mirror
+        key: ${{ steps.cache.outputs.cache-primary-key }}

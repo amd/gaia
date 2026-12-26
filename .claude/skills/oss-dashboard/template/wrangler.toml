@@ -1,6 +1,6 @@
 # Cloudflare Worker for the project dashboard. Deploy steps are in README.md.
-# Nothing here is a secret: GITHUB_TOKEN and MAINTAINER_LOGINS are Worker
-# secrets, and an empty ACCESS_* value makes the Worker refuse every request.
+# Nothing here is a secret: GITHUB_TOKEN, MAINTAINER_LOGINS and ALERT_WEBHOOK_URL
+# are Worker secrets, and an empty ACCESS_* value makes the Worker refuse every request.
 
 name = "__WORKER_NAME__"
 main = "src/index.ts"
@@ -25,9 +25,20 @@ migrations_dir = "migrations"
 [triggers]
 crons = ["17 3 * * *"]
 
+# A busy night is thousands of CI runs; the default 30 s of processing is not enough.
+[limits]
+cpu_ms = 300000
+
 [vars]
 # The Access team domain (<team>.cloudflareaccess.com) and the application's
 # AUD tag. Left empty so an unconfigured deploy refuses to serve rather than
 # serving the dashboard unauthenticated.
 ACCESS_TEAM_DOMAIN = ""
 ACCESS_AUD = ""
+# Optional: send red alerts to a chat webhook. Store its address with
+#   npx wrangler secret put ALERT_WEBHOOK_URL
+# then set the format (slack | discord | json) and the dashboard's own address
+# (https://<host><path>). With the address set and either of these empty, the
+# alert check fails rather than sending nothing.
+ALERT_WEBHOOK_FORMAT = ""
+ADMIN_URL = ""

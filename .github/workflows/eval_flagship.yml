@@ -794,7 +794,8 @@ jobs:
 
       # The newest final release that is not this ref, so a final tag compares
       # with the one before it.
-      - name: Download the last release's gaiacpp
+      - name: Find the last release
+        id: last
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -802,14 +803,43 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not list this repository's releases." }
           $last = $tags | Where-Object { $_ -ne $env:GITHUB_REF_NAME } | Select-Object -First 1
           if (-not $last) { throw "No earlier final release to compare against." }
-          $dir = "$env:RUNNER_TEMP\last-release"
-          gh release download $last -R $env:GITHUB_REPOSITORY -p gaiacpp-windows-x64.exe -p gaiacpp-SHA256SUMS.txt -D $dir --clobber
-          if ($LASTEXITCODE -ne 0) { throw "Could not download gaiacpp from $last." }
-          $want = (Select-String -Path "$dir\gaiacpp-SHA256SUMS.txt" -Pattern 'gaiacpp-windows-x64.exe$').Line.Split(' ')[0]
-          $got = (Get-FileHash "$dir\gaiacpp-windows-x64.exe" -Algorithm SHA256).Hash.ToLower()
-          if ($want -ne $got) { throw "gaiacpp from $last fails its checksum ($got, expected $want)." }
+          "tag=$last" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+
+      # Saved on main by release_mirror_cache.yml: this machine keeps nothing, and
+      # a cache a tag saves is invisible to the next tag.
+      - name: Restore the last release's gaiacpp
+        uses: actions/cache/restore@v6
+        with:
+          path: last-release-gaiacpp
+          key: gaiacpp-windows-x64-${{ steps.last.outputs.tag }}
+          enableCrossOsArchive: true
+
+      - name: Verify the last release's gaiacpp, downloading it if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAST_TAG: ${{ steps.last.outputs.tag }}
+        run: |
+          $last = $env:LAST_TAG
+          $dir = "$env:GITHUB_WORKSPACE\last-release-gaiacpp"
+          $exe = "$dir\gaiacpp-windows-x64.exe"
+          function Get-ChecksumProblem {
+            if (-not (Test-Path $exe) -or -not (Test-Path "$dir\gaiacpp-SHA256SUMS.txt")) { return "is missing" }
+            $line = Select-String -Path "$dir\gaiacpp-SHA256SUMS.txt" -Pattern 'gaiacpp-windows-x64.exe$'
+            if (-not $line) { return "has no line in gaiacpp-SHA256SUMS.txt" }
+            $want = $line.Line.Split(' ')[0]
+            $got = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+            if ($want -ne $got) { return "fails its checksum ($got, expected $want)" }
+          }
+          $problem = Get-ChecksumProblem
+          if ($problem) {
+            if (Test-Path $exe) { Write-Host "::warning::The cached gaiacpp from $last $problem; downloading it again." }
+            gh release download $last -R $env:GITHUB_REPOSITORY -p gaiacpp-windows-x64.exe -p gaiacpp-SHA256SUMS.txt -D $dir --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Could not download gaiacpp from $last." }
+            $problem = Get-ChecksumProblem
+            if ($problem) { throw "gaiacpp from $last $problem." }
+          }
           Write-Host "Comparing against $last"
-          "OLD_GAIACPP=$dir\gaiacpp-windows-x64.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "OLD_GAIACPP=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Start GAIA's embedded Lemonade
         timeout-minutes: 20

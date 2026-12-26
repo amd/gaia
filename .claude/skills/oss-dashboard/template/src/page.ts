@@ -8,7 +8,8 @@
  */
 
 import { CHANNEL_LIST } from "./channels";
-import { CHANNELS, CODE_STATS, EVAL_WORKFLOWS, PACKAGES, PRODUCT_RULES, PROJECT, RC_TAG, TARGETS, TESTS, TRAFFIC } from "./config";
+import { CHANNELS, CODE_STATS, EVAL_WORKFLOWS, PACKAGES, PRODUCT_RULES, PROJECT, RC_TAG, TESTS, TRAFFIC } from "./config";
+import { MIN, TH } from "./thresholds";
 
 /** JSON to embed in a <script>: "<" escaped so a value cannot close the tag. */
 export const jsonForScript = (v: unknown): string => JSON.stringify(v).replace(/</g, "\\u003c");
@@ -125,6 +126,8 @@ td.trunc.wide{white-space:normal;max-width:none!important;overflow:visible;word-
 .attn{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 10px;background:var(--surface);font-size:13px;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
 .attn b{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:500}
 .attn a{text-decoration:none;display:inline-flex;align-items:center;gap:2px}.attn a:hover{text-decoration:underline}
+.bell-n{font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;min-width:17px;height:17px;line-height:17px;padding:0 5px;border-radius:9px;margin-left:6px;text-align:center;background:var(--surface2);color:var(--ink2)}
+.bell-n:empty{display:none}.bell-n.bad{background:var(--bad);color:var(--bg)}.bell-n.warn{background:var(--warn);color:var(--bg)}
 .legend span{cursor:pointer;user-select:none;border-radius:6px;padding:1px 4px;margin:-1px -4px}.legend span:hover{background:var(--surface2)}
 .legend span.off{opacity:.45;text-decoration:line-through}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -341,14 +344,30 @@ function drawAttention(){var box=el('attn');if(!box)return;
   box.innerHTML=h;}
 
 function setUrl(extra){var p=new URLSearchParams();p.set('range',S.range);if(S.gran!=='auto')p.set('gran',S.gran);if(S.labels)p.set('labels','1');
-  Object.keys(extra||{}).forEach(function(k){if(extra[k])p.set(k,extra[k]);});history.replaceState(null,'','?'+p.toString());}
+  Object.keys(extra||{}).forEach(function(k){if(extra[k])p.set(k,extra[k]);});history.replaceState(null,'','?'+p.toString()+location.hash);}
 function pkgTotal(r){var s=null;REGISTRIES.forEach(function(x){if(r[x[0]]!=null)s=(s||0)+r[x[0]];});return s;}
 function api(path){return fetch(BASE+path+(path.indexOf('?')<0?'?':'&')+'range='+S.range).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j;});});}
 /* Only the newest request may update the page: a slow older response is dropped, never shown under newer labels. */
 var GEN=0;
 function load(jobs,render){var g=++GEN,got={},errs=[];
   return Promise.all(jobs.map(function(j){return api(j[1]).then(function(r){got[j[0]]=r;}).catch(function(e){got[j[0]]=null;errs.push('<div class="banner">Could not load '+esc(j[0])+': '+esc(e.message)+'</div>');});}))
-    .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();});}
+    .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();drawPageAlerts();
+      if(!load.h&&location.hash.length>1){load.h=1;var t=el(location.hash.slice(1));if(t)t.scrollIntoView({behavior:'instant'});}});}
+/* Alerts: the count beside the Alerts tab on every page, and this page's own alerts that no card already shows. */
+var SEVC={bad:'var(--bad)',warn:'var(--warn)'};
+function drawBell(){var a=D.alerts,b=el('bell-n');if(!b)return;if(!a){b.textContent='?';b.className='bell-n warn';b.parentNode.title='Could not load alerts: '+(loadAlerts.err||'no answer');return;}
+  var bad=0,warn=0;a.open.forEach(function(x){if(x.mutedUntil)return;if(x.severity==='bad')bad++;else warn++;});
+  var broken=a.stale||(a.check&&!a.check.ok);
+  b.textContent=broken?'!':bad+warn?String(bad+warn):'';b.className='bell-n'+(bad||broken?' bad':warn?' warn':'');
+  b.parentNode.title=broken?(!a.check?'Alerts have not been checked yet':a.stale?'Alerts were last checked '+a.check.finished_at.slice(0,16).replace('T',' ')+' UTC; the nightly check has stopped':'The last alert check could not finish'):bad+warn?bad+' red and '+warn+' amber alerts open':'No open alerts';}
+function drawPageAlerts(){var box=el('alerts-here'),a=D.alerts;if(!box||!a)return;
+  /* A card covers an alert only while it shows what the alert measured: the same window, people, and eval runs. */
+  var same=S.range===String(a.windowDays)&&(PAGE!=='developers'||(!P.exclude.length&&!P.bots))&&(PAGE!=='evals'||(P.trig==='main'&&!P.tier&&!P.model&&!P.cat));
+  var suite=D.evals&&D.evals.suite,carded=function(x){return x.card&&same&&!(x.page==='evals'&&x.key.slice(-String(suite).length-1)!==':'+suite);};
+  var mine=a.open.filter(function(x){return !x.mutedUntil&&!carded(x)&&(x.page===PAGE||x.page==='data');});
+  box.innerHTML=mine.length?'<div class="attn"><b>Alerts</b>'+mine.map(function(x){return '<a href="'+esc(x.href)+'" title="'+esc(x.detail)+'"><span class="lvdot" style="background:'+SEVC[x.severity]+'"></span>'+esc(x.title)+'</a>';}).join('')+'<a href="'+BASE+'/alerts" style="color:var(--mute)">All alerts →</a></div>':'';}
+function loadAlerts(){return fetch(BASE+'/api/alerts').then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));D.alerts=j;loadAlerts.err='';});}).catch(function(e){D.alerts=null;loadAlerts.err=e.message;}).then(function(){drawBell();drawPageAlerts();});}
+var ALERTS_READY=loadAlerts();
 function syncShell(){document.querySelectorAll('[data-range]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.range===S.range));});
   document.querySelectorAll('[data-gran]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.gran===S.gran));});el('labels').setAttribute('aria-pressed',String(S.labels));}
 function drawStatus(){var o=D.status;if(!o||!o.log.length){el('status').innerHTML='No data collected yet.';el('fresh').textContent='';return;}
@@ -358,9 +377,9 @@ function drawStatus(){var o=D.status;if(!o||!o.log.length){el('status').innerHTM
   el('status').innerHTML='<details><summary>'+(bad.length?'<span class="bad">Failing: '+esc(bad.join(', '))+' ('+bad.length+' of '+srcs.length+' sources; open for the reason)</span>':behind.length?'<span class="warnc">'+behind.join(', ')+' still catching up; the rest ok</span>':'<span class="good">All '+srcs.length+' data sources ok</span>')+' · data as of '+esc(asOf.replace('T',' ').slice(0,16))+' UTC'+info('collection')+'</summary>'
    +'<div class="scroll" style="padding:8px 0 0"><table><tr><th>When (UTC)</th><th>Source</th><th>Result</th></tr>'+o.log.map(function(l){return '<tr><td>'+esc(l.finished_at.replace('T',' ').slice(0,16))+'</td><td>'+esc(l.source)+'</td><td class="'+(l.ok?'':'bad')+'" style="white-space:normal">'+(l.ok?'':'Failed: ')+esc(l.detail)+'</td></tr>';}).join('')+'</table></div></details>';}
 /* Colours need a minimum sample: one flaky commit or three people is anecdote, not a trend. */
-var MIN_PEOPLE=10,MIN_ITEMS=10,MIN_COMMITS=20;
+var MIN_PEOPLE=MIN.people,MIN_ITEMS=MIN.items,MIN_COMMITS=MIN.commits;
 /* Download trends are coloured only over 28 days or more: in a week, one spike day decides the comparison. */
-var MIN_TREND_DAYS=28;
+var MIN_TREND_DAYS=MIN.trendDays;
 function enough(n,min){return n!=null&&n>=min;}
 /* Why star history is missing or partial, from the collection log and the API; '' when it is complete. */
 function starWhy(h){var o=D.status,l=o&&o.log.filter(function(x){return x.source==='stars';})[0];
@@ -401,7 +420,7 @@ var COL={Release:'var(--s1)','Release candidate':'var(--s2)',Windows:'var(--s1)'
 Unclassified:'var(--neutral)','Update checks':'var(--mute)'};
 PRODUCTS.forEach(function(p,i){if(!COL[p])COL[p]='var(--s'+(i%5+1)+')';});
 var P={mode:qs.get('mode')||'os',install:qs.get('install')!=='0',rc:qs.get('rc')!=='0',tr:pick(qs.get('tr'),['views','clones'],'views')};
-var TREND={good:.9,warn:.6},DL_TREND={good:1+DLT.good,warn:1+DLT.warn};
+var TREND={good:.9,warn:.6},DL_TREND=TH.packageTrend;
 function relSeries(r){if(P.mode==='os')return OS.map(function(k){return [k,r.byOs[k]||0];}).concat(P.install?[]:[['Update checks',r.meta]]);
   if(P.mode==='product')return PROD.map(function(k){return [k,r.byProduct[k]||0];}).concat(P.install?[]:[['Update checks',r.meta]]);
   return [[r.rc?'Release candidate':'Release',P.install?r.install:r.install+r.meta]];}
@@ -429,7 +448,7 @@ function drawOverview(){var d=D.downloads,t=D.traction,h='',hero='';
   var bar=function(parts,tot){var c=function(k,i){return COL[k]||'var(--s'+(i%5+1)+')';};return '<div class="bar2" style="margin-top:8px">'+parts.map(function(x,i){return '<span style="width:'+(x[1]/tot*100)+'%;background:'+c(x[0],i)+'"></span>';}).join('')+'</div><div class="ks">'
     +parts.map(function(x,i){return '<span style="margin-right:14px;white-space:nowrap"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:'+c(x[0],i)+'"></i>'+esc(x[0])+' '+Math.round(x[1]/tot*100)+'%</span>';}).join('')+'</div>';};
   if(regFirst){var pr=pk.prev?pk.cur/pk.prev:null,plv=n&&n>=MIN_TREND_DAYS?calm(level(pr,DL_TREND),pr):'';
-    hero='<div class="card big"><div class="kl">Package downloads'+info('pkg')+'</div><div class="bigval num">'+fmt(pk.cur)+'</div><div class="ks">'+(n?n+' days':'All collected days')+' to '+shortLab(pk.last,'day')+(pk.prev!=null?' · '+fmt(pk.prev)+' the '+n+' days before':'')+'</div>'
+    hero='<div class="card big" id="k-pkg"><div class="kl">Package downloads'+info('pkg')+'</div><div class="bigval num">'+fmt(pk.cur)+'</div><div class="ks">'+(n?n+' days':'All collected days')+' to '+shortLab(pk.last,'day')+(pk.prev!=null?' · '+fmt(pk.prev)+' the '+n+' days before':'')+'</div>'
       +(pk.by.length>1?'<div class="kl" style="margin-top:16px">By registry</div>'+bar(pk.by,pk.cur):'')+'</div>';
     if(plv)ATTN.push({key:'pkg',label:'Package downloads',value:fmt(pk.cur),lv:plv,why:fmt(pk.cur)+' downloads against '+fmt(pk.prev)+' in the previous '+n+' days'});}
   else if(rels.length)hero='<div class="card big"><div class="kl">Installs to date'+info('installs')+'</div><div class="bigval num">'+fmt(ins)+'</div>'
@@ -450,7 +469,7 @@ function drawOverview(){var d=D.downloads,t=D.traction,h='',hero='';
   if(regFirst&&rels.length)h+=kpi('installs','Release file downloads',fmt(ins),'installs from GitHub release files, all releases','','');
   if(rels.length){
   var age=last?(Date.now()-Date.parse(last.publishedAt))/864e5:null;
-  h+=kpi('latest','Latest release',last?esc(last.tag):'—',last?'<b class="num">'+fmt(last.install)+'</b> installs · '+ago(last.publishedAt):'',level(age,{good:35,warn:60,higher:false}),age==null?'':Math.round(age)+' days since the last final release');
+  h+=kpi('latest','Latest release',last?esc(last.tag):'—',last?'<b class="num">'+fmt(last.install)+'</b> installs · '+ago(last.publishedAt):'',level(age,TH.releaseAgeDays),age==null?'':Math.round(age)+' days since the last final release');
   var rr2=d.releases.filter(function(r){return r.main&&Date.parse(r.publishedAt)>=sinceMs();});
   var fin=rr2.filter(function(r){return !r.rc;}).map(function(r){return r.tag;}),rcs=rr2.filter(function(r){return r.rc;}),shipped=rcs.filter(function(r){return fin.indexOf(r.tag.replace(RCRE,''))>=0;}).length;
   var base=function(r){return r.tag.replace(RCRE,'');},withRc=fin.filter(function(t){return rcs.some(function(r){return base(r)===t;});}).length;
@@ -609,7 +628,7 @@ function hist(id,vals,name,color,what,cap){var c=HB.map(function(){return 0;});v
   chart(id,{keys:HB.map(function(b){return b[2];}),cats:HB.map(function(b){return b[2];}),catName:'Took',type:'bar',title:name,h:210,series:[{name:what,color:color,vals:c}],note:cap});}
 function wk(n){var d=S.range==='all'?0:Number(S.range);return d>=7?fmt(Math.round(n*7/d))+' a week':'';}
 function pace(c,p){return p?c/p-1:null;}
-var PACE={good:-.2,warn:-.4},MERGE_MED={good:25/24,warn:3,higher:false},MERGE_P90={good:3,warn:161/24,higher:false};
+var PACE=TH.mergePace,MERGE_MED=TH.mergeMedianDays,MERGE_P90=TH.mergeP90Days;
 /* The card shows the median; when the P90 sets the colour, the attention bar names the P90. */
 function p90Led(key,lm,lp,p90){var o={'':0,good:1,warn:2,bad:3};if(o[lp]<=o[lm])return;var e=ATTN.filter(function(x){return x.key===key;})[0];if(e)e.value='P90 '+ddur(p90);}
 /* Why a source's figures are blank (never collected, with its last error), or ''. */
@@ -617,30 +636,30 @@ function notCollected(k){var n=D.momentum&&D.momentum.notCollected;return n&&n[k
 function drawKpis(){var m=D.momentum;if(!m){el('ov').innerHTML='';return;}var s=m.summary,p=m.previous,rt=rangeText(),h='',noItems=notCollected('issues'),noCommits=notCollected('commits');
   if(noItems)h+='<div class="card kpi" id="k-items"><div class="kl">Issues and pull requests</div><div class="kv num">—</div><div class="ks">'+esc(noItems)+'</div></div>';
   else{
-  var mr=enough(s.prsOpened,MIN_ITEMS)?s.prsMerged/s.prsOpened:null,mp=p&&p.prsMerged>=20?pace(s.prsMerged,p.prsMerged):null;
-  h+=kpi('k-merged','PRs merged',fmt(s.prsMerged),(wk(s.prsMerged)?wk(s.prsMerged)+(p?' (was '+wk(p.prsMerged).replace(' a week','')+')':'')+' · ':'')+fmt(s.prsOpened)+' opened · '+rt,worst(level(mr,{good:.8,warn:.6}),level(mp,PACE)),(mr==null?'':Math.round(mr*100)+'% as many merged as opened')+(mp==null?'':', pace '+(mp>=0?'up ':'down ')+Math.abs(Math.round(mp*100))+'%'));
-  (function(){var o={'':0,good:1,warn:2,bad:3},lr=level(mr,{good:.8,warn:.6}),lp=level(mp,PACE);if(o[lp]>o[lr])attnValue('k-merged','pace '+(mp>=0?'+':'')+Math.round(mp*100)+'%');else if(o[lr]>1)attnValue('k-merged',Math.round(mr*100)+'% of opened merged');})();
+  var mr=enough(s.prsOpened,MIN_ITEMS)?s.prsMerged/s.prsOpened:null,mp=p&&p.prsMerged>=MIN.pacePrs?pace(s.prsMerged,p.prsMerged):null;
+  h+=kpi('k-merged','PRs merged',fmt(s.prsMerged),(wk(s.prsMerged)?wk(s.prsMerged)+(p?' (was '+wk(p.prsMerged).replace(' a week','')+')':'')+' · ':'')+fmt(s.prsOpened)+' opened · '+rt,worst(level(mr,TH.mergedVsOpened),level(mp,PACE)),(mr==null?'':Math.round(mr*100)+'% as many merged as opened')+(mp==null?'':', pace '+(mp>=0?'up ':'down ')+Math.abs(Math.round(mp*100))+'%'));
+  (function(){var o={'':0,good:1,warn:2,bad:3},lr=level(mr,TH.mergedVsOpened),lp=level(mp,PACE);if(o[lp]>o[lr])attnValue('k-merged','pace '+(mp>=0?'+':'')+Math.round(mp*100)+'%');else if(o[lr]>1)attnValue('k-merged',Math.round(mr*100)+'% of opened merged');})();
   var cr=enough(s.issuesOpened,MIN_ITEMS)?s.issuesClosed/s.issuesOpened:null;
-  h+=kpi('k-closed','Issues closed',fmt(s.issuesClosed),(wk(s.issuesClosed)?wk(s.issuesClosed)+(p?' (was '+wk(p.issuesClosed).replace(' a week','')+')':'')+' · ':'')+fmt(s.issuesOpened)+' opened · '+(cr==null?'':Math.round(cr*100)+'% closure · ')+rt,level(cr,{good:.9,warn:.7}),cr==null?'':'closed '+Math.round(cr*100)+'% of the issues opened');
+  h+=kpi('k-closed','Issues closed',fmt(s.issuesClosed),(wk(s.issuesClosed)?wk(s.issuesClosed)+(p?' (was '+wk(p.issuesClosed).replace(' a week','')+')':'')+' · ':'')+fmt(s.issuesOpened)+' opened · '+(cr==null?'':Math.round(cr*100)+'% closure · ')+rt,level(cr,TH.issuesClosedVsOpened),cr==null?'':'closed '+Math.round(cr*100)+'% of the issues opened');
   var start=p?p.openIssues:null,gr=enough(start,MIN_ITEMS)?(s.openIssues-start)/start:null;
-  h+=kpi('k-open','Open issues',fmt(s.openIssues),(start==null?'now':(s.openIssues>=start?'+':'')+fmt(s.openIssues-start)+' since '+shortLab(m.window.since.slice(0,10),'day')+' ('+fmt(start)+' then)')+(m.botOpenIssues&&P.bots?' · '+fmt(m.botOpenIssues)+' filed by bots':''),level(gr!=null&&Math.abs(gr)<.01?0:gr,{good:0,warn:.1,higher:false}),gr==null?'':Math.abs(gr)<.01?'backlog flat over the window':'backlog '+(gr>=0?'grew ':'shrank ')+Math.abs(Math.round(gr*100))+'% over the window');
+  h+=kpi('k-open','Open issues',fmt(s.openIssues),(start==null?'now':(s.openIssues>=start?'+':'')+fmt(s.openIssues-start)+' since '+shortLab(m.window.since.slice(0,10),'day')+' ('+fmt(start)+' then)')+(m.botOpenIssues&&P.bots?' · '+fmt(m.botOpenIssues)+' filed by bots':''),level(gr!=null&&Math.abs(gr)<.01?0:gr,TH.backlogGrowth),gr==null?'':Math.abs(gr)<.01?'backlog flat over the window':'backlog '+(gr>=0?'grew ':'shrank ')+Math.abs(Math.round(gr*100))+'% over the window');
   var stale=enough(s.openPrs,MIN_ITEMS)?s.staleOpenPrs/s.openPrs:null;
-  h+=kpi('k-prs','Open PRs',fmt(s.openPrs),fmt(s.staleOpenPrs)+' open more than 14 days',level(stale,{good:.1,warn:.25,higher:false}),stale==null?'':Math.round(stale*100)+'% of open PRs are older than 14 days');}
+  h+=kpi('k-prs','Open PRs',fmt(s.openPrs),fmt(s.staleOpenPrs)+' open more than 14 days',level(stale,TH.stalePrShare),stale==null?'':Math.round(stale*100)+'% of open PRs are older than 14 days');}
   if(noCommits)h+=kpi('k-commits','Commits','—',esc(noCommits),'','');
   else{var ac=p&&enough(p.contributors,MIN_PEOPLE)?s.contributors/p.contributors:null;
-  h+=kpi('k-commits','Commits',fmt(s.commits),fmt(s.contributors)+' commit authors'+(p?' (were '+fmt(p.contributors)+')':'')+' · '+rt,level(ac,{good:.75,warn:.5}),ac==null?'':fmt(s.contributors)+' commit authors against '+fmt(p.contributors)+' in the window before');}
+  h+=kpi('k-commits','Commits',fmt(s.commits),fmt(s.contributors)+' commit authors'+(p?' (were '+fmt(p.contributors)+')':'')+' · '+rt,level(ac,TH.commitAuthors),ac==null?'':fmt(s.contributors)+' commit authors against '+fmt(p.contributors)+' in the window before');}
   if(!noItems){var lm=enough(s.prsMerged,MIN_ITEMS)?worst(level(s.medianDaysToMerge,MERGE_MED),level(s.p90DaysToMerge,MERGE_P90)):'';
   h+=kpi('k-ttm','Time to merge',ddur(s.medianDaysToMerge),'P90 '+ddur(s.p90DaysToMerge)+' · '+fmt(s.prsMerged)+' merged PRs',lm,'median '+ddur(s.medianDaysToMerge)+', 90th percentile '+ddur(s.p90DaysToMerge));
   if(lm)p90Led('k-ttm',level(s.medianDaysToMerge,MERGE_MED),level(s.p90DaysToMerge,MERGE_P90),s.p90DaysToMerge);
-  var ttcLv=enough(s.issuesClosed,MIN_ITEMS)?worst(level(s.medianDaysToClose,{good:14,warn:30,higher:false}),level(s.p90DaysToClose,{good:90,warn:180,higher:false})):'';
+  var ttcLv=enough(s.issuesClosed,MIN_ITEMS)?worst(level(s.medianDaysToClose,TH.closeMedianDays),level(s.p90DaysToClose,TH.closeP90Days)):'';
   // Closing old issues raises time to close; while closures keep up with new issues that is a cleanup, not a problem.
   if((ttcLv==='bad'||ttcLv==='warn')&&cr!=null&&cr>=1)ttcLv='';
   h+=kpi('k-ttc','Time to close',ddur(s.medianDaysToClose),'P90 '+ddur(s.p90DaysToClose)+' · '+fmt(s.issuesClosed)+' closed issues',ttcLv,'median '+ddur(s.medianDaysToClose)+', P90 '+ddur(s.p90DaysToClose)+' (healthy: median within 14 days)');
-  if(ttcLv)p90Led('k-ttc',level(s.medianDaysToClose,{good:14,warn:30,higher:false}),level(s.p90DaysToClose,{good:90,warn:180,higher:false}),s.p90DaysToClose);}
+  if(ttcLv)p90Led('k-ttc',level(s.medianDaysToClose,TH.closeMedianDays),level(s.p90DaysToClose,TH.closeP90Days),s.p90DaysToClose);}
   el('ov').innerHTML='<div class="strip">'+h+'</div>';drawSplit();}
 function drawSplit(){var m=D.momentum,box=el('split');if(!box)return;if(!m||!m.split){box.innerHTML='';return;}var x=m.split;
   if(x.empty){box.innerHTML='<div class="empty">'+esc(x.reason)+'</div>';return;}
-  var row=function(name,c,pv,ratio){var mp=pv&&pv.prsMerged>=20?pace(c.prsMerged,pv.prsMerged):null,big=enough(c.prsMerged,MIN_ITEMS);
+  var row=function(name,c,pv,ratio){var mp=pv&&pv.prsMerged>=MIN.pacePrs?pace(c.prsMerged,pv.prsMerged):null,big=enough(c.prsMerged,MIN_ITEMS);
     return '<tr><td>'+name+'</td><td class="n">'+(wk(c.prsMerged)?fmt(Math.round(c.prsMerged*7/Number(S.range))):fmt(c.prsMerged))+'</td><td'+cellLv(mp,PACE)+'>'+(mp==null?'—':(mp>=0?'+':'')+Math.round(mp*100)+'%')+'</td><td'+(big?cellLv(c.medianDaysToMerge,MERGE_MED):' class="n"')+'>'+ddur(c.medianDaysToMerge)+'</td><td'+(big?cellLv(c.p90DaysToMerge,MERGE_P90):' class="n"')+'>'+ddur(c.p90DaysToMerge)+'</td><td class="n">'+(ratio==null?'—':ratio.toFixed(1)+'×')+'</td><td class="n">'+fmt(c.openPrs)+'</td><td class="n">'+fmt(c.issuesOpened)+'</td><td class="n">'+fmt(c.openIssues)+'</td></tr>';};
   var ratio=enough(x.core.prsMerged,MIN_ITEMS)&&enough(x.outside.prsMerged,MIN_ITEMS)&&x.core.medianDaysToMerge&&x.outside.medianDaysToMerge!=null?x.outside.medianDaysToMerge/x.core.medianDaysToMerge:null,per=wk(1)?'a week':'in the range';
   var ol=enough(x.outside.prsMerged,MIN_ITEMS)?level(x.outside.medianDaysToMerge,MERGE_MED):'';if(ol)ATTN.push({key:'split',label:'Outside PRs merge in',value:ddur(x.outside.medianDaysToMerge),lv:ol,why:'outside contributors’ PRs take a median '+ddur(x.outside.medianDaysToMerge)+' to merge'});
@@ -746,18 +765,18 @@ var OC={success:'var(--good)',failure:'var(--bad)',cancelled:'var(--neutral)',ot
 var WC=['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','#7a6ee0','#2aa7b8','#b5651d'];
 function covText(ci){var f=ci.coverage.first.slice(0,10);return f>sinceDay()?'since '+longLab(f,'day')+' (earliest collected)':rangeText();}
 function drawKpis(){var ci=D.ci,t=D.tests,ct=D.citime,h='';if(!ci||!ci.coverage||!ci.coverage.first){el('ov').innerHTML='<div class="card empty">No workflow runs collected yet.</div>';return;}
-  var w=ci.main.workflows,ok=0,tot=0,fl=0,below=0,shas=0;w.forEach(function(x){ok+=x.passed;tot+=x.passed+x.failed;fl+=x.flaky;if(x.passRate!=null&&x.passed+x.failed>=5&&x.passRate<.9)below++;});
-  var scored=w.filter(function(x){return x.passed+x.failed>=5;}).length;
+  var w=ci.main.workflows,ok=0,tot=0,fl=0,below=0,shas=0;w.forEach(function(x){ok+=x.passed;tot+=x.passed+x.failed;fl+=x.flaky;if(x.passRate!=null&&x.passed+x.failed>=MIN.decidedRuns&&x.passRate<TH.passRate.good)below++;});
+  var scored=w.filter(function(x){return x.passed+x.failed>=MIN.decidedRuns;}).length;
   var pr=tot?ok/tot:null;
-  h+=kpi('k-pass','Pass rate on '+esc(BRANCH),pct(pr),fmt(ok)+' of '+fmt(tot)+' runs passed · '+covText(ci)+(tot>=5?'':' · too few runs to colour'),tot>=5?level(pr,{good:.9,warn:.8}):'',pct(pr)+' of push and nightly runs passed');
-  h+=kpi('k-below','Workflows below 90%',fmt(below),'of '+w.length+' that ran on '+esc(BRANCH)+(scored?'':' · none has 5 runs yet'),scored?level(below,{good:0,warn:3,higher:false}):'',below+' workflows pass less than 90% of the time');
+  h+=kpi('k-pass','Pass rate on '+esc(BRANCH),pct(pr),fmt(ok)+' of '+fmt(tot)+' runs passed · '+covText(ci)+(tot>=MIN.decidedRuns?'':' · too few runs to colour'),tot>=MIN.decidedRuns?level(pr,TH.passRate):'',pct(pr)+' of push and nightly runs passed');
+  h+=kpi('k-below','Workflows below 90%',fmt(below),'of '+w.length+' that ran on '+esc(BRANCH)+(scored?'':' · none has 5 runs yet'),scored?level(below,TH.workflowsBelow):'',below+' workflows pass less than 90% of the time');
   var fc=ci.main.flakyCommits,fr=ci.main.commits?fc/ci.main.commits:null;
-  h+=kpi('k-flaky','Flaky commits',fmt(fc),(fr==null?'':pct(fr,1)+' of '+fmt(ci.main.commits)+' commits · ')+'failed, then passed'+(enough(ci.main.commits,MIN_COMMITS)?'':' · too few commits to colour'),enough(ci.main.commits,MIN_COMMITS)?level(fr,{good:.02,warn:.05,higher:false}):'',plural(fc,'commit')+' had a workflow fail and then pass');
+  h+=kpi('k-flaky','Flaky commits',fmt(fc),(fr==null?'':pct(fr,1)+' of '+fmt(ci.main.commits)+' commits · ')+'failed, then passed'+(enough(ci.main.commits,MIN_COMMITS)?'':' · too few commits to colour'),enough(ci.main.commits,MIN_COMMITS)?level(fr,TH.flakyShare):'',plural(fc,'commit')+' had a workflow fail and then pass');
   var tr=t&&t.rows.length?t.rows:null,tl=tr?tr[tr.length-1]:null,tf=tr?tr[0]:null;
   var tlv=!tl?'':tl.failed+tl.errors>0?'bad':tl.total<tf.total?'warn':'good';
   if(TESTWF)h+=kpi('k-tests','Tests',tl?fmt(tl.total):'—',tl?(tr.length>1?(tl.total-tf.total>=0?'+':'')+fmt(tl.total-tf.total)+' since '+shortLab(tf.day,'day'):'latest run '+shortLab(tl.day,'day'))+(tl.failed+tl.errors?' · '+fmt(tl.failed+tl.errors)+' failing':''):'not collected yet',tlv,tl?(tl.failed+tl.errors?fmt(tl.failed+tl.errors)+' tests failing on '+esc(BRANCH):tl.total<tf.total?'the unit-test count went down':''):'');
   if(ct){var cs=0,ps=0,lr=0;ct.current.forEach(function(r){cs+=r.seconds;lr+=r.long;});(ct.previous||[]).forEach(function(r){ps+=r.seconds;});var g=ct.previous&&ps?(cs-ps)/ps:null;
-    h+=kpi('k-time','CI time',(cs<36000?(Math.round(cs/360)/10):fmt(Math.round(cs/3600)))+' h',(g==null?'':(g>=0?'+':'')+Math.round(g*100)+'% vs the window before · ')+'all runs · '+covText(ci)+(lr?' · '+plural(lr,'waiting run')+' left out':''),level(g,{good:.1,warn:.3,higher:false}),g==null?'':'CI time '+(g>=0?'up ':'down ')+Math.abs(Math.round(g*100))+'% against the window before');}
+    h+=kpi('k-time','CI time',(cs<36000?(Math.round(cs/360)/10):fmt(Math.round(cs/3600)))+' h',(g==null?'':(g>=0?'+':'')+Math.round(g*100)+'% vs the window before · ')+'all runs · '+covText(ci)+(lr?' · '+plural(lr,'waiting run')+' left out':''),level(g,TH.ciTimeGrowth),g==null?'':'CI time '+(g>=0?'up ':'down ')+Math.abs(Math.round(g*100))+'% against the window before');}
   el('ov').innerHTML='<div class="strip">'+h+'</div>';}
 function drawOutcomes(){var t=D.citrend;
   document.querySelectorAll('[data-om]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.om===P.om));});
@@ -799,7 +818,7 @@ function drawTime(){var ct=D.citime;
     chart('time',{keys:K,gran:x.g,type:'area',ymax:1,yfmt:function(v){return Math.round(v*100)+'%';},title:'Share of CI time',series:se,cover:coverNote(x,'runs')});}
   else chart('time',{keys:K,gran:x.g,type:'bar',stacked:true,title:'CI time',yfmt:function(v){return cmp(v)+' h';},totalFmt:function(v){return v.toFixed(1)+' h';},series:se,cover:coverNote(x,'runs')});
   var prev={};(ct.previous||[]).forEach(function(r){prev[r.workflow]=r.seconds;});var all=names.reduce(function(a,n){return a+tot[n];},0);
-  var rowsH=names.slice(0,P.allTime?names.length:12).map(function(n){var p=prev[n],g=p?(tot[n]-p)/p:null,lv=level(g,{good:.1,warn:.3,higher:false});
+  var rowsH=names.slice(0,P.allTime?names.length:12).map(function(n){var p=prev[n],g=p?(tot[n]-p)/p:null,lv=level(g,TH.ciTimeGrowth);
     return '<tr><td class="trunc" style="max-width:340px">'+esc(n)+'</td><td class="n">'+(tot[n]/3600).toFixed(1)+' h</td><td class="n"><span class="pb"><i style="width:'+(all?tot[n]/all*100:0)+'%;background:var(--s1)"></i></span>'+(all?pct(tot[n]/all,0):'—')+'</td><td class="n">'+fmt(runs[n])+'</td><td class="n">'+(runs[n]?dur(Math.round(tot[n]/runs[n])):'—')+'</td><td class="n">'+(waits[n]||'')+'</td><td class="n '+(lv==='bad'?'bad':lv==='warn'?'warnc':lv==='good'?'good':'')+'">'+(!ct.previous?'—':g==null?'new':(g>=0?'+':'')+Math.round(g*100)+'%')+'</td></tr>';}).join('');
   el('time-table').innerHTML='<div class="scroll" style="max-height:none"><table><tr><th>Workflow</th><th class="n">Total</th><th class="n">Share</th><th class="n">Runs</th><th class="n">Avg per run</th><th class="n">Waiting</th><th class="n">vs before</th></tr>'+rowsH+'</table></div>'+(names.length>12?'<button class="more" id="more-time">'+(P.allTime?'Show fewer':'Show all '+names.length+' workflows')+'</button>':'');
   var mt=el('more-time');if(mt)mt.onclick=function(){P.allTime=!P.allTime;drawTime();};}
@@ -838,7 +857,7 @@ export const card = (id: string, title: string, desc: string, controls = ""): st
 export const seg = (attr: string, opts: [string, string][], label: string): string =>
   `<div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-${attr}="${v}">${l}</button>`).join("")}</div>`;
 
-export type PageId = "users" | "growth" | "developers" | "ci" | "evals";
+export type PageId = "users" | "growth" | "developers" | "ci" | "evals" | "alerts";
 const B = PROJECT.basePath;
 const TABS: [PageId, string, string][] = [
   ["users", "Users", B],
@@ -846,12 +865,13 @@ const TABS: [PageId, string, string][] = [
   ["developers", "Developers", `${B}/developers`],
   ["ci", "CI", `${B}/ci`],
   ...(EVAL_WORKFLOWS.length ? [["evals", "Evals", `${B}/evals`] as [PageId, string, string]] : []),
+  ["alerts", "Alerts", `${B}/alerts`],
 ];
 /** Registries with packages configured, as [field, label], for the client scripts. */
-const REGISTRIES = ([["pypi", "PyPI"], ["npm", "npm"], ["crates", "crates.io"]] as const).filter(([k]) => PACKAGES[k].length);
+export const REGISTRIES = ([["pypi", "PyPI"], ["npm", "npm"], ["crates", "crates.io"]] as const).filter(([k]) => PACKAGES[k].length);
 export const PACKAGE_COUNT = REGISTRIES.length;
 /** Values the client scripts read; JSON with "<" escaped so it cannot close the script tag. */
-const CLIENT_CFG = `var BASE=${JSON.stringify(B)},STORE=${JSON.stringify(PROJECT.repo.replace(/\W+/g, "-") + "-dashboard")},REPO=${JSON.stringify(PROJECT.repo)},BRANCH=${JSON.stringify(PROJECT.defaultBranch)},REGISTRIES=${JSON.stringify(REGISTRIES)},PRODUCTS=${JSON.stringify([...new Set(PRODUCT_RULES.map((r) => r.product))])},DLT=${JSON.stringify(TARGETS.downloads)},CODESTATS=${CODE_STATS},RCSRC=${JSON.stringify(RC_TAG.source)},TESTWF=${JSON.stringify(TESTS.workflow)},TESTFW=${JSON.stringify(TESTS.framework)},TRAFFIC=${JSON.stringify(TRAFFIC)},CHANNELS=${JSON.stringify(CHANNEL_LIST.filter(([, field]) => CHANNELS[field].length).map(([key, , label, kind]) => [key, label, kind]))};`.replace(/</g, "\\u003c");
+const CLIENT_CFG = `var BASE=${JSON.stringify(B)},STORE=${JSON.stringify(PROJECT.repo.replace(/\W+/g, "-") + "-dashboard")},REPO=${JSON.stringify(PROJECT.repo)},BRANCH=${JSON.stringify(PROJECT.defaultBranch)},REGISTRIES=${JSON.stringify(REGISTRIES)},PRODUCTS=${JSON.stringify([...new Set(PRODUCT_RULES.map((r) => r.product))])},TH=${JSON.stringify(TH)},MIN=${JSON.stringify(MIN)},CODESTATS=${CODE_STATS},RCSRC=${JSON.stringify(RC_TAG.source)},TESTWF=${JSON.stringify(TESTS.workflow)},TESTFW=${JSON.stringify(TESTS.framework)},TRAFFIC=${JSON.stringify(TRAFFIC)},CHANNELS=${JSON.stringify(CHANNEL_LIST.filter(([, field]) => CHANNELS[field].length).map(([key, , label, kind]) => [key, label, kind]))};`.replace(/</g, "\\u003c");
 
 export function shell(active: PageId, title: string, lede: string, body: string, js: string): string {
   const ranges: [string, string][] = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["365", "1y"], ["all", "All"]];
@@ -860,18 +880,18 @@ export function shell(active: PageId, title: string, lede: string, body: string,
 <script>${CLIENT_CFG}${THEME_BOOT}</script><style>${CSS}</style></head><body>
 <div class="top">
 <div class="row row1"><a class="brand" href="${B}"><span class="wm">${esc(PROJECT.name)}</span><span class="sm">/ DASHBOARD</span><span class="badge">Private</span></a>
-<nav class="tabs" aria-label="Dashboards">${TABS.map(([id, label, href]) => `<a href="${href}"${id === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
+<nav class="tabs" aria-label="Dashboards">${TABS.map(([id, label, href]) => `<a href="${href}"${id === active ? ' aria-current="page"' : ""}>${label}${id === "alerts" ? '<span class="bell-n" id="bell-n" aria-live="polite"></span>' : ""}</a>`).join("")}</nav>
 <span class="spacer"></span><span class="sm" id="fresh"></span>
 <button type="button" class="icon" id="theme" aria-label="Toggle light and dark theme" title="Toggle theme">&#9680;</button></div>
-<div class="row row2">
+${active === "alerts" ? "" : `<div class="row row2">
 <div class="ctl"><span>Range</span>${seg("range", ranges, "Time range")}${infoBtn("range", "the time range")}</div>
 ${active === "evals" || active === "growth" ? "" : `<div class="ctl"><span>Group by</span>${seg("gran", [["auto", "Auto"], ["day", "Day"], ["week", "Week"], ["month", "Month"]], "Group by")}</div>`}
 <span class="spacer"></span>
 <button type="button" class="toggle" id="labels" aria-pressed="false" title="Show values on the charts; otherwise hover to see them">Value labels</button>
-</div></div>
-<main><h1>${title}</h1><p class="lede">${lede}</p><div id="errors"></div><div id="attn"></div>${body}
-<footer id="status">Loading&hellip;</footer>
-</main><div id="tip" role="tooltip"></div><script>${CORE_JS.replace("__GLYPH__", GLYPH)}${js}</script></body></html>`;
+</div>`}</div>
+<main><h1>${title}</h1><p class="lede">${lede}</p><div id="errors"></div>${active === "alerts" ? "" : '<div id="alerts-here"></div><div id="attn"></div>'}${body}
+${active === "alerts" ? "" : '<footer id="status">Loading&hellip;</footer>'}
+</main><div id="tip" role="tooltip"></div><script>var PAGE=${JSON.stringify(active)};${CORE_JS.replace("__GLYPH__", GLYPH)}${js}</script></body></html>`;
 }
 
 export function renderUsersPage(): string {

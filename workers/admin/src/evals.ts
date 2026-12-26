@@ -15,8 +15,9 @@
  *  - `gaia eval tasks` (SWE-bench and other task suites): {suite, tasks[]}.
  */
 
-import { githubDownload, githubPages, insertMany, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
-import { listZip, readText } from "./zip";
+import { githubDownload, githubPages, insertMany, refusal, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
+import { isPcFile, mergePcRun, parsePcStability, parsePcSummary, parsePcVerdict, type PcRun, type PcStabilityTask, type PcSummary, type PcVerdict } from "./pcevals";
+import { listZip, readText, type ZipEntry } from "./zip";
 
 /**
  * Workflows whose artifacts carry eval scorecards, by workflow file. A reusable
@@ -34,7 +35,7 @@ export const EVAL_WORKFLOWS = [
 ];
 
 /** Artifacts that hold scorecards and lane files; a run's other artifacts (release binaries) are never downloaded. */
-export const EVAL_ARTIFACT = /^(eval-|flagship-|swebench-|gaia-agent-eval$)/;
+export const EVAL_ARTIFACT = /^(eval-|flagship-|swebench-|pc-evals-|gaia-agent-eval$)/;
 
 /**
  * Run conclusions that can carry results, listed one query each: a single
@@ -42,6 +43,16 @@ export const EVAL_ARTIFACT = /^(eval-|flagship-|swebench-|gaia-agent-eval$)/;
  * hundreds of skipped pull-request runs every two weeks.
  */
 const CONCLUSIONS = ["success", "failure", "cancelled", "timed_out"];
+/** A night whose every job was skipped is listed too, so it shows as one; pull-request skips are the flood and are left out. */
+const SKIPPED_NIGHTS = "skipped&event=schedule";
+
+/** The built-in workflows plus those named in EXTRA_EVAL_WORKFLOWS (comma-separated workflow files). */
+export function evalWorkflows(extra: string | undefined): string[] {
+  const more = (extra ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const bad = more.filter((w) => !/^[A-Za-z0-9._-]+\.ya?ml$/.test(w));
+  if (bad.length) throw new Error(`EXTRA_EVAL_WORKFLOWS must list workflow files such as eval_pc_evals.yml; not a workflow file: ${bad.join(", ")}.`);
+  return [...new Set([...EVAL_WORKFLOWS, ...more])];
+}
 
 const WANTED = /(^|\/)(scorecard\.json|lane-status\.json|lane-timing\.json|tier\.json)$/;
 // Well under the Worker's 128 MB memory limit: the zip and its inflated files are both held in memory.
@@ -65,7 +76,18 @@ export interface ScenarioRow {
   tool_calls: number | null;
   turns: number | null;
   root_cause: string | null;
-  kind: "scenario" | "task";
+  kind: "scenario" | "task" | "pc-evals";
+  /** AI PC evals only: the task's time cap, the judge's tokens, which attempt this was, and the task's fingerprint. */
+  cap_s?: number | null;
+  judge_tokens?: number | null;
+  attempt?: number | null;
+  fingerprint?: string | null;
+}
+
+export interface PcFiles {
+  summaries: PcSummary[];
+  verdict: PcVerdict | null;
+  stability: PcStabilityTask[] | null;
 }
 
 export interface ParsedArtifact {
@@ -78,6 +100,8 @@ export interface ParsedArtifact {
   judgeModel: string | null;
   ref: string | null;
   laneMinutes: number | null;
+  /** Set when the artifact is an AI PC evals artifact; it then holds nothing else. */
+  pc: PcFiles | null;
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -172,10 +196,43 @@ function agree(what: string, a: string | null, b: string | null): string | null 
   return a ?? b;
 }
 
+/**
+ * An AI PC evals artifact holds the three answer-free files and nothing else.
+ * Anything more (a grader's scorecard, a judge's input) could carry an answer,
+ * so the whole artifact is refused and none of it is read.
+ */
+async function parsePcArtifact(zip: Uint8Array, entries: ZipEntry[]): Promise<PcFiles> {
+  const stray = entries.filter((e) => !isPcFile(e.name)).map((e) => e.name);
+  if (stray.length) {
+    throw new Error(
+      `It is an AI PC evals artifact but also holds ${stray.slice(0, 5).join(", ")}${stray.length > 5 ? ` and ${stray.length - 5} more` : ""}. ` +
+        "Nothing in it was read, because a file beyond the three summary files could carry a secret answer. Upload only pc-evals-summary.json, pc-evals-stability.json and pc-evals-verdict.json.",
+    );
+  }
+  const out: PcFiles = { summaries: [], verdict: null, stability: null };
+  for (const e of entries) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readText(zip, e));
+    } catch (err) {
+      throw new Error(`${e.name} is not valid JSON: ${(err as Error).message}`, { cause: err });
+    }
+    if (e.name.endsWith("pc-evals-summary.json")) out.summaries.push(parsePcSummary(raw, e.name));
+    else if (e.name.endsWith("pc-evals-stability.json")) out.stability = parsePcStability(raw, e.name);
+    else out.verdict = parsePcVerdict(raw, e.name);
+  }
+  return out;
+}
+
 /** Parse every scorecard and lane file inside one artifact zip. */
 export async function parseArtifact(zip: Uint8Array): Promise<ParsedArtifact> {
-  const out: ParsedArtifact = { scenarios: [], tier: null, agentModel: null, harness: null, taskModel: null, judgeModel: null, ref: null, laneMinutes: null };
-  const entries = listZip(zip).filter((e) => WANTED.test(e.name));
+  const out: ParsedArtifact = { scenarios: [], tier: null, agentModel: null, harness: null, taskModel: null, judgeModel: null, ref: null, laneMinutes: null, pc: null };
+  const files = listZip(zip).filter((e) => !e.name.endsWith("/"));
+  if (files.some((e) => isPcFile(e.name))) {
+    out.pc = await parsePcArtifact(zip, files);
+    return out;
+  }
+  const entries = files.filter((e) => WANTED.test(e.name));
   let lane: string | null = null;
   const json = async (name: string) => JSON.parse(await readText(zip, entries.find((e) => e.name === name)!)) as Record<string, unknown>;
   for (const e of entries) {
@@ -209,6 +266,38 @@ export async function parseArtifact(zip: Uint8Array): Promise<ParsedArtifact> {
   return out;
 }
 
+export interface PcPart {
+  run: PcRun;
+  rows: ScenarioRow[];
+  agentModel: string | null;
+  judgeModel: string | null;
+}
+
+/** The AI PC evals part of a run, from the artifacts of all its machines; null when the run has none. */
+export function pcPartOf(parsed: ParsedArtifact[]): PcPart | null {
+  const files = parsed.map((p) => p.pc).filter((x): x is PcFiles => !!x);
+  if (!files.length) return null;
+  const summaries = files.flatMap((f) => f.summaries);
+  const verdicts = files.map((f) => f.verdict).filter((x): x is PcVerdict => !!x);
+  const stabilities = files.map((f) => f.stability).filter((x): x is PcStabilityTask[] => !!x);
+  if (!summaries.length) throw new Error("Its AI PC evals artifacts hold no pc-evals-summary.json, so nothing says what ran.");
+  if (verdicts.length > 1) throw new Error(`It has ${verdicts.length} pc-evals-verdict.json files; a run has one verdict.`);
+  if (stabilities.length > 1) throw new Error(`It has ${stabilities.length} pc-evals-stability.json files; a run has one.`);
+  const rows = summaries.flatMap((s) => s.tasks);
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const k = `${r.category}/${r.scenario_id}`;
+    if (seen.has(k)) throw new Error(`Task ${k} was reported by two machines of the same run.`);
+    seen.add(k);
+  }
+  return {
+    run: mergePcRun(summaries, verdicts[0] ?? null, stabilities[0] ?? null),
+    rows,
+    agentModel: summaries.map((x) => x.agentModel).find((x) => x) ?? null,
+    judgeModel: summaries.map((x) => x.judgeModel).find((x) => x) ?? null,
+  };
+}
+
 interface GhRun {
   id: number;
   event: string;
@@ -230,6 +319,17 @@ export const EVAL_ARTIFACT_DAYS = 14;
 /** New or changed runs downloaded per invocation; the rest wait for the next run (artifacts last 14 days). */
 const MAX_RUNS_PER_INVOCATION = 40;
 
+/** A finished run with no results: remembered, so it is not fetched again and the page can show that it measured nothing. */
+async function storeEmptyRun(db: D1Database, run: GhRun, tier: string | null = null): Promise<void> {
+  await writeAtomic(db, [
+    db.prepare("DELETE FROM eval_scenarios WHERE run_id = ?").bind(run.id),
+    db.prepare("DELETE FROM pc_eval_runs WHERE run_id = ?").bind(run.id),
+    db.prepare(
+      "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?, ?)",
+    ).bind(run.id, run.name, run.event, run.head_branch, TAG_REF.test(run.head_branch ?? "") ? 1 : 0, run.head_sha, run.created_at, run.conclusion, tier, run.html_url, new Date().toISOString(), run.run_attempt),
+  ]);
+}
+
 export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, today: Date, refresh = false): Promise<string> {
   const since = new Date(today.getTime() - days * 86_400_000).toISOString().slice(0, 10);
   // Stored attempt per run: a re-run of failed lanes keeps the run id but bumps the attempt.
@@ -241,11 +341,12 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
   let runsRead = 0;
   let scenarios = 0;
   let noArtifacts = 0;
+  let skippedRuns = 0;
   let kept = 0;
   const failures: string[] = [];
   const todo: GhRun[] = [];
-  for (const wf of EVAL_WORKFLOWS) {
-    for (const conclusion of CONCLUSIONS) {
+  for (const wf of evalWorkflows(env.EXTRA_EVAL_WORKFLOWS)) {
+    for (const conclusion of [...CONCLUSIONS, SKIPPED_NIGHTS]) {
       const runs: GhRun[] = [];
       const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${wf}/runs?status=${conclusion}&per_page=100&created=%3E%3D${since}`;
       // The Actions API lists at most 1,000 runs per query; the page guard fails past that rather than cut the list off.
@@ -261,8 +362,14 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
       deferred++;
       continue;
     }
-    attempted++;
     try {
+      if (run.conclusion === "skipped") {
+        // Nothing ran, so there is nothing to download; it is stored so a skipped night shows as one.
+        await storeEmptyRun(env.DB, run);
+        skippedRuns++;
+        continue;
+      }
+      attempted++;
       const arts: { artifacts: { id: number; name: string; size_in_bytes: number; expired: boolean }[] } = { artifacts: [] };
       const artsUrl = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/runs/${run.id}/artifacts?per_page=100`;
       for await (const p of githubPages<typeof arts>(f, env, artsUrl, 10)) arts.artifacts.push(...p.artifacts.filter((a) => EVAL_ARTIFACT.test(a.name)));
@@ -282,19 +389,19 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
       const parsed: ParsedArtifact[] = [];
       for (const a of arts.artifacts) {
         const res = await githubDownload(env, f, `https://api.github.com/repos/${env.GITHUB_REPO}/actions/artifacts/${a.id}/zip`);
-        if (!res.ok) throw new Error(`Downloading artifact "${a.name}" of run ${run.id} returned HTTP ${res.status}.`);
+        if (!res.ok) throw new Error(`Downloading artifact "${a.name}" of run ${run.id} returned HTTP ${res.status}. ${refusal(res, `https://api.github.com/repos/${env.GITHUB_REPO}/actions/artifacts/${a.id}/zip`)}`);
         try {
           parsed.push(await parseArtifact(new Uint8Array(await res.arrayBuffer())));
         } catch (e) {
           throw new Error(`Artifact "${a.name}" of run ${run.id} could not be read: ${(e as Error).message}`, { cause: e });
         }
       }
-      const rows = parsed.flatMap((p) => p.scenarios);
-      if (rows.length === 0) {
-        // Remembered as having no scorecards, so it is not downloaded again every night.
-        await env.DB.prepare(
-          "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, harness, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, 0, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 0, ?, ?, ?)",
-        ).bind(run.id, run.name, run.event, run.head_branch, run.head_sha, run.created_at, run.conclusion, run.html_url, new Date().toISOString(), run.run_attempt).run();
+      const pc = pcPartOf(parsed);
+      const rows = [...parsed.flatMap((p) => p.scenarios), ...(pc?.rows ?? [])];
+      if (rows.length === 0 && !pc) {
+        // Remembered as having no scorecards, so it is not downloaded again every night. The tier
+        // says what the run was for: a final tag's "verify" run is not meant to measure anything.
+        await storeEmptyRun(env.DB, run, parsed.map((p) => p.tier).find((t) => t != null) ?? null);
         noArtifacts++;
         continue;
       }
@@ -320,14 +427,29 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
       // One transaction, run row included: a run is either fully stored or not at all (and retried next night).
       await writeAtomic(env.DB, [
         env.DB.prepare("DELETE FROM eval_scenarios WHERE run_id = ?").bind(run.id),
+        env.DB.prepare("DELETE FROM pc_eval_runs WHERE run_id = ?").bind(run.id),
         ...insertMany(env.DB, "eval_scenarios",
-          ["run_id", "category", "scenario_id", "lane", "status", "score", "elapsed_s", "cost_usd", "tps", "ttft_s", "input_tokens", "output_tokens", "tool_calls", "turns", "root_cause", "kind"],
-          rows.map((r) => [run.id, r.category, r.scenario_id, r.lane, r.status, r.score, r.elapsed_s, r.cost_usd, r.tps, r.ttft_s, r.input_tokens, r.output_tokens, r.tool_calls, r.turns, r.root_cause, r.kind])),
+          ["run_id", "category", "scenario_id", "lane", "status", "score", "elapsed_s", "cost_usd", "tps", "ttft_s", "input_tokens", "output_tokens", "tool_calls", "turns", "root_cause", "kind", "cap_s", "judge_tokens", "attempt", "fingerprint"],
+          rows.map((r) => [run.id, r.category, r.scenario_id, r.lane, r.status, r.score, r.elapsed_s, r.cost_usd, r.tps, r.ttft_s, r.input_tokens, r.output_tokens, r.tool_calls, r.turns, r.root_cause, r.kind,
+            r.cap_s ?? null, r.judge_tokens ?? null, r.attempt ?? null, r.fingerprint ?? null])),
+        ...(pc
+          ? [
+              env.DB.prepare(
+                "INSERT INTO pc_eval_runs (run_id, bench_version, tasks_fingerprint, tier, harness, isolation, audit, skipped, legs, queue_min, setup_min, agent_min, grading_min, verdict, enforced, verdict_reasons, waiver_by, stability) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              ).bind(
+                run.id, pc.run.benchVersion, pc.run.tasksFingerprint, pc.run.tier, pc.run.harness, pc.run.isolation, pc.run.audit, pc.run.skipped, pc.run.legs,
+                pc.run.minutes.queue, pc.run.minutes.setup, pc.run.minutes.agent, pc.run.minutes.grading,
+                pc.run.verdict?.verdict ?? null, pc.run.verdict ? (pc.run.verdict.enforced ? 1 : 0) : null,
+                pc.run.verdict ? JSON.stringify(pc.run.verdict.reasons) : null, pc.run.verdict?.waiverBy ?? null,
+                pc.run.stability ? JSON.stringify(pc.run.stability) : null,
+              ),
+            ]
+          : []),
         env.DB.prepare(
           "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, harness, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).bind(
           run.id, run.name, run.event, ref, isTag ? 1 : 0, run.head_sha, run.created_at, run.conclusion, tier,
-          agentModel, harness, pick("judgeModel"), minutes, parsed.length, run.html_url, new Date().toISOString(), run.run_attempt,
+          agentModel ?? pc?.agentModel ?? null, harness ?? pc?.run.harness ?? null, pick("judgeModel") ?? pc?.judgeModel ?? null, minutes, parsed.length, run.html_url, new Date().toISOString(), run.run_attempt,
         ),
       ]);
       runsRead++;
@@ -340,6 +462,7 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
   const summary =
     `${runsRead} eval runs, ${scenarios} scenario results` +
     (noArtifacts ? `; ${noArtifacts} finished runs had no scorecards` : "") +
+    (skippedRuns ? `; ${skippedRuns} skipped runs recorded` : "") +
     (kept ? `; ${kept} stored runs kept as stored (their artifacts have expired)` : "") +
     (deferred ? `; ${deferred} more runs left for the next collection (at most ${MAX_RUNS_PER_INVOCATION} per run)` : "");
   if (failures.length) throw new Error(`${summary}; ${failures.length} run(s) could not be read: ${failures.join(" | ")}`);

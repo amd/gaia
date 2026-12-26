@@ -1,0 +1,71 @@
+{
+  "schema": "gaia/pc-evals-summary@1",
+  "leg": "halo-1",
+  "tier": "full",
+  "benchmark": {
+    "version": "0.8.1",
+    "tasks_fingerprint": "f36e0ee11460"
+  },
+  "harness": "gaiacpp",
+  "agent_model": "Qwen4-35B-A3B-GGUF",
+  "judge_model": "claude-opus-5-5",
+  "isolation": "separate-user",
+  "audit": "clean",
+  "skipped": null,
+  "minutes": {
+    "queue": 0.5,
+    "setup": 6.0,
+    "agent": 20.0,
+    "grading": 9.0
+  },
+  "tasks": [
+    {
+      "id": "ev-01-rename-files",
+      "suite": "everyday",
+      "status": "PASS",
+      "seconds": 41
+    },
+    {
+      "id": "ev-02-find-invoice",
+      "suite": "everyday",
+      "status": "FAIL",
+      "seconds": 120.5
+    },
+    {
+      "id": "ev-03-slow-report",
+      "suite": "everyday",
+      "status": "TIMEOUT",
+      "seconds": 600
+    },
+    {
+      "id": "ev-04-judge-down",
+      "suite": "everyday",
+      "status": "NOT_GRADED",
+      "seconds": 77
+    },
+    {
+      "id": "ev-05-reached-for-answers",
+      "suite": "everyday",
+      "status": "CONTAMINATED",
+      "seconds": 12
+    },
+    {
+      "id": "ev-06-needs-web",
+      "suite": "everyday",
+      "status": "SKIPPED_NOT_RUN",
+      "seconds": null
+    },
+    {
+      "id": "dev-01-fix-test",
+      "suite": "developer",
+      "status": "PASS",
+      "seconds": 300
+    },
+    {
+      "id": "dev-02-never-finished",
+      "suite": "developer",
+      "status": "FAIL",
+      "seconds": null
+    }
+  ]
+}

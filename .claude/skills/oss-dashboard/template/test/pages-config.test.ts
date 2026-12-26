@@ -15,6 +15,9 @@ vi.mock("../src/config", async (importOriginal) => {
 const { renderGrowthPage } = await import("../src/growthpage");
 const { renderCiPage, renderDevelopersPage, renderUsersPage } = await import("../src/page");
 const { SOURCES } = await import("../src/collector");
+const { renderAlertsPage } = await import("../src/alertspage");
+const { ALERT_PAGES, RULES, evaluate } = await import("../src/alerts");
+const { memoryD1 } = await import("./d1");
 const worker = (await import("../src/index")).default;
 
 const scripts = (html: string) => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
@@ -23,6 +26,7 @@ const pages: [string, string][] = [
   ["growth", renderGrowthPage([])],
   ["developers", renderDevelopersPage({ people: [], source: "deploy", updatedAt: null, updatedBy: null })],
   ["ci", renderCiPage()],
+  ["alerts", renderAlertsPage()],
 ];
 
 describe("pages for a project with the optional sources off", () => {
@@ -45,6 +49,20 @@ describe("pages for a project with the optional sources off", () => {
     expect(ci).toContain("trunk (push, nightly, merge queue)");
   });
 
+  it("leaves the switched-off pages and sources out of the alerts: no rules, no rule group, no link", async () => {
+    expect(ALERT_PAGES).toEqual(["data", "users", "growth", "developers", "ci"]);
+    const ids = RULES.map((r) => r.id);
+    expect(ids.filter((id) => id.startsWith("evals."))).toEqual([]);
+    for (const off of ["collect.behind", "users.package-downloads", "ci.tests"]) expect(ids).not.toContain(off);
+    expect(ids).toContain("ci.pass-rate");
+    const alerts = pages.find((p) => p[0] === "alerts")![1];
+    expect(alerts).not.toContain("/dash/evals");
+    expect(alerts).toContain('"ci":["CI","/dash/ci"]');
+    expect(alerts).toContain('href="/dash/alerts"');
+    const ev = await evaluate({ DB: memoryD1() });
+    expect(ev).toEqual({ findings: [], checked: ["data", "users", "growth", "developers", "ci"], errors: [] });
+  });
+
   it("collects only the sources the project has", () => {
     expect(SOURCES).not.toContain("package-history");
     expect(SOURCES).not.toContain("tests");
@@ -56,5 +74,6 @@ describe("pages for a project with the optional sources off", () => {
     expect((await worker.fetch(new Request("http://localhost:8787/admin"), env as never)).status).toBe(404);
     expect((await worker.fetch(new Request("http://localhost:8787/dash/ci"), env as never)).status).toBe(200);
     expect((await worker.fetch(new Request("http://localhost:8787/dash/evals"), env as never)).status).toBe(404);
+    expect((await worker.fetch(new Request("http://localhost:8787/dash/alerts"), env as never)).status).toBe(200);
   });
 });

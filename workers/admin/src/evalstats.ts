@@ -21,6 +21,23 @@ export interface EvalRunRow {
   judge_model: string | null;
   minutes: number | null;
   html_url: string;
+  /** AI PC evals facts of the run (from pc_eval_runs); absent on runs without that suite. */
+  bench_version?: string | null;
+  tasks_fingerprint?: string | null;
+  pc_tier?: string | null;
+  isolation?: string | null;
+  audit?: string | null;
+  /** Reason code when the whole AI PC evals run measured nothing. */
+  skip_reason?: string | null;
+  legs?: number | null;
+  queue_min?: number | null;
+  setup_min?: number | null;
+  agent_min?: number | null;
+  grading_min?: number | null;
+  verdict?: string | null;
+  enforced?: number | null;
+  verdict_reasons?: string | null;
+  waiver_by?: string | null;
 }
 export interface EvalScenarioRow {
   run_id: number;
@@ -37,12 +54,24 @@ export interface EvalScenarioRow {
   tool_calls: number | null;
   turns: number | null;
   root_cause: string | null;
-  /** "task" rows come from task suites (SWE-bench, outcomes) and are scored separately. */
+  /** "task" rows come from task suites (SWE-bench, outcomes) and are scored separately; "pc-evals" rows are the AI PC evals suite. */
   kind: string;
+  cap_s?: number | null;
+  judge_tokens?: number | null;
+  attempt?: number | null;
+  /** The task's version (AI PC evals): results are only compared across the same one. */
+  fingerprint?: string | null;
+}
+
+export type Suite = "agent" | "swebench" | "pcevals";
+
+/** The rows a suite is measured by: AI PC evals has its own rows, which never count in the other suites. */
+export function rowsForSuite<T extends { kind: string }>(rows: T[], suite: Suite): T[] {
+  return rows.filter((r) => (r.kind === "pc-evals") === (suite === "pcevals"));
 }
 
 /** Statuses that say something went wrong around the agent rather than in it. */
-export const INFRA = new Set(["INFRA_ERROR", "SETUP_ERROR", "ERRORED", "BUDGET_EXCEEDED", "BLOCKED_BY_ARCHITECTURE"]);
+export const INFRA = new Set(["INFRA_ERROR", "SETUP_ERROR", "ERRORED", "BUDGET_EXCEEDED", "BLOCKED_BY_ARCHITECTURE", "NOT_GRADED", "CONTAMINATED"]);
 /** Never attempted: skipped for a missing model or document, or NOT_RUN when Claude ran out part-way. */
 const skipped = (s: string) => s.startsWith("SKIPPED") || s === "NOT_RUN";
 
@@ -73,12 +102,14 @@ export function isSweBench(r: Pick<EvalRunRow, "workflow">): boolean {
 }
 
 /** tier.json's tier, else inferred: older runs predate tier.json. */
-export function tierLabel(r: Pick<EvalRunRow, "tier" | "event">, attempted: number): string {
+export function tierLabel(r: Pick<EvalRunRow, "tier" | "event" | "pc_tier">, attempted: number, suite: Suite = "agent"): string {
+  // An AI PC evals run names its own tier; the scenario tier of a shared run says nothing about it.
+  if (suite === "pcevals") return r.pc_tier ?? "unlabelled";
   return r.tier ?? (r.event === "pull_request" ? "pr" : attempted >= 150 ? "full" : "partial");
 }
 
 export interface EvalFilter {
-  suite: "agent" | "swebench";
+  suite: Suite;
   trig: string;
   tier: string;
   harness: string;
@@ -88,7 +119,7 @@ export interface EvalFilter {
 
 export function parseFilter(q: URLSearchParams): EvalFilter {
   return {
-    suite: q.get("suite") === "swebench" ? "swebench" : "agent",
+    suite: q.get("suite") === "swebench" ? "swebench" : q.get("suite") === "pcevals" ? "pcevals" : "agent",
     trig: q.get("trig") || "main",
     tier: q.get("tier") || "",
     harness: q.get("harness") || "",
@@ -122,6 +153,10 @@ export interface RunSummary extends EvalRunRow {
   failed: number;
   timeout: number;
   infra: number;
+  /** Results thrown out because the run could have seen an answer, and results nobody graded; both are inside `infra`. */
+  contaminated: number;
+  notGraded: number;
+  judgeTokens: number | null;
   skipped: number;
   other: number;
   passRate: number | null;
@@ -174,7 +209,7 @@ function measured(all: EvalScenarioRow[]): { rows: EvalScenarioRow[]; tasks: Eva
  * isolates the agent's answers. With `category` set, every number covers that
  * category only.
  */
-export function summarizeRuns(runs: EvalRunRow[], rows: EvalScenarioRow[], category = ""): RunSummary[] {
+export function summarizeRuns(runs: EvalRunRow[], rows: EvalScenarioRow[], category = "", suite: Suite = "agent"): RunSummary[] {
   const by = groupBy(category ? rows.filter((r) => r.category === category) : rows, (r) => r.run_id);
   return runs
     .map((run) => {
@@ -189,12 +224,15 @@ export function summarizeRuns(runs: EvalRunRow[], rows: EvalScenarioRow[], categ
       return {
         ...run,
         kind: runKind(run),
-        tierLabel: tierLabel(run, attempted),
+        tierLabel: tierLabel(run, attempted, suite),
         scenarios: s.length,
         passed,
         failed,
         timeout,
         infra,
+        contaminated: s.filter((x) => x.status === "CONTAMINATED").length,
+        notGraded: s.filter((x) => x.status === "NOT_GRADED").length,
+        judgeTokens: sum(s.map((x) => x.judge_tokens ?? null)),
         skipped: skip,
         other: s.length - passed - failed - timeout - infra - skip,
         passRate: attempted ? passed / attempted : null,
@@ -221,7 +259,7 @@ export function summarizeRuns(runs: EvalRunRow[], rows: EvalScenarioRow[], categ
 export function filterRuns(summaries: RunSummary[], f: EvalFilter): RunSummary[] {
   return summaries.filter(
     (r) =>
-      (f.suite === "swebench") === isSweBench(r) &&
+      (f.suite === "pcevals" || (f.suite === "swebench") === isSweBench(r)) &&
       matchesTrigger(r.kind, f.trig) &&
       (!f.tier || r.tierLabel === f.tier) &&
       (!f.harness || r.harness === f.harness) &&
@@ -232,26 +270,32 @@ export function filterRuns(summaries: RunSummary[], f: EvalFilter): RunSummary[]
 export interface ScenarioDetail extends EvalScenarioRow {
   previous: string | null;
   previousRun: number | null;
+  /** The commit the previous result measured, so a regression can link to what changed in between. */
+  previousSha: string | null;
 }
+
+/** One scenario or task, at one version of itself: results of different versions are never compared. */
+const rowKey = (r: Pick<EvalScenarioRow, "category" | "scenario_id" | "fingerprint">) => `${r.category}/${r.scenario_id}@${r.fingerprint ?? ""}`;
 
 /**
  * The selected run's rows, each with its status in the most recent earlier run
  * that included it. The caller passes only comparable earlier runs.
  */
 export function scenarioDetails(selected: EvalScenarioRow[], earlierRuns: EvalRunRow[], earlierRows: EvalScenarioRow[]): ScenarioDetail[] {
-  const when = new Map(earlierRuns.map((r) => [r.run_id, r.created_at]));
-  const prev = new Map<string, { status: string; run: number; at: string }>();
+  const when = new Map(earlierRuns.map((r) => [r.run_id, r]));
+  const prev = new Map<string, { status: string; run: number; at: string; sha: string }>();
   for (const r of earlierRows) {
-    const t = when.get(r.run_id);
-    if (!t) continue;
-    const key = `${r.category}/${r.scenario_id}`;
+    const run = when.get(r.run_id);
+    // A skipped result says nothing, so the comparison reaches past it to the last real one.
+    if (!run || skipped(r.status)) continue;
+    const key = rowKey(r);
     const cur = prev.get(key);
-    if (!cur || t > cur.at) prev.set(key, { status: r.status, run: r.run_id, at: t });
+    if (!cur || run.created_at > cur.at) prev.set(key, { status: r.status, run: r.run_id, at: run.created_at, sha: run.sha });
   }
   return selected
     .map((r) => {
-      const p = prev.get(`${r.category}/${r.scenario_id}`);
-      return { ...r, previous: p?.status ?? null, previousRun: p?.run ?? null };
+      const p = prev.get(rowKey(r));
+      return { ...r, previous: p?.status ?? null, previousRun: p?.run ?? null, previousSha: p?.sha ?? null };
     })
     .sort((a, b) => a.category.localeCompare(b.category) || a.scenario_id.localeCompare(b.scenario_id));
 }
@@ -283,7 +327,16 @@ export interface ScenarioReliability {
 export function scenarioReliability(runs: EvalRunRow[], rows: EvalScenarioRow[]): ScenarioReliability[] {
   const order = new Map(runs.map((r) => [r.run_id, r.created_at]));
   const config = new Map(runs.map((r) => [r.run_id, r]));
-  const by = groupBy(rows.filter((r) => order.has(r.run_id)), (r) => `${configKey(config.get(r.run_id)!)}|${r.category}/${r.scenario_id}`);
+  const mine = rows.filter((r) => order.has(r.run_id));
+  const idOf = (r: EvalScenarioRow) => `${configKey(config.get(r.run_id)!)}|${r.category}/${r.scenario_id}`;
+  // Only a task's newest version counts: results of an older version describe a different task.
+  const newest = new Map<string, { at: string; key: string }>();
+  for (const r of mine) {
+    const at = order.get(r.run_id)!;
+    const cur = newest.get(idOf(r));
+    if (!cur || at > cur.at) newest.set(idOf(r), { at, key: rowKey(r) });
+  }
+  const by = groupBy(mine.filter((r) => newest.get(idOf(r))!.key === rowKey(r)), idOf);
   const out: ScenarioReliability[] = [];
   for (const list of by.values()) {
     list.sort((a, b) => order.get(a.run_id)!.localeCompare(order.get(b.run_id)!));
@@ -377,4 +430,146 @@ export interface BaselineInfo {
 export function baselineFor(r: Pick<EvalRunRow, "harness" | "agent_model" | "workflow">, baselines: BaselineInfo[]): BaselineInfo | null {
   if (hardware(r) !== "Strix Halo") return null;
   return baselines.find((b) => b.harness === r.harness && b.model === r.agent_model) ?? null;
+}
+
+export type RunState = "measured" | "no-results" | "cancelled" | "skipped";
+
+export interface RunHealth {
+  run_id: number;
+  created_at: string;
+  kind: string;
+  ref: string | null;
+  sha: string;
+  html_url: string;
+  conclusion: string | null;
+  state: RunState;
+  /** Why a skipped run skipped, when the workflow said. */
+  reason: string | null;
+  passRate: number | null;
+  results: number;
+}
+
+/**
+ * Every run of a suite, including the ones that measured nothing: a night
+ * that was skipped, cancelled or broke before its first result must show as
+ * a gap with a reason, not vanish from the page.
+ */
+export function runHealth(runs: (EvalRunRow & { results: number; passed: number })[], suite: Suite): RunHealth[] {
+  return runs
+    .map((r): RunHealth => {
+      // The skip reason is the AI PC evals summary's; a run that carries it may still have measured the other suites.
+      const said = suite === "pcevals" ? (r.skip_reason ?? null) : null;
+      // A run that ended in success with no results chose not to measure (a final tag only verifies its
+      // release candidate's sweep; a [skip eval] tag runs nothing). One that failed with none is broken.
+      const chose = r.results === 0 && r.conclusion === "success";
+      const state: RunState =
+        said || r.conclusion === "skipped" || chose ? "skipped" : r.conclusion === "cancelled" ? "cancelled" : r.results === 0 ? "no-results" : "measured";
+      const reason = said ?? (state === "skipped" && chose ? (r.tier === "verify" ? "FINAL_TAG_VERIFIES_ITS_RC" : "NOTHING_TO_MEASURE") : null);
+      return {
+        run_id: r.run_id,
+        created_at: r.created_at,
+        kind: runKind(r),
+        ref: r.ref,
+        sha: r.sha,
+        html_url: r.html_url,
+        conclusion: r.conclusion,
+        state,
+        reason,
+        passRate: state === "measured" ? r.passed / r.results : null,
+        results: r.results,
+      };
+    })
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/**
+ * Whether a run with no results for a suite belongs to it; one with results is placed by its rows.
+ * A flagship run can carry AI PC evals files too, so an empty one may belong to two suites.
+ */
+export function emptyRunInSuite(r: Pick<EvalRunRow, "workflow" | "tier" | "tasks_fingerprint" | "skip_reason">, suite: Suite): boolean {
+  const pcFiles = !!(r.tasks_fingerprint || r.skip_reason);
+  const pcOnly = /pc.?evals/i.test(r.workflow) || (pcFiles && r.tier == null);
+  if (suite === "pcevals") return pcFiles || pcOnly;
+  return !pcOnly && (suite === "swebench") === isSweBench(r);
+}
+
+export interface HistoryGrid {
+  runs: { run_id: number; created_at: string; label: string; bench: string | null }[];
+  rows: { scenario_id: string; category: string; cells: string; fails: number }[];
+  /** Tasks left out because they passed every time, when the grid would otherwise be too long. */
+  hidden: number;
+}
+
+const CELL: Record<string, string> = { PASS: "P", FAIL: "F", TIMEOUT: "T", CONTAMINATED: "C", NOT_GRADED: "N" };
+const cellOf = (status: string): string => CELL[status] ?? (skipped(status) ? "S" : INFRA.has(status) ? "I" : "O");
+
+/**
+ * One row per scenario or task, one cell per run (oldest first), for the last
+ * `maxRuns` runs: P pass, F fail, T timeout, I infrastructure, C contaminated,
+ * N not graded, S skipped, O other, "-" not in that run, "|" in it as another
+ * version of the task. Worst first.
+ */
+export function taskHistory(runs: RunSummary[], rows: EvalScenarioRow[], maxRuns = 30, maxRows = 150): HistoryGrid {
+  const cols = runs.slice(-maxRuns);
+  const col = new Map(cols.map((r, i) => [r.run_id, i]));
+  const latestFp = new Map<string, { i: number; fp: string }>();
+  for (const r of rows) {
+    const i = col.get(r.run_id);
+    if (i == null) continue;
+    const id = `${r.category}/${r.scenario_id}`;
+    const cur = latestFp.get(id);
+    if (!cur || i > cur.i) latestFp.set(id, { i, fp: r.fingerprint ?? "" });
+  }
+  const grid = new Map<string, { scenario_id: string; category: string; cells: string[] }>();
+  for (const r of rows) {
+    const i = col.get(r.run_id);
+    if (i == null) continue;
+    const id = `${r.category}/${r.scenario_id}`;
+    let g = grid.get(id);
+    if (!g) grid.set(id, (g = { scenario_id: r.scenario_id, category: r.category, cells: cols.map(() => "-") }));
+    g.cells[i] = (r.fingerprint ?? "") === latestFp.get(id)!.fp ? cellOf(r.status) : "|";
+  }
+  const all = [...grid.values()].map((g) => ({ scenario_id: g.scenario_id, category: g.category, cells: g.cells.join(""), fails: g.cells.filter((c) => c === "F" || c === "T").length }));
+  const bad = (r: { cells: string }) => /[^P\-|S]/.test(r.cells);
+  const shown = all.length <= maxRows ? all : all.filter(bad);
+  shown.sort((a, b) => b.fails - a.fails || Number(bad(b)) - Number(bad(a)) || a.category.localeCompare(b.category) || a.scenario_id.localeCompare(b.scenario_id));
+  return {
+    runs: cols.map((r) => ({ run_id: r.run_id, created_at: r.created_at, label: r.is_tag ? (r.ref ?? "") : r.created_at.slice(5, 10), bench: r.bench_version ?? null })),
+    rows: shown.slice(0, maxRows),
+    hidden: all.length - Math.min(shown.length, maxRows),
+  };
+}
+
+export interface GateRow {
+  run_id: number;
+  created_at: string;
+  ref: string | null;
+  kind: string;
+  sha: string;
+  html_url: string;
+  verdict: string;
+  enforced: boolean;
+  reasons: { code: string; task: string | null }[];
+  waiverBy: string | null;
+  bench: string | null;
+}
+
+/** Release-gate verdicts the workflow computed, newest first. The dashboard shows them; it never works one out. */
+export function gateRows(runs: EvalRunRow[]): GateRow[] {
+  return runs
+    .filter((r) => r.verdict)
+    .map((r) => ({
+      run_id: r.run_id,
+      created_at: r.created_at,
+      ref: r.ref,
+      kind: runKind(r),
+      sha: r.sha,
+      html_url: r.html_url,
+      verdict: r.verdict!,
+      enforced: r.enforced === 1,
+      reasons: r.verdict_reasons ? (JSON.parse(r.verdict_reasons) as { code: string; task: string | null }[]) : [],
+      waiverBy: r.waiver_by ?? null,
+      bench: r.bench_version ?? null,
+    }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }

@@ -3,8 +3,9 @@
 Plan for [#1821](https://github.com/amd/gaia/issues/1821).
 
 > **Status:** the dashboard on public data is built in
-> [`workers/admin`](../../workers/admin/README.md). Release-quality signals and alerts are
-> next. App telemetry is out of scope for now.
+> [`workers/admin`](../../workers/admin/README.md), with alerts across every page.
+> Release-quality signals and a weekly digest are next. Installs in use, from people
+> who agree to be counted, are shown once that is connected.
 
 ## Goal
 
@@ -14,9 +15,10 @@ evals, with history, so we see trends rather than snapshots.
 
 ## Principles
 
-- **Public data only.** GitHub releases, Actions, issues, pull requests, commits,
-  stargazers and forks; npm and PyPI download counts; eval artifacts from CI. No client
-  telemetry.
+- **Public data, and only what people agree to.** GitHub releases, Actions, issues, pull requests, commits,
+  stargazers and forks; npm and PyPI download counts; eval artifacts from CI. The
+  one thing GAIA itself sends is an anonymous count of installs in use, only from people who
+  said yes, with no identifier.
 - **Keep what GitHub drops.** A nightly snapshot in D1 preserves what GitHub discards or
   never records: eval artifacts (14 days), Actions history (~90 days), and per-day
   download counts (GitHub only reports running totals).
@@ -30,7 +32,7 @@ evals, with history, so we see trends rather than snapshots.
 
 | Page | Answers |
 |------|---------|
-| Users | Installs per release by OS and product (update-feed polling separated from installs), installs over time, PyPI and npm |
+| Users | Installer downloads without our own workflows, bot sweeps, release candidates and the components GAIA fetches itself: per release by OS and product, over time, and in each release's first week; PyPI and npm; installs in use, once connected |
 | Growth | Monthly growth rate of stars and forks, active and new contributors, retention, outside share of merged PRs, bus factor, time to first response on outside issues and PRs, outside concentration, and a contributor funnel, each scored against a target |
 | Developers | Issue and PR flow, backlog, time to merge and close (median and P90), pending contributors, commits, lines of code, contributors, stars and forks |
 | CI | Run outcomes, unit-test counts, where CI time goes, per-workflow health and runtime |
@@ -46,8 +48,8 @@ listed at the top of the page.
    inline comment does not count as a reply yet; it needs each pull request's reviews.
 2. **Release quality:** issues filed within 7 days of a release, regressions per
    release, RC-to-final lead time.
-3. **Alerts and a weekly digest:** notify on a sharp drop in CI pass rate, eval score or
-   install volume, so the page does not have to be watched.
+3. **A weekly digest:** alerts are built (an Alerts page, and red ones sent to a chat
+   webhook when they open); a weekly summary of what opened and closed is not.
 4. **Backups beyond D1's 30-day restore:** a weekly `wrangler d1 export` to R2, since
    much of this history exists nowhere else once GitHub drops it.
 5. **Retention, if growth ever needs it:** keep raw CI runs for 1–2 years and only daily

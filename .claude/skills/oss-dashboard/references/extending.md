@@ -22,6 +22,20 @@ Every source follows the same six steps; skipping one is how a number goes quiet
 
 Then run a full audit round (`accuracy-checklist.md`).
 
+## Adding an alert rule
+
+1. **Band** — put the cut-off in `TH` (`<dir>/src/thresholds.ts`) and have the card read it from there (`TH` and
+   `MIN` are globals in every page script). Never repeat the number as a literal.
+2. **Rule** — add an entry to `ALL_RULES` in `<dir>/src/alerts.ts` with its page, a "fires when" line, `card: true`
+   if a headline card shows the same number, and `on:` gated on config if the source is optional.
+3. **Finding** — compute it from the same API payload the card reads (`page(db, "/api/...")`), with the card's
+   guards, and link to the card's anchor (`#k-<key>`). A key names one condition; add a suffix
+   (`rule:workflow`) when one rule can fire for several things.
+4. **Tests** — in `test/alerts.test.ts`: the rule firing, and for a card rule a case in "each card and its
+   alert agree" so the two cannot drift.
+
+A group that throws is reported as a failed check and keeps its open alerts; never catch and return nothing.
+
 ## Worked example: time to first human response
 
 The one widely benchmarked community metric the template does not collect (peers: 1-48 h median on issues;

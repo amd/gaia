@@ -4,6 +4,11 @@ What each page measures, the green / amber / red bands the template ships with, 
 from. A band with no published benchmark says **proposed default** in its info text; recalibrate those after a
 quarter of the project's own data.
 
+The bands live in `<dir>/src/thresholds.ts` (`TH`, with the minimum samples in `MIN`), except the Growth
+targets, which are `TARGETS` in `<dir>/src/config.ts`. The pages and the alert rules (`<dir>/src/alerts.ts`) both
+read them, so changing a band there moves the card and its alert together; `test/alerts.test.ts` runs each card
+and its alert on the same data and fails if they disagree.
+
 ## Setting targets
 
 1. Run the dashboard on real data first (`full=1`), at 90d and 1y.
@@ -75,6 +80,24 @@ Pass rate = PASS ÷ (PASS + FAIL + TIMEOUT); ERROR (harness/infra) and SKIPPED a
 only with earlier runs of the same suite, tier and model. A fixed "80%" goal is less useful than the trend
 against the project's own baseline. A narrow release-gate suite can score far higher than the full nightly sweep —
 show tiers apart so releases are not signed off on the easy set.
+
+## Alerts
+
+Every scored headline card on Users, Growth, Developers, CI and Evals has an alert rule that fires amber or red
+exactly when the card does. Rules with no card:
+
+| Rule | Fires when |
+|------|------------|
+| A data source is failing | A source's last collection failed (red) |
+| Collection has stopped | No successful collection of a source for 36 hours, or nothing tried in that time (red) |
+| A workflow keeps failing | A workflow's last 3 build runs on the default branch all failed, within 14 days (red) |
+| Release files not recognised | The newest final release has downloads no `OS_RULES` / `PRODUCT_RULES` entry covers (amber) |
+| No recent eval result | A suite's last default-branch or release result is over 8 days old (amber), 15 (red); silent 90 days = retired |
+| An eval run measured nothing | A default-branch or release eval run in the last 7 days stored no results file (red) |
+| Evals still catching up | More eval runs are waiting than one collection reads (amber) |
+
+Unscored cards (release cadence, the evals Latest pass rate, traffic, channels) have no rule: an alert needs a
+band with a source, the same as a colour.
 
 ## What real dashboards surfaced
 

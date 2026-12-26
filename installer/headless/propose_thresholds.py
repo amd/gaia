@@ -82,21 +82,28 @@ def _gh(*args: str) -> str:
 
 
 def recent_run_ids(n: int, release: Optional[str]) -> List[int]:
-    out = _gh(
-        "run",
-        "list",
-        "-R",
-        REPO,
-        "--workflow",
-        WORKFLOW,
-        "--status",
-        "completed",
-        "-L",
-        str(max(n * 4, 20)),
-        "--json",
-        "databaseId,displayTitle,event",
-    )
-    return [r["databaseId"] for r in json.loads(out)]
+    """Newest first. Pull requests are left out: their install scripts read
+    local copies of the release, which times faster than a user's download."""
+    ids: List[int] = []
+    for event in ("push", "workflow_dispatch"):
+        out = _gh(
+            "run",
+            "list",
+            "-R",
+            REPO,
+            "--workflow",
+            WORKFLOW,
+            "--status",
+            "completed",
+            "--event",
+            event,
+            "-L",
+            str(max(n * 4, 20)),
+            "--json",
+            "databaseId",
+        )
+        ids += [r["databaseId"] for r in json.loads(out)]
+    return sorted(ids, reverse=True)
 
 
 def load_run(run_id: int, scratch: Path) -> Optional[List[Dict[str, Any]]]:

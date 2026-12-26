@@ -21,14 +21,19 @@ export interface ReleaseDownloads {
   rc: boolean;
   // Main product line (vX.Y.Z or vX.Y.Z-rcN) vs. sub-package tags.
   main: boolean;
+  /** Installer downloads, less what our workflows and sweeps fetched since daily snapshots began. */
   install: number;
+  /** What was taken off `install`. */
+  automated: number;
+  /** Agent programs GAIA fetches for itself; kept apart so one install is not counted twice. */
+  component: number;
   meta: number;
   byOs: Record<string, number>;
   byProduct: Record<string, number>;
 }
 
-/** Per-release download totals, split install files vs. updater/metadata files. */
-export function releaseDownloads(releases: ReleaseRow[], assets: AssetRow[]): ReleaseDownloads[] {
+/** Per-release download totals, split installers, GAIA's own components and updater/metadata files. */
+export function releaseDownloads(releases: ReleaseRow[], assets: AssetRow[], automated: Map<string, number> = new Map()): ReleaseDownloads[] {
   const out = new Map<string, ReleaseDownloads>();
   for (const r of releases) {
     out.set(r.tag, {
@@ -37,6 +42,8 @@ export function releaseDownloads(releases: ReleaseRow[], assets: AssetRow[]): Re
       rc: isRcTag(r.tag),
       main: isMainOrRcTag(r.tag),
       install: 0,
+      automated: 0,
+      component: 0,
       meta: 0,
       byOs: {},
       byProduct: {},
@@ -50,65 +57,18 @@ export function releaseDownloads(releases: ReleaseRow[], assets: AssetRow[]): Re
       rel.meta += a.downloads;
       continue;
     }
-    rel.install += a.downloads;
-    rel.byOs[c.os] = (rel.byOs[c.os] ?? 0) + a.downloads;
-    rel.byProduct[c.product] = (rel.byProduct[c.product] ?? 0) + a.downloads;
+    if (c.product === "Agents") {
+      rel.component += a.downloads;
+      continue;
+    }
+    const off = Math.min(a.downloads, automated.get(`${a.tag}\u0000${a.asset}`) ?? 0);
+    const n = a.downloads - off;
+    rel.automated += off;
+    rel.install += n;
+    rel.byOs[c.os] = (rel.byOs[c.os] ?? 0) + n;
+    rel.byProduct[c.product] = (rel.byProduct[c.product] ?? 0) + n;
   }
   return [...out.values()].sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
-}
-
-export interface DailyPoint {
-  day: string;
-  install: number;
-  meta: number;
-}
-
-/**
- * Daily download deltas from consecutive snapshot days. Days without a
- * snapshot are skipped (a gap, not a zero), and a delta spanning a gap is
- * dropped rather than spread. A negative delta (an asset or release was
- * deleted) is reported separately so it is visible instead of clipped.
- * `snapshotDays` lists every day a snapshot was taken, for when `rows` is
- * filtered (to one release, say): a day with a snapshot but none of these
- * rows then counts from zero instead of being mistaken for a gap.
- */
-export function dailyDeltas(
-  rows: { day: string; tag: string; asset: string; downloads: number }[],
-  snapshotDays: string[] = [],
-): { points: DailyPoint[]; negativeDays: string[] } {
-  const byDay = new Map<string, Map<string, number>>(snapshotDays.map((d) => [d, new Map()]));
-  for (const r of rows) {
-    const m = byDay.get(r.day) ?? new Map<string, number>();
-    m.set(`${r.tag}\u0000${r.asset}`, r.downloads);
-    byDay.set(r.day, m);
-  }
-  const days = [...byDay.keys()].sort();
-  const points: DailyPoint[] = [];
-  const negativeDays: string[] = [];
-  for (let i = 1; i < days.length; i++) {
-    const prevDay = days[i - 1]!;
-    const day = days[i]!;
-    if (Date.parse(day) - Date.parse(prevDay) !== 86_400_000) continue;
-    const prev = byDay.get(prevDay)!;
-    const cur = byDay.get(day)!;
-    let install = 0;
-    let meta = 0;
-    let negative = false;
-    for (const [key, n] of cur) {
-      const delta = n - (prev.get(key) ?? 0);
-      if (delta < 0) {
-        negative = true;
-        continue;
-      }
-      const asset = key.split("\u0000")[1]!;
-      if (classifyAsset(asset).kind === "meta") meta += delta;
-      else install += delta;
-    }
-    for (const key of prev.keys()) if (!cur.has(key)) negative = true;
-    if (negative) negativeDays.push(day);
-    points.push({ day, install, meta });
-  }
-  return { points, negativeDays };
 }
 
 export interface RunRow {

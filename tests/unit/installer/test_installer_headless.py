@@ -10,9 +10,11 @@ remove real software and refuse to run outside CI; this checks that they refuse.
 from __future__ import annotations
 
 import email.utils
+import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -48,6 +50,7 @@ resolve = _load("resolve_release")
 journey = _load("journey")
 fake = _load("fake_model_server")
 propose = _load("propose_thresholds")
+mirror = _load("release_mirror")
 
 
 def _journey(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -721,6 +724,7 @@ class TestResolveReleaseFixture:
         assert info["tag"] == "v0.26.1-rc2"
         assert info["prev_tag"] == "v0.26.0"
         assert info["missing"] == {}
+        assert info["core_published"] is True
         assert info["urls"]
         for name, url in info["urls"].items():
             assert url == (
@@ -1449,3 +1453,377 @@ class TestLaunchWaitsForTheMainLog:
         launch = _posix_function("launch_agent_ui")
         assert "wait_for_main_log" in launch
         assert '[ -f "${GAIA_HOME}/electron-main.log" ] ||' not in launch
+
+
+# ── one copy of the release files on pull requests ───────────────────────────
+
+MIRROR_TAG = "v0.26.1-rc2"
+RELEASES_PAGE = "https://github.com/amd/gaia/releases"
+MIRROR_ACTION = REPO / ".github" / "actions" / "release-mirror" / "action.yml"
+MIRROR_CACHE = REPO / ".github" / "workflows" / "release_mirror_cache.yml"
+EVAL = REPO / ".github" / "workflows" / "eval_flagship.yml"
+PLATFORMS = ("linux-x64", "win32-x64", "darwin-arm64", "darwin-x64")
+
+
+def _yaml(path: Path):
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _mirror_release(**files: bytes):
+    return {
+        "tag": MIRROR_TAG,
+        "assets": {
+            name: {
+                "name": name,
+                "browser_download_url": f"{RELEASES_PAGE}/download/{MIRROR_TAG}/{name}",
+                "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
+            }
+            for name, body in files.items()
+        },
+    }
+
+
+class TestReleaseMirror:
+    @pytest.fixture(autouse=True)
+    def _offline(self, monkeypatch):
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(FIXTURE))
+        self.urls = []
+        self.served = {}
+
+        def fake_download(url, dest):
+            self.urls.append(url)
+            dest.write_bytes(self.served[url.rsplit("/", 1)[-1]])
+
+        monkeypatch.setattr(mirror, "download", fake_download)
+
+    def test_every_fixture_asset_has_a_digest(self):
+        for release in json.loads(FIXTURE.read_text(encoding="utf-8"))["releases"]:
+            for asset in release["assets"]:
+                assert mirror._DIGEST_RE.match(asset["digest"]), asset["name"]
+
+    def test_the_script_files_are_the_ones_the_release_carries(self):
+        release = mirror.load_release()
+        assert release["tag"] == MIRROR_TAG
+        names = mirror.wanted(release, [f"scripts:{p}" for p in PLATFORMS])
+        # Three binaries a platform, and four small files shared by all of them.
+        assert len(names) == len(set(names)) == 3 * 4 + 4
+        assert "gaia-core-win32-x64.tar.gz" in names
+        assert "gaia-agent-win32-x64.exe" in names
+        assert "gaia-cli-darwin-amd64" in names
+
+    def test_a_release_with_gaiacpp_brings_it_too(self):
+        # Without it install.sh would carry on, and test an install with no gaiacpp.
+        published = {"gaiacpp-SHA256SUMS.txt": {}}
+        files = {p: mirror.script_files(p, published) for p in PLATFORMS}
+        assert "gaiacpp-windows-x64.exe" in files["win32-x64"]
+        assert "gaiacpp-linux-x64" in files["linux-x64"]
+        assert "gaiacpp-darwin-arm64" in files["darwin-arm64"]
+        assert not any("gaiacpp" in name for name in files["darwin-x64"])
+
+    def test_the_names_are_the_ones_the_install_scripts_ask_for(self):
+        sh = (REPO / "installer/scripts/install.sh").read_text(encoding="utf-8")
+        ps1 = (REPO / "installer/scripts/install.ps1").read_text(encoding="utf-8")
+        for name in mirror.script_files("win32-x64", {"gaiacpp-SHA256SUMS.txt": {}}):
+            # install.ps1 builds the agent's name; gaia-agent.yaml is the app's own.
+            if name not in ("gaia-agent-win32-x64.exe", "gaia-agent.yaml"):
+                assert name in ps1, name
+        for name in ("gaia-core-SHA256SUMS.txt", "gaia-tui-SHA256SUMS.txt"):
+            assert name in sh
+        assert "gaia-agent-release.json" in sh
+
+    @pytest.mark.parametrize("want", ["nope", "scripts:beos"])
+    def test_an_unknown_request_is_an_error(self, want):
+        with pytest.raises(SystemExit, match="expected"):
+            mirror.wanted(mirror.load_release(), [want])
+
+    def test_a_good_copy_is_not_downloaded_again(self, tmp_path):
+        self.served = {"a": b"alpha", "b": b"beta"}
+        release = _mirror_release(**self.served)
+        assert mirror.fill(tmp_path, release, ["a", "b"]) == ["a", "b"]
+        assert mirror.fill(tmp_path, release, ["a", "b"]) == []
+        assert self.urls == [
+            f"{RELEASES_PAGE}/download/{MIRROR_TAG}/{name}" for name in ("a", "b")
+        ]
+        assert (tmp_path / "download" / MIRROR_TAG / "a").read_bytes() == b"alpha"
+
+    def test_a_bad_cached_copy_is_replaced_and_says_so(self, tmp_path, capsys):
+        self.served = {"a": b"alpha"}
+        release = _mirror_release(**self.served)
+        mirror.fill(tmp_path, release, ["a"])
+        cached = tmp_path / "download" / MIRROR_TAG / "a"
+        cached.write_bytes(b"tampered")
+        assert mirror.fill(tmp_path, release, ["a"]) == ["a"]
+        assert cached.read_bytes() == b"alpha"
+        assert "::warning::the cached a has SHA-256" in capsys.readouterr().out
+
+    def test_a_bad_download_fails_and_leaves_nothing(self, tmp_path):
+        release = _mirror_release(a=b"alpha")
+        self.served = {"a": b"not alpha"}
+        with pytest.raises(SystemExit, match="the downloaded a has SHA-256"):
+            mirror.fill(tmp_path, release, ["a"])
+        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+    def test_an_asset_without_a_digest_is_refused(self, tmp_path):
+        release = _mirror_release(a=b"alpha")
+        del release["assets"]["a"]["digest"]
+        with pytest.raises(SystemExit, match="no sha256 digest for a"):
+            mirror.fill(tmp_path, release, ["a"])
+        assert self.urls == []
+
+    def test_a_row_never_downloads(self, tmp_path):
+        self.served = {"a": b"alpha", "b": b"beta"}
+        release = _mirror_release(**self.served)
+        mirror.fill(tmp_path / "all", release, ["a"])
+        mirror.pick(tmp_path / "all", tmp_path / "row", release, ["a"])
+        assert mirror.check(tmp_path / "row", release) == ["a"]
+        with pytest.raises(SystemExit, match="b in .* is missing"):
+            mirror.pick(tmp_path / "all", tmp_path / "row", release, ["b"])
+        (tmp_path / "row" / "download" / MIRROR_TAG / "a").write_bytes(b"tampered")
+        with pytest.raises(SystemExit, match="a in .* has SHA-256"):
+            mirror.check(tmp_path / "row", release)
+        assert len(self.urls) == 1
+
+    def test_check_refuses_an_empty_folder_and_a_stray_file(self, tmp_path):
+        release = _mirror_release(a=b"alpha")
+        with pytest.raises(SystemExit, match="holds no release files"):
+            mirror.check(tmp_path, release)
+        (tmp_path / "stray").write_bytes(b"x")
+        with pytest.raises(SystemExit, match="is not a file of"):
+            mirror.check(tmp_path, release)
+
+
+class TestReleaseMirrorDownload:
+    """The network step: what is retried, and what fails at once."""
+
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self, monkeypatch):
+        monkeypatch.setattr(mirror.time, "sleep", lambda seconds: None)
+
+    def _serve(self, monkeypatch, *results):
+        queue = list(results)
+
+        def fake(url, timeout):
+            result = queue.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return _JsonResponse(result)
+
+        monkeypatch.setattr(mirror.urllib.request, "urlopen", fake)
+        monkeypatch.setattr(
+            mirror.shutil, "copyfileobj", lambda src, dst, n: dst.write(src.read())
+        )
+        return queue
+
+    def test_a_dropped_connection_is_retried(self, monkeypatch, tmp_path):
+        self._serve(monkeypatch, ConnectionResetError("reset"), b"alpha")
+        mirror.download("https://example.test/a", tmp_path / "a")
+        assert (tmp_path / "a").read_bytes() == b"alpha"
+
+    def test_a_404_fails_at_once_naming_the_url(self, monkeypatch, tmp_path):
+        left = self._serve(monkeypatch, _http_error(404), b"alpha")
+        with pytest.raises(SystemExit, match="could not download https://example"):
+            mirror.download("https://example.test/a", tmp_path / "a")
+        assert left == [b"alpha"]
+
+    def test_it_gives_up_loudly(self, monkeypatch, tmp_path):
+        self._serve(monkeypatch, *[TimeoutError("slow")] * mirror.ATTEMPTS)
+        with pytest.raises(SystemExit, match=f"attempt {mirror.ATTEMPTS}"):
+            mirror.download("https://example.test/a", tmp_path / "a")
+
+
+def _mirrored_row(tmp_path, asset_id: str, kind: str, body=b"the installer"):
+    """A download phase's inputs, with the row's installer already mirrored."""
+    temp = tmp_path / "temp"
+    name = resolve.expected_assets(MIRROR_TAG)[asset_id]
+    folder = temp / "release-mirror" / "download" / MIRROR_TAG
+    folder.mkdir(parents=True)
+    (folder / name).write_bytes(body)
+    env = {k: v for k, v in os.environ.items() if k != "GAIA_GITHUB_FIXTURE"}
+    release = tmp_path / "release.json"
+    subprocess.run(
+        [sys.executable, str(HEADLESS / "resolve_release.py"), "--out", str(release)],
+        env={**env, "GAIA_GITHUB_FIXTURE": str(FIXTURE), "GITHUB_OUTPUT": ""},
+        check=True,
+        capture_output=True,
+    )
+    env.update(
+        GITHUB_ACTIONS="true",
+        CI="true",
+        RUNNER_TEMP=str(temp),
+        WORK=str(temp / "journey"),
+        RELEASE_JSON=str(release),
+        RELEASE_MIRROR=str(temp / "release-mirror"),
+        KIND=kind,
+        PYTHON=sys.executable,
+    )
+    return env, temp / "journey" / "dl" / name
+
+
+class TestJourneysUseTheMirror:
+    @pytest.mark.skipif(os.name == "nt", reason="bash script")
+    def test_posix_download_copies_it_instead_of_fetching(self, tmp_path):
+        env, dest = _mirrored_row(tmp_path, "tui-deb", "tui-deb")
+        out = subprocess.run(
+            ["bash", str(HEADLESS / "posix-journey.sh"), "download"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert out.returncode == 0, out.stderr
+        assert "GET " not in out.stdout
+        assert dest.read_bytes() == b"the installer"
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows paths")
+    def test_windows_download_copies_it_instead_of_fetching(self, tmp_path):
+        env, dest = _mirrored_row(tmp_path, "win-setup", "win-setup")
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        script = str(HEADLESS / "windows-journey.ps1")
+        out = subprocess.run(
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass"]
+            + ["-File", script, "-Step", "download"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert "GET " not in out.stdout
+        assert dest.read_bytes() == b"the installer"
+
+    def test_both_scripts_point_the_installers_at_the_mirror(self):
+        for name in ("posix-journey.sh", "windows-journey.ps1"):
+            text = (HEADLESS / name).read_text(encoding="utf-8")
+            for variable in ("GAIA_RELEASES_URL", "GAIA_RC_FLAGSHIP_URL"):
+                assert variable in text, f"{name} does not set {variable}"
+
+
+class TestPullRequestsDownloadOnce:
+    wf = _yaml(WORKFLOW)
+
+    def _rows(self):
+        for job in ("windows", "posix"):
+            yield from self.wf["jobs"][job]["strategy"]["matrix"]["include"]
+
+    def test_the_mirror_jobs_run_on_pull_requests_only(self):
+        for job in ("mirror-scripts", "mirror-installers"):
+            assert "github.event_name == 'pull_request'" in self.wf["jobs"][job]["if"]
+        for job in ("windows", "posix"):
+            steps = [
+                s
+                for s in self.wf["jobs"][job]["steps"]
+                if "release-mirror"
+                in json.dumps({k: s.get(k) for k in ("with", "run")})
+            ]
+            assert len(steps) == 3
+            for step in steps:
+                assert step["if"].startswith("github.event_name == 'pull_request' &&")
+
+    def test_rows_still_run_when_the_mirror_jobs_are_skipped(self):
+        for job in ("windows", "posix"):
+            assert {"mirror-scripts", "mirror-installers"} <= set(
+                self.wf["jobs"][job]["needs"]
+            )
+            assert self.wf["jobs"][job]["if"] == (
+                "${{ !cancelled() && needs.resolve.result == 'success' }}"
+            )
+
+    def test_every_shared_installer_is_mirrored(self):
+        by_kind = {
+            "win-setup": "win-setup",
+            "win-setup-upgrade": "win-setup",
+            "agent-ui-exe": "agent-ui-exe",
+            "agent-ui-dmg": "agent-ui-dmg",
+            "agent-ui-deb": "agent-ui-deb",
+            "appimage": "agent-ui-appimage",
+            "tui-deb": "tui-deb",
+            "tui-deb-upgrade": "tui-deb",
+            "tui-rpm": "tui-rpm",
+        }
+        used = [
+            by_kind.get(r["kind"], f"{r['kind']}-{r.get('tui_platform')}")
+            for r in self._rows()
+            if "download" in r["phases"].split()
+        ]
+        shared = {i for i in used if used.count(i) > 1}
+        matrix = self.wf["jobs"]["mirror-installers"]["strategy"]["matrix"]
+        assert set(matrix["installer"]) == shared
+        for row in self._rows():
+            if by_kind.get(row["kind"]) in shared:
+                assert row["mirror_installer"] == by_kind[row["kind"]], row["row"]
+            else:
+                assert "mirror_installer" not in row, row["row"]
+
+    def test_rows_that_fetch_for_themselves_get_the_script_files(self):
+        platform = {"macOS arm64": "darwin-arm64", "macOS x64": "darwin-x64"}
+        for row in self._rows():
+            installs = row["kind"] in ("install-sh", "install-ps1")
+            desktop = row["kind"].startswith(("agent-ui", "appimage")) or (
+                row["kind"].startswith("win-setup") and row.get("components") != "tui"
+            )
+            if installs or desktop or row["kind"] == "tui-rpm":
+                default = "linux-x64" if "os_label" in row else "win32-x64"
+                want = platform.get(row.get("os_label"), default)
+                assert row.get("mirror_scripts") == want, row["row"]
+            else:
+                assert "mirror_scripts" not in row, row["row"]
+
+    def test_every_artifact_a_row_names_is_uploaded(self):
+        uploaded = {
+            s["with"]["name"]
+            for s in self.wf["jobs"]["mirror-scripts"]["steps"]
+            if "upload-artifact" in s.get("uses", "")
+        }
+        assert uploaded == {f"release-mirror-{p}" for p in PLATFORMS}
+
+    def test_the_update_check_is_off_on_pull_requests_only(self):
+        for job in ("windows", "posix"):
+            value = self.wf["jobs"][job]["env"]["GAIA_DISABLE_UPDATE"]
+            assert value == "${{ github.event_name == 'pull_request' && '1' || '' }}"
+
+    def test_no_row_probes_a_release_asset(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert "releases/download" not in text
+        assert text.count('[ "${CORE_PUBLISHED}" = false ]') == 3
+
+    def test_main_fills_the_same_cache_pull_requests_restore(self):
+        """A cache one pull request saves is invisible to the next; main's is not."""
+        use = "./.github/actions/release-mirror"
+        cache = _yaml(MIRROR_CACHE)
+        for wf, job in (
+            (self.wf["jobs"], "mirror-scripts"),
+            (cache["jobs"], "installers"),
+        ):
+            assert any(s.get("uses") == use for s in wf[job]["steps"])
+        assert cache[True]["push"]["branches"] == ["main"]
+        assert cache[True]["schedule"]
+        run = " ".join(s.get("run", "") for s in _yaml(MIRROR_ACTION)["runs"]["steps"])
+        for platform in PLATFORMS:
+            assert f"scripts:{platform}" in run
+
+    def test_the_eval_restores_the_gaiacpp_main_saved(self):
+        def cache_step(steps, kind):
+            step = next(s for s in steps if f"cache/{kind}" in s.get("uses", ""))
+            return step["with"]
+
+        saved = _yaml(MIRROR_CACHE)["jobs"]["gaiacpp"]["steps"]
+        compare = _yaml(EVAL)["jobs"]["gaiacpp-release-compare"]["steps"]
+        assert cache_step(saved, "restore") == cache_step(compare, "restore")
+        assert (
+            cache_step(saved, "save")["path"] == cache_step(compare, "restore")["path"]
+        )
+        assert cache_step(saved, "save")["enableCrossOsArchive"] is True
+
+
+def test_thresholds_are_never_measured_on_pull_requests(monkeypatch):
+    seen = []
+
+    def fake_gh(*args):
+        event = args[args.index("--event") + 1]
+        seen.append(event)
+        ids = {"push": [30, 10], "workflow_dispatch": [20]}[event]
+        return json.dumps([{"databaseId": i} for i in ids])
+
+    monkeypatch.setattr(propose, "_gh", fake_gh)
+    assert propose.recent_run_ids(5, None) == [30, 20, 10]
+    assert seen == ["push", "workflow_dispatch"]

@@ -10,7 +10,7 @@
  * so the page can show each area against it.
  */
 
-import { githubDownload, githubPages, ghHeaders, insertMany, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
+import { githubDownload, githubPages, ghHeaders, insertMany, refusal, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
 import { listZip, readText } from "./zip";
 
 export const COVERAGE_LANGS = ["python", "go", "jest", "vitest"] as const;
@@ -129,7 +129,7 @@ export async function collectCoverage(env: CollectEnv, f: Fetcher): Promise<stri
       }
       try {
         const res = await githubDownload(env, f, `https://api.github.com/repos/${env.GITHUB_REPO}/actions/artifacts/${a.id}/zip`);
-        if (!res.ok) throw new Error(`Downloading ${a.name} of run ${a.workflow_run!.id} returned HTTP ${res.status}.`);
+        if (!res.ok) throw new Error(`Downloading ${a.name} of run ${a.workflow_run!.id} returned HTTP ${res.status}. ${refusal(res, `https://api.github.com/repos/${env.GITHUB_REPO}/actions/artifacts/${a.id}/zip`)}`);
         const zip = new Uint8Array(await res.arrayBuffer());
         if (zip.length > MAX_ARTIFACT_BYTES) throw new Error(`${a.name} of run ${a.workflow_run!.id} is ${zip.length} bytes; an areas file is a few kB.`);
         const entry = listZip(zip).find((e) => e.name === `coverage-areas-${lang}.json`);

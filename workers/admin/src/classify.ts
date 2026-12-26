@@ -38,7 +38,7 @@ function productOf(name: string): Product {
   if (/^amd_gaia/i.test(name)) return "Python package";
   if (/^gaia-agent-ui-/i.test(name)) return "Agent UI";
   if (/^gaia_agent_/i.test(name) || /^gaia-agent-(linux|win32|darwin)/i.test(name)) return "Agents";
-  if (/^gaiacpp-/i.test(name)) return "Agents";
+  if (/^gaia(cpp|-core)-/i.test(name)) return "Agents";
   if (/^(jira|example)-.*setup\.exe$/i.test(name)) return "Agents";
   if (/^gaia-(cli-)?(windows|linux|darwin)-(setup|amd64|arm64)/i.test(name)) {
     return /setup/i.test(name) ? "Installer" : "CLI / TUI";
