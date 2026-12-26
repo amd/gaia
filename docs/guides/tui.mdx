@@ -792,6 +792,12 @@ something longer, press `Ctrl+T` to hand the mouse to GAIA, or copy without the
 mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 `Ctrl+T` hint either way.
 
+For a multi-line draft, use a terminal that supports **bracketed paste**, such
+as Windows Terminal. GAIA keeps the lines together until you press `Enter`.
+If the terminal sends plain keystrokes, each line break can send a message.
+In that case, remove the terminal's binding for `Ctrl+V` so GAIA can read
+the clipboard directly.
+
 | Mouse | What it does |
 |---|---|
 | Wheel | Scrolls the conversation |

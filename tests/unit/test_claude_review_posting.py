@@ -711,7 +711,7 @@ def _run_classify(classify, tmp_path, log):
 
 # --- a review written by a model the job did not pin must not pass as a review ---
 
-_ARGS = "--max-turns 100\n--model claude-opus-5-5\n--allowedTools Read,Bash\n"
+_ARGS = "--max-turns 100\n--model claude-opus-5-6\n--allowedTools Read,Bash\n"
 
 
 def _ok_step(runner):
@@ -738,14 +738,14 @@ def test_every_claude_run_caller_pins_a_model(claude):
 @pytest.mark.parametrize(
     "args,models,ok",
     [
-        (_ARGS, "claude-haiku-4-5-20251001,claude-opus-5-5", True),
-        (_ARGS, "claude-opus-5-5[1m]", True),
+        (_ARGS, "claude-haiku-4-5-20251001,claude-opus-5-6", True),
+        (_ARGS, "claude-opus-5-6[1m]", True),
         # The CLI substituted another model: a review exists, but not the pinned one's.
         (_ARGS, "claude-haiku-4-5-20251001,claude-sonnet-4-6", False),
         # A shared prefix is not a match.
-        (_ARGS, "claude-opus-5-50", False),
+        (_ARGS, "claude-opus-5-60", False),
         (_ARGS, "", False),
-        ("--max-turns 3\n", "claude-opus-5-5", False),
+        ("--max-turns 3\n", "claude-opus-5-6", False),
     ],
 )
 def test_the_ok_verdict_requires_the_pinned_model(runner, tmp_path, args, models, ok):

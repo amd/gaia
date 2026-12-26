@@ -948,8 +948,8 @@ constexpr SectionEntry kSections[] = {
          "  be remembered (**Remember across chats: on**); click it to choose **Private\n"
          "  chat**, or, when memory is off, to open the setting.\n"
          "- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n"
-         "  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or\n"
-         "  Full. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272",
+         "  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:\n"
+         "  Balanced**. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272",
      "",
      "settings.features"},
     {"agent_ui",
@@ -1008,7 +1008,9 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
      "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
-         "  card, with the notes and steps. A turn with stages opens to its stages, all\n"
+         "  card, with the notes and steps. The line says what GAIA did for you: picking up\n"
+         "  a skill, looking up a tool, or a web page another one replaced shows only in\n"
+         "  the card. A turn with stages opens to its stages, all\n"
          "  ticked off. Reopened chats show it folded too. A turn that failed, was\n"
          "  stopped or was cut off stays open, so you can see what happened, and a\n"
          "  stopped turn marks the stage it reached and shows its steps.\n"
@@ -1602,6 +1604,11 @@ constexpr SectionEntry kSections[] = {
          "with a percent. Formats without a page count show a moving bar and the count\n"
          "so far.\n"
          "\n"
+         "If the row says the document search model isn't downloaded, open **Settings \342\200\272\n"
+         "Models \342\200\272 Model provider \342\200\272 Manage downloads and disk space**. Select the\n"
+         "search model (normally **EmbeddingGemma 300M**) and press **Apply**. When the\n"
+         "download finishes, press **Retry** on each failed row.\n"
+         "\n"
          "When an answer names a document from your library, the name is a link that\n"
          "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"
          "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. In the\n"
@@ -1610,7 +1617,7 @@ constexpr SectionEntry kSections[] = {
          "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
          "opening the wrong one.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
      "Type or paste a folder's path into the library's path box and GAIA adds the\n"
@@ -1960,7 +1967,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn",
-     "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. Changes made by shell commands, Python snippets or connected tools may not be tracked; the answer lists them.",
+     "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.",
      "",
      ""},
     {"agent_ui",
@@ -1992,9 +1999,8 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 Commands and code Undo can't reverse",
      "GAIA can't copy what a shell command, a Python snippet or a connected (MCP)\n"
          "tool is about to change. When a turn ran one that could have changed files,\n"
-         "the answer says so \342\200\224 \"GAIA ran 2 Python snippets. Undo only restores files\n"
-         "GAIA edited itself, so anything they changed or installed stays.\" \342\200\224 and lists\n"
-         "them, identical ones once. A snippet or script is left out only when GAIA can\n"
+         "the answer says **Undo doesn't cover 2 commands**. Click that to read why and\n"
+         "see each one, identical ones once. A snippet or script is left out only when GAIA can\n"
          "tell from its code that it just reads files, and no files changed in the folders\n"
          "it ran in. When in doubt \342\200\224 a library GAIA doesn't know, a file opened in a mode\n"
          "it can't read off the code \342\200\224 it is listed.\n"
@@ -3305,7 +3311,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "While GAIA reads a page, a strip above it says **GAIA is reading this page**.\n"
          "While it clicks and types, the strip says **GAIA is using this tab** and you see\n"
-         "each step happen.\n"
+         "each step happen. The strip goes when GAIA finishes its answer.\n"
          "\n"
          "- **You can take over at any time.** Press **Pause** on the strip, or just\n"
          "  click or type in the page while GAIA is using it. GAIA stops there, says\n"
@@ -3321,9 +3327,12 @@ constexpr SectionEntry kSections[] = {
          "  size or in dark mode to check how it looks, but if you picked a size, it\n"
          "  stays, and GAIA tells you so.\n"
          "- **GAIA never signs in or types a password.** It asks you to sign in\n"
-         "  yourself in the pane, and the pane keeps that sign-in.\n"
-         "\n"
-         "Only the chat open in the window uses the pane. A chat in the terminal, on your\n"
+         "  yourself in the pane, and the pane keeps that sign-in.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 What GAIA opens, and how you stay in control",
+     "Only the chat open in the window uses the pane. A chat in the terminal, on your\n"
          "phone, or in another window keeps using GAIA's own headless browser, and each\n"
          "browser tool result says which browser answered.",
      "",
@@ -3342,21 +3351,23 @@ constexpr SectionEntry kSections[] = {
          "  windows while GAIA works. If it is minimized or in the tray, a page may not\n"
          "  get GAIA's clicks or typing; GAIA then stops after the first one and asks you\n"
          "  to open the window.\n"
+         "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
+         "  one of GAIA's own services uses. It is told why and what to use instead.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
          "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
          "  programs on this PC listen on `localhost` too, so a local page is not\n"
          "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
-         "  page moves to another site while GAIA is reading it,\n"
-         "  the move is stopped, and if it moves on its own later, you still see it but\n"
-         "  GAIA is told only where it went.\n"
-         "- **Frames from another site ask for that site.** GAIA can read, click and",
+         "  page moves to another site while GAIA is reading it,",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  type inside frames, including ones from another site, but a frame doesn't\n"
+     "  the move is stopped, and if it moves on its own later, you still see it but\n"
+         "  GAIA is told only where it went.\n"
+         "- **Frames from another site ask for that site.** GAIA can read, click and\n"
+         "  type inside frames, including ones from another site, but a frame doesn't\n"
          "  inherit the page's approval: before reading or acting in a frame from a\n"
          "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
          "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
@@ -4251,16 +4262,22 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 First-run network egress to huggingface.co",
-     "The first time you index a document, Lemonade Server pulls the embedding\n"
-         "model (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,\n"
-         "cached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.\n"
+     "Setup downloads the default document search model, **EmbeddingGemma 300M**\n"
+         "(`user.embeddinggemma-300m-GGUF`, about 334 MB), from `huggingface.co`.\n"
+         "Lemonade caches it under `~/.cache/huggingface/hub/`. Indexing a document\n"
+         "doesn't download the model.\n"
+         "\n"
+         "If you skipped it, open **Settings \342\200\272 Models \342\200\272 Model provider \342\200\272 Manage\n"
+         "downloads and disk space**, select **EmbeddingGemma 300M** and press\n"
+         "**Apply**. In a terminal, the equivalent for the default model is\n"
+         "`gaia init --download-model user.embeddinggemma-300m-GGUF`.\n"
          "\n"
          "If your environment blocks `huggingface.co`, pre-seed the cache on a\n"
          "machine with internet access and copy it to the target machine, or set\n"
          "`HF_HOME` to point at a pre-populated cache directory before launching\n"
          "the UI.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Frontend shows JSON instead of the UI",
      "The Agent UI frontend has not been built.\n"
@@ -5177,7 +5194,13 @@ constexpr SectionEntry kSections[] = {
          "dragging past the top or bottom of the conversation doesn't scroll it. To select\n"
          "something longer, press `Ctrl+T` to hand the mouse to GAIA, or copy without the\n"
          "mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the\n"
-         "`Ctrl+T` hint either way.",
+         "`Ctrl+T` hint either way.\n"
+         "\n"
+         "For a multi-line draft, use a terminal that supports **bracketed paste**, such\n"
+         "as Windows Terminal. GAIA keeps the lines together until you press `Enter`.\n"
+         "If the terminal sends plain keystrokes, each line break can send a message.\n"
+         "In that case, remove the terminal's binding for `Ctrl+V` so GAIA can read\n"
+         "the clipboard directly.",
      "",
      ""},
     {"tui",

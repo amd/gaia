@@ -902,6 +902,27 @@ json BrowserPaneSession::showPane() {
     };
 }
 
+std::string BrowserPaneSession::openRefusal(const std::string& rawUrl) const {
+    try {
+        const std::string url = normalizeBrowserUrl(rawUrl);
+        checkInternetPolicy(url);
+        return postBridge("checkUrl", {{"url", url}}).value("refusal", "");
+    } catch (const BridgeHttpError& e) {
+        if (e.code() == "unknown_op") return "";  // an older desktop app refuses only when it opens the page
+        return e.what();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+std::string BrowserPaneSession::linkTarget(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    if (!meta) return "";
+    const std::string scheme = detail::lowerAscii(meta->href.substr(0, meta->href.find(':')));
+    return scheme == "http" || scheme == "https" || scheme == "file" ? meta->href : "";
+}
+
 json BrowserPaneSession::openUrl(const std::string& rawUrl) {
     const std::string sid = requireSessionId();
     const std::string url = normalizeBrowserUrl(rawUrl);
@@ -2046,8 +2067,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         try {
             if (toolName == "open") {
                 const std::string rawUrl = detail::trimAllSpace(args.value("url", ""));
+                if (const std::string why = openRefusal(rawUrl); !why.empty()) throw std::runtime_error(why);
                 const std::string url = normalizeBrowserUrl(rawUrl);
-                checkInternetPolicy(url);
                 const std::string origin = browserOriginOf(url);
                 if (!originApproved(origin)) {
                     stoppedReason = "Origin " + origin + " is not approved yet; call browser_open directly to request approval.";
