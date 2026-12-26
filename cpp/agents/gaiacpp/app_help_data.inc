@@ -5513,7 +5513,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- the `ask_mode` setting is on (`gaia config set ask_mode true`)\n"
          "- you started it in your home folder or a drive root\n"
-         "- the project has its own instructions for AI agents (`CLAUDE.md`, `AGENTS.md` or a\n"
+         "- the project has its own instructions for agents (`CLAUDE.md`, `AGENTS.md` or a\n"
          "  `.claude` folder) and you haven't trusted it. GAIA asks once, when you start it\n"
          "  there: `y` switches to `accept edits` and lets GAIA use the project's instructions\n"
          "  and skills, `n` keeps `ask`, and `Esc` keeps `ask` this time and asks again next\n"

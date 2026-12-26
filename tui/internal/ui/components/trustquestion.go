@@ -15,7 +15,7 @@ func TrustQuestion(project string, width int) string {
 	inner := max(width-4, 16)
 	wrap := func(s string) string { return WrapText(s, inner) }
 	lines := []string{
-		confirmationTitleStyle.Render(wrap("Trust this project? It has its own instructions for AI agents.")),
+		confirmationTitleStyle.Render(wrap("Trust this project? It has its own instructions for agents.")),
 		confirmationHintStyle.Render(wrap(textutil.SanitizeTerminal(project))),
 		"",
 		confirmationBodyStyle.Render(wrap("Yes: GAIA can use its instructions and skills, and saves files here without asking. Commands still ask.")),
