@@ -686,7 +686,7 @@ const messages: Messages = {
     'untracked.warningChat.one': 'في هذه المحادثة نفّذ GAIA ما يلي: {work}. «التراجع عن الكل» يعيد فقط الملفات التي عدّلها GAIA بنفسه، وما غيّره أو ثبّته ذلك يبقى كما هو.',
     'untracked.warningChat.other': 'في هذه المحادثة نفّذ GAIA ما يلي: {work}. «التراجع عن الكل» يعيد فقط الملفات التي عدّلها GAIA بنفسه، وما غيّرته أو ثبّتته هذه يبقى كما هو.',
     'untracked.work': 'عملًا',
-    'untracked.chip': '{work} خارج التراجع',
+    'untracked.chip': 'التراجع لا يشمل {work}',
     'untracked.and': '{list} و{last}',
     'untracked.sep': '، ',
     'untracked.noDescription': 'بلا وصف',
