@@ -8,14 +8,20 @@ import { placeInLine } from './chatAlerts.core';
 
 let toolActions: Map<string, MessageKey> | null = null;
 
-/** The backend's own words for a tool where they differ from the UI's ("Searching the web" for "Searching web"). */
-export const TOOL_ACTION_ALIASES: Record<string, MessageKey> = {
-    'Searching the web': 'tool.search_web.active',
-};
+/** A narration can name several tools. Without a tool ID the first matching label wins. */
+export const TOOL_ACTION_ALIASES = new Map<MessageKey, string>([
+    ['tool.search_web.active', 'Searching the web'],
+    ['tool.web_search.active', 'Searching the web'],
+    ['tool.query_documents.active', 'Searching your documents'],
+    ['tool.search_indexed_chunks.active', 'Searching your documents'],
+]);
 
 function toolActionMap(): Map<string, MessageKey> {
     if (!toolActions) {
-        toolActions = new Map(Object.entries(TOOL_ACTION_ALIASES));
+        toolActions = new Map();
+        for (const [key, english] of TOOL_ACTION_ALIASES) {
+            if (!toolActions.has(english)) toolActions.set(english, key);
+        }
         for (const [key, english] of Object.entries(enMessages)) {
             if (/^tool\..+\.active$/.test(key) && !english.includes('{') && !toolActions.has(english)) {
                 toolActions.set(english, key as MessageKey);
@@ -26,7 +32,9 @@ function toolActionMap(): Map<string, MessageKey> {
 }
 
 /** The tool label a backend narration opens with ("Writing file"), from its English. */
-function toolAction(text: string): MessageKey | undefined {
+function toolAction(text: string, tool?: string): MessageKey | undefined {
+    const key = `tool.${tool}.active` as MessageKey;
+    if (tool && TOOL_ACTION_ALIASES.get(key) === text) return key;
     return toolActionMap().get(text);
 }
 
@@ -56,11 +64,11 @@ function narrationParam(narration: string): Param {
 }
 
 /** A tool row's narration in the chosen language, its detail kept once and as sent. */
-export function localizeNarration(t: Translate, narration: string): string {
-    const whole = toolAction(narration);
+export function localizeNarration(t: Translate, narration: string, tool?: string): string {
+    const whole = toolAction(narration, tool);
     if (whole) return t(whole);
     const m = /^(.+?): (.+)$/s.exec(narration);
-    const key = m ? toolAction(m[1]) : undefined;
+    const key = m ? toolAction(m[1], tool) : undefined;
     return m && key ? t.bare('live.toolAction', { action: t(key), detail: m[2] }) : narration;
 }
 

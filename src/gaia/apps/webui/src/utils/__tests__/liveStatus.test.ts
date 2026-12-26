@@ -181,6 +181,13 @@ describe('localizeLiveStatus', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
     });
 
+    it.each(['ar', 'de', 'es-419', 'pt-BR'])('translates document searches without a tool ID in %s', (locale) => {
+        const t = translator(locale);
+        expect(localizeNarration(t, 'Searching your documents')).toBe(t('tool.query_documents.active'));
+        const custom = 'Searching your documents for last week’s meeting';
+        expect(localizeNarration(t, custom)).toBe(custom);
+    });
+
     it('localizes browser_wait_for_login narration with detail in Arabic', () => {
         const line = 'Waiting for sign-in in browser: Sign in to GitHub';
         expect(localizeNarration(tEn, line)).toBe(line);

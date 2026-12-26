@@ -34,6 +34,38 @@ const ANSWER = [
 ].join('\n');
 
 describe('text direction in an answer', () => {
+    it.each([
+        ['rtl', 'مقدمة', 'The action items from the Aug 28 meeting are'],
+        ['ltr', 'Introduction', 'البنود المطلوبة هي'],
+    ])('keeps the cursor in the last paragraph in the %s interface', (dir, first, last) => {
+        const content = `${first}\n\n${last}`;
+        const { container, rerender } = render(<div dir={dir}><RenderedContent content={content} isStreaming showCursor /></div>);
+        const paragraph = container.querySelector('.md-content > p:last-child');
+        expect(paragraph).toHaveAttribute('dir', 'auto');
+        expect(paragraph).toHaveTextContent(last);
+        expect(container.querySelectorAll('.cursor')).toHaveLength(1);
+        expect(paragraph?.lastElementChild).toHaveClass('cursor');
+
+        rerender(<div dir={dir}><RenderedContent content={content} /></div>);
+        expect(container.querySelector('.cursor')).toBeNull();
+        expect(container.querySelector('.md-content > p:last-child')).toHaveTextContent(last);
+    });
+
+    it.each(['- item', '```\nexample\n```'])('leaves the cursor outside a final block: %s', (content) => {
+        const { container } = render(<RenderedContent content={content} isStreaming showCursor />);
+        expect(container.querySelector('.md-content > .cursor:last-child')).toBeInTheDocument();
+    });
+
+    it('shows and removes the cursor while the same words stay on screen', () => {
+        const content = 'The next step';
+        const { container, rerender } = render(<RenderedContent content={content} isStreaming />);
+        expect(container.querySelector('.cursor')).toBeNull();
+        rerender(<RenderedContent content={content} isStreaming showCursor />);
+        expect(container.querySelector('p > .cursor')).toBeInTheDocument();
+        rerender(<RenderedContent content={content} isStreaming />);
+        expect(container.querySelector('.cursor')).toBeNull();
+    });
+
     it('gives every paragraph, heading, list item, quote and table dir="auto"', () => {
         const { container } = render(<RenderedContent content={ANSWER} />);
         const blocks = container.querySelectorAll('p, h3, ul, li, blockquote, table');

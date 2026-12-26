@@ -275,7 +275,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
-        const present = tEn(`tool.${bare}.active` as MessageKey);
+        const activeKey = `tool.${bare}.active` as MessageKey;
+        const present = tEn(activeKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
         // A command row names what it ran, and says "Ran" once it has.
         if (COMMAND_TOOLS.has(bare) && step.narration?.startsWith(`${present}: `)) {
@@ -285,7 +286,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         // "Searching web: q" says "Searched web: q" once it worked; a failed call keeps its words.
         if (settled && ranFine(step) && step.narration && !step.modelTitle) {
             const doneKey = `tool.${bare}.done` as MessageKey;
-            for (const said of presentForms(present)) {
+            const alias = TOOL_ACTION_ALIASES.get(activeKey);
+            for (const said of alias ? [present, alias] : [present]) {
                 if (step.narration === said) return t(doneKey);
                 if (step.narration.startsWith(`${said}: `)) {
                     const detail = markStrayDirection(step.narration.slice(said.length + 2));
@@ -299,17 +301,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         const titled = localizeCommandTitle(t, step.narration, settled && !step.active && ranFine(step));
         if (titled) return titled;
     }
-    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare) : toolFallbackLabel(step, t);
 }
 
 /** A finished call that worked: its row can say what it did, in the past tense. */
 function ranFine(step: AgentStep): boolean {
     return step.success === true || (step.success == null && !!step.result);
-}
-
-/** A tool's present-tense label as GAIA's UI writes it, and as the backend may ("Searching the web"). */
-function presentForms(present: string): string[] {
-    return [present, ...Object.entries(TOOL_ACTION_ALIASES).filter(([, key]) => tEn(key) === present).map(([said]) => said)];
 }
 
 /** What a call that never ran would have done, in plain words ("Running command: ls -la", "Listing files in src"); none for a bare tool label. */
@@ -320,7 +317,7 @@ function notRunTitle(step: AgentStep, bare: string | undefined, t: Translate): s
         const titled = localizeCommandTitle(t, step.narration);
         if (titled) return titled;
     }
-    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)));
+    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -1808,7 +1805,9 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 title={
                     ran ? markStrayDirection(ran)
                     : waiting || live ? toolRowText(step, t)
-                    : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
+                    : step.narration && step.narration !== line
+                        ? localizeNarration(t, markStrayDirection(step.narration), step.tool && bareToolName(step.tool))
+                        : undefined
                 }
             >
                 <div className="flow-tool-left">

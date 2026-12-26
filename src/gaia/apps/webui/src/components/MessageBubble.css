@@ -837,13 +837,6 @@
     overflow-wrap: normal;
 }
 
-/* ── Terminal cursor — a solid accent write head ──────────────── */
-/* Sits inline after a closing paragraph so it follows the text. Only that one:
-   an inline list or table drops its indent, then jumps back when the answer ends. */
-.md-content > .cursor { display: inline-block; }
-.md-content > .md-p:has(+ .cursor) {
-    display: inline;
-}
 /* Hide empty pre/code blocks that react-markdown sometimes generates from LLM noise.
  * Also hide empty inline-code elements (e.g. from trailing ``` in LLM output). */
 .md-content > pre:empty,
@@ -854,6 +847,7 @@
     display: none;
 }
 
+/* ── Terminal cursor — a solid accent write head ──────────────── */
 .cursor {
     display: inline-block;
     width: 8px;
