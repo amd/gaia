@@ -613,12 +613,15 @@ class TestMode:
         perms.set_mode(permissions.MODE_ASK)
         assert handler.auto_mode is False
 
-    def test_a_new_chat_starts_in_the_saved_default(self):
-        assert permissions.default_mode() == permissions.MODE_ASK
-        _write_config({"auto_mode": True})
+    def test_a_new_chat_starts_in_auto_unless_another_mode_is_saved(self):
         assert permissions.default_mode() == permissions.MODE_AUTO
-        # Full access, which the TUI also reads, wins over Auto.
-        _write_config({"auto_mode": True, "full_access": True})
+        # A config every save wrote in full, with no choice made, is still Auto.
+        _write_config({"full_access": False, "ask_mode": False})
+        assert permissions.default_mode() == permissions.MODE_AUTO
+        _write_config({"ask_mode": True})
+        assert permissions.default_mode() == permissions.MODE_ASK
+        # Full access, which the TUI also reads, wins over Ask.
+        _write_config({"ask_mode": True, "full_access": True})
         assert permissions.default_mode() == permissions.MODE_FULL_ACCESS
 
     def test_seed_new_session_in_auto(self):
@@ -639,20 +642,21 @@ def client():
 
 
 class TestRoutes:
-    def test_put_default_auto_saves_both_keys(self, client):
+    def test_put_default_saves_both_keys(self, client):
         _write_config({"full_access": True, "default_model": "M"})
         resp = client.put("/api/chat/permissions", json={"mode": "auto"})
         assert resp.status_code == 200
         assert resp.json() == {"default_mode": "auto"}
         saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
-        assert saved["auto_mode"] is True
+        assert saved["ask_mode"] is False
         assert saved["full_access"] is False
         assert saved["default_model"] == "M"
         assert client.get("/api/chat/permissions").json()["default_mode"] == "auto"
 
         client.put("/api/chat/permissions", json={"mode": "ask"})
         saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
-        assert saved["auto_mode"] is False and saved["full_access"] is False
+        assert saved["ask_mode"] is True and saved["full_access"] is False
+        assert client.get("/api/chat/permissions").json()["default_mode"] == "ask"
 
     def test_a_chat_switches_to_auto(self, client):
         sid = client.app.state.db.create_session()["id"]
