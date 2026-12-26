@@ -1580,6 +1580,11 @@ def test_explicit_rate_equations_are_a_source():
     "wording",
     [
         "at USD 150, EUR 162, SEK 14, CHF 170.",
+        "Convert to yen at rates of USD 150, EUR 162, SEK 14, CHF 170.",
+        "Convert to yen. The rates are USD 150, EUR 162, SEK 14, CHF 170.",
+        "Convert to yen. Rates:\nUSD 150\nEUR 162\nSEK 14\nCHF 170",
+        "Convert to yen. Rates:\n- USD: 150\n- EUR: 162\n- SEK: 14\n- CHF: 170",
+        "Rates are:\r\n  * USD 150,\r\n  * EUR 162,\r\n  * SEK 14,\r\n  * CHF 170",
         "Use USD: 150, EUR: 162, SEK: 14, CHF: 170",
         "USD: 150, EUR: 162, SEK: 14, CHF: 170.",
         "Convert at USD 150 and EUR 162, SEK 14 and CHF 170.",
@@ -1601,6 +1606,10 @@ def test_rates_in_the_request_are_a_source(wording):
     "wording",
     [
         "Invoice totals USD 150, EUR 162.",
+        "Invoice totals:\nUSD: 150\nEUR: 162",
+        "Invoice totals:\n- USD: 150\n- EUR: 162",
+        "Rates:\nEUR 162\n\nInvoice totals:\nUSD: 150",
+        "Rates: EUR 162\n\nUSD 150, SEK 14, CHF 170",
         "Convert the invoice totals USD 150, EUR 162 to yen.",
         "Convert the invoice totals (USD 150, EUR 162) to yen.",
         "Convert the following amounts [USD 150, EUR 162] into yen.",
@@ -1619,6 +1628,7 @@ def test_amounts_or_another_pair_cannot_supply_a_dollar_to_yen_rate(wording):
         "Convert to yen at USD 150.",
         "Convert invoices.csv to yen at USD 150.",
         "Convert invoices.csv to yen using USD 150.",
+        "The rate is USD 150.",
     ],
 )
 def test_a_single_rate_in_a_conversion_request_is_a_source(wording):

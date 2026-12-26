@@ -1857,12 +1857,18 @@ _RATE_QUOTE = re.compile(
 )
 
 
+_RATE_LABEL = re.compile(
+    r"\brates?\b(?:[ \t]+(?:of|are|is)\b)?[ \t]*(?::[ \t]*)?"
+    r"(?:\r?\n[ \t]*(?:[-*•][ \t]+)?)?(?:[([][ \t]*)?\Z",
+    re.I,
+)
 _RATE_INTRO = re.compile(
-    r"(?:\b(at|use|using|with|rates?)\b *(?:: *)?|(?:^|[.!?;]) *)\Z", re.I | re.M
+    r"(?:\b(at|use|using|with)\b *(?:: *)?|(?:^|[.!?;]) *)\Z", re.I
 )
 _STATED_RATE = re.compile(rf"\b([A-Z]{{3}})(?: *: *| +)({_NUM})(?!\w|\.\d| *[-/]\d)")
 _RATE_END = re.compile(r" *(?:[.!?;\n]|$)")
 _NEXT_RATE = re.compile(r"(?: *, *| +)(?:and +)?")
+_NEXT_RATE_LINE = re.compile(r"[ \t]*(?:,[ \t]*)?\r?\n[ \t]*(?:[-*•][ \t]+)?")
 _PAIR = re.compile(
     rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}}) *(?:[:=] *)?({_NUM})(?!\w|\.\d| *[-/]\d)"
 )
@@ -1880,7 +1886,7 @@ def _rate_instruction(
     """A list of invoice totals is not a list of exchange rates."""
     intro = _RATE_INTRO.search(prefix.rstrip(" (["))
     label = (intro[1] or "").lower() if intro else ""
-    if label in ("rate", "rates") or (intro and ":" in first):
+    if intro and ":" in first:
         return True
     if many and (label in ("at", "use") or (request and intro)):
         return True
@@ -1908,13 +1914,23 @@ def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, fl
         last = first
         rates = [(first[1], _number(first[2]))]
         following = next(matches, None)
-        while following and _NEXT_RATE.fullmatch(text, last.end(), following.start()):
+        prefix = text[previous_end : first.start()]
+        # Only an explicit rate label extends over consecutive lines. A blank
+        # line or a new heading ends the list before any invoice amounts.
+        labelled = _RATE_LABEL.search(prefix)
+        while following and (
+            _NEXT_RATE.fullmatch(text, last.end(), following.start())
+            or (
+                labelled
+                and _NEXT_RATE_LINE.fullmatch(text, last.end(), following.start())
+            )
+        ):
             rates.append((following[1], _number(following[2])))
             last = following
             following = next(matches, None)
 
-        if _rate_instruction(
-            text[previous_end : first.start()],
+        if labelled or _rate_instruction(
+            prefix,
             first[0],
             len(rates) > 1,
             request,
