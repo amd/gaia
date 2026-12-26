@@ -658,6 +658,178 @@ size_t lastTurnBytes(const bench::MockLlmServer& mock) {
 }
 }  // namespace
 
+namespace {
+
+json countDensePrompt(Rig& rig) {
+    auto reply = json::parse(answer("Saved."));
+    reply["usage"] = {{"prompt_tokens", 120}, {"completion_tokens", 3}, {"total_tokens", 123}};
+    reply["x_lemonade_context"] = {{"last_prompt_tokens", 12000}, {"capacity_tokens", 16384}};
+    rig.mock.pushResponse(reply.dump());
+    return rig.agent->processQuery(std::string(17500, '7'));
+}
+
+constexpr const char* kRefusedForSize = R"({"error":{"message":"request exceeds the available context size"}})";
+
+}  // namespace
+
+TEST(HistoryFolding, TheWholeServerPromptSizesDenseHistoryEvenWhenUsageOmitsCachedTokens) {
+    Rig rig;
+    const auto first = countDensePrompt(rig);
+    ASSERT_EQ(first.at("status"), "success");
+    EXPECT_EQ(first.at("usage").at("prompt_tokens"), 120) << "usage still reports what the provider charged";
+    rig.mock.pushResponse(answer("- saved a list of numbers"));
+    rig.mock.pushResponse(answer("Done."));
+    rig.turn("What did I give you?");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(hs::carriesSummary(firstUserOfLastTurn(rig.mock)));
+}
+
+TEST(HistoryFolding, ANewChatOrDifferentModelDoesNotInheritTheLastPromptsDensity) {
+    for (const std::string change : {"new chat", "setModel", "setConfig"}) {
+        SCOPED_TRACE(change);
+        Rig rig;
+        ASSERT_EQ(countDensePrompt(rig).at("status"), "success");
+        if (change == "new chat") {
+            const auto saved = rig.agent->history();
+            rig.agent->clearHistory();
+            rig.agent->setHistory(saved);
+        } else if (change == "setModel") {
+            rig.agent->setModel("Qwen3.5-4B-GGUF");
+        } else {
+            auto cfg = rig.agent->config();
+            cfg.modelId = "Qwen3.5-4B-GGUF";
+            rig.agent->setConfig(cfg);
+        }
+        rig.mock.pushResponse(answer("Done."));
+        rig.turn("What did I give you?");
+        EXPECT_EQ(summaryCalls(rig.mock), 0u);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(17500, '7'));
+    }
+}
+
+TEST(HistoryFolding, AnOverflowOnTheFirstRequestDropsWholeOlderTurnsAndKeepsTheQuestion) {
+    Rig rig;
+    const std::string dense(18500, '7');
+    rig.agent->setHistory({{MessageRole::USER, dense}, {MessageRole::ASSISTANT, "old reply"},
+                           {MessageRole::USER, "My code is 4719."}, {MessageRole::ASSISTANT, "Noted."}});
+    rig.mock.pushResponse(
+        R"e({"error":{"message":"request (18300 tokens) exceeds the available context size (16384 tokens)"}})e", 400);
+    rig.mock.pushResponse(answer("4719"));
+    const auto result = rig.agent->processQuery("What is my code?");
+    ASSERT_EQ(result.at("status"), "success") << result.dump();
+    EXPECT_EQ(result.at("result"), "4719");
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests[0].find(dense), std::string::npos);
+    EXPECT_EQ(requests[1].find(dense), std::string::npos);
+    EXPECT_EQ(requests[1].find("old reply"), std::string::npos);
+    EXPECT_NE(requests[1].find("My code is 4719."), std::string::npos);
+    EXPECT_EQ(json::parse(requests[1])["messages"].back()["content"], "What is my code?");
+    EXPECT_EQ(countOf(requests[1], hs::kHiddenTurnsNote), 1u);
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("the oldest turns are no longer sent"), std::string::npos);
+}
+
+TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChanges) {
+    for (const std::string change : {"edit", "larger window", "model"}) {
+        SCOPED_TRACE(change);
+        Rig rig;
+        const std::string old(18500, '7');
+        HostChat host{rig, {{MessageRole::USER, old}, {MessageRole::ASSISTANT, "Noted."}}};
+        rig.mock.pushResponse(kRefusedForSize, 400);
+        rig.mock.setResponder([](const std::string&) { return answer("Done."); });
+        host.turn("Question.");
+        ASSERT_EQ(rig.mock.requestCount(), 2);
+        host.turn("Follow-up.");
+        ASSERT_EQ(rig.mock.requestCount(), 3);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\nQuestion.");
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+        if (change == "edit") {
+            host.chat.at(2).content = "Changed question.";
+        } else if (change == "larger window") {
+            auto cfg = rig.agent->config();
+            cfg.contextSize *= 2;
+            rig.agent->setConfig(cfg);
+        } else {
+            rig.agent->setModel("Qwen3.5-4B-GGUF");
+        }
+        host.turn("Another follow-up.");
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), old);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+    }
+}
+
+TEST(HistoryFolding, RateLimitsAndRelayedErrorsRetryWithoutShorteningHistory) {
+    for (int status : {429, 503}) {
+        SCOPED_TRACE(status);
+        Rig rig([](AgentConfig& cfg) { cfg.llmRetries = 1; });
+        const std::string prior(2500, 'p');
+        rig.agent->setHistory({{MessageRole::USER, prior}, {MessageRole::ASSISTANT, "Noted."}});
+        // An intermediary may return 503 and include the original request in its error.
+        const auto error = status == 429
+                               ? R"({"error":{"message":"too many tokens per minute"}})"
+                               : R"({"error":{"message":"too many tokens per minute"},"request":"context_length_exceeded"})";
+        rig.mock.pushResponse(error, status, "0");
+        rig.mock.pushResponse(answer("Done."));
+        const auto result = rig.agent->processQuery("Question.");
+        ASSERT_EQ(result.at("status"), "success") << result.dump();
+        EXPECT_EQ(result.at("rate_limited"), status == 429 ? 1 : 0);
+        EXPECT_EQ(result.at("llm_retries"), 1);
+        EXPECT_EQ(rig.mock.requestCount(), 2);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), prior);
+        EXPECT_EQ(rig.agent->history().front().content, prior);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+        ASSERT_EQ(rig.warnings.size(), 1u);
+        EXPECT_NE(rig.warnings.front().find("retry 1/1"), std::string::npos);
+    }
+}
+
+TEST(HistoryFolding, ASecondStreamingOverflowKeepsTheSummaryAndJustTheCurrentRequest) {
+    Rig rig([](AgentConfig& cfg) { cfg.streaming = true; });
+    rig.mock.enableSseStreaming(true);
+    const auto block = hs::renderBlock(hs::composeSummary({"Use my notes."}, "- fruit", 512));
+    const std::string old(9500, '8');
+    const std::string recent(8500, '7');
+    rig.agent->setHistory({{MessageRole::USER, block + old}, {MessageRole::ASSISTANT, "Old reply."},
+                           {MessageRole::USER, recent}, {MessageRole::ASSISTANT, "Recent reply."}});
+    rig.mock.pushSseError(kRefusedForSize, 400);
+    rig.mock.pushSseError(kRefusedForSize, 400);
+    rig.mock.pushSseStream("data: " R"({"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]})"
+                           "\n\ndata: [DONE]\n\n");
+    const auto result = rig.agent->processQuery("Keep this.");
+    ASSERT_EQ(result.at("status"), "success") << result.dump();
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_EQ(requests[1].find(old), std::string::npos);
+    EXPECT_NE(requests[1].find(recent), std::string::npos);
+    EXPECT_EQ(requests[2].find(recent), std::string::npos);
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), block + hs::kHiddenTurnsNote + "\n\nKeep this.");
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 4u);
+    EXPECT_EQ(rig.warnings.size(), 1u);
+}
+
+TEST(HistoryFolding, ARejectedCurrentRequestDoesNotDiscardPreviousTurns) {
+    Rig rig;
+    const std::string old(1200, '8');
+    rig.agent->setHistory({{MessageRole::USER, old}, {MessageRole::ASSISTANT, "Old reply."}});
+    rig.mock.pushResponse(kRefusedForSize, 400);
+    rig.mock.pushResponse(kRefusedForSize, 400);
+    const std::string dense(18500, '7');
+    const auto result = rig.agent->processQuery(
+        std::vector<Message>{{MessageRole::USER, dense}, {MessageRole::USER, "Keep both questions."}});
+    EXPECT_EQ(result.at("status"), "error");
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests[1].find(old), std::string::npos);
+    EXPECT_NE(requests[1].find(dense), std::string::npos);
+    EXPECT_NE(requests[1].find("Keep both questions."), std::string::npos);
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+    const auto kept = rig.agent->history();
+    ASSERT_FALSE(kept.empty());
+    EXPECT_EQ(kept.front().content, old);
+}
+
 TEST(HistoryFolding, AFlagshipSizedPromptInA32KWindowStillLeavesRoomToSummarize) {
     Rig rig;
     useLongPrompt(rig);
