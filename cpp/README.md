@@ -364,6 +364,7 @@ The public headers, and which ones are stable:
 | `gaia/shell_audit.h` | Experimental | The record of shell commands run with nobody asked first (Full access), kept in the file and line format the Python agent uses (audit_shell_command in src/gaia/security.py) |
 | `gaia/shell_guard.h` | Experimental | What a shell command will touch, worked out before it runs |
 | `gaia/skill.h` | Experimental | SKILL.md parser, writer, and validator |
+| `gaia/skill_permissions.h` | Experimental | `<domain>:<level>[:scope]` permission parser, local-capability refusal gate, and MCP/network connector bridge |
 | `gaia/skill_library.h` | Experimental | SkillLibrary: finds `SKILL.md` skills, lists them in the prompt and loads them on demand |
 | `gaia/skill_overlay.h` | Experimental | The learned overlay on an authored skill: corrections kept in agent memory (the skill_deltas table) and composed over SKILL.md when the skill loads |
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |

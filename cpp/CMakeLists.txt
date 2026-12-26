@@ -333,6 +333,7 @@ add_library(gaia_core
     src/approval_text.cpp
     src/chunking.cpp
     src/skill.cpp
+    src/skill_permissions.cpp
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
@@ -795,6 +796,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_json_event_handler.cpp
         tests/test_chunking.cpp
         tests/test_skill.cpp
+        tests/test_skill_permissions.cpp
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
