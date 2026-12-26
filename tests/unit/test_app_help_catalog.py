@@ -198,6 +198,14 @@ def test_search_keeps_to_the_app_it_is_asked_about():
     assert app_help.search("zxqv", ("agent_ui", "tui")) == []
 
 
+def test_finding_files_on_my_computer_explains_folder_access():
+    results = app_help.search("find files on my computer", ("agent_ui",))
+    text = "\n".join(section.text for section in results)
+    assert "**Add a folder**" in text
+    assert "**Deny**" in text
+    assert "deep search across all drives" not in text
+
+
 def test_three_results_are_three_subjects():
     titles = [s.title for s in app_help.search("undo file changes", ("agent_ui",))]
     assert len(titles) == len(set(titles)) == app_help.MAX_SECTIONS

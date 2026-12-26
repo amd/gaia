@@ -1455,7 +1455,7 @@ Deleting a chat deletes its copies.
     | `documents` | Documents it drew passages from: `name` (the name the file was attached under, not the upload copy's ID), `path`, `pages`, `passages`. |
     | `files` | Files it created or changed and that still exist: `path`, `name`, `openable` (false for scripts, programs and web pages), `mtime` (when the turn ended). |
     | `sites` | Hosts GAIA's web tools contacted. |
-    | `outputs` | What it made besides files, for the session panel's Outputs: `kind` (`image`, `document` indexed, `memory` saved, `schedule` created, `audio` generated or read aloud), `name`, and `path`, `detail` or `ref` (a memory's id) where they apply. An `audio` item saved where the user asked also carries `copy_of`, the path of GAIA's own copy. |
+    | `outputs` | What it made besides files, for the session panel's Outputs: `kind` (`image`, `document` newly indexed, `memory` saved, `schedule` created, `audio` generated or read aloud), `name`, and `path`, `detail` or `ref` (a memory's id) where they apply. An `audio` item saved where the user asked also carries `copy_of`, the path of GAIA's own copy. |
     | `live_data` | `attempted` and `failed` counts for the internet tools. All failed means the answer has no live data. |
     | `model` | `remote`, `provider`, `provider_name`, `name`. Absent when the location could not be determined. |
     | `cost` | `kind`: `local`, `estimate` (with `usd`, at list price), `unknown` (no known price), `unreported` (the model is priced but no usage came back, such as a stopped answer), or `no_reply` (a cloud turn that was stopped or failed before any reply, which spending leaves out). |
@@ -2008,10 +2008,12 @@ agent at once, so they take effect on its next step.
     `kind` is `file`, `export`, `image`, `audio`, `document`, `memory` or
     `schedule`. An `audio` item's `detail` is what it was made from: the
     prompt for music or a sound effect, the source document for a read-aloud.
-    A file appears once, at the latest turn that changed it. `state` is
-    `undone` when Undo restored its turn and `gone` when it is no longer on
-    disk. `openable` is false for scripts, programs and web pages, which only
-    show in their folder. `created_at` is UTC. Built from each answer's turn
+    Re-indexing a document already attached when the turn started adds no
+    output. A file appears once, at its latest change still in effect. If
+    all its changes were undone, the latest one appears with `state` set to
+    `undone`. A file that disappeared from disk is marked `gone`. `openable`
+    is false for scripts, programs and web pages, which only show in their
+    folder. `created_at` is UTC. Built from each answer's turn
     summary (`turn_summary.outputs`) and the undo snapshots, so it survives a
     restart.
   </Accordion>
@@ -3484,6 +3486,10 @@ plan and make one set of choices.
     `false`. `POST /api/setup/chat-model`, `/vision-model`, `/models/skip` and
     `/models/remove` take the same query for the plan they return, and
     `/models/skip` checks the model against that plan.
+    On GET, pass `skip_embedding_model=true` to preview skipping the
+    search download or `false` to include it. The preview leaves saved
+    choices alone. An installed search model still counts toward memory
+    when the selected features use it.
 
     Each `catalog` entry says `support` (`verified`, `untested`, or null for an
     optional model), `reads_images`, `feature_tier` and `source`, and
@@ -3498,9 +3504,11 @@ plan and make one set of choices.
     left to download, `downloaded`, `recommended`, `selected`, `skipped`,
     `chat_choice`, `gaia_model` (GAIA's own model, not one only this
     Lemonade has), and `fits` with `need_gb` / `capacity_gb` / `fit_reason`;
-    every `*_gb` field is decimal GB; the memory figures are converted from
-    the GiB Lemonade reports, the same way `/api/gpu-memory` converts them, so
-    the two read the same number for the same PC),
+    every `*_gb` field uses decimal GB). The entry's `capacity_gb` is its
+    device's memory pool. The plan's `capacity_gb` reserves room for other
+    apps on PCs that share RAM. A model with `fits=true` and `tight=true`
+    fits in the pool but exceeds this budget. An NPU model uses its own
+    pool. The plan also reports
     `disk` (`path`, `free_gb`, `source`), `disk_warning`, and `skipped_models`.
     `npu` says whether this PC has an NPU (`present`), whether a model can run
     on it now (`ready`), and what stops it (`problems`, each `code`, `title`,
@@ -3920,6 +3928,10 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     (`Qwen4-35B-A3B-GGUF`, `Gemma-4-E4B-it-GGUF` and the configured default);
     cloud providers list their own. Recommended models come first with a
     `rank`, `note`, and the measured `evidence` behind the pick.
+
+    The local response gives `memory_gb` for the device and `capacity_gb`
+    for models after reserving room for other apps. Both use decimal GB and
+    can be `null` when hardware information is unavailable.
 
     Each local model also carries `display_name`; `state` (`loaded`,
     `downloaded` or `not_downloaded`); `placement` — `label` such as

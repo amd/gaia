@@ -149,8 +149,8 @@ Under each answer, a line says how long it took and where it ran, for example "A
 
 - **The line under an answer** says how long it took and where it ran
   ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).
-  Time a permission prompt spent waiting for you is left out of that figure and
-  listed on its own ("Waited 1 min 20 s for you").
+  GAIA leaves out the time you spend answering a question or a permission
+  prompt and lists it separately ("Waited 1 min 20 s for you").
   Hover or click it for the rest: when the first word came, how many steps GAIA
   took, and the exact numbers, including the tokens the whole turn read and
   wrote across every model call. "Steps" is the agent's own count, the same
@@ -551,6 +551,11 @@ and how much the new size holds:
 - GAIA summarizes older turns itself when the next message
   needs the room, so the panel says so and **Switch anyway** changes the size
   without hiding any.
+
+If a local model's window shrinks during a request on a server GAIA manages,
+the default agent tries once to restore the size and retry the same step.
+Completed tools don't run again. If the request still won't fit, GAIA tries
+to shorten earlier results to make room.
 
 A cloud model's window is its provider's, so the section shows no size to pick.
 
