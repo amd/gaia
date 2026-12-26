@@ -179,7 +179,7 @@ export function TryChips({ cards = [], onPick, disabled, pending = false }: TryC
                             <StarterPrint topic={topic} />
                         </span>
                         <Icon size={14} aria-hidden="true" />
-                        <span dir="auto">{title}</span>
+                        <span><bdi>{title}</bdi></span>
                     </button>
                 );
             })}
