@@ -198,9 +198,9 @@ func TestAnUnreadableSettingIsShownNotReadAsOff(t *testing.T) {
 func TestLaunchFlagsAreShown(t *testing.T) {
 	old := launch
 	defer func() { launch = old }()
-	SetLaunch(Launch{Diagnostics: true, TracePath: "/tmp/t.jsonl", ControlAPI: true})
+	SetLaunch(Launch{Diagnostics: true, LogPath: "/g/logs/gaia-tui.log", TracePath: "/tmp/t.jsonl", ControlAPI: true})
 	got := view(newWith((&fakeStore{}).store(), Session{}, 120, 40))
-	for _, want := range []string{"Diagnostics log on", "Event trace on /tmp/t.jsonl", "Control API on"} {
+	for _, want := range []string{"Diagnostics log on /g/logs/gaia-tui.log", "Event trace on /tmp/t.jsonl", "Control API on"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}

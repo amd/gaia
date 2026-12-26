@@ -85,17 +85,19 @@ def test_bundles_daemon_lemonade_and_sidecar_logs(install):
     assert members["lemonade/lemond.log"] == b"lemond\n"
 
 
-def test_a_moved_home_still_bundles_the_terminal_ui_log(install, monkeypatch):
+def test_a_moved_home_bundles_its_logs_and_the_older_ones(install, monkeypatch):
     tmp_path, _ = install
     logs = tmp_path / ".gaia" / "logs"
     logs.mkdir()
-    (logs / "gaia-tui.log").write_bytes(b"tui\n")
+    (logs / "gaia-tui.log").write_bytes(b"older\n")
     moved = tmp_path / "moved"
     (moved / "logs").mkdir(parents=True)
-    (moved / "logs" / "other.log").write_bytes(b"other\n")
+    (moved / "logs" / "gaia-tui.log").write_bytes(b"current\n")
     monkeypatch.setenv("GAIA_HOME", str(moved))
 
-    assert {"logs/gaia-tui.log", "logs/other.log"} <= set(_bundle(tmp_path))
+    members = _bundle(tmp_path)
+    assert members["logs/gaia-tui.log"] == b"current\n"
+    assert members["older-logs/gaia-tui.log"] == b"older\n"
 
 
 def test_no_secrets_and_no_state_files(install):

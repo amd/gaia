@@ -442,9 +442,9 @@ colour support, and the TUI then emits no escape sequences at all. It reads as
 |---|---|
 | TUI control/state log | `$GAIA_TUI_HOME/gaia-tui.log` |
 | Agent debug log | `~/.gaia/logs/gaia-agent.log` (`gaia-agent` only; `gaiacpp` writes its log lines to stderr, see the next row) |
-| Output of an agent that died | `~/.gaia/logs/agent-exit.log`, or `$GAIA_TUI_HOME/agent-exit.log`: the last 64 KB an agent the TUI runs wrote to stderr, added when it exits mid-turn. The error in the chat names the file. Past 1 MB it starts over and keeps one `.1` copy |
+| Output of an agent that died | `~/.gaia/logs/agent-exit.log` (under `$GAIA_HOME` when it is set), or `$GAIA_TUI_HOME/agent-exit.log`: the last 64 KB an agent the TUI runs wrote to stderr, added when it exits mid-turn. The error in the chat names the file. Past 1 MB it starts over and keeps one `.1` copy |
 | Lemonade (embedded) | `~/.gaia/lemonade/lemond.log` |
-| Event trace | `~/.gaia/traces/<ts>-<agent>.jsonl` via `--trace` |
+| Event trace | `~/.gaia/traces/<ts>-<agent>.jsonl` (under `$GAIA_HOME` when it is set) via `--trace` |
 
 The agent log is where tool calls live, with arguments and results:
 

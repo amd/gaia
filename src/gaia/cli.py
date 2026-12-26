@@ -9044,8 +9044,9 @@ def _diag_log_files(gaia_dir):
     ]
     files.append((gaia_log_path(), ""))
     # An older terminal UI logged to ~/.gaia/logs whatever GAIA_HOME said.
-    for home in dict.fromkeys((gaia_home(), default_gaia_home())):
-        files += [(p, "logs/") for p in sorted((home / "logs").glob("*.log"))]
+    homes = dict.fromkeys((gaia_home(), default_gaia_home()))
+    for home, arcdir in zip(homes, ("logs/", "older-logs/")):
+        files += [(p, arcdir) for p in sorted((home / "logs").glob("*.log"))]
     files.append((daemon_paths.log_path(), "host/"))
     files.append((lemonade_home() / "lemonade" / "lemond.log", "lemonade/"))
     files.append((gaia_home() / "discord" / "bridge.log", "discord/"))

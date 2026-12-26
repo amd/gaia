@@ -26,6 +26,8 @@ type ClosedMsg struct{}
 type Launch struct {
 	// Diagnostics is --dev: the session log and an agent that logs at DEBUG.
 	Diagnostics bool
+	// LogPath is the session log's file.
+	LogPath string
 	// TracePath is where --trace records every event, or "".
 	TracePath string
 	// ControlAPI is --control or --dev: a script can drive this session.
@@ -396,7 +398,7 @@ func (m Model) View() string {
 		trace = "on    " + m.launch.TracePath
 	}
 	lines = append(lines, "", title.Render("This launch"),
-		"  Diagnostics log   "+onOff(m.launch.Diagnostics)+"   "+hintFor(m.launch.Diagnostics, "--dev", "~/.gaia/logs/gaia-tui.log"),
+		"  Diagnostics log   "+onOff(m.launch.Diagnostics)+"   "+hintFor(m.launch.Diagnostics, "--dev", m.launch.LogPath),
 		"  Event trace       "+trace,
 		"  Control API       "+onOff(m.launch.ControlAPI)+"   "+hintFor(m.launch.ControlAPI, "--control", "a script can drive this session"),
 	)
