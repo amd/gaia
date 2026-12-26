@@ -96,7 +96,10 @@ def _check_id(kind: str, value: str) -> str:
 
 def new_turn_id() -> str:
     """A fresh turn id, starting with the time so turns sort by when they ran."""
-    return f"{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    now = time.time_ns()
+    second = time.strftime("%Y%m%d%H%M%S", time.localtime(now // 10**9))
+    # Two short turns can start within one second.
+    return f"{second}-{now // 1000 % 10**6:05x}{uuid.uuid4().hex[:3]}"
 
 
 def _now_iso() -> str:

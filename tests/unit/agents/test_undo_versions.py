@@ -7,7 +7,9 @@ The record is built here in gaiacpp's shape;
 """
 
 import hashlib
+import itertools
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -139,6 +141,15 @@ def test_undo_all_goes_back_past_a_mid_turn_change_to_before_the_chat(root, targ
     _turn(root, target, after=b"three", turn_id="t3")
     result = fs.restore_session(SID, root=root, original_paths=[str(target)])
     assert target.read_bytes() == b"original" and _kept(result) == [b"mine"]
+
+
+def test_turns_within_one_second_keep_their_order(root, target, monkeypatch):
+    start = 1_790_000_000 * 10**9
+    ticks = itertools.count(start, 10**6)
+    monkeypatch.setattr(fs.time, "time_ns", lambda: next(ticks))
+    ids = [fs.new_turn_id() for _ in range(40)]
+    assert ids == sorted(ids) and len({i.split("-")[0] for i in ids}) == 1
+    assert all(re.match(fs.TURN_ID_PATTERN, i) for i in ids)
 
 
 def test_an_edit_that_ends_as_the_later_version_is_still_offered(root, target):
