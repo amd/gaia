@@ -1858,7 +1858,7 @@ _RATE_QUOTE = re.compile(
 
 
 _RATE_INTRO = re.compile(
-    r"\b(?i:at|use|rates?)\b *(?:: *)?|(?:^|[.!?;]) *(?=[A-Z]{3} *:)", re.M
+    r"(?:\b(at|use|using|with|rates?)\b *(?:: *)?|(?:^|[.!?;]) *)\Z", re.I | re.M
 )
 _STATED_RATE = re.compile(rf"\b([A-Z]{{3}})(?: *: *| +)({_NUM})(?!\w|\.\d| *[-/]\d)")
 _RATE_END = re.compile(r" *(?:[.!?;\n]|$)")
@@ -1874,26 +1874,53 @@ _BASE_RATES = re.compile(
 )
 
 
-def _stated_rates(text: str) -> Iterable[Tuple[str, float]]:
-    """Read a run of rates after an explicit instruction, not other invoice totals."""
-    for intro in _RATE_INTRO.finditer(text):
-        match = _STATED_RATE.match(text, intro.end())
-        if not match:
-            continue
-        # "Fixed at USD 150" and "use USD 150 for invoice A" are ambiguous.
-        # A single bare quote needs a rate label or a complete instruction.
-        first = match
-        rates = []
-        while match:
-            currency, value = match.groups()
-            rates.append((currency, _number(value)))
-            separator = _NEXT_RATE.match(text, match.end())
-            match = separator and _STATED_RATE.match(text, separator.end())
-        label = intro[0].lower().strip(" :")
-        if len(rates) > 1 or label in ("rate", "rates") or ":" in first[0]:
+def _rate_instruction(
+    prefix: str, first: str, many: bool, request: bool, ends: bool
+) -> bool:
+    """A list of invoice totals is not a list of exchange rates."""
+    intro = _RATE_INTRO.search(prefix.rstrip(" (["))
+    label = (intro[1] or "").lower() if intro else ""
+    if label in ("rate", "rates") or (intro and ":" in first):
+        return True
+    if many and (label in ("at", "use") or (request and intro)):
+        return True
+    # A dot in a file name does not end a conversion instruction.
+    sentence = re.split(r"[.!?](?=\s)|\n", prefix)[-1]
+    converts = re.search(r"\bconvert\b", sentence, re.I)
+    # "Convert USD 150, EUR 162 to yen" names amounts. A bracketed
+    # list after the conversion instruction can instead give the rates.
+    if many and request and converts and prefix.rstrip().endswith(("(", "[")):
+        return True
+    return ends and (
+        label == "use" or (label in ("at", "using", "with") and bool(converts))
+    )
+
+
+def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, float]]:
+    """Read single rates without borrowing the quote currency of a pair."""
+    text = _PAIR.sub(" ", text)
+    matches = iter(_STATED_RATE.finditer(text))
+    first = next(matches, None)
+    previous_end = 0
+    while first:
+        last = first
+        rates = [(first[1], _number(first[2]))]
+        following = next(matches, None)
+        while following and _NEXT_RATE.fullmatch(text, last.end(), following.start()):
+            rates.append((following[1], _number(following[2])))
+            last = following
+            following = next(matches, None)
+
+        if _rate_instruction(
+            text[previous_end : first.start()],
+            first[0],
+            len(rates) > 1,
+            request,
+            bool(_RATE_END.match(text, last.end())),
+        ):
             yield from rates
-        elif label == "use" and _RATE_END.match(text, first.end()):
-            yield from rates
+        previous_end = last.end()
+        first = following
 
 
 def _rate_evidence(
@@ -1933,7 +1960,7 @@ def _conversion_target(blocks: Sequence[Block], claim: _Claim) -> str:
     if not 0 <= col < len(header):
         return ""
     target = re.fullmatch(
-        r"(?:(?:amount|total)[ _-])?([a-z]{3})", header[col].strip(), re.I
+        rf"(?:(?:amount|total)[ _-])?({_CODES})", header[col].strip(), re.I
     )
     return target[1].upper() if target else ""
 
@@ -2036,7 +2063,7 @@ def _mark_conversions(
     # independent evidence for the new file or a copied script literal.
     rates = independent + "\n\n" + context
     quotes, pairs = _rate_evidence(rates)
-    quotes.update(_stated_rates(query))
+    quotes.update(_stated_rates(query, request=True))
     quotes.update(_stated_rates(context))
     amounts = _Corpus(_money_evidence(independent)).numbers
     for currency, rate, divide, row in _conversion_rows(blocks, claims, factors):

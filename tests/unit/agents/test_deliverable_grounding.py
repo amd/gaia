@@ -1583,11 +1583,61 @@ def test_explicit_rate_equations_are_a_source():
         "Use USD: 150, EUR: 162, SEK: 14, CHF: 170",
         "USD: 150, EUR: 162, SEK: 14, CHF: 170.",
         "Convert at USD 150 and EUR 162, SEK 14 and CHF 170.",
+        "Convert to yen using USD 150, EUR 162, SEK 14, CHF 170.",
+        "Convert with USD 150, EUR 162, SEK 14, CHF 170.",
+        "Convert these to yen (USD 150, EUR 162, SEK 14, CHF 170).",
+        "Convert these to yen [USD 150, EUR 162, SEK 14, CHF 170].",
+        "Convert invoices.csv to yen. Rates: (USD 150, EUR 162, SEK 14, CHF 170).",
+        "Convert invoices.csv to yen. Rates: [USD 150, EUR 162, SEK 14, CHF 170].",
         "1 USD is 150 yen. 1 EUR is 162 yen. 1 SEK is 14 yen. 1 CHF is 170 yen.",
     ],
 )
 def test_rates_in_the_request_are_a_source(wording):
     assert _yen_findings(request=wording) == []
+
+
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "Invoice totals USD 150, EUR 162.",
+        "Convert the invoice totals USD 150, EUR 162 to yen.",
+        "Convert USD 150, EUR 162 to yen.",
+        "EUR/USD 150, GBP 190.",
+        "Rates: EUR / USD 150, GBP 190.",
+    ],
+)
+def test_amounts_or_another_pair_cannot_supply_a_dollar_to_yen_rate(wording):
+    assert "187500.00" in _yen_findings(request=wording)[0].note
+
+
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "Convert to yen at USD 150.",
+        "Convert invoices.csv to yen at USD 150.",
+        "Convert invoices.csv to yen using USD 150.",
+    ],
+)
+def test_a_single_rate_in_a_conversion_request_is_a_source(wording):
+    assert (
+        _yen_findings(
+            request=wording,
+            output="invoice,currency,amount,amount_jpy\nF-1001,USD,1250,187500.00\n",
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("header", ["amount_yen", "amount_due", "total_net"])
+def test_an_unknown_column_suffix_does_not_contradict_a_pair(header):
+    assert (
+        _yen_findings(
+            shown="USD/JPY 150.25",
+            script=JPY_CODE.replace('"USD":150', '"USD":150.25'),
+            output=f"invoice,currency,amount,{header}\nF-1001,USD,1250,187812.50\n",
+        )
+        == []
+    )
 
 
 def test_an_unrelated_request_number_or_another_currency_is_not_a_rate():
