@@ -3,11 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 // One line a visitor copies into their own AI agent (Claude, ChatGPT, Cursor…)
-// to have it read /llms.txt and explain GAIA. The prompt is server-rendered so
+// to help them build their first GAIA agent. The prompt is server-rendered so
 // it can be selected and copied without JS; the script only adds the button.
 //
-// What is copied is exactly what is shown: the button carries no text of its
-// own and reads the visible line, so the two cannot differ.
+// Copy the visible prompt so visitors can check exactly what they are sharing.
 
 import { AGENT_PROMPT } from '../data/site';
 
@@ -18,21 +17,20 @@ interface Props {
 const { class: className = '' } = Astro.props;
 ---
 
-<section aria-labelledby="agent-prompt-title" class:list={['g-card bg-g-bg2 p-[22px] sm:p-[30px]', className]}>
-  <h3 id="agent-prompt-title" class="g-h-card">Or ask your own AI agent</h3>
+<section id="agent-prompt" aria-labelledby="agent-prompt-title" class:list={['g-card bg-g-bg2 p-[22px] sm:p-[30px]', className]}>
+  <h3 id="agent-prompt-title" class="g-h-card">Build with your AI assistant</h3>
   <p class="g-body mt-2 max-w-[640px]">
-    Paste this into Claude, ChatGPT, Cursor or any agent that can read a web page. It reads
-    <a href="/llms.txt" class="prose-link">amd-gaia.ai/llms.txt</a>, a short guide written for
-    agents, and can then explain GAIA, install it once you agree, and help you build with it.
+    Paste this prompt into Codex, ChatGPT or any assistant that can open
+    <a href="/llms.txt" class="prose-link">GAIA’s guide for agents</a>.
   </p>
 
-  <div class="g-cmd mt-5 items-start justify-between gap-3 py-3 pr-2">
+  <div class="g-cmd mt-5 flex-col items-start justify-between gap-3 py-3 sm:flex-row sm:items-center">
     <p class="min-w-0 whitespace-normal break-words leading-[1.6]" data-agent-prompt>{AGENT_PROMPT}</p>
     <button
       type="button"
       data-copy-agent-prompt
-      aria-label="Copy the prompt"
-      class="flex-none rounded-g-btn border border-g-border px-2 py-1.5 text-g-code-faint transition-colors hover:border-g-code-accent/45 hover:text-g-code-text"
+      hidden
+      class="min-h-11 flex-none items-center gap-2 rounded-g-btn border border-g-border px-3 py-2 text-g-code-faint transition-colors hover:border-g-code-accent/45 hover:text-g-code-text"
     >
       <svg data-icon-copy class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
         <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
@@ -40,6 +38,7 @@ const { class: className = '' } = Astro.props;
       <svg data-icon-done class="hidden h-3.5 w-3.5 text-g-code-accent" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M20 6 9 17l-5-5"/>
       </svg>
+      Copy prompt
     </button>
   </div>
   <!-- Announces the result of the copy to screen readers; empty until pressed. -->
@@ -51,6 +50,8 @@ const { class: className = '' } = Astro.props;
   const line = document.querySelector<HTMLElement>('[data-agent-prompt]');
   const status = document.querySelector<HTMLElement>('[data-agent-prompt-status]');
   if (btn && line && status) {
+    btn.hidden = false;
+    btn.classList.add('inline-flex');
     let timer = 0;
     const flip = (ok: boolean) => {
       btn.querySelector('[data-icon-copy]')?.classList.toggle('hidden', ok);
@@ -65,7 +66,7 @@ const { class: className = '' } = Astro.props;
         // Ctrl/Cmd+C still works, and say so instead of faking success.
         getSelection()?.selectAllChildren(line);
         flip(false);
-        status.textContent = 'Copy failed. The prompt is selected: press Ctrl+C or Cmd+C.';
+        status.textContent = 'Copy failed. Use your device’s Copy command on the selected prompt.';
         return;
       }
       flip(true);

@@ -260,6 +260,8 @@ describe('structured data', () => {
 describe('the prompt a visitor pastes into their agent', () => {
   it('points at /llms.txt and asks for consent before anything runs', () => {
     expect(AGENT_PROMPT).toContain('https://amd-gaia.ai/llms.txt');
+    expect(AGENT_PROMPT).toContain('explain GAIA and help me build my first local agent');
+    expect(AGENT_PROMPT.length).toBeLessThanOrEqual(120);
     expect(AGENT_PROMPT).toContain('Ask me before running anything.');
     expect(AGENT_PROMPT).not.toMatch(/\binstall it\b|\bset it up\b/i);
   });

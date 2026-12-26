@@ -73,7 +73,7 @@ link against `docs/docs.json`, and that nothing in the files reads as an instruc
 to install without asking. The `website-router` Worker serves the Markdown copy of
 `/` and `/hub` to a client that asks for `text/markdown`.
 
-The landing page's "Or ask your own AI agent" block (`AgentPrompt.astro`) is the
+The landing page's [Build with your AI assistant](https://amd-gaia.ai/#agent-prompt) block (`AgentPrompt.astro`) is the
 one-line prompt a visitor pastes into their agent; it points at `/llms.txt`.
 
 ## Project Structure
