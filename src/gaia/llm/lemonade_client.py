@@ -55,6 +55,12 @@ from gaia.harness_modes import (
 )
 from gaia.home import default_gaia_home
 from gaia.llm import call_ledger, stream_watchdog
+from gaia.llm.cpu_matrices import (
+    cpu_placements,
+    model_files,
+    with_cpu_matrices,
+    without_cpu_matrices,
+)
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
@@ -1200,7 +1206,8 @@ def with_gpu_token_embd(args: str) -> str:
 
 
 def without_gpu_token_embd(args: str) -> str:
-    """*args* without GAIA's Vulkan placement, for a load on another backend."""
+    """*args* without GAIA's Vulkan placements, for a load on another backend."""
+    # Embedders also use this helper. Preserve their explicit CPU overrides.
     return " ".join(args.replace(GPU_TOKEN_EMBD_ARGS, " ").split())
 
 
@@ -1255,7 +1262,16 @@ def users_llamacpp_args(catalog_entry: Optional[Dict[str, Any]]) -> Optional[str
     args = options.get("llamacpp_args")
     if not isinstance(args, str) or not args.strip():
         return None
-    if " ".join(args.split()) in _GAIA_SAVED_CHAT_ARGS:
+    cleaned = " ".join(args.split())
+    if cleaned in _GAIA_SAVED_CHAT_ARGS:
+        return None
+    # Historical presets never included automatic placement. A user's
+    # --parallel 1 plus a tensor override is still a custom configuration.
+    base = without_cpu_matrices(cleaned)
+    if base != cleaned and without_gpu_token_embd(base) in (
+        CHAT_LLAMACPP_ARGS,
+        COMPACT_LLAMACPP_ARGS,
+    ):
         return None
     return args.strip()
 
@@ -1313,7 +1329,7 @@ def _recent_crash(key: tuple) -> Optional[Tuple[float, str]]:
 
 def _load_args_hint(sent_args: Optional[str], users_args: Optional[str]) -> str:
     """Which llama.cpp args the failed load used, and how the user changes them."""
-    if sent_args and without_gpu_token_embd(sent_args) in (
+    if sent_args and without_gpu_token_embd(without_cpu_matrices(sent_args)) in (
         CHAT_LLAMACPP_ARGS,
         COMPACT_LLAMACPP_ARGS,
     ):
@@ -8144,6 +8160,58 @@ class LemonadeClient:
             backend = llamacpp.get("default_backend")
         return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
 
+    def _matrices_kept_on_cpu(
+        self, model_name: str, backend: Optional[str]
+    ) -> List[str]:
+        """Overrides that keep AMD's Windows Vulkan driver off shaders it crashes on."""
+        from gaia.llm.lemonade_embedded import _models_dir
+        from gaia.llm.model_fit import ModelFitError, reported_gpus
+
+        if sys.platform != "win32" or not _is_local_url(self.base_url):
+            return []
+        try:
+            info = self.get_hardware_info()
+            if backend is None:
+                llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
+                backend = llamacpp.get("default_backend")
+            if backend != "vulkan" or not any(
+                gpu.vendor == "AMD" for gpu in reported_gpus(info)
+            ):
+                return []
+            entry = next(
+                (
+                    m
+                    for m in self.list_models(show_all=True).get("data", [])
+                    if _model_ids_match(m.get("id"), model_name)
+                ),
+                {},
+            )
+            files = model_files(entry.get("checkpoint") or "", _models_dir())
+            if not files:
+                raise ValueError("its file was not found")
+            return cpu_placements(files)
+        except LemonadeAuthError:
+            raise
+        except (LemonadeClientError, ModelFitError, OSError, ValueError) as e:
+            self.log.warning(
+                f"Could not check {model_name} for matrices this PC's graphics driver "
+                f"can crash on ({e}); loading it as usual. If the model server stops "
+                f"on a message, see {LOAD_CRASH_HELP_URL}"
+            )
+            return []
+
+    def _keep_matrices_on_cpu(
+        self, request_data: Dict[str, Any], model_name: str, backend: Optional[str]
+    ) -> None:
+        """Add the CPU placement to a ``/load`` body, once however often it is asked."""
+        on_cpu = self._matrices_kept_on_cpu(model_name, backend)
+        # A repair can replace a file with one needing no placements at all.
+        args = without_cpu_matrices(request_data["llamacpp_args"])
+        request_data["llamacpp_args"] = with_cpu_matrices(args, on_cpu)
+        if on_cpu and configured_lemonade_url():
+            # A server GAIA doesn't run gets them for this load only.
+            request_data.pop("save_options", None)
+
     def _post_embedder_load(
         self,
         url: str,
@@ -12146,6 +12214,7 @@ class LemonadeClient:
         # Only GAIA's own chat flag sets: embedders are tiny and never need
         # --override-tensor token_embd=Vulkan0 (which fails with unknown buffer
         # type when Vulkan0 isn't exposed), and callers' explicit args stay as-is.
+        places_matrices = False
         if not users_args and gaia_chat_args:
             backend = request_data.get("llamacpp_backend") or saved_backend
             if (
@@ -12155,12 +12224,20 @@ class LemonadeClient:
                 and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
+            places_matrices = backend is None or backend == "vulkan"
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args
         if ctx_size is not None:
             request_data["ctx_size"] = ctx_size
         if save_options:
             request_data["save_options"] = save_options
+
+        def place_matrices() -> None:
+            # Asked again after a download: only then is there a file to read.
+            if places_matrices:
+                self._keep_matrices_on_cpu(request_data, model_name, backend)
+
+        place_matrices()
         url = f"{self.base_url}/load"
 
         crash_key = _crashed_load_key(self.base_url, request_data, users_args)
@@ -12228,6 +12305,7 @@ class LemonadeClient:
                 try:
                     # First attempt: resume download
                     if self._consume_pull_stream(model_name, "resume"):
+                        place_matrices()
                         # Retry loading
                         response = self._post_load_with_transient_retry(
                             url, request_data, timeout, model_name, load_retries
@@ -12284,6 +12362,7 @@ class LemonadeClient:
                             f"{_emoji('📥', '[FRESH]')} Starting fresh download..."
                         )
                         if self._consume_pull_stream(model_name, "fresh download"):
+                            place_matrices()
                             # Retry loading
                             response = self._post_load_with_transient_retry(
                                 url, request_data, timeout, model_name, load_retries
@@ -12460,6 +12539,7 @@ class LemonadeClient:
                         )
 
                 if download_complete:
+                    place_matrices()
                     # Retry loading after successful download
                     self.log.info(
                         f"{_emoji('🔄', '[RETRY]')} Retrying model load: {model_name}"

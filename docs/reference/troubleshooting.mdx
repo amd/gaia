@@ -612,6 +612,9 @@ error. To run the chat model in the cloud instead, see
     server's memory. On the Vulkan backend GAIA also keeps a chat model's token-embedding tables
     in GPU memory (`--override-tensor token_embd=Vulkan0`) instead of system RAM. It does that only on its own server on this PC with one
     GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
+    On Windows with an AMD GPU it also adds the model's few 16-bit matrices to that flag
+    (for example `^per_layer_model_proj[.]weight$=CPU`); see
+    "The model server stops on a message of one exact length" below.
     Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).
@@ -741,6 +744,14 @@ error. To run the chat model in the cloud instead, see
     The first GPU failure seen was llama.cpp's Vulkan cooperative-matrix path crashing on AMD Radeon GPUs ([#1831](https://github.com/amd/gaia/issues/1831)). Starting Lemonade with `GGML_VK_DISABLE_COOPMAT=1` also avoids that crash, but it slows prompt processing for every model: Qwen3 30B A3B on a Radeon 8060S drops from about 1,290 to 680 tokens/s. Generation speed is unchanged.
 
     If the CPU load fails too, the cause is something else: out of memory, or a context size the model can't take. Lemonade's server log has llama-server's own error.
+  </Accordion>
+
+  <Accordion title="The model server stops on a message of one exact length" icon="triangle-exclamation">
+    On Windows, AMD's Vulkan driver can crash while it prepares llama.cpp's code for a prompt piece of one exact length, such as one that ends six tokens past a multiple of 512. The model server stops and has to load again. Seen on a Radeon 8060S with driver 32.0.31007.1017.
+
+    GAIA avoids it when it loads the model: it reads the model file and keeps the few matrices that need this code on the CPU. A model with more than 256 MB of them stays on the GPU, because moving it would slow every reply.
+
+    GAIA leaves any llama.cpp arguments you saved for a model, and a model you loaded yourself, as they are. If the crash happens there, start Lemonade with `GGML_VK_DISABLE_COOPMAT=1`. That avoided it on Gemma 4 E4B, but prompts are read at about half the speed.
   </Accordion>
 
   <Accordion title="GPU stuck at 100% on ROCm with two models loaded" icon="microchip">

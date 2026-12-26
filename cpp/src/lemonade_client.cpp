@@ -21,6 +21,7 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "cpu_matrices.h"
 #include "hardware_facts.h"
 #include "path_utils.h"
 #include "server_url.h"
@@ -205,7 +206,14 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
     };
-    if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
+    if (kGaiaSavedChatArgs.count(cleaned)) return {};
+    // GAIA never added CPU placements to its historical presets.
+    const auto base = withoutCpuMatrices(cleaned);
+    if (base != cleaned && (base == LEMONADE_CHAT_LLAMACPP_ARGS || base == LEMONADE_COMPACT_LLAMACPP_ARGS ||
+                            base == withGpuTokenEmbd(LEMONADE_CHAT_LLAMACPP_ARGS) ||
+                            base == withGpuTokenEmbd(LEMONADE_COMPACT_LLAMACPP_ARGS))) {
+        return {};
+    }
     return detail::trim(raw->get<std::string>());
 }
 
@@ -234,24 +242,26 @@ bool fullModelServerOn(const json& cfg) {
     return true;
 }
 
+/// Whether LEMONADE_BASE_URL picks the server: set, not GAIA's own export, and not one the app ignores.
+bool envNamesServer(const json& cfg) {
+    const std::string embedded = detail::trim(setting(Setting::LemonadeEmbedded));
+    const std::string envUrl = embedded == "1" ? "" : detail::trim(setting(Setting::LemonadeBaseUrl));
+    if (envUrl.empty()) return false;
+    std::string ignored;
+    if (const auto ig = cfg.find("lemonade_env_url_ignored"); ig != cfg.end() && ig->is_string()) {
+        ignored = detail::trim(ig->get<std::string>());
+    }
+    const auto a = parseServerIdentity(envUrl);
+    const auto b = parseServerIdentity(ignored);
+    return !(a.valid && b.valid && a.scheme == b.scheme && a.host == b.host && a.port == b.port);
+}
+
 bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
     const auto mode = cfg.find("lemonade_mode");
     if (mode == cfg.end() || !mode->is_string() || detail::lowerAscii(detail::trim(mode->get<std::string>())) != "external") {
         return false;
     }
-    // LEMONADE_BASE_URL overrides external mode unless it is GAIA's own export or ignored.
-    const std::string embedded = detail::trim(setting(Setting::LemonadeEmbedded));
-    const std::string envUrl = embedded == "1" ? "" : detail::trim(setting(Setting::LemonadeBaseUrl));
-    if (!envUrl.empty()) {
-        std::string ignored;
-        if (const auto ig = cfg.find("lemonade_env_url_ignored"); ig != cfg.end() && ig->is_string()) {
-            ignored = detail::trim(ig->get<std::string>());
-        }
-        const auto a = parseServerIdentity(envUrl);
-        const auto b = parseServerIdentity(ignored);
-        const bool sameIgnored = a.valid && b.valid && a.scheme == b.scheme && a.host == b.host && a.port == b.port;
-        if (!sameIgnored) return false;
-    }
+    if (envNamesServer(cfg)) return false;  // it overrides external mode
     const auto savedIt = cfg.find("lemonade_base_url");
     if (savedIt == cfg.end() || !savedIt->is_string()) return false;
     const ServerIdentity mine = parseServerIdentity(savedIt->get<std::string>());
@@ -262,8 +272,11 @@ bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
            (mine.path.empty() ? true : theirs.path.rfind(mine.path + "/", 0) == 0);
 }
 
+constexpr std::initializer_list<const char*> kAmdGpuKeys = {"amd_gpu", "amd_igpu", "amd_dgpu"};
+constexpr std::initializer_list<const char*> kGpuKeys = {"amd_gpu", "amd_igpu", "amd_dgpu", "nvidia_gpu", "metal"};
+
 // Mirrors model_fit.gpu_count(): available GPU entries; one with no "available" flag counts.
-int gpuCountInDevices(const json& devices) {
+int gpuCountInDevices(const json& devices, std::initializer_list<const char*> keys = kGpuKeys) {
     if (!devices.is_object()) return 0;
     auto availableEntry = [](const json& entry) {
         if (!entry.is_object()) return false;
@@ -271,7 +284,7 @@ int gpuCountInDevices(const json& devices) {
         return av == entry.end() || (av->is_boolean() && av->get<bool>());
     };
     int count = 0;
-    for (const char* key : {"amd_gpu", "amd_igpu", "amd_dgpu", "nvidia_gpu", "metal"}) {
+    for (const char* key : keys) {
         const auto it = devices.find(key);
         if (it == devices.end() || it->is_null()) continue;
         if (it->is_array()) {
@@ -294,6 +307,29 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
     }
     return nullptr;
 }
+
+#ifdef _WIN32
+// Overrides that keep AMD's Windows Vulkan driver off shaders it crashes on. Mirrors _matrices_kept_on_cpu().
+std::vector<std::string> matricesKeptOnCpu(const std::string& modelName, const std::string& checkpoint,
+                                           const json& cfg) {
+    try {
+        std::string modelsDir;
+        if (const auto it = cfg.find("lemonade_models_dir"); it != cfg.end() && it->is_string()) {
+            modelsDir = it->get<std::string>();
+        }
+        const auto files = modelFiles(checkpoint, modelsDir);
+        if (files.empty()) throw std::runtime_error("its file was not found");
+        return cpuPlacements(files);
+    } catch (const std::exception& e) {
+        std::cerr << "[Lemonade] Could not check " << modelName
+                  << " for matrices this PC's graphics driver can crash on (" << e.what()
+                  << "); loading it as usual. If the model server stops on a message, see "
+                     "https://amd-gaia.ai/docs/reference/troubleshooting"
+                  << std::endl;
+        return {};
+    }
+}
+#endif
 
 } // namespace
 
@@ -972,6 +1008,7 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     std::string savedUserArgs;
     std::string savedBackend;
     std::string llamacppArgs;
+    std::string checkpoint;
     bool gaiaChatArgs = false;
 
     // Inspect the model catalog when chat flags or a user-chosen backend may apply.
@@ -1014,6 +1051,9 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
                 if (recipe == "llamacpp") {
                     savedUserArgs = usersLlamacppArgs(entry);
                     savedBackend = savedLlamacppBackend(entry);
+                    if (const auto it = entry->find("checkpoint"); it != entry->end() && it->is_string()) {
+                        checkpoint = it->get<std::string>();
+                    }
                     if (savedUserArgs.empty() && ctxSize > 0) {
                         llamacppArgs = fullModelServerOn(gaiaCfg)
                                            ? LEMONADE_CHAT_LLAMACPP_ARGS
@@ -1032,9 +1072,16 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     // and the model is not in CPU_TOKEN_EMBD_MODELS (matches Python _token_tables_go_on_gpu).
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
-    if (gaiaChatArgs && savedUserArgs.empty() &&
-        (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
-        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
+    const bool placeTables =
+        !isCpuTokenEmbdModel(modelName) && !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
+#ifdef _WIN32
+    constexpr bool kPlacesMatrices = true;
+#else
+    constexpr bool kPlacesMatrices = false;
+#endif
+    bool matricesPlaced = false;
+    if (gaiaChatArgs && savedUserArgs.empty() && (placeTables || kPlacesMatrices) &&
+        (configuredBackend.empty() || configuredBackend == "vulkan") && isLocalServerUrl(baseUrl_)) {
         try {
             // Offline, Lemonade takes a minute to answer; the model loads fine without the facts.
             const json info = getHardwareInfo(kLoadHardwareWaitSec);
@@ -1051,16 +1098,23 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
             }
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
-                if (devices && gpuCountInDevices(*devices) == 1) {
+                if (devices && placeTables && gpuCountInDevices(*devices) == 1) {
                     llamacppArgs = withGpuTokenEmbd(llamacppArgs);
                 }
+#ifdef _WIN32
+                if (devices && gpuCountInDevices(*devices, kAmdGpuKeys) > 0) {
+                    const auto placements = matricesKeptOnCpu(modelName, checkpoint, gaiaCfg);
+                    llamacppArgs = withCpuMatrices(llamacppArgs, placements);
+                    matricesPlaced = !placements.empty();
+                }
+#endif
             }
         } catch (const HttpError& e) {
             if (e.status() == 401 || e.status() == 403) throw;
-            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+            std::cerr << "[Lemonade] Loading with llama.cpp's own placement of the model: could not read /system-info: "
                       << e.what() << std::endl;
         } catch (const std::exception& e) {
-            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+            std::cerr << "[Lemonade] Loading with llama.cpp's own placement of the model: could not read /system-info: "
                       << e.what() << std::endl;
         }
     }
@@ -1073,7 +1127,9 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     }
     const bool saveOptions =
         policy == WindowPolicy::Configured && ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" &&
-        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
+        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) &&
+        // A server GAIA doesn't run gets the matrices' placement for this load only.
+        !(matricesPlaced && envNamesServer(gaiaCfg));
     if (saveOptions) {
         payload["save_options"] = true;
     }

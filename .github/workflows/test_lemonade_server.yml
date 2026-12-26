@@ -18,6 +18,10 @@ on:
       - 'installer/scripts/*lemonade*.ps1'
       - 'src/gaia/llm/lemonade_launcher.py'
       - 'src/gaia/version.py'
+      # What GAIA passes llama.cpp, and the short-prompt check on it.
+      - 'src/gaia/llm/cpu_matrices.py'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'tests/hardware/test_short_prompt_sizes.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -33,6 +37,10 @@ on:
       - 'installer/scripts/*lemonade*.ps1'
       - 'src/gaia/llm/lemonade_launcher.py'
       - 'src/gaia/version.py'
+      # What GAIA passes llama.cpp, and the short-prompt check on it.
+      - 'src/gaia/llm/cpu_matrices.py'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'tests/hardware/test_short_prompt_sizes.py'
   merge_group:
   workflow_dispatch:
 
@@ -57,7 +65,7 @@ jobs:
         uses: ./.github/actions/setup-venv
         with:
           python-version: '3.12'
-          install-package: '.'
+          install-package: '-e .[dev,api]'
 
       - name: Install Lemonade Server
         id: install-lemonade
@@ -173,6 +181,28 @@ jobs:
               # Cleanup
               if ($env:LEMONADE_PROCESS_ID) {
                   Write-Host "Stopping server process $env:LEMONADE_PROCESS_ID..."
+                  Stop-Process -Id $env:LEMONADE_PROCESS_ID -Force -ErrorAction SilentlyContinue
+              }
+          }
+
+      - name: Answer a prompt of every short length
+        shell: powershell
+        timeout-minutes: 25
+        env:
+          # A shader saved by an earlier run would hide a driver crash.
+          AMD_VK_USE_PIPELINE_CACHE: '0'
+        run: |
+          # The tests run with a home folder of their own, and GAIA reads the model file.
+          if (-not $env:HF_HUB_CACHE) { $env:HF_HUB_CACHE = "$env:USERPROFILE\.cache\huggingface\hub" }
+          try {
+              # The regression test must make the first load with GAIA's placement flags.
+              .\installer\scripts\ensure-lemonade-running.ps1 -JobScoped -Port 13305 -NoModel
+              if ($LASTEXITCODE -ne 0) { throw "Lemonade setup failed (exit $LASTEXITCODE)" }
+              python -m pytest tests/hardware/test_short_prompt_sizes.py -v -rs | Tee-Object -Variable report
+              if ($LASTEXITCODE -ne 0) { throw "The short-prompt test failed (exit $LASTEXITCODE)" }
+              if ($report -match '\d+ skipped') { throw "The short-prompt test was skipped, so nothing was checked" }
+          } finally {
+              if ($env:LEMONADE_PROCESS_ID) {
                   Stop-Process -Id $env:LEMONADE_PROCESS_ID -Force -ErrorAction SilentlyContinue
               }
           }
