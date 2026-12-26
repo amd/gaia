@@ -46,6 +46,11 @@ def _key(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+def _file_order(item: Dict[str, Any]) -> tuple[bool, str, int]:
+    # Only show an undone write when the chat has no live change left for this path.
+    return item["state"] != "undone", item["created_at"] or "", item["message_id"] or 0
+
+
 def _item(
     kind: str,
     name: str,
@@ -112,13 +117,8 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             change=recorded["change"] if recorded else None,
             undone=bool(recorded and recorded["undone"]),
         )
-        # One row per file, at the latest turn that touched it.
         current = newest_file.get(_key(path))
-        order = (item["created_at"] or "", item["message_id"] or 0)
-        if current is None or order >= (
-            current["created_at"] or "",
-            current["message_id"] or 0,
-        ):
+        if current is None or _file_order(item) >= _file_order(current):
             newest_file[_key(path)] = item
 
     for answer in db.get_turn_summaries(session_id):
@@ -155,6 +155,14 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             existing = newest_file.get(_key(path))
             if existing is None or existing["message_id"] is not None:
                 add_file(path, None, now_ts)
+    # An index points to the same file. Keep its write, with Open here and Undo.
+    items = [
+        item
+        for item in items
+        if item["kind"] != "document"
+        or not item["path"]
+        or _key(item["path"]) not in newest_file
+    ]
     items.extend(newest_file.values())
 
     items.sort(

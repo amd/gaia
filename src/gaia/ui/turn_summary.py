@@ -408,10 +408,12 @@ class TurnLedger:
             failed[path] = str(reason or "").removeprefix("error: ").strip()
         return list(failed.items())
 
-    def _produced(self) -> List[Dict[str, Any]]:
+    def _produced(self, attached_documents: Iterable[str]) -> List[Dict[str, Any]]:
         """Things the turn made besides files: images, indexed documents,
         memories and schedules, for the session panel's Outputs (#5277)."""
         out: List[Dict[str, Any]] = []
+        # Use the inputs at turn start. The library also attaches new indexes at the end.
+        seen_documents = {Path(os.path.normpath(p)) for p in attached_documents}
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
             status = data.get("status") if isinstance(data, dict) else None
@@ -470,12 +472,19 @@ class TurnLedger:
                         item["copy_of"] = kept
                     out.append(item)
             elif tool in _INDEX_TOOLS and status != "in_progress":
-                path = args.get(_INDEX_TOOLS[tool])
-                if isinstance(path, str) and path:
+                indexed: Dict[str, int] = {}
+                if tool == "index_document":
+                    self._collect_indexed_result(data, indexed)
+                # The native tool accepts a folder and reports each file it indexed.
+                for path in indexed or (args.get(_INDEX_TOOLS[tool]),):
+                    if not isinstance(path, str) or not path:
+                        continue
                     path = os.path.expanduser(path)
-                    out.append(
-                        {"kind": "document", "name": Path(path).name, "path": path}
-                    )
+                    key = Path(os.path.normpath(path))
+                    if key in seen_documents:
+                        continue
+                    seen_documents.add(key)
+                    out.append({"kind": "document", "name": key.name, "path": path})
             elif tool == "remember" and isinstance(args.get("fact"), str):
                 out.append(
                     {
@@ -529,6 +538,7 @@ class TurnLedger:
         *,
         location: Optional[InferenceLocation],
         written_files: Iterable[str] = (),
+        attached_documents: Iterable[str] = (),
         display_names: Optional[Mapping[str, str]] = None,
         usage: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -539,6 +549,7 @@ class TurnLedger:
         this PC. ``written_files`` are paths the agent's own completion
         evidence saw written (scripts included); ``display_names`` maps an
         upload copy's file name to the name the user attached it under.
+        ``attached_documents`` are the files the chat had before this turn.
         """
         documents = self._documents(display_names or {})
         files: List[Dict[str, Any]] = []
@@ -561,7 +572,7 @@ class TurnLedger:
             "documents": documents,
             "files": files[:_MAX_FILES],
             "sites": self._sites(),
-            "outputs": self._produced(),
+            "outputs": self._produced(attached_documents),
             "live_data": self.live_data(),
             "cost": _cost(location, usage or {}),
         }

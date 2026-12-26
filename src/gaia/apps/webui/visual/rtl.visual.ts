@@ -1459,6 +1459,7 @@ test("a reply that makes the chat's first file opens the session panel beside it
     await expect(page.getByText('I wrote your packing list.')).toBeVisible();
     const panel = page.locator('.session-panel.is-docked');
     await expect(panel.locator('[data-section="outputs"]')).toContainText('packing-list.md');
+    await expect(panel.getByText('packing-list.md', { exact: true })).toHaveCount(1);
     expect(await page.evaluate(() => document.activeElement?.closest('.session-panel') ?? null)).toBeNull();
     expect(await audit(page)).toEqual([]);
 });
