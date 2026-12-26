@@ -95,6 +95,9 @@ inline bool needsPersonToApprove(const std::string& tool, const json& args = nul
     if (tool == "transcribe_media" && args.contains("file_path") && args["file_path"].is_string() &&
         MediaTools::onlineRecording(args["file_path"].get<std::string>())) return true;
     if (readsOnly(tool, args)) return false;
+    // A starter skill's own check says which of its calls only a person may answer.
+    if (tool == "run_skill_tool" && args.is_object() && args.contains("_shown"))
+        return args["_shown"].value("_needs_person", false);
     return tool == "bookmark" || isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
            tool == "install_cli" || tool == "sign_in_cli" || tool == "browser_upload" || changesLearnedSkills(tool) ||
            tool == "share_engineering_context" || tool == "append_engineering_context" ||

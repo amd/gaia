@@ -1258,7 +1258,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Skills",
-        "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Abilities → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n\nSome skills include Python tools. Opening a skill shows its instructions.\nBefore each Python call, GAIA asks you to review the skill, tool and arguments.\nOnly approve code you trust. It runs with your account's access to files and\nthe network. See Python skill tools\nfor details about installation and trust.",
+        "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Abilities → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n\nSome skills include Python tools. Opening a skill shows its instructions.\nGAIA asks before a call that changes or sends something, and shows what it will\ndo, such as the whole email. For a skill you installed yourself it asks before\nevery Python call. Only approve code you trust. It runs with your account's access to files and\nthe network. See Python skill tools\nfor details about installation and trust.",
     ),
     (
         "agent_ui",

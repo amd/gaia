@@ -564,16 +564,21 @@ use these arguments.
 {"skill":"calculators","tool":"show_tip_calculator","arguments":{"bill":42,"people":2}}
 ```
 
-Review the skill name, tool and arguments before approving each call. Python
-runs in a separate process with your account's permissions. It can access
-files and the network. Only approve code you trust. Results can go to a
-cloud chat model.
+Each call runs the skill's own check first. For a skill that ships with GAIA,
+the approval card then shows what that check prepared, such as the whole email
+or who will be notified, and a tool that only reads runs without asking. Code
+from a skill you installed asks before every call, and nothing in it runs until
+you approve. Python runs in a separate process with your account's permissions.
+It can access files and the network. Only approve code you trust. Results can
+go to a cloud chat model.
 
 For built-in skills the executable supplies the original bytes. For installed
 skills, GAIA checks the skill lock and imports a private copy whose contents
 match the recorded digest. Captured code needs `gaia skill promote` after
 review. GAIA refuses changed packages and imported project skills. Closing
-the skill removes access to its tools. Unattended runs cannot call them.
+the skill removes access to its tools. An unattended run can call the tools
+that need no approval. The rest are refused by name. The browser-pane skill
+loads only in a GAIA desktop chat, which has the pane its tools drive.
 
 A web skill such as RSS Digest can declare `network:read` without a connected
 account. A named connector needs the declared scopes granted to
@@ -932,8 +937,8 @@ the target session. A tool can have a different schema or need a host service.
 
 - A Python mixin registered on a custom agent does not automatically join the
   native registry. Expose custom tools through MCP or a reviewed skill package.
-- Python skill tools require an interpreter and per-call approval. Unattended
-  runs cannot approve them. Media tools depend on the available model services.
+- Python skill tools require an interpreter. A call that needs approval can't
+  run unattended. Media tools depend on the available model services.
 - Connected mail is read-only. Browser sign-in requires an interactive surface.
   Private chats cannot read or write saved scratchpad tables.
 - Legacy options without a native counterpart fail before a turn starts.

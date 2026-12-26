@@ -29,6 +29,11 @@ public:
         return reply.at("result");
     }
 
+    bool running() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return transport_.isConnected();
+    }
+
     void clear() {
         std::lock_guard<std::mutex> lock(mutex_);
         transport_.disconnect();

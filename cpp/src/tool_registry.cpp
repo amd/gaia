@@ -500,11 +500,22 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // A gate's note puts the call to the user even when its policy allows it.
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
+    ToolPreview preview;
+    if (tool->preview && tool->policy == ToolPolicy::CONFIRM) {
+        try {
+            preview = tool->preview(effectiveArgs);
+        } catch (const std::exception& e) {
+            return json{{"status", "error"}, {"error", e.what()}, {"executed", false}};
+        }
+        if (preview.refused) return *preview.refused;
+    }
+
     // 3. CONFIRM check
     // A reworded title is the same call: yes and no are remembered without it.
     const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
-        (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
+         !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
         if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
@@ -539,16 +550,18 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
+            json cardArgs = effectiveArgs;
+            if (!preview.shown.empty()) cardArgs.update(preview.shown);
+            const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
                 return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
                                      : confirmCallback_(resolvedName, shown);
             };
             if (!preApproved && riskNote.empty()) {
-                decision = put(effectiveArgs);
+                decision = put(cardArgs);
             } else if (!preApproved) {
-                json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
+                json shown = cardArgs.is_object() ? cardArgs : json{{"args", cardArgs}};
                 shown["_risk_note"] = riskNote;
                 decision = put(shown);
                 // A grant can't cover what a later call will carry.

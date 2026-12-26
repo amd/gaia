@@ -2915,8 +2915,9 @@ constexpr SectionEntry kSections[] = {
      "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings \342\206\222 Abilities \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n"
          "\n"
          "Some skills include Python tools. Opening a skill shows its instructions.\n"
-         "Before each Python call, GAIA asks you to review the skill, tool and arguments.\n"
-         "Only approve code you trust. It runs with your account's access to files and\n"
+         "GAIA asks before a call that changes or sends something, and shows what it will\n"
+         "do, such as the whole email. For a skill you installed yourself it asks before\n"
+         "every Python call. Only approve code you trust. It runs with your account's access to files and\n"
          "the network. See Python skill tools\n"
          "for details about installation and trust.",
      "",

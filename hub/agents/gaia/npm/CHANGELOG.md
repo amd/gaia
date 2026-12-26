@@ -22,6 +22,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   `gaiacpp-darwin-x64` on releases that supply it, first built for GAIA 0.28.3.
   Use a release that contains the asset or set `GAIA_GAIACPP_PATH` to a local
   build.
+- **Skill tools ask as themselves.** A tool of a skill that ships with GAIA is
+  confirmed under its own name (`action: "send-email/send_now"`) with the text or
+  details it prepared, and one that only reads isn't confirmed at all. A skill the
+  user installed is still confirmed as `run_skill_tool`.
 - **`gaia fetch` installs the native agent for terminal sessions.** Its JSON
   reports `gaiacpp`, with `kept` when an installed binary was left in place.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.

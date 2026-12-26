@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -299,6 +300,18 @@ inline bool isShellTool(const std::string& name) { return name == "bash_execute"
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 
 
+/// What a tool found when it checked a call before anyone was asked about it.
+struct ToolPreview {
+    /// Set: the call can't run. Returned to the model, and no card is shown.
+    std::optional<json> refused;
+    /// False: this call runs without a card, as a read does.
+    bool asks = true;
+    /// Merged into the arguments the card gets. The tool runs with its own arguments.
+    json shown = json::object();
+    /// Kept until the call has run or was refused; dropping it forgets what was prepared.
+    std::shared_ptr<void> held;
+};
+
 struct ToolInfo {
     std::string name;
     std::string description;
@@ -334,6 +347,10 @@ struct ToolInfo {
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
+
+    /// For a CONFIRM tool: checks the call before the card. Decides whether to ask, like
+    /// needsConfirm, and what the card shows. A throw refuses the call.
+    std::function<ToolPreview(const json& args)> preview;
 
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.

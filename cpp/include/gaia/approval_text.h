@@ -26,6 +26,14 @@ constexpr const char* kPathAccessPrompt = "allow_path_access";
 /// "content", "append"?, "new_line"?}]}`. Its own name, so a client that can't list them shows them raw.
 constexpr const char* kWriteFilesPrompt = "write_files";
 
+/// The call an approval card names. A skill tool that said what its card shows is named as its own
+/// (`calendar/create_calendar_event`), with those arguments; any other call is named as it is.
+struct CardCall {
+    std::string tool;
+    json args;
+};
+GAIA_API CardCall cardCall(const std::string& tool, const json& args);
+
 /// The body of an approval card: what the call will do, with no tool name or JSON,
 /// and `shellNote` (see JsonEventOptions::shellNote) under a command.
 GAIA_API std::string approvalSummary(const std::string& tool, const json& args,

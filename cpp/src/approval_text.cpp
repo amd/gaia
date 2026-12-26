@@ -241,6 +241,16 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
                    " on this PC? Results go to the chat model, which may run in the cloud." +
                    (tool == "query_data" ? "\n" + one("sql") : "");
     }
+    if (tool == "run_skill_tool" && args.contains("_shown")) {
+        const CardCall card = cardCall(tool, args);
+        // The skill's own text is the decision: the email as it will go out.
+        if (const std::string exact = argOf(card.args, "_exact_text"); !exact.empty()) return shownBlock(exact);
+        json rest = card.args;
+        for (const char* marker : {"_risk_note", "_needs_person", "_site"}) rest.erase(marker);
+        const std::string site = argOf(card.args, "_site");
+        return "Run " + visible(card.tool, Shown::Name) + (site.empty() ? "" : " on " + visible(site, Shown::Name)) + "?\n" +
+               shownBlock(dumps(rest));
+    }
     if (tool == "run_skill_tool")
         return "Run Python code from installed skill " + one("skill") + " for tool " + one("tool") +
                "? It runs with your account's access to files and the network. Results go to the chat model.\n" +
@@ -339,6 +349,12 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
 }
 
 }  // namespace
+
+CardCall cardCall(const std::string& tool, const json& args) {
+    if (tool != "run_skill_tool" || !args.is_object() || !args.contains("_shown") || !args["_shown"].is_object())
+        return {tool, args};
+    return {argOf(args, "skill") + "/" + argOf(args, "tool"), args["_shown"]};
+}
 
 std::string approvalSummary(const std::string& tool, const json& args, const std::string& shellNote) {
     // The person reads the summary as the card's body, so the warning goes under the command.

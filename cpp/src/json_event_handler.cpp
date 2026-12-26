@@ -160,7 +160,7 @@ struct JsonEventOutputHandler::State {
                                   (riskNote.empty() ? "" : "\n\n" + visible(riskNote, Shown::Line));
         json event = {{"type", "needs_confirmation"},
                       {"run_id", ""},
-                      {"action", visible(tool, Shown::Name)},
+                      {"action", visible(cardCall(tool, args).tool, Shown::Name)},
                       {"summary", approvalSummary(tool, args, note) + notes},
                       {"confirm_id", id}};
         // The summary cuts long text; the terminal UI shows this copy and asks for it to be read to the end.

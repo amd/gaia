@@ -136,6 +136,10 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
             const AgentConfig now = this->config();
+            if (skill.name == "browser-pane" && !browserPane_) {
+                return std::string("Skill 'browser-pane' drives the browser pane beside a GAIA desktop chat, and this "
+                                   "chat has none. Tell the user to open this chat in GAIA desktop.");
+            }
             return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
                                           now.compactFeatures(), !options_.imageModel.empty(),
                                           [this](const auto& name) { return featureAvailable(name); });
@@ -1378,12 +1382,13 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(checkCliSetupTool());
     if (skills_ && options_.skills && options_.desktop && !options_.unattended) {
         clearSkillPackages_ = registerSkillPackages(toolRegistry(), *skills_, !options_.webOff, [this, ws] {
-            if (unattendedCheck_ && unattendedCheck_())
-                throw std::runtime_error("Skill management requires an interactive chat");
             const bool online = !options_.webOff && !(options_.internetOff && options_.internetOff->load());
             return json{{"cwd", workingFolder()}, {"online", online},
-                        {"roots", ws ? ws->roots() : std::vector<std::string>{workingFolder()}}};
-        });
+                        {"roots", ws ? ws->roots() : std::vector<std::string>{workingFolder()}},
+                        {"surface", appSurface()}, {"attended", !(unattendedCheck_ && unattendedCheck_())},
+                        {"session", browserPane_ ? json(options_.sessionId) : json(nullptr)},
+                        {"sites", browserPane_ ? browserPane_->allowedOrigins() : std::vector<std::string>{}}};
+        }, [this] { return isCancelled(); });
     }
     registerDataTool(toolRegistry(), ws);
     std::function<std::string()> savedTables;
@@ -1499,9 +1504,8 @@ void GaiaAgent::registerTools() {
     });
     toolRegistry().setSettingsCheck([this](const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
-        if (tool.name == "run_skill_tool" && ((options_.internetOff && options_.internetOff->load()) ||
-                                               (unattendedCheck_ && unattendedCheck_()))) {
-            return json{{"status", "error"}, {"error", "Python skill tools are disabled for this turn"}};
+        if (tool.name == "run_skill_tool" && options_.internetOff && options_.internetOff->load()) {
+            return json{{"status", "error"}, {"error", "Python skill tools need the internet, which is off for this chat"}};
         }
         if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
             unattendedCheck_ && unattendedCheck_()) {

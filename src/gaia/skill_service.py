@@ -10,6 +10,20 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+from gaia.agents.base.call_risk import (
+    EXACT_TEXT_ARG,
+    NEEDS_PERSON_ARG,
+    RISK_NOTE_ARG,
+)
+from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
+from gaia.agents.base.tool_outcome import (
+    FAILED_STATUSES,
+    tool_result_dict,
+    tool_result_error_fields,
+    tool_result_failed,
+)
+from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
+from gaia.agents.tools.email_tools import EmailToolsMixin
 from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
@@ -112,80 +126,199 @@ def _copy_starter(bundle, target):
         destination.write_bytes(base64.b64decode(encoded, validate=True))
 
 
-def _run_skill_tool(params):
-    """One approved call in a fresh interpreter. Never import the live folder."""
-    from gaia.skills.binaries import resolve_binary_policies
-    from gaia.skills.context import bind, path_argument_refusal
-    from gaia.skills.format import parse_skill_file
-    from gaia.skills.loader import register_skill_tools, unregister_skill_tools
-    from gaia.skills.manager import ROOT_AGENT_BUNDLED, ROOT_USER
+class _NativeConsole:
+    """What a skill may ask about who answers. The native app shows the card."""
 
-    if not params["online"]:
-        raise PermissionError(
-            "Python skill tools are unavailable with internet access off"
+    asks_past_preapproval = True
+    background_mode = False
+
+    def __init__(self, attended, sites):
+        self.answers_confirmations = attended
+        # The sites this chat's pane may already read, as "always" answers on them.
+        scopes = [grant_scope("browser_open", {SITE_ARG: site}) for site in sites]
+        self._grants = {key for scope in scopes if scope for key in scope.keys}
+        self.preapproved = False
+
+    def auto_approve_confirmations_enabled(self):
+        return self.preapproved
+
+    def session_grants(self):
+        return self._grants
+
+    def call_is_granted(self, tool, args):
+        scope = grant_scope(tool, args)
+        return scope is not None and all(key in self._grants for key in scope.keys)
+
+
+class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
+    """The agent a skill's tools run for: its mailbox, browser pane, folders and gate."""
+
+    def __init__(self, params):
+        self.config = SimpleNamespace(
+            surface=params.get("surface"), ui_session_id=params.get("session")
         )
-    args = params["args"]
-    if set(args) != {"skill", "tool", "arguments"} or not isinstance(
-        args["arguments"], dict
-    ):
-        raise ValueError("Expected a skill, a declared tool and an arguments object")
-    name = args["skill"]
-    if (
-        not isinstance(name, str)
-        or not name
-        or name in (".", "..")
-        or any(c in name for c in "/\\:")
-    ):
-        raise ValueError("Invalid skill name")
-    with tempfile.TemporaryDirectory(prefix="gaia-skill-call-") as scratch:
-        target = Path(scratch) / name
-        target.mkdir()
-        if "starter" in params:
-            _copy_starter(params["starter"], target)
-            checked = parse_skill_file(target, root=ROOT_AGENT_BUNDLED)
-        else:
-            _copy_installed_tool(params, target)
-            checked = parse_skill_file(target, root=ROOT_USER)
-        if checked.name != name or args["tool"] not in checked.tool_names:
-            raise PermissionError("Skill declaration changed before execution")
-        permissions = checked.parsed_permissions()
-        _check_connectors(permissions, checked.name)
-        resolve_binary_policies(permissions, skill_name=checked.name)
-        host = SimpleNamespace(
-            path_validator=PathValidator(
-                allowed_paths=params["roots"], interactive_check=lambda: False
+        self.console = _NativeConsole(
+            params.get("attended", True), params.get("sites", ())
+        )
+        self.path_validator = PathValidator(
+            allowed_paths=params["roots"], interactive_check=lambda: False
+        )
+        self._email_uncertain_by_call = set(params.get("uncertain", ()))
+        self._tool_overrides = {}
+        self.tools = {}
+
+    def confirmation_hooks(self):
+        return self.CONFIRMATION_HOOKS
+
+    def _tool_requires_confirmation(self, name, args=None):
+        entry = self.tools.get(name) or {}
+        return bool(
+            entry.get("requires_confirmation")
+        ) or self.browser_call_needs_confirmation(name, args)
+
+
+class _SkillCall:
+    """One call: checked first, then run once the native app has its approval."""
+
+    def __init__(self, params):
+        self._params = params
+        args = params["args"]
+        if set(args) != {"skill", "tool", "arguments"} or not isinstance(
+            args["arguments"], dict
+        ):
+            raise ValueError(
+                "Expected a skill, a declared tool and an arguments object"
             )
-        )
-        os.chdir(params["cwd"])
-        kwargs = args["arguments"]
-        refusal = path_argument_refusal(host, kwargs)
+        self._name = args["skill"]
+        self._tool = args["tool"]
+        self._kwargs = args["arguments"]
+        if (
+            not isinstance(self._name, str)
+            or not self._name
+            or self._name in (".", "..")
+            or any(c in self._name for c in "/\\:")
+        ):
+            raise ValueError("Invalid skill name")
+        self._scratch = tempfile.TemporaryDirectory(prefix="gaia-skill-call-")
+        self._skill = None
+        self._host = None
+        self._call = None
+        self._bound = None
+        self._entry = None
+
+    def close(self):
+        if self._bound is not None:
+            self._bound.__exit__(None, None, None)
+            self._bound = None
+        if self._entry is not None:
+            from gaia.skills.loader import unregister_skill_tools
+
+            self._entry = None
+            unregister_skill_tools(self._name)
+        self._scratch.cleanup()
+
+    def prepare(self):
+        """What the card shows and whether to ask, or the skill's own refusal."""
+        from gaia.skills.binaries import resolve_binary_policies
+        from gaia.skills.context import path_argument_refusal
+        from gaia.skills.format import parse_skill_file
+        from gaia.skills.manager import ROOT_AGENT_BUNDLED, ROOT_USER
+
+        starter = "starter" in self._params
+        target = Path(self._scratch.name) / self._name
+        target.mkdir()
+        if starter:
+            _copy_starter(self._params["starter"], target)
+            root = ROOT_AGENT_BUNDLED
+        else:
+            _copy_installed_tool(self._params, target)
+            root = ROOT_USER
+        self._skill = parse_skill_file(target, root=root)
+        if self._skill.name != self._name or self._tool not in self._skill.tool_names:
+            raise PermissionError("Skill declaration changed before execution")
+        permissions = self._skill.parsed_permissions()
+        _check_connectors(permissions, self._name)
+        resolve_binary_policies(permissions, skill_name=self._name)
+        self._host = _SkillHost(self._params)
+        os.chdir(self._params["cwd"])
+        refusal = path_argument_refusal(self._host, self._kwargs)
         if refusal:
             raise PermissionError(refusal["error"])
-        qualified = checked.namespaced_tool_name(args["tool"])
-        tools = register_skill_tools(checked)
-        try:
-            with bind(host, checked) as call:
-                result = call.wrap(tools[qualified]["function"])(**kwargs)
-            # Materialize before replying so invalid tool results become RPC errors.
-            json.dumps(result, allow_nan=False)
-            failed = isinstance(result, dict) and (
-                bool(result.get("error"))
-                or result.get("ok") is False
-                or result.get("success") is False
-                or result.get("status") in ("error", "denied")
-            )
-            reply = {
-                "status": "error" if failed else "success",
-                "skill_tool": qualified,
-                "result": result,
-            }
-            if failed:
-                reply["error"] = str(
-                    result.get("error") or result.get("message") or "Skill tool failed"
+        if not starter:
+            # An installed skill's code is not imported before a person says yes.
+            return {"asks": True}
+        refused, shown, asks = self._check()
+        if refused is not None:
+            return {"refused": refused}
+        return {"asks": asks, "shown": shown}
+
+    def _check(self):
+        """The skill's own check: ``(refusal, what the card shows, whether to ask)``."""
+        from gaia.skills.context import bind
+        from gaia.skills.loader import register_skill_tools
+
+        host, qualified = self._host, self._skill.namespaced_tool_name(self._tool)
+        host.tools = register_skill_tools(self._skill)
+        self._entry = host.tools[qualified]
+        if self._params.get("session"):
+            host.register_browser_use_tools()
+        self._bound = bind(host, self._skill)
+        self._call = self._bound.__enter__()
+        check = self._entry.get("preflight")
+        if check is not None:
+            refusal = check(self._kwargs)
+            if refusal is not None:
+                return self._reply(refusal, failed=True), None, None
+        shown = dict(host.confirmation_args_for_call(qualified, self._kwargs))
+        asks = host._tool_requires_confirmation(qualified, self._kwargs)
+        prompt_args_of = getattr(check, "prompt_args_of", None)
+        if callable(prompt_args_of):
+            # Asked as if tools were pre-approved: does this still need a person?
+            host.console.preapproved = True
+            try:
+                shown.update(prompt_args_of(self._kwargs))
+            finally:
+                host.console.preapproved = False
+        one_time = any(
+            shown.get(key) for key in (RISK_NOTE_ARG, NEEDS_PERSON_ARG, EXACT_TEXT_ARG)
+        )
+        asks = asks and not host.console.call_is_granted(qualified, shown)
+        return None, shown, asks or one_time
+
+    def run(self):
+        if self._entry is None:
+            refused, shown, _ = self._check()
+            if refused is not None:
+                return refused
+            if any(shown.get(key) for key in (RISK_NOTE_ARG, EXACT_TEXT_ARG)):
+                raise PermissionError(
+                    "This skill's tool describes what it will do on the approval card. "
+                    "Only the skills that ship with GAIA can do that here, so nothing ran."
                 )
-            return reply
-        finally:
-            unregister_skill_tools(checked.name)
+        self._host.browser_call_failed = False
+        result = self._call.wrap(self._entry["function"])(**self._kwargs)
+        # Materialize before replying so invalid tool results become RPC errors.
+        json.dumps(result, allow_nan=False)
+        failed = self._host.browser_call_failed or tool_result_failed(
+            result, FAILED_STATUSES
+        )
+        return self._reply(result, failed=failed)
+
+    def _reply(self, result, *, failed):
+        parsed = tool_result_dict(result)
+        result = result if parsed is None else parsed
+        reply = {
+            "status": "error" if failed else "success",
+            "skill_tool": self._skill.namespaced_tool_name(self._tool),
+            "result": result,
+            "uncertain": sorted(self._host._email_uncertain_sends),
+        }
+        if failed:
+            fields = tool_result_error_fields(result)
+            reply["error"] = str(
+                fields.get("error") or fields.get("message") or "Skill tool failed"
+            )
+        return reply
 
 
 class SkillService(SkillLibraryToolsMixin):
@@ -193,13 +326,42 @@ class SkillService(SkillLibraryToolsMixin):
         self.skill_manager = SkillManager(include_claude_roots=False)
         self.path_validator = PathValidator(allowed_paths=[])
         self._tools = {}
+        self._call = None
         self.register_skill_library_tools(registry=self._tools)
 
+    def close(self):
+        if self._call is not None:
+            self._call.close()
+            self._call = None
+
     def dispatch(self, method, params):
-        if method == "run_skill_tool":
+        if method == "prepare_skill_tool":
+            self.close()
+            if not params["online"]:
+                raise PermissionError(
+                    "Python skill tools are unavailable with internet access off"
+                )
             # Bind before importing any package code, including decorators.
             with _agent_context(FLAGSHIP_AGENT_ID):
-                return _run_skill_tool(params)
+                self._call = _SkillCall(params)
+                try:
+                    return self._call.prepare()
+                except BaseException:
+                    self.close()
+                    raise
+        if method == "cancel_skill_tool":
+            self.close()
+            return {}
+        if method == "run_skill_tool":
+            if self._call is None:
+                raise PermissionError(
+                    "This skill call was not checked, so it did not run"
+                )
+            with _agent_context(FLAGSHIP_AGENT_ID):
+                try:
+                    return self._call.run()
+                finally:
+                    self.close()
         if method not in _OPERATIONS:
             raise ValueError("Unsupported skill package operation")
         args = params["args"]
@@ -245,7 +407,11 @@ class SkillService(SkillLibraryToolsMixin):
 
 
 def serve(reader, writer):
-    serve_requests(reader, writer, SkillService().dispatch)
+    service = SkillService()
+    try:
+        serve_requests(reader, writer, service.dispatch)
+    finally:
+        service.close()
 
 
 if __name__ == "__main__":

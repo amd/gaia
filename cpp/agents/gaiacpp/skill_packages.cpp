@@ -12,8 +12,126 @@
 
 namespace gaia {
 
+namespace {
+
+// One checked call. Skill code never shares a process with package management or another call, and
+// what the check prepared (an email built for its card) lives only as long as this does.
+class SkillCall {
+public:
+    SkillCall(const std::string& python, std::function<bool()> cancelled)
+        : service_(python, "gaia.skill_service", kLongestToolSeconds, std::move(cancelled)) {}
+    ~SkillCall() {
+        try {
+            // Closing the pipe kills the process, which would leave its scratch folder behind.
+            if (service_.running()) service_.request("cancel_skill_tool", json::object());
+        } catch (const std::exception&) {
+        }
+    }
+    json request(const std::string& method, const json& params) { return service_.request(method, params); }
+
+private:
+    // A dev server may take five minutes to answer. Stop ends any call sooner.
+    static constexpr int kLongestToolSeconds = 360;
+    PythonService service_;
+};
+
+// Which code may run: a compiled-in starter's own files, or the open installed skill's folder.
+json skillCallParams(SkillLibrary& skills, json params, const json& args) {
+    // The card shows what the check adds, so nothing the model sent may pass for it.
+    if (args.size() != 3) throw std::runtime_error("run_skill_tool takes a skill, a tool and arguments, nothing else");
+    params["args"] = args;
+    if (!params.at("online").get<bool>())
+        throw std::runtime_error("Python skill tools require internet access to be enabled");
+    const auto loaded = skills.loadFull(args.at("skill").get<std::string>());
+    const auto folders = skills.loadedDirectories();
+    const auto names = loaded.toolNames();
+    const auto operation = args.at("tool").get<std::string>();
+    if ((loaded.root != "user" && loaded.root != "agent-bundled") || loaded.readOnly || loaded.directory().empty() ||
+        std::find(folders.begin(), folders.end(), loaded.directory()) == folders.end())
+        throw std::runtime_error("Open the installed skill with load_skill before calling its tools");
+    if (std::find(names.begin(), names.end(), operation) == names.end())
+        throw std::runtime_error("This tool is not declared by the open skill");
+    params["directory"] = loaded.directory();
+    if (loaded.root == "agent-bundled") {
+        // Never import code from the writable unpack cache or an
+        // adjacent folder that happens to have a starter's name.
+        namespace fs = std::filesystem;
+        const auto pack = fs::u8path(embeddedSkillsCache(gaiaHome())) / embeddedSkillsDigest();
+        if (!hasEmbeddedSkills() || fs::u8path(loaded.directory()) != pack / loaded.name)
+            throw std::runtime_error("Only compiled-in starter skills and installed user skills can run tools");
+        const std::string prefix = loaded.name + "/";
+        std::size_t count = 0;
+        const auto* files = embeddedSkillFiles(&count);
+        json bundle = json::object();
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::string path = files[i].path;
+            if (path.rfind(prefix, 0) == 0)
+                bundle[path.substr(prefix.size())] = base64Encode(files[i].data, files[i].size);
+        }
+        if (!bundle.contains("tools.py")) throw std::runtime_error("This starter has no Python tools");
+        params["starter"] = std::move(bundle);
+    }
+    return params;
+}
+
+ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::function<json()> context,
+                   std::function<bool()> cancelled) {
+    struct State {
+        std::weak_ptr<SkillCall> checked;
+        json uncertain = json::array();  // sends that may have gone out, for their next card
+    };
+    auto state = std::make_shared<State>();
+    ToolInfo tool;
+    tool.name = "run_skill_tool";
+    tool.description = "Run a declared Python tool of an open, trusted skill. "
+                       "Use the exact tool name and parameters from load_skill.";
+    tool.parameters = {{"skill", ToolParamType::STRING, true, "Installed skill name."},
+                       {"tool", ToolParamType::STRING, true, "Declared tool name without the skill prefix."},
+                       {"arguments", ToolParamType::OBJECT, true, "Named parameters as a JSON object."}};
+    tool.policy = ToolPolicy::CONFIRM;
+    tool.allowAlways = false;
+    tool.atomic = true;
+    tool.preview = [state, python, context, cancelled, &skills](const json& args) {
+        json params = skillCallParams(skills, context(), args);
+        params["uncertain"] = state->uncertain;
+        auto call = std::make_shared<SkillCall>(python, cancelled);
+        const json checked = call->request("prepare_skill_tool", params);
+        ToolPreview preview;
+        if (checked.contains("refused")) {
+            preview.refused = checked["refused"];
+            preview.refused->erase("uncertain");
+            return preview;
+        }
+        preview.asks = checked.value("asks", true);
+        if (checked.contains("shown")) {
+            json shown = checked["shown"];
+            if (shown.contains("_risk_note")) {
+                preview.shown["_risk_note"] = shown["_risk_note"];
+                shown.erase("_risk_note");
+            }
+            preview.shown["_shown"] = std::move(shown);
+        }
+        state->checked = call;
+        preview.held = call;
+        return preview;
+    };
+    tool.callback = [state](const json&) -> json {
+        const auto call = state->checked.lock();
+        if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
+        json result = call->request("run_skill_tool", json::object());
+        if (result.contains("uncertain")) {
+            state->uncertain = result["uncertain"];
+            result.erase("uncertain");
+        }
+        return result;
+    };
+    return tool;
+}
+
+}  // namespace
+
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
-                                             std::function<json()> context) {
+                                             std::function<json()> context, std::function<bool()> cancelled) {
     const auto python = getEnvVar("GAIA_SKILL_PYTHON");
     if (!std::filesystem::u8path(python).is_absolute()) return {};
     // Verification failures stay with the service for the life of this chat.
@@ -24,49 +142,12 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         tool.name = name;
         tool.description = description;
         tool.parameters = std::move(parameters);
-        tool.policy = (modifiesSkillLibrary(name) || name == "run_skill_tool") ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
+        tool.policy = modifiesSkillLibrary(name) ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
         tool.atomic = true;
-        tool.callback = [host, python, name, context, &skills](const json& args) -> json {
+        tool.callback = [host, name, context, &skills](const json& args) -> json {
             auto params = context();
             params["args"] = args;
-            if (name == "run_skill_tool") {
-                if (!params.at("online").get<bool>())
-                    throw std::runtime_error("Python skill tools require internet access to be enabled");
-                const auto loaded = skills.loadFull(args.at("skill").get<std::string>());
-                const auto folders = skills.loadedDirectories();
-                const auto names = loaded.toolNames();
-                const auto operation = args.at("tool").get<std::string>();
-                if ((loaded.root != "user" && loaded.root != "agent-bundled") || loaded.readOnly || loaded.directory().empty() ||
-                    std::find(folders.begin(), folders.end(), loaded.directory()) == folders.end())
-                    throw std::runtime_error("Open the installed skill with load_skill before calling its tools");
-                if (std::find(names.begin(), names.end(), operation) == names.end())
-                    throw std::runtime_error("This tool is not declared by the open skill");
-                params["directory"] = loaded.directory();
-                if (loaded.root == "agent-bundled") {
-                    // Never import code from the writable unpack cache or an
-                    // adjacent folder that happens to have a starter's name.
-                    namespace fs = std::filesystem;
-                    const auto pack = fs::u8path(embeddedSkillsCache(gaiaHome())) / embeddedSkillsDigest();
-                    if (!hasEmbeddedSkills() || fs::u8path(loaded.directory()) != pack / loaded.name)
-                        throw std::runtime_error("Only compiled-in starter skills and installed user skills can run tools");
-                    const std::string prefix = loaded.name + "/";
-                    std::size_t count = 0;
-                    const auto* files = embeddedSkillFiles(&count);
-                    json bundle = json::object();
-                    for (std::size_t i = 0; i < count; ++i) {
-                        const std::string path = files[i].path;
-                        if (path.rfind(prefix, 0) == 0)
-                            bundle[path.substr(prefix.size())] = base64Encode(files[i].data, files[i].size);
-                    }
-                    if (!bundle.contains("tools.py")) throw std::runtime_error("This starter has no Python tools");
-                    params["starter"] = std::move(bundle);
-                }
-                // Skill code must not share a process with package management
-                // or a different invocation, even within the same chat.
-                PythonService invocation(python, "gaia.skill_service");
-                return invocation.request(name, params);
-            }
             const auto skill = detail::trim(args.value("name", ""));
             if (name == "remove_skill" && skills.isLoaded(skill)) {
                 return {{"status", "error"}, {"error", "Cannot remove a skill pinned by the user or the active role."}};
@@ -86,11 +167,7 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
     };
     const ToolParameter name{"name", ToolParamType::STRING, true, "Bare skill name."};
     if (web) {
-        add("run_skill_tool", "Run a declared Python tool of an open, trusted skill with explicit approval. "
-                              "Use the exact tool name and parameters from load_skill.",
-            {{"skill", ToolParamType::STRING, true, "Installed skill name."},
-             {"tool", ToolParamType::STRING, true, "Declared tool name without the skill prefix."},
-             {"arguments", ToolParamType::OBJECT, true, "Named parameters as a JSON object."}});
+        registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
         add("search_skill_hub", "Search the public GAIA skill catalog. An empty query lists published skills.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
         add("install_skill", "Install a verified Hub skill in the user library. Check list_skills next turn.",

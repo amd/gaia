@@ -65,6 +65,14 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
     assert "example" in packages._skills_failed_verification[1]
 
 
+def call_tool(service, params):
+    """One call as the native app makes it: checked, approved, run."""
+    checked = service.dispatch("prepare_skill_tool", params)
+    if "refused" in checked:
+        return checked["refused"]
+    return service.dispatch("run_skill_tool", {})
+
+
 @pytest.fixture
 def installed_tool(packages, tmp_path):
     from gaia.skills.drift import relock
@@ -119,13 +127,21 @@ def check_ledger(file_path: str):
 
 
 def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_tool):
-    response = packages.dispatch("run_skill_tool", installed_tool)
+    response = call_tool(packages, installed_tool)
     assert response == {
         "status": "success",
         "skill_tool": "test-ledger/check_ledger",
         "result": {"value": "confirmed"},
+        "uncertain": [],
     }
     assert Path("imported").exists()
+
+
+def test_installed_code_waits_for_the_yes(packages, installed_tool):
+    assert packages.dispatch("prepare_skill_tool", installed_tool) == {"asks": True}
+    assert not Path("imported").exists()
+    with pytest.raises(PermissionError, match="not checked"):
+        SkillService().dispatch("run_skill_tool", {})
 
 
 @pytest.mark.parametrize(
@@ -156,7 +172,7 @@ def test_skill_tool_refuses_before_import(packages, installed_tool, refusal, tmp
     elif refusal == "offline":
         installed_tool["online"] = False
     with pytest.raises((PermissionError, ValueError)):
-        packages.dispatch("run_skill_tool", installed_tool)
+        call_tool(packages, installed_tool)
     assert not Path("imported").exists()
 
 
@@ -181,15 +197,15 @@ def test_mcp_skill_requires_flagship_activation_even_with_empty_scopes(
     _declare(installed_tool, "mcp:connect:mcp-tavily")
     activate_agent("mcp-tavily", "installed:other")
     with pytest.raises(PermissionError, match="Activate mcp-tavily"):
-        packages.dispatch("run_skill_tool", installed_tool)
+        call_tool(packages, installed_tool)
     assert current_agent_id() is None
     assert not Path("imported").exists()
     activate_agent("mcp-tavily", "installed:gaia")
-    assert packages.dispatch("run_skill_tool", installed_tool)["status"] == "success"
+    assert call_tool(packages, installed_tool)["status"] == "success"
     assert current_agent_id() is None
     deactivate_agent("mcp-tavily", "installed:gaia")
     with pytest.raises(PermissionError, match="Activate mcp-tavily"):
-        packages.dispatch("run_skill_tool", installed_tool)
+        call_tool(packages, installed_tool)
 
 
 def test_named_connector_checks_agent_and_scopes_before_import(
@@ -199,7 +215,7 @@ def test_named_connector_checks_agent_and_scopes_before_import(
 
     _declare(installed_tool, "network:read:google")
     with pytest.raises(PermissionError, match="grant for google"):
-        packages.dispatch("run_skill_tool", installed_tool)
+        call_tool(packages, installed_tool)
     assert not Path("imported").exists()
     monkeypatch.setattr(
         grants,
@@ -207,7 +223,7 @@ def test_named_connector_checks_agent_and_scopes_before_import(
         lambda connector, agent, scopes: (connector, agent, scopes)
         == ("google", "installed:gaia", ["read"]),
     )
-    assert packages.dispatch("run_skill_tool", installed_tool)["status"] == "success"
+    assert call_tool(packages, installed_tool)["status"] == "success"
 
 
 def test_private_copy_retains_installed_tier(packages, installed_tool):
@@ -221,7 +237,7 @@ def test_private_copy_retains_installed_tier(packages, installed_tool):
     entry.installed_tier = "experimental"
     lock.save()
     with pytest.raises(SkillPermissionError, match="experimental"):
-        packages.dispatch("run_skill_tool", installed_tool)
+        call_tool(packages, installed_tool)
     assert not Path("imported").exists()
 
 
@@ -255,10 +271,10 @@ def test_rss_digest_uses_network_declaration_without_an_account(
         "WebClient",
         lambda: SimpleNamespace(get=lambda url: response, close=lambda: None),
     )
-    reply = packages.dispatch("run_skill_tool", params)
+    reply = call_tool(packages, params)
     assert reply["status"] == "success", reply
     assert reply["result"]["entries"][0]["title"] == "First"
     params["args"]["arguments"]["max_entries"] = 0
-    invalid = packages.dispatch("run_skill_tool", params)
+    invalid = call_tool(packages, params)
     assert invalid["status"] == "error"
     assert "max_entries" in invalid["error"]

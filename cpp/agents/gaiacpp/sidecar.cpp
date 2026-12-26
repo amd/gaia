@@ -1326,7 +1326,8 @@ private:
             run = s.current;
         }
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
-        const std::string shownTool = visible(tool, Shown::Name);
+        const CardCall shownCall = cardCall(tool, args);
+        const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
         const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
         if (s.bypass.load() && !personal) {
@@ -1359,7 +1360,7 @@ private:
         if (run->unattended) {
             // Parking here would wait on a card nobody will ever see: end the turn instead.
             if (run->refusedAction.empty()) {
-                run->refusedAction = tool;
+                run->refusedAction = shownCall.tool;
                 if (tool == "install_cli" && args.is_object()) run->refusedBinary = args.value("binary", "");
             }
             run->cancel();
@@ -1444,6 +1445,7 @@ private:
                                           tool == "add_watch_directory"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
+                                    : tool == "run_skill_tool" ? approvalSummary(tool, args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
                                     : !autoSummary.empty()    ? autoSummary
@@ -1453,8 +1455,11 @@ private:
                    {"action", shownTool},
                    {"summary", summary},
                    {"confirm_id", confirmId},
-                   {"args", args}};
+                   {"args", shownCall.args}};
         if (!fileText.second.empty()) ev["full_summary"] = fileText.second;
+        if (tool == "run_skill_tool") {
+            if (const std::string full = approvalFullSummary(tool, args); !full.empty()) ev["full_summary"] = full;
+        }
         if (personal) ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);

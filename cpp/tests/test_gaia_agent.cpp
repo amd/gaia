@@ -24,6 +24,7 @@
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/task_checks.h"
 #include "../agents/gaiacpp/document_summary.h"
+#include <gaia/approval_text.h>
 #include "../agents/gaiacpp/context7.h"
 #include "support/mock_mcp_tools_server.h"
 #include "../agents/gaiacpp/bash_tools.h"
@@ -9378,6 +9379,23 @@ TEST(GaiaAgentTest, AScheduledRunReadsMailAndAnOfflineOneSaysWhy) {
               std::string::npos);
     options.internetOff->store(true);
     EXPECT_NE(tools.executeTool("list_inbox", json::object()).dump().find("needs the internet"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
+    const json call = {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", {{"to", "dana@example.com"}}}};
+    // Installed code is not run before the yes, so its card names the generic call and needs a person.
+    EXPECT_EQ(cardCall("run_skill_tool", call).tool, "run_skill_tool");
+    EXPECT_TRUE(needsPersonToApprove("run_skill_tool", call));
+    json checked = call;
+    checked["_shown"] = {{"to", "dana@example.com"}, {"_exact_text", "To: dana@example.com\nHello"}, {"_needs_person", true}};
+    EXPECT_EQ(cardCall("run_skill_tool", checked).tool, "send-email/send_now");
+    EXPECT_EQ(cardCall("run_skill_tool", checked).args, checked["_shown"]);
+    EXPECT_TRUE(needsPersonToApprove("run_skill_tool", checked));
+    EXPECT_NE(approvalSummary("run_skill_tool", checked).find("Hello"), std::string::npos);
+    checked["_shown"].erase("_needs_person");
+    EXPECT_FALSE(needsPersonToApprove("run_skill_tool", checked));
+    // Another tool can't borrow the shape.
+    EXPECT_EQ(cardCall("bash_execute", checked).tool, "bash_execute");
 }
 
 TEST(GaiaAgentTest, AStandaloneBrowserAsksOnlyToSignInOrAct) {

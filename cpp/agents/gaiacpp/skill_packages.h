@@ -11,5 +11,6 @@ inline bool modifiesSkillLibrary(const std::string& tool) {
 }
 
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
-                                             std::function<json()> context);
+                                             std::function<json()> context,
+                                             std::function<bool()> cancelled = {});
 }  // namespace gaia
