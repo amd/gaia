@@ -66,6 +66,16 @@ function pageSays(wc, probe) {
 
 const inputSent = (cdp) => cdp.send.mock.calls.filter(([method]) => method.startsWith("Input."));
 
+test("a page that closes itself takes its tab with it, and the next page opens in a working one", () => {
+  const { host, tab, wc } = makeHost();
+  Object.defineProperty(tab.view, "webContents", { value: undefined });
+  wc.emit("destroyed");
+  expect(host.tabs.has(tab.state.id)).toBe(false);
+  expect(host.activeTabId).not.toBe(tab.state.id);
+  host.navigate(host.activeTabId, "http://127.0.0.1:5000/next.html");
+  expect(host.tabs.get(host.activeTabId).view.webContents.loadURL).toHaveBeenCalledWith("http://127.0.0.1:5000/next.html");
+});
+
 describe("trusted input", () => {
   test("a click is a real mouse press and release at the element's centre", async () => {
     const { host, wc, cdp } = makeHost();

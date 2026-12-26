@@ -755,8 +755,13 @@ class PaneHost {
 
   /** @param {TabId} id */
   closeTab(id) {
-    const tab = this.userTab(id);
+    this.removeTab(this.userTab(id));
+  }
+
+  /** Close `tab` and show the one beside it if it was its chat's active tab. */
+  removeTab(tab) {
     const { chat } = tab;
+    const { id } = tab.state;
     const order = this.chatTabs(chat).map((t) => t.state.id);
     const index = order.indexOf(id);
     this.dropTab(tab);
@@ -2552,7 +2557,9 @@ class PaneHost {
   destroyView(view) {
     if (!view) return;
     if (!this.window.isDestroyed()) this.window.contentView.removeChildView(view);
-    if (!view.webContents.isDestroyed()) view.webContents.close();
+    // Undefined once the page has closed itself.
+    const wc = view.webContents;
+    if (wc && !wc.isDestroyed()) wc.close();
   }
 
   readNavigation(tab) {
@@ -2717,6 +2724,12 @@ class PaneHost {
       if (code === ERR_ABORTED) return;
       s.notice = { kind: "load-failed", url, message: `${description} (${code})` };
     }));
+    const { view } = tab;
+    wc.on("destroyed", () => {
+      // The page closed itself: a tab without a page can neither show nor open anything.
+      if (this.disposed || this.window.isDestroyed()) return;
+      if (this.tabs.get(s.id) === tab && tab.view === view) this.removeTab(tab);
+    });
     wc.on("render-process-gone", update((_event, details) => {
       s.loading = false;
       tab.authNavInFlight = false;

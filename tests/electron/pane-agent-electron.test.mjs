@@ -49,8 +49,8 @@ test("a step the page got is reported as done, whatever the page does next", asy
   const { acted, strangerPort, shopPort } = await ran();
   for (const [name, { orders, said, url }] of Object.entries(acted)) {
     assert.equal(orders, 1, `${name}: ordered ${orders} times. ${said}`);
-    // Chromium may not let a page close its own tab; then there is nothing to tell.
-    if (name !== "Close") assert.match(said, /don't do it again/, name);
+    // Late leaves only once GAIA has read the page, so there is nothing to tell.
+    if (name !== "Late") assert.match(said, /don't do it again/, name);
     assert.doesNotMatch(said, /Tool execution failed|Nothing was done|secret/, name);
     if (name === "Popup" || name === "Leave") {
       assert.match(said, new RegExp(`127\\.0\\.0\\.1:${strangerPort}, which the user hasn't approved`), name);

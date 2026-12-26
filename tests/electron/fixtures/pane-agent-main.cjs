@@ -165,13 +165,15 @@ app.whenReady().then(async () => {
     orders = 0;
     const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?${name}` }]);
     const [, button] = new RegExp(`(g\\d+e\\d+)\\W+button\\W+${name}`).exec(shop.said.join()) || [];
+    if (!button) throw new Error(`${name}: no button in ${shop.said}`);
     const { said } = await turn(["browser_click", { ref: button }]);
     await new Promise((done) => setTimeout(done, 300));
     const { url, active } = pane.getHost().listTabs(SESSION).tabs.map((t) => ({ url: t.url, active: t.active })).find((t) => t.active) || {};
     acted[name] = { orders, said: said.join(), url, active };
   }
   console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, acted })}`);
-  app.quit();
+  // quit() would wait on the box the last page left open.
+  app.exit(0);
 }).catch((err) => {
   console.error(err);
   try { console.error(fs.readFileSync(path.join(HOME, "gaiacpp.log"), "utf8").slice(-3000)); } catch { /* not started */ }
