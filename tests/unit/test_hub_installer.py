@@ -1871,18 +1871,18 @@ def test_a_failed_first_install_leaves_nothing_behind(tmp_path, monkeypatch):
 def test_retrying_after_a_failed_first_install_succeeds(tmp_path, monkeypatch):
     """The state a stale sentinel used to make unrecoverable."""
     manifest = _manifest()
-    _fail_env_priming(monkeypatch)
-    with pytest.raises(InstallError):
-        install(
-            "demo",
-            manifest=manifest,
-            base_url=BASE,
-            fetcher=_make_fetcher(manifest),
-            run_pip=lambda args: None,
-            install_root=tmp_path,
-        )
+    with monkeypatch.context() as patch:
+        _fail_env_priming(patch)
+        with pytest.raises(InstallError):
+            install(
+                "demo",
+                manifest=manifest,
+                base_url=BASE,
+                fetcher=_make_fetcher(manifest),
+                run_pip=lambda args: None,
+                install_root=tmp_path,
+            )
 
-    monkeypatch.undo()
     result = install(
         "demo",
         manifest=manifest,
