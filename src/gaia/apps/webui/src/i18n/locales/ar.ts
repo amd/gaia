@@ -2642,7 +2642,7 @@ const messages: Messages = {
     'settings.developer.tierAuto': "حسب النموذج",
     'settings.developer.tierFull': "كل الأدوات",
     'settings.developer.tierCompact': "مجموعة النماذج الصغيرة",
-    'settings.developer.tierHint': "تحصل نماذج المحادثة الصغيرة عادةً على أدوات أقل: بلا جداول بيانات أو بريد إلكتروني أو تقويم أو إنشاء صور أو متجر مهارات. افرض إحدى المجموعتين هنا للمقارنة. يسري من رسالتك التالية.",
+    'settings.developer.tierHint': "تتوفر لنماذج المحادثة الصغيرة عادةً أدوات أقل. اختر مجموعة أدوات لكل النماذج وقارن النتائج بدءًا من رسالتك التالية.",
     'settings.developer.tierFullWarning': "لم تجتز النماذج الصغيرة اختبارات GAIA مع هذه الأدوات الإضافية، فتوقّع أخطاء.",
     'settings.developer.tierNeedsMode': "فعّل وضع المطوّر لفرض مجموعة أدوات. ما دام معطّلًا، يحصل كل نموذج محادثة على مجموعته الخاصة.",
     'settings.developer.coderClaudeGone': "تم اختيار Claude Code لكنه غير مثبّت على هذا الكمبيوتر، لذا لا يمكن بدء أي إصلاح. ثبّته أو اختر GAIA.",

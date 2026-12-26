@@ -2598,7 +2598,7 @@ const messages: Messages = {
     'settings.developer.tierAuto': 'Según el modelo',
     'settings.developer.tierFull': 'Todas las herramientas',
     'settings.developer.tierCompact': 'Conjunto para modelos pequeños',
-    'settings.developer.tierHint': 'Los modelos de chat pequeños normalmente reciben menos herramientas: sin tablas de datos, correo, calendario, creación de imágenes ni hub de skills. Fuerza un conjunto aquí para comparar. Se aplica a partir de tu próximo mensaje.',
+    'settings.developer.tierHint': 'Los modelos de chat pequeños suelen tener menos herramientas. Elige un conjunto de herramientas para todos los modelos y compara los resultados a partir de tu próximo mensaje.',
     'settings.developer.tierFullWarning': 'Los modelos pequeños no pasaron las pruebas de GAIA con estas herramientas extra, así que espera errores.',
     'settings.developer.tierNeedsMode': 'Activa el modo desarrollador para forzar un conjunto de herramientas. Mientras esté desactivado, cada modelo de chat recibe el suyo.',
     'settings.developer.coderClaudeGone': 'Claude Code está elegido, pero no está instalado en esta PC, así que no se puede iniciar una corrección. Instálalo o elige GAIA.',

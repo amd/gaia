@@ -297,7 +297,7 @@ def test_a_policed_binary_is_refused_at_the_experimental_ceiling(tmp_path):
     (blocker,) = outcome.blockers
     assert "shell:execute:git" in blocker
     assert "above the 'experimental' ceiling" in blocker
-    assert "from the hub" in blocker
+    assert "Install a published copy signed at 'community' or higher" in blocker
 
 
 def test_refused_skill_cannot_be_installed(tmp_path):

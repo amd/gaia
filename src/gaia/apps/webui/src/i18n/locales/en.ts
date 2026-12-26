@@ -2644,7 +2644,7 @@ export const enMessages = {
     'settings.developer.tierAuto': "Follow the model",
     'settings.developer.tierFull': "All tools",
     'settings.developer.tierCompact': "Small-model set",
-    'settings.developer.tierHint': "Small chat models normally get fewer tools: no data tables, email, calendar, image creation or skill hub. Force one set here to compare. Applies from your next message.",
+    'settings.developer.tierHint': "Small chat models normally get fewer tools. Choose a tool set for all models to compare results starting with your next message.",
     'settings.developer.tierFullWarning': "Small models haven't passed GAIA's tests with these extra tools, so expect mistakes.",
     'settings.developer.tierNeedsMode': "Turn on developer mode to force a tool set. While it is off, every chat model gets its own.",
     'settings.developer.coderClaudeGone': "Claude Code is chosen but isn't installed on this PC, so a fix can't start. Install it, or choose GAIA.",

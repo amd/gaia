@@ -459,7 +459,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "drop_table": "Dropping table",
     # Skills
     "list_skills": "Listing skills",
-    "search_skill_hub": "Searching the skill hub",
+    "search_skill_hub": "Searching skills",
     "install_skill": "Installing skill",
     "remove_skill": "Removing skill",
     "load_skill": "Loading skill",

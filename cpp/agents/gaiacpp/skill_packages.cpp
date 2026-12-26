@@ -174,9 +174,9 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
     const ToolParameter name{"name", ToolParamType::STRING, true, "Bare skill name."};
     if (web) {
         registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
-        add("search_skill_hub", "Search the public GAIA skill catalog. An empty query lists published skills.",
+        add("search_skill_hub", "Search published GAIA skills. An empty query lists them all.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
-        add("install_skill", "Install a verified Hub skill in the user library. Check list_skills next turn.",
+        add("install_skill", "Install a verified skill in the user library. Check list_skills next turn.",
             {name, {"version", ToolParamType::STRING, false, "Version constraint. Default *."}});
     }
     add("capture_skill", "Save a skill from pasted SKILL.md text, a local folder, ZIP or URL after audit. "

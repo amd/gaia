@@ -1819,8 +1819,9 @@ constexpr SectionEntry kSections[] = {
          "  covers the folders listed above, and says here when commands still ask\n"
          "  because this PC has no sandbox for them.\n"
          "- **Internet:** this is a filter, not a firewall. Turn it off and GAIA\n"
-         "  refuses recognised web, browser, connector, mailbox, Agent Hub and\n"
-         "  network-command tools (such as `git push`, `pip install` or `npx`).\n"
+         "  blocks web, browser, connector and mailbox tools, searches for published\n"
+         "  skills, skill downloads and recognised network commands such as `git push`,\n"
+         "  `pip install` or `npx`.\n"
          "  Commands that talk only to this PC, such as `curl http://localhost:3000`,\n"
          "  still run. Skill tools, scripts and commands that hide their destination",
      "",
@@ -1836,7 +1837,7 @@ constexpr SectionEntry kSections[] = {
          "  time you turn mobile access on, scan the new QR code, and if the\n"
          "  home-screen app no longer connects, open the new link and add it again.\n"
          "\n"
-         "A Hub-installed GAIA, which runs as its own process, is held to the\n"
+         "The GAIA agent runs in a separate process and respects the chat's\n"
          "internet setting. It can be given another folder, but a folder can't be\n"
          "taken away from it. Turning the internet off while it is working,\n"
          "or while your message is still starting, stops its next web search, not\n"
@@ -2327,9 +2328,8 @@ constexpr SectionEntry kSections[] = {
          "next message. On most PCs, a local\n"
          "model you pick starts loading right away, and a banner counts the seconds; you\n"
          "can type meanwhile, and a message waits for the load. On a PC with under 24 GB\n"
-         "of RAM, or when the GAIA agent runs as a Hub install, it loads with your first\n"
-         "message instead. If the model can't load, for\n"
-         "example because other apps hold the memory it needs, the banner says why and\n"
+         "of RAM, it loads with your first message instead. If the model can't load,\n"
+         "for example because other apps hold the memory it needs, the banner says why and\n"
          "offers **Try again**. A message you sent that couldn't go out goes back into\n"
          "the message box, so you can send it again once the model loads. The model pill\n"
          "at the bottom of the sidebar shows whether the model is loaded, warming up or\n"
@@ -2865,18 +2865,18 @@ constexpr SectionEntry kSections[] = {
      "settings.permissions",
      "settings.permissions"},
     {"agent_ui",
-     "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices \342\200\272 Hub-installed GAIA",
-     "A Hub-installed GAIA, which runs as its own process, follows the chat's mode\n"
-         "too, from agent contract 2.14. It stops asking and its shell runs any\n"
-         "command, the same as in the terminal UI. If the mode can't be\n"
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices \342\200\272 How the GAIA agent applies permissions",
+     "The GAIA agent runs in a separate process and follows the chat's mode\n"
+         "from agent contract 2.14. In **Full access**, it runs shell commands\n"
+         "without asking, as in the terminal UI. If the mode can't be\n"
          "passed on when a turn starts, that turn stops with an error, so it never runs\n"
          "with full access you turned off.\n"
          "\n"
          "From agent contract 2.26 it offers **Always allow** as well. Its grants are\n"
          "listed and revoked with the chat's own, and one the chat doesn't list (say,\n"
          "from before the Agent UI restarted) is revoked before the next reply runs.\n"
-         "An answer kept for every chat is held by the Agent UI, not the agent, so it\n"
-         "applies to a Hub-installed GAIA too.",
+         "The Agent UI keeps answers saved for every chat and applies them to the\n"
+         "agent as well.",
      "",
      ""},
     {"agent_ui",

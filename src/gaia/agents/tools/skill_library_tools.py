@@ -514,9 +514,9 @@ class SkillLibraryToolsMixin:
                 )
             elif not skills:
                 payload["hint"] = (
-                    "No skills are installed, and installing them from the hub "
-                    "needs a larger model. Tell the user so; a skill they paste "
-                    "or point to can still be added with capture_skill. "
+                    "No skills are installed. Tell the user they need a larger "
+                    "model to find or install published skills. A skill they "
+                    "paste or point to can still be added with capture_skill. "
                     f"See {_DOCS_URL}"
                 )
             elif not hub_offered:
@@ -531,10 +531,10 @@ class SkillLibraryToolsMixin:
 
         @tool(atomic=True, registry=registry)
         def search_skill_hub(query: str = "") -> dict:
-            """Search the GAIA Agent Hub for skills you could install.
+            """Search published GAIA skills you could install.
 
-            Needs network access. Reads the catalog only — nothing is
-            downloaded or activated; use install_skill to add a result.
+            Needs network access. No skill is downloaded or activated.
+            Use install_skill to add a result.
 
             Args:
                 query: Words to match against skill name, description, and the
@@ -543,7 +543,7 @@ class SkillLibraryToolsMixin:
 
             Returns:
                 Matching entries (name, description, version, tier, whether
-                already installed), plus a warning when the catalog came from
+                already installed), plus a warning when the results came from
                 the offline cache and may be stale.
             """
             from gaia.skills.errors import SkillError
@@ -584,10 +584,10 @@ class SkillLibraryToolsMixin:
             }
             if found.offline:
                 payload["warning"] = (
-                    "The hub was unreachable, so these results come from the "
-                    f"offline catalog cache generated {found.generated_at or 'at an unknown time'}. "
-                    "A skill published since then is missing, and one listed "
-                    "here may have been unpublished. Say so before acting on it."
+                    "GAIA couldn't refresh the list of skills. These results come "
+                    f"from an offline copy generated {found.generated_at or 'at an unknown time'}. "
+                    "New skills may be missing and some results may no longer "
+                    "be available. Say so before acting on them."
                 )
             return payload
 
@@ -597,7 +597,7 @@ class SkillLibraryToolsMixin:
 
         @tool(registry=registry)
         def install_skill(name: str, version: str = "*") -> dict:
-            """Download a skill from the Agent Hub into ~/.gaia/skills.
+            """Download a published skill into ~/.gaia/skills.
 
             Installing does not activate it — call load_skill after. An
             unsigned skill or a dangerous permission is refused; only the user
@@ -797,7 +797,7 @@ class SkillLibraryToolsMixin:
         def remove_skill(name: str) -> dict:
             """Delete an installed skill from ~/.gaia/skills.
 
-            The user approves first. Removes hub-installed or captured
+            The user approves first. Removes downloaded or captured
             skills only; a bundled skill, or one imported from
             .claude/skills, is refused with the reason. A loaded skill is
             unloaded on the way out.

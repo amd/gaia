@@ -910,7 +910,7 @@ def test_download_refuses_a_checksum_mismatch(tmp_path):
     from gaia.skills.hub import RemoteArtifact, SkillHubError, download_artifact
 
     artifact = RemoteArtifact(filename="x.zip", sha256="0" * 64)
-    with pytest.raises(SkillHubError, match="Checksum mismatch"):
+    with pytest.raises(SkillHubError, match="Checksum mismatch") as failure:
         download_artifact(
             "web-research",
             "1.0.0",
@@ -919,6 +919,8 @@ def test_download_refuses_a_checksum_mismatch(tmp_path):
             base_url="https://h.test",
             fetcher=lambda _url: b"not the signed bytes",
         )
+    assert "hub" not in str(failure.value).lower()
+    assert artifact.sha256 in str(failure.value)
     assert not (tmp_path / "x.zip").exists()
 
 
@@ -1114,7 +1116,7 @@ def test_search_survives_a_very_long_query(tmp_path):
     assert search(noise + " meeting") == ["summarize", "transcribe-meeting"]
 
 
-def test_search_flags_a_result_served_from_the_offline_cache(tmp_path):
+def test_search_flags_a_result_served_from_the_offline_cache(tmp_path, caplog):
     """A stale catalog read as current is how a user installs something gone.
 
     ``load_index`` degrades to its on-disk cache when the hub is unreachable. That
@@ -1137,13 +1139,20 @@ def test_search_flags_a_result_served_from_the_offline_cache(tmp_path):
     assert json_mod.loads(cache.read_text("utf-8"))["agents"]
 
     def unreachable(_url):
-        raise ConnectionError("hub is down")
+        raise ConnectionError("connection refused")
 
     found = search_skills(
         "", base_url=hub.BASE_URL, fetcher=unreachable, cache_path=cache, force=True
     )
     assert found.offline is True
     assert [e["id"] for e in found.entries] == ["web-research"]
+    # The CLI also prints warning messages on stderr.
+    assert any(
+        "offline copy" in message and "stale" in message for message in caplog.messages
+    )
+    assert not any(
+        "the hub" in message or "catalog:" in message for message in caplog.messages
+    )
 
 
 def test_search_fails_loudly_with_no_hub_and_no_cache(tmp_path):
@@ -1151,9 +1160,9 @@ def test_search_fails_loudly_with_no_hub_and_no_cache(tmp_path):
     from gaia.skills.hub import SkillHubError, search_skills
 
     def unreachable(_url):
-        raise ConnectionError("hub is down")
+        raise ConnectionError("connection refused")
 
-    with pytest.raises(SkillHubError, match="no offline copy"):
+    with pytest.raises(SkillHubError, match="no offline copy") as failure:
         search_skills(
             "",
             base_url="https://nope.test",
@@ -1161,6 +1170,10 @@ def test_search_fails_loudly_with_no_hub_and_no_cache(tmp_path):
             cache_path=tmp_path / "absent-cache.json",
             force=True,
         )
+    message = str(failure.value)
+    assert "skills" in message and "https://nope.test" in message
+    assert "connection refused" in message and "GAIA_HUB_URL" in message
+    assert "Agent Hub" not in message and "catalog" not in message
 
 
 def test_publish_request_parts_match_the_worker_contract():
@@ -1229,6 +1242,7 @@ def test_a_missing_manifest_names_commands_that_run():
 
     message = str(excinfo.value).replace("<version>", "1.0.0")
     assert "--remote" not in message
+    assert "the hub" not in message.lower()
     actions = [
         (p.skill_action, getattr(p, "reference", None) or p.query)
         for p in _parse_quoted_gaia_commands(message)

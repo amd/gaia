@@ -2598,7 +2598,7 @@ const messages: Messages = {
     'settings.developer.tierAuto': 'Seguir o modelo',
     'settings.developer.tierFull': 'Todas as ferramentas',
     'settings.developer.tierCompact': 'Conjunto para modelos pequenos',
-    'settings.developer.tierHint': 'Modelos de conversa pequenos normalmente recebem menos ferramentas: sem tabelas de dados, e-mail, agenda, criação de imagens nem a central de skills. Force um conjunto aqui para comparar. Vale a partir da sua próxima mensagem.',
+    'settings.developer.tierHint': 'Modelos de conversa pequenos costumam ter menos ferramentas. Escolha um conjunto de ferramentas para todos os modelos e compare os resultados a partir da próxima mensagem.',
     'settings.developer.tierFullWarning': 'Modelos pequenos não passaram nos testes do GAIA com essas ferramentas extras, então espere erros.',
     'settings.developer.tierNeedsMode': 'Ative o modo desenvolvedor para forçar um conjunto de ferramentas. Enquanto ele estiver desativado, cada modelo de conversa recebe o seu.',
     'settings.developer.coderClaudeGone': 'O Claude Code está escolhido, mas não está instalado neste PC, então uma correção não pode começar. Instale-o ou escolha o GAIA.',

@@ -164,6 +164,8 @@ TEST(SkillHubTest, ChecksumMismatchIsRefused) {
         FAIL() << "expected a checksum error";
     } catch (const SkillError& e) {
         EXPECT_NE(std::string(e.what()).find("Refusing to install"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("published manifest lists " + std::string(64, 'a')),
+                  std::string::npos) << e.what();
     }
 }
 
@@ -171,7 +173,12 @@ TEST(SkillHubTest, UnknownSkillOrVersionAndRangesFailLoudly) {
     MockHub hub;
     hub.publish("1.0.0", std::string(64, 'a'));
     Scratch dest;
-    EXPECT_THROW(SkillLibrary::installFromHub("nope", "", dest.path.string()), SkillError);
+    try {
+        SkillLibrary::installFromHub("nope", "", dest.path.string());
+        FAIL() << "expected the missing skill to be reported";
+    } catch (const SkillError& e) {
+        EXPECT_STREQ(e.what(), "No published skill named 'nope' was found.");
+    }
     EXPECT_THROW(SkillLibrary::installFromHub("demo", "2.0.0", dest.path.string()), SkillError);
     EXPECT_THROW(SkillLibrary::installFromHub("demo", "^1.0", dest.path.string()), SkillError);
     EXPECT_THROW(SkillLibrary::installFromHub("../x", "", dest.path.string()), SkillError);

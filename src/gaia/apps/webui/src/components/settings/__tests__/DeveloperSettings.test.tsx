@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../../../services/api';
 import { useChatStore } from '../../../stores/chatStore';
 import { SETTINGS } from '../../../test/setupApiMocks';
@@ -105,6 +105,24 @@ describe('DeveloperSettings', () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code, got 'cursor'." }));
         render(<DeveloperSettings />);
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
+    });
+
+    describe('tools for small models', () => {
+        afterEach(() => act(() => useChatStore.getState().setLocale('en')));
+
+        it.each([
+            ['en', 'a tool set for all models'],
+            ['de', 'einen Tool-Satz für alle Modelle'],
+            ['es-419', 'herramientas para todos los modelos'],
+            ['pt-BR', 'ferramentas para todos os modelos'],
+            ['ar', 'مجموعة أدوات لكل النماذج'],
+        ] as const)('explains the override without advertising a skill store in %s', async (locale, text) => {
+            mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
+            act(() => useChatStore.getState().setLocale(locale));
+            render(<DeveloperSettings />);
+            const hint = await screen.findByText(text, { exact: false });
+            expect(hint).not.toHaveTextContent(/hub|central de skills|متجر مهارات/i);
+        });
     });
 
     it('forces every tool onto small models and warns that it is untested', async () => {

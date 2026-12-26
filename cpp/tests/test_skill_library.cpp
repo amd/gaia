@@ -1311,6 +1311,9 @@ TEST(SkillLockTest, EachTierAllowsWhatPythonsCeilingAllows) {
                                   std::find(allowed.begin(), allowed.end(), grantName) != allowed.end();
             const std::string why = loadError(lib, "probe");
             EXPECT_EQ(why.empty(), expected) << tier << " / " << declared << ": " << why;
+            if (!expected) {
+                EXPECT_NE(why.find("Install a published copy signed at"), std::string::npos) << why;
+            }
             ++checked;
         }
     }

@@ -157,9 +157,8 @@ inside. While GAIA is answering, a mode or model you pick there applies to your
 next message. On most PCs, a local
 model you pick starts loading right away, and a banner counts the seconds; you
 can type meanwhile, and a message waits for the load. On a PC with under 24 GB
-of RAM, or when the GAIA agent runs as a Hub install, it loads with your first
-message instead. If the model can't load, for
-example because other apps hold the memory it needs, the banner says why and
+of RAM, it loads with your first message instead. If the model can't load,
+for example because other apps hold the memory it needs, the banner says why and
 offers **Try again**. A message you sent that couldn't go out goes back into
 the message box, so you can send it again once the model loads. The model pill
 at the bottom of the sidebar shows whether the model is loaded, warming up or
@@ -711,19 +710,19 @@ not from a phone over mobile access.
 
 </Accordion>
 
-<Accordion title="Hub-installed GAIA">
+<Accordion title="How the GAIA agent applies permissions">
 
-A Hub-installed GAIA, which runs as its own process, follows the chat's mode
-too, from agent contract 2.14. It stops asking and its shell runs any
-command, the same as in the terminal UI. If the mode can't be
+The GAIA agent runs in a separate process and follows the chat's mode
+from agent contract 2.14. In **Full access**, it runs shell commands
+without asking, as in the terminal UI. If the mode can't be
 passed on when a turn starts, that turn stops with an error, so it never runs
 with full access you turned off.
 
 From agent contract 2.26 it offers **Always allow** as well. Its grants are
 listed and revoked with the chat's own, and one the chat doesn't list (say,
 from before the Agent UI restarted) is revoked before the next reply runs.
-An answer kept for every chat is held by the Agent UI, not the agent, so it
-applies to a Hub-installed GAIA too.
+The Agent UI keeps answers saved for every chat and applies them to the
+agent as well.
 
 </Accordion>
 

@@ -957,12 +957,10 @@ void enforceTierCeiling(const std::vector<std::string>& permissions, const std::
         }
     }
     throw SkillError("Skill '" + skillName + "' declares permission(s) above the '" + tier +
-                     "' ceiling: " + gaia::detail::join(declared, ", ") + ". A '" + tier +
-                     "' skill may declare only: " +
+                     "' ceiling: " + gaia::detail::join(declared, ", ") + ". This tier allows only " +
                      gaia::detail::join(std::vector<std::string>(allowed->begin(), allowed->end()), ", ") +
-                     ". Install a copy signed at '" + higher +
-                     "' or higher from the hub instead — a skill cannot install above its tier's "
-                     "ceiling. See " + FORMAT_DOCS_URL + "#security-tiers");
+                     ". Install a published copy signed at '" + higher +
+                     "' or higher instead. See " + FORMAT_DOCS_URL + "#security-tiers");
 }
 
 struct LockEntry {
@@ -1273,7 +1271,7 @@ std::vector<Drift> lockDrifts(const LockEntry& entry, const Skill& skill, const 
              std::string(kLockFilename) + " has no content digest for '" + entry.name +
                  "', so its files cannot be checked for tampering.",
              attested ? "This entry predates digest recording. Reinstall it with 'gaiacpp skills install " + entry.name +
-                            "' to take the digest from the hub's own verified bytes — 'gaia skill lock "
+                            "' to record a digest of the verified download. 'gaia skill lock "
                             "--relock' refuses to stamp one over bytes no signature covered."
                       : std::string("This entry predates digest recording. Record it with 'gaia skill lock "
                                     "--relock'.")});
@@ -1444,7 +1442,8 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     status.name = "skill_status";
     status.description =
         "Show loaded skills, which are active this turn, their estimated token cost, and which other skills "
-        "are open in chat history or available to load. Total includes the catalog, excluding chat history.";
+        "are open in chat history or available to load. Total includes the list of available skills and "
+        "excludes chat history.";
     status.policy = ToolPolicy::ALLOW;
     status.usesWorkingFolder = false;
     status.callback = [this](const json&) -> json {
@@ -1591,7 +1590,7 @@ std::string installBundle(const std::string& source, const std::string& destRoot
     validateSkill(skill, (src / "SKILL.md").u8string());
     requirePlainSkillBundle(src.u8string());
     if (hub && skill.version && *skill.version != hub->version) {
-        throw SkillError("The SKILL.md the hub served for '" + skill.name + "' " + hub->version +
+        throw SkillError("The downloaded SKILL.md for '" + skill.name + "' " + hub->version +
                          " declares version '" + *skill.version +
                          "'. Refusing to install a version mismatch — report this with the skill name and both "
                          "versions.");
@@ -1720,8 +1719,8 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     try {
         manifest = parseBoundedJson(http.get("/skills/" + name + "/manifest.json").body);
     } catch (const HttpError& e) {
-        if (e.status() == 404) throw SkillError("The skill hub has no skill named '" + name + "'.");
-        throw SkillError("Couldn't reach the skill hub at " + hubUrl() + ": " + e.what() +
+        if (e.status() == 404) throw SkillError("No published skill named '" + name + "' was found.");
+        throw SkillError("Couldn't reach the skill download server at " + hubUrl() + ": " + e.what() +
                          " Check your network, or set GAIA_HUB_URL.");
     }
     const std::string ver = version.empty() ? manifest.value("latest_version", "") : version;
@@ -1744,15 +1743,15 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
                                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == std::string::npos &&
                            filename.rfind('-', 0) != 0 && filename.rfind('.', 0) != 0;
     if (filename.empty() || expected.empty() || !plainName) {
-        throw SkillError("The hub manifest for '" + name + "' " + ver +
+        throw SkillError("The manifest for '" + name + "' " + ver +
                          " has no artifact with a plain filename and a sha256, so it can't be verified. "
-                         "This is a hub-side problem; report it.");
+                         "Report this with the skill name and version.");
     }
     const std::string bytes = http.get("/skills/" + name + "/" + ver + "/" + filename).body;
     const std::string actual = skillSha256Hex(bytes);
     if (actual != expected) {
         throw SkillError("The downloaded bundle for '" + name + "' " + ver + " hashes to " + actual +
-                         ", but the hub lists " + expected + ". Refusing to install.");
+                         ", but the published manifest lists " + expected + ". Refusing to install.");
     }
 
     std::error_code ec;

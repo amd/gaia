@@ -286,14 +286,14 @@ def _validate_index(data: Any) -> List[Dict[str, Any]]:
     """Validate the parsed ``index.json`` and return its ``agents`` list."""
     if not isinstance(data, dict):
         raise CatalogError(
-            "Hub index.json is malformed (expected a JSON object). The hub may "
-            "be misconfigured; check GAIA_HUB_URL or try again later."
+            "The download server's index.json is malformed (expected a JSON "
+            "object). Check GAIA_HUB_URL or try again later."
         )
     agents = data.get("agents")
     if not isinstance(agents, list):
         raise CatalogError(
-            "Hub index.json is missing the 'agents' array. The hub may be "
-            "misconfigured; check GAIA_HUB_URL."
+            "The download server's index.json is missing the 'agents' array. "
+            "Check GAIA_HUB_URL or try again later."
         )
     return [a for a in agents if isinstance(a, dict) and a.get("id")]
 
@@ -385,8 +385,8 @@ def cache_age_seconds(
         return None
     if not isinstance(document, dict):
         raise CatalogError(
-            f"Offline GAIA Agent Hub cache at {path} is not a valid catalog "
-            "index. Delete it and reconnect to refresh the catalog."
+            f"The offline copy at {path} is invalid. "
+            "Delete it and reconnect to download a fresh copy."
         )
 
     stamped = _parse_stamp(document.get(CACHE_STAMP_KEY))
@@ -489,11 +489,11 @@ def load_index(
     except CatalogError:
         raise
     except Exception as exc:  # noqa: BLE001 - any transport/parse error → fallback
-        logger.warning("catalog: live fetch failed (%s); trying offline cache", exc)
+        logger.warning("Download failed (%s). Trying the offline copy.", exc)
         cached = _read_disk_cache(cache_path)
         if cached is None:
             raise CatalogError(
-                "Could not reach the GAIA Agent Hub and no offline cache is "
+                "The GAIA download server is unreachable and no offline copy is "
                 f"available. Check your internet connection or GAIA_HUB_URL "
                 f"(currently {base_url}). Original error: {exc}"
             ) from exc
@@ -501,14 +501,14 @@ def load_index(
             cached_agents = _validate_index(cached)
         except CatalogError as cache_exc:
             raise CatalogError(
-                f"Offline GAIA Agent Hub cache at {cache_path} is not a valid "
-                "catalog index. Delete it and reconnect to refresh the catalog."
+                f"The offline copy at {cache_path} is invalid. "
+                "Delete it and reconnect to download a fresh copy."
             ) from cache_exc
         age = cache_age_seconds(cache_path, cached=cached)
         stale = age is not None and age >= CACHE_STALE_AFTER_SECONDS
         if stale:
             logger.warning(
-                "catalog: serving the offline cache %s, last refreshed %s (%s). "
+                "Using the offline copy at %s, last refreshed %s (%s). "
                 "Newly published packages are missing and unpublished ones are "
                 "still listed. Reconnect and re-run to refresh, or check "
                 "GAIA_HUB_URL (currently %s).",
@@ -578,13 +578,13 @@ def fetch_manifest(
     data = _fetch_json(url, fetcher)
     if not isinstance(data, dict) or not data.get("versions"):
         raise CatalogError(
-            f"Hub manifest for '{agent_id}' is malformed or has no published "
+            f"The manifest for '{agent_id}' is malformed or has no published "
             f"versions. Try again later or check GAIA_HUB_URL."
         )
     problem = _manifest_shape_problem(data)
     if problem:
         raise CatalogError(
-            f"The hub manifest at {url} is malformed: {problem}. Check "
+            f"The manifest at {url} is malformed: {problem}. Check "
             "GAIA_HUB_URL, or report it at https://github.com/amd/gaia/issues."
         )
     return data
@@ -853,7 +853,7 @@ def core_gate(document: Dict[str, Any], core_version: Optional[str] = None) -> C
                 blocked[version] = floor
         except ValueError as exc:
             raise CatalogError(
-                f"Agent Hub entry for '{agent_id}' version {version}: {exc} "
+                f"Published entry for '{agent_id}' version {version}: {exc} "
                 f"Report it at https://github.com/amd/gaia/issues."
             ) from exc
     runnable = [v for v in floors if v not in blocked]

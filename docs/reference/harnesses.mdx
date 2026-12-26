@@ -490,20 +490,20 @@ and messaging integrations cannot use this helper.
 
 ### Managing skills
 
-Interactive chats can search the Hub with `search_skill_hub`. Ask to install
-a named Hub skill, save pasted SKILL.md text, capture a local folder, ZIP or
+Interactive chats can search published skills with `search_skill_hub`. Ask to
+install a named skill, save pasted SKILL.md text, capture a local folder, ZIP or
 URL, or remove a user-installed skill. Review each action carefully. Removal
 deletes the installed files. Unpin a session skill before removing it.
 
-The shared package service checks Hub downloads and audits captured skills.
+The shared package service verifies downloads and audits captured skills.
 Check the result for warnings. The native agent can use instructions on the
 next turn. A skill shipped with the agent takes precedence over an installed
 skill with the same name.
 
 The desktop core and Python launchers supply the service. For direct launches
 set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
-Turning off web access disables Hub lookup, installation, URL capture and
-Python skill calls.
+Turning off web access disables searches for published skills, installation,
+URL capture and Python skill calls.
 
 ### Fast conversations
 

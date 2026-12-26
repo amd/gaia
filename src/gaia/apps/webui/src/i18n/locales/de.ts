@@ -2345,7 +2345,7 @@ const messages: Messages = {
     'settings.developer.tierAuto': 'Dem Modell folgen',
     'settings.developer.tierFull': 'Alle Tools',
     'settings.developer.tierCompact': 'Satz für kleine Modelle',
-    'settings.developer.tierHint': 'Kleine Chatmodelle bekommen normalerweise weniger Tools: keine Datentabellen, E-Mail, Kalender, Bilderstellung oder Skill-Hub. Erzwinge hier einen Satz, um zu vergleichen. Gilt ab deiner nächsten Nachricht.',
+    'settings.developer.tierHint': 'Kleine Chatmodelle erhalten normalerweise weniger Tools. Wähle zum Vergleich einen Tool-Satz für alle Modelle. Er gilt ab deiner nächsten Nachricht.',
     'settings.developer.tierFullWarning': 'Kleine Modelle haben die Tests von GAIA mit diesen zusätzlichen Tools nicht bestanden, rechne also mit Fehlern.',
     'settings.developer.tierNeedsMode': 'Schalte den Entwicklermodus ein, um einen Tool-Satz zu erzwingen. Solange er aus ist, bekommt jedes Chatmodell seinen eigenen.',
     'settings.developer.coderClaudeGone': 'Claude Code ist ausgewählt, aber nicht auf diesem PC installiert, daher kann keine Korrektur starten. Installiere es oder wähle GAIA.',

@@ -130,6 +130,7 @@ def test_offline_malformed_cache_raises_catalog_error(tmp_path, cache_body):
             force=True,
         )
     assert "Delete it and reconnect" in str(exc_info.value)
+    assert "Agent Hub" not in str(exc_info.value)
 
     unified = build_catalog(
         _FakeReg([_Reg("local")]),
