@@ -51,6 +51,7 @@ from gaia.llm.lemonade_client import (
     resolve_local_chat_model,
     vision_off_reason,
 )
+from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
@@ -497,6 +498,21 @@ _EMBEDDER_SWAP = _EmbedderSwapLock()
 EMBEDDER_RELEASE_DELAY_S = 20.0
 
 
+def _require_downloaded_embedder(client: Any, model: str) -> None:
+    """Check the same server that will embed the document, before any model swap."""
+    catalog = client.list_models(show_all=True)
+    if not downloaded_on_this_pc(model, catalog=catalog):
+        raise RuntimeError(
+            "It isn't downloaded on this Lemonade server. Download it in "
+            "Lemonade's Model Manager or run setup with document search enabled."
+        )
+    if not runs_on_this_pc(model, catalog=catalog):
+        raise RuntimeError(
+            "Lemonade can't confirm it runs locally. Choose a downloaded local "
+            "embedding model for document search."
+        )
+
+
 class _EmbedderRelease:
     """Reloads the embedder once indexing has gone quiet, freeing what it grew.
 
@@ -529,6 +545,7 @@ class _EmbedderRelease:
         from gaia.daemon.broker_client import model_lease
 
         try:
+            _require_downloaded_embedder(client, model)
             with model_lease(model, priority="background"), _EMBEDDER_SWAP.swap():
                 client.unload_model(model, ignore_if_not_loaded=True)
                 client.load_model(model, llamacpp_args=EMBEDDER_LLAMACPP_ARGS)
@@ -1581,37 +1598,17 @@ class RAGSDK:
                 raise EmbeddingUnavailableError(self.config.embedding_model, e) from e
 
     def _start_embedder(self):
-        """Register, download and load the embedder; ``_load_embedder`` wraps it."""
+        """Load a downloaded local embedder. Setup owns registration and downloads."""
         self.log.info(
             f"Loading embedding model via Lemonade: {self.config.embedding_model}"
         )
 
-        from gaia.llm.lemonade_client import MODELS, LemonadeClient
+        from gaia.llm.lemonade_client import LemonadeClient
 
         if not hasattr(self, "llm_client") or self.llm_client is None:
             self.llm_client = LemonadeClient(base_url=self.config.base_url)
 
-        # Register + download the embedder before loading. Custom
-        # (``user.``) embedders aren't Lemonade built-ins — they need
-        # checkpoint + recipe + the embedding label on first pull. Fail
-        # loudly if registration fails (no silent fall-back to another model).
-        mr = next(
-            (m for m in MODELS.values() if m.model_id == self.config.embedding_model),
-            None,
-        )
-        if mr and self.config.embedding_model.startswith("user."):
-            if not self.llm_client.ensure_model_downloaded(
-                self.config.embedding_model,
-                checkpoint=mr.checkpoint,
-                recipe=mr.recipe,
-                embedding=mr.embedding,
-            ):
-                raise RuntimeError(
-                    f"Failed to register/download embedding model "
-                    f"{self.config.embedding_model!r}. Ensure Lemonade Server "
-                    f"is running and reachable, then retry "
-                    f"(or run `gaia init --profile rag`)."
-                )
+        _require_downloaded_embedder(self.llm_client, self.config.embedding_model)
 
         # Serialize the whole unload→load swap through the broker (#2248).
         # Not an eviction guard — per #1544 the embedder is co-resident in

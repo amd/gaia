@@ -44,6 +44,12 @@ RAG searches your documents and answers using real information.
 </Tab>
 </Tabs>
 
+Run `gaia init --profile rag` before indexing. The SDK checks the embedding
+model on the configured Lemonade server and only loads a downloaded local
+model. If you skipped the default embedding model during setup, add it with
+`gaia init --download-model user.embeddinggemma-300m-GGUF` and retry. For a
+custom `RAGConfig.embedding_model`, install it on that server first.
+
 **RAG** stands for **Retrieval-Augmented Generation**:
 - **Retrieval** → Find relevant information from your documents
 - **Augmented** → Add that information to the LLM's context
