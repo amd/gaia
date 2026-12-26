@@ -992,10 +992,8 @@ Setting namedSetting(View line, size_t pos, bool spaced) {
 Setting readSetting(View line) {
     size_t pos = line.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
     skipSettingSpace(line, pos);
-    const auto mark = pos;
-    while (pos < line.size() && (line[pos] == '#' || line[pos] == ';' || line[pos] == '!')) ++pos;
-    const bool commented = pos > mark;
-    skipSettingSpace(line, pos);
+    const bool commented = pos < line.size() && View("#;!").find(line[pos]) != View::npos;
+    if (commented) pos = std::min(line.find_first_not_of("#;! \t", pos), line.size());
     if (pos + 1 < line.size() && line[pos] == '-' && isSpace(line[pos + 1])) ++pos;
     skipSettingSpace(line, pos);
     for (const auto* command : {"export", "set"}) {
@@ -1165,8 +1163,20 @@ bool headingHoldsSecret(View line, const Setting& item) {
     return secretSettingName(item.name) && line.substr(0, item.start).find(':') != View::npos;
 }
 
+// Where a line's comment marks start and end; the same place when it isn't a comment.
+std::pair<size_t, size_t> commentMarks(View line) {
+    size_t pos = line.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
+    skipSettingSpace(line, pos);
+    const auto mark = pos;
+    for (auto next = pos; next < line.size() && View("#;!").find(line[next]) != View::npos; skipSettingSpace(line, next)) {
+        pos = ++next;
+    }
+    return {mark, pos};
+}
+
 // True when the line itself opens a secret, so no value runs on into it.
 bool startsSecret(View line) {
+    if (!headingGroup(sectionHeading(line.substr(commentMarks(line).second))).empty()) return true;
     const View section = sectionHeading(line);
     if (!section.empty()) {
         const Setting item = readSetting(line);
@@ -1367,6 +1377,9 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
                 while (end < line.size() && (isWord(line[end]) || line[end] == '-' || line[end] == '.')) ++end;
                 namesValue = secretSettingName(line.substr(begin, end - begin));
             }
+            if (!namesValue) {
+                do --pos; while (settingSpace(line[pos]));  // the value can be a setting too: "dsn=password=x"
+            }
             continue;
         }
         const auto next = row.next;
@@ -1501,10 +1514,276 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
     return last;
 }
 
+// The comment that starts at pos, its marks blanked out to keep every offset.
+std::string commentText(View input, size_t pos) {
+    std::string out;
+    while (pos < input.size()) {
+        const auto row = settingLine(input, pos);
+        const auto [mark, end] = commentMarks(row.text);
+        if (mark == end && !trimSetting(row.text, " \t").empty()) break;
+        out += row.text.substr(0, mark);
+        out.append(end - mark, ' ');
+        out += input.substr(pos + end, row.next - pos - end);
+        pos = row.next;
+    }
+    return out;
+}
+
+// One word or quoted string, maybe with a note; not a sentence.
+bool oneValue(View text) {
+    if (text.find("-----BEGIN ") != View::npos) return true;
+    const auto first = text.find_first_not_of("- \t");
+    if (first == View::npos) return true;
+    text.remove_prefix(first);
+    size_t end = 0;
+    if (settingQuote(text[0])) {
+        end = text.find(text[0], 1);
+        if (end == View::npos) return true;
+        ++end;
+    } else {
+        end = std::min(text.find_first_of(" \t"), text.size());
+    }
+    const auto rest = text.find_first_not_of(" \t,;", end);
+    return rest == View::npos || text[rest] == '#';
+}
+
+// True when a sentence, not a value, starts below a commented-out name.
+bool explains(View input, size_t pos, size_t end) {
+    while (pos < end) {
+        const auto row = settingLine(input, pos);
+        if (!trimSetting(row.text, " \t").empty()) return !oneValue(row.text);
+        pos = row.next;
+    }
+    return true;
+}
+
+// The commented-out "api_keys:" or "[tokens]" a commented line is below.
+class CommentedGroup {
+public:
+    std::string name;
+
+    // Read the next line: true when it is a comment in the group's first level.
+    bool holds(View line) {
+        line = withoutBom(line);
+        const auto [mark, end] = commentMarks(line);
+        if (mark == end) {
+            if (!trimSetting(line, " \t").empty()) name.clear();
+            return false;
+        }
+        const View heading = sectionHeading(line.substr(end));
+        if (!heading.empty()) {
+            name = headingGroup(heading);
+            indent_ = View::npos;
+            return false;
+        }
+        const auto column = line.find_first_not_of(" \t", end);
+        if (column == View::npos) return false;
+        if (indent_ != View::npos && column <= indent_) name.clear();
+        if (child_ == View::npos) child_ = column;
+        return !name.empty() && (indent_ == View::npos || column == child_);
+    }
+
+    bool belowHeading() const { return indent_ == View::npos; }
+
+    void open(const std::string& group, View line) {
+        line = withoutBom(line);
+        name = group;
+        child_ = View::npos;
+        indent_ = std::min(line.find_first_not_of(" \t-", commentMarks(line).second), line.size());
+    }
+
+private:
+    static View withoutBom(View line) { return line.substr(0, 3) == "\xEF\xBB\xBF" ? line.substr(3) : line; }
+    size_t indent_ = View::npos, child_ = View::npos;  // no indent: below a heading
+};
+
+bool atLineEnd(View text, size_t pos) { return pos >= text.size() || text[pos] == '\r' || text[pos] == '\n'; }
+
+size_t lineEnd(View text, size_t pos) { return std::min(text.find_first_of("\r\n", pos), text.size()); }
+
+struct ListItem {
+    size_t at = View::npos;
+    bool marked = false;  // by "- "
+};
+
+// The list item below the line that ends at pos.
+ListItem nextListItem(View text, size_t pos) {
+    for (int rows = 0; rows < 100 && pos < text.size(); ++rows) {
+        pos += text.substr(pos, 2) == "\r\n" ? 2 : 1;
+        skipSettingSpace(text, pos);
+        const bool comment = pos < text.size() && View("#;!").find(text[pos]) != View::npos;
+        if (comment) pos = std::min(text.find_first_not_of("#;! \t", pos), text.size());
+        if (pos + 1 < text.size() && text[pos] == '-' && settingSpace(text[pos + 1])) {
+            skipSettingSpace(text, ++pos);
+            return {pos, true};
+        }
+        if (pos < text.size() && settingQuote(text[pos])) return {pos, false};
+        if (!comment && !atLineEnd(text, pos)) break;
+        pos = lineEnd(text, pos);
+    }
+    return {};
+}
+
+// True when text ends in the "- " of a list item, and maybe a quote.
+bool endsInItemMark(View text) {
+    if (!text.empty() && settingQuote(text.back())) text.remove_suffix(1);
+    const auto dash = text.find_last_not_of(" \t");
+    if (dash == View::npos || dash + 1 == text.size() || text[dash] != '-') return false;
+    return dash == 0 || View(" \t#;!").find(text[dash - 1]) != View::npos;
+}
+
+// True when text ends inside "[" and outside a quoted string.
+bool inOpenList(View text) {
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '[') ++depth;
+        else if (c == ']') --depth;
+        else if (settingQuote(c) && (i == 0 || View(" \t[,").find(text[i - 1]) != View::npos)) {
+            for (++i; i < text.size() && text[i] != c; ++i) {
+                if (text[i] == '\\') ++i;
+            }
+            if (i >= text.size()) return false;
+        }
+    }
+    return depth > 0;
+}
+
+// Where the template such as {{ name }}, ${NAME} or $(command) that starts at pos ends, or npos.
+size_t flagTemplateEnd(View text, size_t pos) {
+    const auto at = [&](size_t i) { return i < text.size() ? text[i] : '\0'; };
+    size_t end = View::npos;
+    const auto closes = [&](size_t from, const char* stops, View close) {
+        const auto stop = text.find_first_of(stops, from);
+        if (stop != View::npos && text.substr(stop, close.size()) == close) end = stop + close.size();
+    };
+    if (at(pos) == '<') {
+        closes(pos + 1, "<>", ">");
+    } else if (at(pos) == '%' || at(pos) == '$') {
+        if (at(pos + 1) == '(') closes(pos + 2, "()", ")");
+        if (at(pos) == '%' && end != View::npos) end = at(end) == 's' || at(end) == 'd' ? end + 1 : View::npos;
+    }
+    const auto brace = pos + (at(pos) == '$' ? 1 : 0);
+    if (at(brace) == '{') {
+        if (at(brace + 1) == '{') closes(brace + 2, "{}", "}}");
+        else closes(brace + 1, "{}", "}");
+    }
+    if (end < text.size() && View(" \t,;\"'`])}").find(text[end]) == View::npos) return View::npos;
+    return end;
+}
+
+// {{ name }} or ${{ name }}, without a value of its own such as a default.
+bool namedTemplate(View value) {
+    if (value.substr(0, 1) == "$") value.remove_prefix(1);
+    return value.size() >= 4 && value.substr(0, 2) == "{{" && value.find_first_of("{}\"'", 2) == value.size() - 2 &&
+           hasSuffix(value, "}}");
+}
+
+// What follows a flag in a sentence: "use --password to set it".
+bool sentenceWord(View value) {
+    static const std::set<std::string> words = {
+        "a",    "an",     "and",  "are", "as",        "at",   "but",  "by",  "can",  "flag", "for",
+        "from", "has",    "if",   "in",  "instead",   "is",   "isn't", "it", "must", "not",  "of",
+        "option", "or",   "parameter", "so", "that",  "the",  "then", "to",  "was",  "when", "which",
+        "will", "with"};
+    while (!value.empty() && View(".,:;").find(value.back()) != View::npos) value.remove_suffix(1);
+    return words.count(lowerCopy(std::string(value))) > 0;
+}
+
+// Where the value after a command-line flag is, or an empty range. It follows on the
+// same line, which ends at rowEnd, or is the list's next item.
+std::pair<size_t, size_t> flagValue(View text, size_t flag, size_t nameEnd, size_t rowEnd) {
+    const auto from = flag > 1024 ? flag - 1024 : 0;
+    View before = text.substr(from, flag - from);
+    before.remove_prefix(before.find_last_of("\r\n") + 1);  // npos + 1 is 0
+    size_t pos = nameEnd;
+    const bool quoted = pos < text.size() && settingQuote(text[pos]);
+    if (quoted) ++pos;
+    const bool inList = !quoted && inOpenList(before);
+    const auto gap = pos;
+    skipSettingSpace(text, pos);
+    const bool comma = pos < text.size() && text[pos] == ',';
+    if (comma) skipSettingSpace(text, ++pos);
+    if (pos + 1 < text.size() && text[pos] == '\\' && atLineEnd(text, pos + 1)) {
+        pos += text.substr(pos + 1, 2) == "\r\n" ? 3 : 2;
+        pos = std::min(text.find_first_not_of("#;! \t", pos), text.size());
+    }
+    if ((pos == gap && !atLineEnd(text, pos)) || (comma && !quoted && !inList)) return {};
+    bool item = false;
+    if (atLineEnd(text, pos) || text[pos] == '#') {
+        item = endsInItemMark(before);
+        if (!item && !comma) return {};
+        const auto next = nextListItem(text, rowEnd);
+        if (next.at == View::npos || next.marked != item) return {};
+        pos = next.at;
+    }
+    if (pos > rowEnd) rowEnd = lineEnd(text, pos);
+    const View row = text.substr(0, rowEnd);
+    auto quote = pos;
+    while (quote < rowEnd && row[quote] == '\\') ++quote;
+    if (quote < rowEnd && settingQuote(row[quote])) {
+        const View mark = row.substr(pos, quote + 1 - pos);
+        pos = quote + 1;
+        return {pos, std::min(row.find(mark, pos), rowEnd)};
+    }
+    if (const auto end = flagTemplateEnd(row, pos); end != View::npos) return {pos, end};
+    auto end = pos;
+    if (item) {
+        while (end < rowEnd) {
+            auto next = end;
+            skipSettingSpace(row, next);
+            if (next == rowEnd || (next > end && row[next] == '#')) break;
+            end = next + 1;
+        }
+        if (row.substr(pos, end - pos).find(": ") != View::npos) return {};
+        return {pos, end};
+    }
+    for (; end < rowEnd && !settingSpace(row[end]); ++end) {
+        if (inList ? row[end] == ',' || row[end] == ']'
+                   : (settingQuote(row[end]) || row[end] == '`') &&
+                         (end + 1 == rowEnd || View(" \t,;])}").find(row[end + 1]) != View::npos)) break;
+    }
+    return {pos, end};
+}
+
+// Mask "--password VALUE", also as two items of a list.
+std::string maskFlagValues(const std::string& masked) {
+    const View text(masked);
+    std::string out;
+    size_t copied = 0, rowEnd = 0;
+    for (size_t flag = 0; (flag = text.find('-', flag)) != View::npos;) {
+        auto pos = flag + 1;
+        const bool inWord = flag && (isWord(text[flag - 1]) || text[flag - 1] == '-');
+        if (pos < text.size() && text[pos] == '-') ++pos;
+        const auto first = pos;
+        if (!inWord && pos < text.size() && isAlpha(text[pos])) {
+            while (pos < text.size() && (isWord(text[pos]) || text[pos] == '.' || text[pos] == '-')) ++pos;
+        }
+        const auto start = flag;
+        flag = pos;
+        const View name = text.substr(first, pos - first);
+        if (start < copied || !secretSettingName(name) || name.substr(0, 3) == "no-") continue;
+        if (rowEnd < pos) rowEnd = lineEnd(text, pos);
+        const auto [at, end] = flagValue(text, start, pos, rowEnd);
+        const View value = text.substr(at, end - at);
+        if (value.substr(0, 1) == "-" || value.substr(0, 2) == "$(" || sentenceWord(value) || namedTemplate(value)) {
+            continue;
+        }
+        // {{ pw | default('x') }} holds a value of its own.
+        const bool own = value.find("{{") != View::npos && value.find_first_of("\"'") != View::npos;
+        if (!own && !secretSettingValue(lowerCopy(std::string(name)), value)) continue;
+        out += text.substr(copied, at - copied);
+        out += kRedacted;
+        copied = end;
+    }
+    out += text.substr(copied);
+    return out;
+}
+
 }  // namespace
 
 std::string redactConfigSecrets(const std::string& text) {
-    const std::string masked = redactFileText(text);
+    const std::string masked = maskFlagValues(redactFileText(text));
     const View input(masked);
     std::string out;
     out.reserve(input.size());
@@ -1513,11 +1792,15 @@ std::string redactConfigSecrets(const std::string& text) {
     size_t labelColumn = 0;
     std::string group;
     size_t groupIndent = View::npos, childIndent = View::npos;
+    std::string comment;  // the comment read last, which starts at commentAt
+    size_t commentAt = 0;
+    CommentedGroup commentedGroup;
     size_t listEnd = 0, listTried = 0;  // the lines before listEnd are inside an open list
     for (size_t offset = 0; offset < input.size();) {
         auto current = settingLine(input, offset);
         const View line = current.text;
         Setting item = readSetting(line);
+        const bool commentHeld = commentedGroup.holds(line);
         const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {
@@ -1544,18 +1827,27 @@ std::string redactConfigSecrets(const std::string& text) {
             else if (childIndent == View::npos) childIndent = indent;
         }
         // "- x" below a heading such as [tokens].
-        const bool listed = !group.empty() && groupIndent == View::npos && !item.commented &&
-                            (body.substr(0, 2) == "- " || body.substr(0, 2) == "-\t");
-        if (listed) item = {{}, nameColumn(line), false};
+        size_t itemStart = nameColumn(line);
+        bool listed = !group.empty() && groupIndent == View::npos && !item.commented &&
+                      (body.substr(0, 2) == "- " || body.substr(0, 2) == "-\t");
+        if (commentHeld && commentedGroup.belowHeading()) {
+            const auto marks = std::min(line.find_first_not_of("#;! \t", commentMarks(line).second), line.size());
+            itemStart = marks + nameColumn(line.substr(marks));
+            listed = itemStart > marks && oneValue(line.substr(itemStart));
+        }
+        if (listed) item = {{}, itemStart, item.commented};
         const auto lower = lowerCopy(std::string(item.name));
         const View value = line.substr(item.start);
         const bool below = groupIndent == View::npos || indent == childIndent;  // a heading's settings can sit anywhere
-        const bool inGroup = !group.empty() && !item.name.empty() && below && body.front() != '-' &&
-                             !(item.commented && trimSetting(value).find(' ') != View::npos);
-        const std::string label = inGroup || listed ? group : lower;
+        const bool inGroup = !item.name.empty() && ((!group.empty() && below) || commentHeld) && body.front() != '-' &&
+                             !(item.commented && !oneValue(value));
+        const std::string label = !(inGroup || listed) ? lower : commentHeld ? commentedGroup.name : group;
         const bool secret = inGroup || listed || secretSettingName(item.name) || (namesValue && lower == "value");
         const bool plural = secretGroup(lower);
-        if (plural && !item.commented && (value.empty() || trimSetting(value, " \t") == "{")) {
+        const bool heads = plural && (value.empty() || trimSetting(value, " \t") == "{");
+        if (heads && item.commented) {
+            commentedGroup.open(lower, line);
+        } else if (heads) {
             group = lower;
             groupIndent = line.find_first_not_of(" \t-");
             childIndent = View::npos;
@@ -1572,10 +1864,23 @@ std::string redactConfigSecrets(const std::string& text) {
         if (secret && opensSettingMap(value)) {
             appendInlineSettings(out, input, current, item.start, plural ? lower : "");
         } else if (!secret || (present && !secretSettingValue(label, value) &&
-                               (item.commented || !opensQuote(value)))) {
+                               !opensQuote(value))) {
             appendInlineSettings(out, input, current, 0);
         } else {
-            const auto last = item.commented ? current : settingEnd(input, current, value);
+            auto last = current;
+            if (item.commented) {
+                if (offset >= commentAt + comment.size()) {
+                    comment = commentText(input, offset);
+                    commentAt = offset;
+                }
+                const auto first = settingLine(comment, offset - commentAt);
+                const auto end = settingEnd(comment, first, first.text.substr(item.start));
+                if (present || !explains(comment, first.next, end.next)) {
+                    last = {{}, end.ending, commentAt + end.next};
+                }
+            } else {
+                last = settingEnd(input, current, value);
+            }
             if (present || last.next != current.next) {
                 out += line.substr(0, item.start);
                 out += kRedacted;

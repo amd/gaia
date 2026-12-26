@@ -3559,6 +3559,7 @@ export interface ProviderModelsResponse {
   blocked?: boolean | null;
   blocked_reason?: string | null;
   capacity_error?: string | null;
+  capacity_gb?: number | null;
   memory_gb?: number | null;
   memory_source?: string | null;
   models: ProviderModelEntry[];
@@ -4066,6 +4067,10 @@ export interface SetupCatalogEntry {
   skipped: boolean;
   source: string | null;
   support: ("verified" | "untested") | null;
+  /**
+   * Fits the device but leaves other apps less memory than GAIA reserves.
+   */
+  tight?: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4286,6 +4291,10 @@ export interface SetupPlanModel {
   skipped: boolean;
   source: string | null;
   support: ("verified" | "untested") | null;
+  /**
+   * Fits the device but leaves other apps less memory than GAIA reserves.
+   */
+  tight?: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4293,6 +4302,9 @@ export interface SetupPlanModel {
  */
 export interface SetupPlanResponse {
   backends: SetupBackend[];
+  /**
+   * Memory for models after reserving space for other apps, in decimal GB.
+   */
   capacity_gb: number | null;
   catalog: SetupCatalogEntry[];
   chat_model: SetupChatModel;
@@ -4301,6 +4313,7 @@ export interface SetupPlanResponse {
   disk: SetupDisk;
   disk_warning: string | null;
   download_gb: number | null;
+  left_for_apps_gb?: number | null;
   lemonade: SetupLemonade;
   memory_gb: number | null;
   memory_source: string | null;
@@ -4345,6 +4358,9 @@ export interface SetupProblemView {
  */
 export interface SetupRemoveModelResponse {
   backends: SetupBackend[];
+  /**
+   * Memory for models after reserving space for other apps, in decimal GB.
+   */
   capacity_gb: number | null;
   catalog: SetupCatalogEntry[];
   chat_model: SetupChatModel;
@@ -4354,6 +4370,7 @@ export interface SetupRemoveModelResponse {
   disk_warning: string | null;
   download_gb: number | null;
   freed_gb: number;
+  left_for_apps_gb?: number | null;
   lemonade: SetupLemonade;
   memory_gb: number | null;
   memory_source: string | null;

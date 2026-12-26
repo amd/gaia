@@ -7,7 +7,7 @@
  * up until the backend answers, then the chat UI appears with its chats.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/api');
@@ -113,6 +113,143 @@ describe('startup before the backend listens', () => {
             expect(screen).not.toMatch(/No chats yet/);
             expect(screen).not.toMatch(/Can’t reach GAIA’s assistant/i);
         }
+    });
+
+    it('loads suggestions while hidden without waiting for a visible poll', async () => {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        mocked.getStartScreen.mockImplementation(whenUp({
+            cards: [{ skill: 'research-report', title: 'Research a topic', note: 'A cited report', prompt: 'Research: ', needs_input: true }],
+            working_folder: { path: '/w', name: 'w', gaia_folder: false, choosable: true },
+        }));
+        try {
+            render(<App />);
+            await advance(1_500);
+            expect(text()).toContain('Starting GAIA');
+            expect(mocked.getStartScreen).not.toHaveBeenCalled();
+            backendUp = true;
+            await advance(1_500);
+            expect(text()).toContain('Trip planning');
+            expect(mocked.getStartScreen).toHaveBeenCalledTimes(1);
+            visibility.mockReturnValue('visible');
+            act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+            await advance(0);
+            expect(screen.getByRole('group', { name: 'Things to try' })).toHaveTextContent('Research a topic');
+            expect(mocked.getStartScreen).toHaveBeenCalledTimes(1);
+            expect(text()).not.toMatch(/assistant didn|No chats yet|Could not check whether GAIA is set up/);
+        } finally {
+            visibility.mockRestore();
+        }
+    });
+
+    it('does not report empty history when status finishes before the chat list', async () => {
+        mocked.listSessions.mockImplementation(() => backendUp
+            ? new Promise(resolve => setTimeout(() => resolve({ sessions: [session()], total: 1 }), 1_000))
+            : Promise.reject(new TypeError('Failed to fetch')));
+        render(<App />);
+        await advance(1_500);
+        expect(text()).toContain('Starting GAIA');
+        backendUp = true;
+        await advance(750);
+        const list = screen.getByRole('navigation', { name: 'Recent chats' });
+        expect(list).not.toHaveTextContent('No chats yet');
+        expect(list).toHaveTextContent('Loading');
+        expect(screen.getByRole('button', { name: /settings/i })).toBeEnabled();
+        mocked.searchSessions.mockResolvedValue({ query: 'trip', results: [] });
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'trip' } });
+        await advance(250);
+        expect(text()).not.toContain('No chats match');
+        await advance(1_000);
+        expect(list).toHaveTextContent('Trip planning');
+        expect(list).not.toHaveTextContent('Loading');
+    });
+
+    it('shows an empty list only after a successful read, even after an error', async () => {
+        backendUp = true;
+        mocked.listSessions.mockRejectedValueOnce(new Error('Server error')).mockResolvedValue({ sessions: [], total: 0 });
+        render(<App />);
+        await advance(500);
+        const list = screen.getByRole('navigation', { name: 'Recent chats' });
+        expect(list).not.toHaveTextContent('No chats yet');
+        expect(list).toHaveTextContent('Could not load chats');
+        await advance(5_000);
+        expect(list).toHaveTextContent('No chats yet');
+        expect(list).not.toHaveTextContent('Could not load chats');
+    });
+
+    it('announces loading and retrying alongside a local row until the server answers', async () => {
+        backendUp = true;
+        mocked.listSessions.mockImplementationOnce(() =>
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Server error')), 1_000)));
+        render(<App />);
+        await advance(500);
+        act(() => useChatStore.getState().addSession(session({ id: 'local', title: 'Fresh chat' })));
+        const list = screen.getByRole('navigation', { name: 'Recent chats' });
+        expect(list).toHaveTextContent('Fresh chat');
+        expect(within(list).getByRole('status')).toHaveTextContent('Loading');
+        await advance(600);
+        expect(within(list).getByRole('status')).toHaveTextContent('Could not load chats');
+        expect(list).toHaveTextContent('Fresh chat');
+        await advance(4_000);
+        expect(within(list).queryByRole('status')).toBeNull();
+        expect(list).toHaveTextContent('Fresh chat');
+        expect(list).toHaveTextContent('Trip planning');
+    });
+
+    it('does not wait for hung history after a refused launch, or collect overlapping polls', async () => {
+        mocked.getSystemStatus.mockImplementation(whenUp({ lemonade_running: true, initialized: false } as never));
+        mocked.listSessions.mockImplementation(() => backendUp
+            ? new Promise(() => {})
+            : Promise.reject(new TypeError('Failed to fetch')));
+        render(<App />);
+        await advance(1_500);
+        backendUp = true;
+        await advance(11_000);
+        expect(screen.getByLabelText('Message')).toBeEnabled();
+        expect(mocked.listSessions).toHaveBeenCalledTimes(2);
+        const pending = mocked.listSessions.mock.calls[1][0]!;
+        expect(pending.aborted).toBe(false);
+        await advance(20_000);
+        expect(pending.aborted).toBe(true);
+        expect(text()).toContain('Could not load chats');
+        mocked.listSessions.mockResolvedValue({ sessions: [session()], total: 1 });
+        await advance(5_000);
+        expect(text()).toContain('Trip planning');
+        expect(text()).not.toContain('Could not load chats');
+    });
+
+    it('aborts on unmount and ignores a late result', async () => {
+        backendUp = true;
+        let finish!: () => void;
+        mocked.listSessions.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({ sessions: [session()], total: 1 });
+        }));
+        const { unmount } = render(<App />);
+        await advance(500);
+        const pending = mocked.listSessions.mock.calls[0][0]!;
+        unmount();
+        expect(pending.aborted).toBe(true);
+        await act(async () => finish());
+        await advance(6_000);
+        expect(useChatStore.getState().sessions).toEqual([]);
+        expect(mocked.listSessions).toHaveBeenCalledTimes(1);
+    });
+
+    it('replaces a stalled read on reconnect and ignores its late empty response', async () => {
+        backendUp = true;
+        let finish!: () => void;
+        mocked.listSessions.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({ sessions: [], total: 0 });
+        }));
+        render(<App />);
+        await advance(500);
+        backendUp = false;
+        await advance(5_000);
+        backendUp = true;
+        await advance(5_000);
+        expect(mocked.listSessions.mock.calls[0][0]!.aborted).toBe(true);
+        expect(text()).toContain('Trip planning');
+        await act(async () => finish());
+        expect(text()).toContain('Trip planning');
     });
 
     it('opens within about a second of a slow backend starting to listen', async () => {

@@ -480,6 +480,281 @@ TEST(AgentResilience, LargeOutputIsClippedAndReadable) {
     EXPECT_GT(readBack["total"].get<int>(), 50000);
 }
 
+namespace {
+
+const std::string kLargeWindow =
+    R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF","recipe_options":{"ctx_size":131072}}]})";
+const std::string kSmallWindow =
+    R"({"status":"ok","all_models_loaded":[{"model_name":"user.Gemma-4-E4B-it-GGUF","recipe_options":{"ctx_size":65536}}]})";
+const std::string kOverflow =
+    R"({"error":{"code":400,"message":"request exceeds the available context size","n_ctx":65536,"n_prompt_tokens":70001}})";
+
+AgentConfig shrinkingWindow(bench::MockLlmServer& mock, bool afterTool, int overflows = 1) {
+    mock.setHealth(kLargeWindow);
+    if (afterTool) mock.pushResponse(call("c1", "big", "{}"));
+    mock.setResponder([&mock, lastOverflow = overflows + (afterTool ? 1 : 0)](const std::string&) {
+        if (mock.requestCount() <= lastOverflow) {
+            mock.setHealth(kSmallWindow);
+            return kOverflow;
+        }
+        return answer("recovered");
+    });
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 131072;
+    cfg.maxToolResultChars = 3000;
+    return cfg;
+}
+
+}  // namespace
+
+TEST(AgentResilience, AWindowReducedDuringTheFirstRequestCanRecoverWithoutAnythingToTrim) {
+    bench::MockLlmServer mock;
+    ResilienceAgent agent(shrinkingWindow(mock, false));
+    agent.initForTest();
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(mock.loadRequestCount(), 1);
+}
+
+TEST(AgentResilience, AWindowReducedDuringTheRequestRetriesTheSameStepBeforeTrimming) {
+    for (bool streaming : {false, true}) {
+        bench::MockLlmServer mock;
+        AgentConfig cfg = shrinkingWindow(mock, true);
+        cfg.streaming = streaming;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        EXPECT_EQ(r["result"], "recovered") << r.dump();
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
+        EXPECT_EQ(mock.unloadRequestCount(), 1);
+        const auto loads = mock.receivedLoadBodies();
+        ASSERT_EQ(loads.size(), 1u);
+        const json load = json::parse(loads.front());
+        EXPECT_EQ(load["model_name"], kModel);
+        EXPECT_EQ(load["ctx_size"], 131072);
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 3u);
+        EXPECT_EQ(json::parse(requests[1])["messages"], json::parse(requests[2])["messages"]);
+    }
+}
+
+TEST(AgentResilience, AnotherOverflowAfterRestoringTheWindowTrimsInsteadOfReloadingAgain) {
+    bench::MockLlmServer mock;
+    ResilienceAgent agent(shrinkingWindow(mock, true, 2));
+    agent.initForTest();
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered") << r.dump();
+    EXPECT_EQ(mock.loadRequestCount(), 1);
+    EXPECT_EQ(mock.unloadRequestCount(), 1);
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 4u);
+    EXPECT_NE(requests.back().find("removed to fit the context window"), std::string::npos);
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
+}
+
+TEST(AgentResilience, ARefusedLargerWindowKeepsTheServerWindowThroughTheAnswerOnly) {
+    for (const int limit : {10, 2}) {
+        bench::MockLlmServer mock;
+        mock.setHealth(kLargeWindow);
+        mock.setLoadResponder([&](const std::string& body) {
+            // An unsized load inherits the refused window saved on the server.
+            if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
+            mock.setHealth(kSmallWindow);
+            return 200;
+        });
+        mock.pushResponse(call("c1", "big", "{}"));
+        mock.setResponder([&](const std::string&) {
+            if (mock.requestCount() == 2) {
+                mock.setHealth(kSmallWindow);
+                return kOverflow;
+            }
+            if (mock.requestCount() == 3) {
+                // Another client can reduce the window again before the closing answer.
+                if (limit == 2) mock.setHealth(
+                    R"({"all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF","recipe_options":{"ctx_size":32768}}]})");
+                return call("c2", "add", R"({"a":1,"b":2})");
+            }
+            return answer("recovered");
+        });
+        AgentConfig cfg = cfgFor(mock);
+        cfg.contextSize = 131072;
+        cfg.featureTier = "full";
+        cfg.maxTokens = 50000;
+        cfg.maxToolResultChars = 3000;
+        cfg.maxSteps = limit;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        EXPECT_EQ(r["result"], "recovered") << r.dump();
+        EXPECT_EQ(r["status"], limit == 2 ? "incomplete" : "success") << r.dump();
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"big", "add"}));
+        EXPECT_EQ(mock.unloadRequestCount(), 1);
+        const auto loads = mock.receivedLoadBodies();
+        ASSERT_EQ(loads.size(), 2u);
+        EXPECT_EQ(json::parse(loads[0])["ctx_size"], 131072);
+        const auto restored = json::parse(loads[1]);
+        EXPECT_EQ(restored["model_name"], kModel);
+        EXPECT_EQ(restored["ctx_size"], 65536);
+        EXPECT_FALSE(restored.contains("save_options"));
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 4u);
+        EXPECT_NE(requests[2].find("removed to fit the context window"), std::string::npos);
+        EXPECT_EQ(json::parse(requests[2])["max_tokens"], 32768);
+        EXPECT_LE(json::parse(requests.back())["max_tokens"].get<int>(), limit == 2 ? 16384 : 32768);
+        if (limit == 2) EXPECT_EQ(json::parse(requests.back())["tool_choice"], "none");
+
+        EXPECT_EQ(agent.config().contextSize, 131072);
+        mock.setLoadResponder({});
+        EXPECT_EQ(agent.processQuery("again")["result"], "recovered");
+        const auto next = mock.receivedLoadBodies();
+        ASSERT_EQ(next.size(), 3u);
+        EXPECT_EQ(json::parse(next.back())["ctx_size"], 131072);
+    }
+}
+
+TEST(AgentResilience, TheTemporaryWindowStillRetriesATransientLoadFailure) {
+    bench::MockLlmServer mock;
+    mock.setLoadResponder([&](const std::string& body) {
+        if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
+        if (mock.loadRequestCount() == 2) return 503;
+        mock.setHealth(kSmallWindow);
+        return 200;
+    });
+    AgentConfig cfg = shrinkingWindow(mock, true);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered") << r.dump();
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(mock.loadRequestCount(), 3);
+    EXPECT_EQ(mock.unloadRequestCount(), 1);
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
+}
+
+TEST(AgentResilience, CancellationDuringAResizeDoesNotReloadTheSmallerWindow) {
+    bench::MockLlmServer mock;
+    mock.setLoadStatus(400);
+    ResilienceAgent agent(shrinkingWindow(mock, true));
+    agent.initForTest();
+    agent.setCancelCheck([&] { return mock.loadRequestCount() != 0; });
+    EXPECT_EQ(agent.processQuery("go")["status"], "cancelled");
+    EXPECT_EQ(mock.loadRequestCount(), 1);
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+TEST(AgentResilience, ARestoreWithNoRoomToTrimReportsTheFailureWithoutServerJson) {
+    bench::MockLlmServer mock;
+    mock.setLoadStatus(500);
+    mock.setLoadError(R"({"error":"private backend detail"})");
+    ResilienceAgent agent(shrinkingWindow(mock, false));
+    agent.initForTest();
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_NE(r["result"].get<std::string>().find("could not restore the context window"), std::string::npos);
+    EXPECT_EQ(r.dump().find("private backend detail"), std::string::npos);
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(mock.loadRequestCount(), 1);
+    EXPECT_EQ(mock.unloadRequestCount(), 1);
+
+    // The failed resize left no model loaded. The next turn must load the configured model again.
+    mock.setLoadStatus(200);
+    const json next = agent.processQuery("again");
+    EXPECT_EQ(next["status"], "success") << next.dump();
+    EXPECT_EQ(next["result"], "recovered");
+    const auto loads = mock.receivedLoadBodies();
+    ASSERT_EQ(loads.size(), 2u);
+    const auto retry = json::parse(loads.back());
+    EXPECT_EQ(retry["model_name"], kModel);
+    EXPECT_EQ(retry["ctx_size"], 131072);
+}
+
+TEST(AgentResilience, ASharedWindowFilledByAnotherChatNeverReloadsTheModel) {
+    // The server's window is smaller than asked for, which would reload the model if the prompt were too long.
+    for (const std::string& text : {"Context size has been exceeded.", "Failed to find free space in the KV cache"}) {
+        for (const bool recovers : {true, false}) {
+            SCOPED_TRACE(text);
+            bench::MockLlmServer mock;
+            mock.setHealth(kLargeWindow);
+            mock.pushResponse(call("c1", "big", "{}"));
+            mock.setResponder([&, recovers](const std::string&) {
+                if (recovers && mock.requestCount() > 2) return answer("recovered");
+                mock.setHealth(kSmallWindow);
+                return json{{"error", {{"code", 500}, {"message", text}}}}.dump();
+            });
+            AgentConfig cfg = cfgFor(mock);
+            cfg.contextSize = 131072;
+            cfg.maxToolResultChars = 3000;
+            cfg.llmRetries = 1;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const json r = agent.processQuery("go");
+            EXPECT_EQ(r["status"], recovers ? "success" : "error") << r.dump();
+            EXPECT_EQ(mock.loadRequestCount(), 0);
+            EXPECT_EQ(mock.unloadRequestCount(), 0);
+            EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
+        }
+    }
+}
+
+TEST(AgentResilience, APromptThatStillOverflowsAfterTheReloadLeavesOutOlderTurns) {
+    for (const bool loads : {true, false}) {
+        SCOPED_TRACE(loads);
+        bench::MockLlmServer mock;
+        mock.setLoadResponder([&, loads](const std::string& body) {
+            if (loads) return 200;
+            if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
+            mock.setHealth(kSmallWindow);
+            return 200;
+        });
+        // Refused at the small window and, where the reload works, once more after it.
+        AgentConfig cfg = shrinkingWindow(mock, false, loads ? 2 : 1);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        agent.setHistory({{MessageRole::USER, std::string(1200, '7')}, {MessageRole::ASSISTANT, "Noted."}});
+        const json r = agent.processQuery("What is new?");
+        EXPECT_EQ(r["result"], "recovered") << r.dump();
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), loads ? 3u : 2u);
+        EXPECT_NE(requests.front().find(std::string(1200, '7')), std::string::npos);
+        EXPECT_EQ(requests.back().find(std::string(1200, '7')), std::string::npos);
+        EXPECT_NE(requests.back().find("What is new?"), std::string::npos);
+        EXPECT_EQ(mock.receivedLoadBodies().size(), loads ? 1u : 2u);
+        EXPECT_EQ(agent.messagesRemovedLastTurn(), 2u);
+    }
+}
+
+TEST(AgentResilience, AReportedSmallWindowAloneNeverTriggersAReload) {
+    struct Case {
+        std::string health;
+        bool usersServer = false;
+        int reloadBelow = 0;
+    };
+    for (const auto& c : std::vector<Case>{
+             {kLargeWindow}, {kSmallWindow, true}, {kSmallWindow, true, 8192},
+             {R"({"all_models_loaded":[{"model_name":"other","recipe_options":{"ctx_size":4096}}]})"},
+             {R"({"all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF","recipe":"cloud","recipe_options":{"ctx_size":4096}}]})"},
+             {R"({"all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF","recipe":"loom","max_context_window":65536}]})"}}) {
+        bench::MockLlmServer mock;
+        mock.setHealth(kLargeWindow);
+        mock.setResponder([&](const std::string&) {
+            mock.setHealth(c.health);
+            return kOverflow;
+        });
+        AgentConfig cfg = cfgFor(mock);
+        cfg.contextSize = 131072;
+        cfg.usersServer = c.usersServer;
+        cfg.reloadBelowWindow = c.reloadBelow;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("go")["status"], "error");
+        EXPECT_EQ(mock.requestCount(), 1) << c.health;
+        EXPECT_EQ(mock.loadRequestCount(), 0) << c.health;
+        EXPECT_EQ(mock.unloadRequestCount(), 0) << c.health;
+    }
+}
+
 TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "big", "{}"));
@@ -2113,6 +2388,8 @@ TEST(AgentResilience, AnOverflowNothingCanTrimSaysWhatToDo) {
     const std::string result = r["result"].get<std::string>();
     EXPECT_NE(result.find("no longer fits the model's context window"), std::string::npos) << result;
     EXPECT_NE(result.find("Start a new chat"), std::string::npos) << result;
+    EXPECT_EQ(result.find("HTTP 400"), std::string::npos) << result;
+    EXPECT_EQ(result.find(R"("error")"), std::string::npos) << result;
     EXPECT_EQ(mock.requestCount(), 1);
 }
 
@@ -4397,6 +4674,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("If an optional broad run uses the full timeout, do not repeat it"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("if the answer format permits"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("say the full suite did not finish"), std::string::npos) << ask;
+            EXPECT_EQ(ask.find("run the whole suite once more"), std::string::npos) << ask;
             EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
             // DeepSWE pest: the model tested the two packages it changed and broke a third.
             EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
@@ -4956,6 +5237,23 @@ TEST(AgentHeadlessChecks, BlankOptionalTimeoutsCannotOutliveTheTurn) {
             EXPECT_NE(record.name, "call_tool");
             EXPECT_EQ(record.args, agent.argsOf.at(record.name));
         }
+    }
+}
+
+TEST(AgentHeadlessChecks, NonpositiveShellTimeoutsUseTheDefaultWithinTheTurn) {
+    for (int timeout : {0, -1}) {
+        bench::MockLlmServer mock;
+        const json args = {{"command", "x"}, {"timeout_ms", timeout}};
+        mock.pushResponse(call("c1", "bash_execute", args.dump()));
+        mock.pushResponse(answerReply("Ran."));
+        auto cfg = cfgFor(mock);
+        cfg.timeLimitSec = 100;
+        TimedAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("Run it.");
+        const auto effective = agent.argsOf.at("bash_execute").at("timeout_ms").get<int>();
+        EXPECT_GT(effective, 0);
+        EXPECT_LE(effective, 70000);
     }
 }
 

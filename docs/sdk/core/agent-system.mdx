@@ -594,14 +594,14 @@ model only, with a one-line stub that names where the full text is:
 [evicted: read_file path=src/gaia/cli.py; 41203 chars; read_tool_output(artifact=output_…, entry=1) fetches it]
 ```
 
-This is not the context compaction GAIA rules out ("memory + RAG
-handles long conversations"): nothing is summarised and nothing is lost. Every
-evicted result is archived whole in the agent's artifact store and stays
-fetchable through `read_tool_output`; a result that already arrived as a chunk
-index keeps its handle and index. The turn's conversation log — what
-transcripts and the Agent UI show — is never touched.
+Eviction keeps the full result in the agent's artifact store. The model can
+retrieve it with `read_tool_output`. A result that arrived as a chunk index
+keeps its handle and index. The conversation log stays unchanged.
 
-Limits are shares of the window the model is loaded with, so a 32K local window
+[Chat history compaction](/guides/tui#how-full-the-context-is) works separately.
+By default, GAIA summarizes older turns as the space for chat history fills up.
+
+Eviction thresholds scale with the loaded context window. A 32K local window
 starts evicting at 16K and a 256K cloud window at 128K. Every eviction changes the
 prompt prefix, so the next call re-reads everything after the eviction point
 uncached once; the policy therefore fires rarely and in batches:

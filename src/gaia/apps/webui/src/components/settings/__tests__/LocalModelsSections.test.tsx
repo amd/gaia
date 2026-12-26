@@ -23,6 +23,17 @@ const on = <T extends typeof QWEN>(e: T) => ({ ...e, downloaded: true, size_gb: 
 /** After setup: Qwen and the embedder on disk, Gemma skipped. */
 const AFTER_SETUP = () => plan([on(QWEN), { ...GEMMA, skipped: true, selected: false }, on(EMBED), GPT_OSS]);
 
+// Full on 16 GiB: adding the absent search model takes chat from 5.5 to 6.3 GiB against a 6 GiB budget.
+function searchPlans() {
+    const tiny = { ...on(QWEN), id: 'Qwen3.5-2B-GGUF', name: 'Qwen3.5 2B', reads_images: true, need_gb: 5.9, capacity_gb: 9.7 };
+    const pc = { memory_gb: 17.2, capacity_gb: 6.4 };
+    const skipped = plan([tiny, { ...EMBED, selected: false, skipped: true }], pc);
+    const enabled = plan([{ ...tiny, tight: true, need_gb: 6.8 }, EMBED], pc);
+    const moreRoom = plan([{ ...tiny, need_gb: 6.8 }, EMBED], { ...pc, capacity_gb: 7.5 });
+    mocked.downloadSetupModel.mockResolvedValue({ state: 'idle', models: [progress({ id: EMBED.id, roles: ['embedding'], state: 'downloading' })] });
+    return { skipped, enabled, moreRoom };
+}
+
 beforeEach(() => {
     vi.clearAllMocks();
     resetSetupDownloads();
@@ -75,16 +86,85 @@ describe('Settings > Models on this PC', () => {
         }
     });
 
+    it('checks search with the installed default before saving the choice or downloading', async () => {
+        const { skipped, enabled } = searchPlans();
+        mocked.getSetupPlan.mockImplementation(async (_, skipSearch) => skipSearch === false ? enabled : skipped);
+        mocked.skipSetupModel.mockResolvedValue(enabled);
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('checkbox', { name: /embeddinggemma/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Apply:/ }));
+        const ask = await screen.findByRole('alertdialog');
+        expect(ask).toHaveTextContent('Qwen3.5 2B leaves your other apps little memory');
+        expect(mocked.getSetupPlan).toHaveBeenCalledWith(undefined, false);
+        expect(mocked.skipSetupModel).not.toHaveBeenCalled();
+        expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
+        fireEvent.click(within(ask).getByRole('button', { name: 'Use it anyway' }));
+        await screen.findByText('Saved.');
+        expect(mocked.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, false);
+        expect(mocked.downloadSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, expect.anything());
+    });
+
+    it('keeps the saved choice but defers downloading if only the returned plan is tight', async () => {
+        const { skipped, enabled, moreRoom } = searchPlans();
+        mocked.getSetupPlan.mockImplementation(async (_, skipSearch) => skipSearch === false ? moreRoom : skipped);
+        mocked.skipSetupModel.mockResolvedValue(enabled);
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('checkbox', { name: /embeddinggemma/ }));
+        const apply = screen.getByRole('button', { name: /^Apply:/ });
+        fireEvent.click(apply);
+        const ask = await screen.findByRole('alertdialog');
+        expect(mocked.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, false);
+        fireEvent.click(within(ask).getByRole('button', { name: 'Change models' }));
+        expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
+        expect(row('embeddinggemma')).toBeChecked();
+        expect(row('Qwen3.5 2B').closest('li')).toHaveTextContent('Leaves your other apps little memory');
+        fireEvent.click(apply);
+        fireEvent.click(await screen.findByRole('button', { name: 'Use it anyway' }));
+        await screen.findByText('Saved.');
+        expect(mocked.skipSetupModel).toHaveBeenCalledTimes(1);
+        expect(mocked.downloadSetupModel).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks separately when the user accepted low disk space and the saved plan reveals tight memory', async () => {
+        const { skipped, enabled, moreRoom } = searchPlans();
+        const disk = { path: 'C:\\hub', free_gb: 0.1, source: 'lemonade' as const };
+        mocked.getSetupPlan.mockImplementation(async (_, skipSearch) => ({ ...(skipSearch === false ? moreRoom : skipped), disk }));
+        mocked.skipSetupModel.mockResolvedValue({ ...enabled, disk });
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('checkbox', { name: /embeddinggemma/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Apply:/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Download anyway' }));
+        const use = await screen.findByRole('button', { name: 'Use it anyway' });
+        expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
+        fireEvent.click(use);
+        await screen.findByText('Saved.');
+        expect(mocked.skipSetupModel).toHaveBeenCalledTimes(1);
+        expect(mocked.downloadSetupModel).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not ask about tight memory when the absent search model is unticked', async () => {
+        const { skipped, enabled } = searchPlans();
+        mocked.getSetupPlan.mockImplementation(async (_, skipSearch) => skipSearch ? skipped : enabled);
+        mocked.skipSetupModel.mockResolvedValue(skipped);
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('checkbox', { name: /embeddinggemma/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+        await screen.findByText('Saved.');
+        expect(mocked.getSetupPlan).toHaveBeenCalledWith(undefined, true);
+        expect(mocked.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, true);
+        expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
+    });
+
     it('asks before downloading a model too big for memory, as setup does', async () => {
         const big = { ...GPT_OSS, fits: false as const, need_gb: 70, capacity_gb: 16 };
-        mocked.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(GEMMA), on(EMBED), big]));
+        mocked.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(GEMMA), on(EMBED), big], { capacity_gb: 6.4 }));
         render(<LocalModelsSections />);
         await screen.findByRole('group', { name: 'Models on this PC' });
         fireEvent.click(screen.getByText('More models GAIA can download (1)'));
         fireEvent.click(row('gpt-oss 20B'));
         fireEvent.click(screen.getByRole('button', { name: 'Apply: download 12.1 GB' }));
         const sheet = await screen.findByRole('alertdialog', { name: 'gpt-oss 20B may not fit this PC. Download it anyway?' });
-        expect(sheet).toHaveTextContent('Needs about 65.2 GB; this PC has 14.9 GB.');
+        expect(sheet).toHaveTextContent('Needs about 65.2 GB; this PC has 6.0 GB.');
         expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
     });
 
@@ -320,6 +400,24 @@ describe('Settings > default chat model', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
         await waitFor(() => expect(mocked.chooseSetupChatModel).toHaveBeenCalledWith(QWEN.id, false));
         await waitFor(() => expect(select).toHaveBeenCalledWith(QWEN.id));
+    });
+
+    it('waits for confirmation before switching to a saved default that became tight', async () => {
+        const select = vi.fn().mockResolvedValue(undefined);
+        useModelStore.setState({ select });
+        mocked.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(EMBED), on(GPT_OSS)], {
+            chat_model: { id: GPT_OSS.id, user_set: true, size_gb: 0, downloaded: true },
+        }));
+        mocked.chooseSetupChatModel.mockResolvedValue(plan([{ ...on(QWEN), tight: true }, on(EMBED), on(GPT_OSS)]));
+        render(<LocalModelsSections />);
+        fireEvent.change(await screen.findByRole('combobox', { name: 'Default chat model' }), { target: { value: QWEN.id } });
+        fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+        const use = await screen.findByRole('button', { name: 'Use it anyway' });
+        expect(select).not.toHaveBeenCalled();
+        fireEvent.click(use);
+        await screen.findByText('Saved.');
+        expect(mocked.chooseSetupChatModel).toHaveBeenCalledExactlyOnceWith(QWEN.id, false);
+        expect(select).toHaveBeenCalledExactlyOnceWith(QWEN.id);
     });
 
     it('says so, and still saves, when the switch to the new default fails', async () => {

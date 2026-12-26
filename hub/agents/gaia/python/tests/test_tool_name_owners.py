@@ -31,13 +31,13 @@ OWNERS = {
         "full": FILE_IO,
     },
     "write_file": {
-        "doc": FILE_SEARCH,
+        "doc": FILE_IO,
         "file": FILE_IO,
         "data": FILE_IO,
         "full": FILE_IO,
     },
     "edit_file": {
-        "doc": FILE_SEARCH,
+        "doc": FILE_IO,
         "file": FILE_IO,
         "data": FILE_IO,
         "full": FILE_IO,
