@@ -1890,7 +1890,9 @@ def _rate_instruction(
     # "Convert USD 150, EUR 162 to yen" names amounts. A bracketed
     # list after the conversion instruction can instead give the rates.
     if many and request and converts and prefix.rstrip().endswith(("(", "[")):
-        return True
+        # When the destination comes after the list, the bracketed
+        # amounts are the input, even though the sentence says "convert".
+        return bool(re.search(r"\b(?:to|into)\s+\w", sentence[converts.end() :], re.I))
     return ends and (
         label == "use" or (label in ("at", "using", "with") and bool(converts))
     )

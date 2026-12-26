@@ -1587,6 +1587,7 @@ def test_explicit_rate_equations_are_a_source():
         "Convert with USD 150, EUR 162, SEK 14, CHF 170.",
         "Convert these to yen (USD 150, EUR 162, SEK 14, CHF 170).",
         "Convert these to yen [USD 150, EUR 162, SEK 14, CHF 170].",
+        "Convert invoices.csv into Japanese yen (USD 150, EUR 162, SEK 14, CHF 170).",
         "Convert invoices.csv to yen. Rates: (USD 150, EUR 162, SEK 14, CHF 170).",
         "Convert invoices.csv to yen. Rates: [USD 150, EUR 162, SEK 14, CHF 170].",
         "1 USD is 150 yen. 1 EUR is 162 yen. 1 SEK is 14 yen. 1 CHF is 170 yen.",
@@ -1601,6 +1602,8 @@ def test_rates_in_the_request_are_a_source(wording):
     [
         "Invoice totals USD 150, EUR 162.",
         "Convert the invoice totals USD 150, EUR 162 to yen.",
+        "Convert the invoice totals (USD 150, EUR 162) to yen.",
+        "Convert the following amounts [USD 150, EUR 162] into yen.",
         "Convert USD 150, EUR 162 to yen.",
         "EUR/USD 150, GBP 190.",
         "Rates: EUR / USD 150, GBP 190.",
