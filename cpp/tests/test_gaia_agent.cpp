@@ -13129,3 +13129,39 @@ TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
         EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
     }
 }
+
+// Whatever the feature tier, a model is offered the tools that delete what it was told to
+// remember. Without them a deletion request runs nothing, and the model fills the gap with a
+// claim that memory was cleared (#10933 on the compact tier).
+TEST(GaiaAgentTest, EveryFeatureTierOffersTheForgetTools) {
+    struct Case {
+        const char* model;
+        const char* tier;
+    };
+    const Case cases[] = {
+        {"Gemma-4-E4B-it-GGUF", "auto"},    // compact by its model id: the default local model
+        {"Qwen3.5-4B-GGUF", "auto"},        // compact, the 8 GB GPU pick
+        {"Qwen3-30B-A3B-GGUF", "auto"},     // full
+        {"some-unlisted-model", "compact"},
+        {"some-unlisted-model", "full"},
+    };
+    for (const Case& c : cases) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Noted."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = c.model;
+        cfg.featureTier = c.tier;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("Remember that I live in Lisbon.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u) << c.model << " " << c.tier;
+        const auto tools = advertisedToolNames(bodies[0]);
+        for (const char* name : {"remember", "recall", "forget", "forget_everything"}) {
+            EXPECT_EQ(tools.count(name), 1u)
+                << name << " missing on " << c.model << " (tier " << c.tier
+                << ", compact=" << cfg.compactFeatures() << ")";
+        }
+    }
+}

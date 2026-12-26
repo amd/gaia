@@ -6285,3 +6285,33 @@ TEST(RepeatedReads, ACallThatAsksNoApprovalButMakesSomethingRunsEachTimeAndLetsA
     EXPECT_EQ(refusals(mock), 0);
     EXPECT_EQ(r["result"], "two cats");
 }
+
+// A short message the model cannot read (zero-width joiners, direction marks) must not cost the
+// user minutes: a reply that is reasoning to the limit on a one-line prompt ends within two model
+// calls, and the error never tells them to break a one-line request into smaller steps (#10937).
+TEST(AgentStreaming, AShortUnreadablePromptThatOnlyDrawsReasoningFailsFastWithoutTheSmallerStepsAdvice) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string thinking = sse({delta({{"reasoning_content", std::string(2000, 'r')}}, "length")});
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(thinking);  // more than any sane retry count
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.maxTokens = 4096;
+    cfg.replyLimitRemedy = "Break the request into smaller steps";
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    // 40 characters: zero-width joiners, right-to-left marks and three short words.
+    const std::string prompt = "\u200d\u200d\u200f\u200f\u200d hi \u200f\u200d\u200d\u200f there \u200d\u200f\u200d ok \u200f\u200d\u200d\u200f\u200d\u200f";
+    const auto started = std::chrono::steady_clock::now();
+    json r = agent.processQuery(prompt);
+    const auto took = std::chrono::steady_clock::now() - started;
+
+    EXPECT_NE(r["status"], "success") << "nothing was answered: " << r.dump();
+    EXPECT_LE(mock.requestCount(), 2) << "one retry at most, then stop";
+    EXPECT_LT(took, std::chrono::seconds(20));
+    const std::string why = r["result"].get<std::string>();
+    EXPECT_EQ(why.find("smaller steps"), std::string::npos)
+        << "advice for a long request, given for a 40-character one: " << why;
+    EXPECT_FALSE(why.empty());
+}
