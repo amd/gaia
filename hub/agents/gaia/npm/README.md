@@ -59,11 +59,13 @@ the engines this package pins. If yours is missing,
 upgrade to a release that includes it or point `GAIA_GAIACPP_PATH` at
 a trusted local build. The Python wrapper also requires this engine.
 
+The matrix below applies to releases that pin the 0.28.3 engine or later.
+
 | Platform key   | `gaiacpp` (engine) | Python wrapper | Terminal UI |
 | -------------- | :-----------------: | :----------: | :---------: |
 | `win32-x64`    |          ✅         |      ✅      |     ✅      |
 | `darwin-arm64` |          ✅         |      ✅      |     ✅      |
-| `darwin-x64`   | Requires a 0.28.3+ pin | If published |     ✅      |
+| `darwin-x64`   |          ✅         |      ✅      |     ✅      |
 | `linux-x64`    |          ✅         |      ✅      |     ✅      |
 | `linux-arm64`  |          —          |      —       |     ✅      |
 | `win32-arm64`  |          —          |      —       |     ✅      |

@@ -5356,25 +5356,16 @@ constexpr SectionEntry kSections[] = {
          "it must not run it through another tool or script, and it carries on with the\n"
          "rest of the task by other means and says what it could not do.\n"
          "\n"
-         "Some commands are asked about every time: only `y` and `n` are offered, and\n"
-         "approving runs that exact line once. Which ones depends on the\n"
-         "agent program:\n"
+         "The native agent asks for one-time approval\n"
+         "(`y` or `n`) for commands that expose credentials, run embedded scripts or\n"
+         "make high-impact changes. Examples include `gh auth token`, `git credential`,\n"
+         "`python -c`, PowerShell passed as text, `$(\342\200\246)`, `gh alias`, `git -c`,\n"
+         "a Git configuration that runs a program, `gh api` writes and `git push`.\n"
+         "The `github-triage` skill blocks unbounded writes and commands such as\n"
+         "`gh pr merge` and `gh issue close` while loaded. Routine commands such as\n"
+         "`git fetch`, `git pull` and `gh pr checkout` keep the `a` option.\n"
          "\n"
-         "- **Fast and light (`gaiacpp`):** one that prints or changes a sign-in\n"
-         "  (`gh auth token`, `git credential`), hides a script (Python passed with `-c`,\n"
-         "  PowerShell passed as text, `$(\342\200\246)`, `gh alias`, `git -c`, or a `git config`\n"
-         "  setting that runs a program), writes with `gh api`, runs `git push`, or ends\n"
-         "  something on GitHub (`gh pr merge`, `gh issue close`; refused while the\n"
-         "  `github-triage` skill is loaded). Routine commands such as\n"
-         "  `git fetch`, `git pull` and `gh pr checkout` keep `a`.\n"
-         "- **Full-featured (`gaiapy`):** all of those, except that it refuses the ones that\n"
-         "  end something on GitHub, and any other command its checks don't cover: `git fetch`,\n"
-         "  a line with `>`, a path outside the project.",
-     "",
-     ""},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "The prompt shows the exact line. When GAIA can't check what the command does, a\n"
+         "The prompt shows the exact line. When GAIA can't check what the command does, a\n"
          "line under it says so. The agent also can't wait on a command that is asked about\n"
          "every time, since a wait runs it over and over.\n"
          "\n"
@@ -5384,9 +5375,12 @@ constexpr SectionEntry kSections[] = {
          " in ~/work/proj\n"
          " Sends your commits to the remote repository.\n"
          " y once \302\267 n/esc deny\n"
-         "```\n"
-         "\n"
-         "A few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line\n"
+         "```",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
+     "A few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line\n"
          "with invisible characters or a carriage return (the prompt couldn't show what runs),\n"
          "a command of several lines on Windows (the command prompt runs only the first), a\n"
          "line whose quoting GAIA can't split the way the shell would, a line its checks\n"

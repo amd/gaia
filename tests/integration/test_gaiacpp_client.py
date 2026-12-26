@@ -1753,8 +1753,6 @@ def test_native_literal_search_matches_digit_variants_but_preserves_punctuation(
 def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(
     pc, service_python, monkeypatch, resume
 ):
-    import shutil
-
     work, common = pc
     common["env"]["GAIA_MEDIA_PYTHON"] = service_python
     common["args"].extend(["--transcribe-model", "Whisper-Large-v3-Turbo"])
