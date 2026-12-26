@@ -947,7 +947,7 @@ void skipSettingSpace(View line, size_t& pos) {
     while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
 }
 
-struct Setting {
+struct FileSetting {
     View name;
     size_t start = 0;
     bool commented = false;
@@ -969,7 +969,7 @@ size_t settingWordEnd(View line, size_t pos) {
 
 // The name of up to four words at pos and where its value starts, or no name.
 // A spaced one is unquoted and takes only "=".
-Setting namedSetting(View line, size_t pos, bool spaced) {
+FileSetting namedSetting(View line, size_t pos, bool spaced) {
     const auto first = pos;
     for (int words = 0; words < 4; ++words) {
         const auto end = settingWordEnd(line, pos);
@@ -989,7 +989,7 @@ Setting namedSetting(View line, size_t pos, bool spaced) {
 }
 
 // The setting a line starts with.
-Setting readSetting(View line) {
+FileSetting readSetting(View line) {
     size_t pos = line.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
     skipSettingSpace(line, pos);
     const auto mark = pos;
@@ -1012,7 +1012,7 @@ Setting readSetting(View line) {
     pos = settingWordEnd(line, pos);
     if (pos == first) return {};
     const View word = line.substr(first, pos - first);
-    Setting named = namedSetting(line, first, false);
+    FileSetting named = namedSetting(line, first, false);
     named.commented = commented;
     if (named.name.size() == word.size()) return named;
     if (pos < line.size() && settingQuote(line[pos])) ++pos;
@@ -1027,7 +1027,7 @@ Setting readSetting(View line) {
 }
 
 struct InlineSetting {
-    Setting item;
+    FileSetting item;
     size_t at = View::npos;
     bool spaced = false;  // a space or "=" came before the name
 };
@@ -1161,7 +1161,7 @@ std::string headingGroup(View heading) {
 }
 
 // True for a heading that reads as a setting too: [password: x].
-bool headingHoldsSecret(View line, const Setting& item) {
+bool headingHoldsSecret(View line, const FileSetting& item) {
     return secretSettingName(item.name) && line.substr(0, item.start).find(':') != View::npos;
 }
 
@@ -1169,7 +1169,7 @@ bool headingHoldsSecret(View line, const Setting& item) {
 bool startsSecret(View line) {
     const View section = sectionHeading(line);
     if (!section.empty()) {
-        const Setting item = readSetting(line);
+        const FileSetting item = readSetting(line);
         return !headingGroup(section).empty() || headingHoldsSecret(line, item);
     }
     const auto body = line.find_first_not_of(" \t-");
@@ -1180,7 +1180,7 @@ bool startsSecret(View line) {
         }
         return false;
     }
-    const Setting item = readSetting(line);
+    const FileSetting item = readSetting(line);
     const auto lower = lowerCopy(std::string(item.name));
     return secretSettingName(item.name) ||
            ((lower == "name" || lower == "key") && secretSettingName(trimSetting(line.substr(item.start), " \t\"',")));
@@ -1346,7 +1346,7 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
     bool namesValue = false;
     for (;;) {
         const auto found = nextInlineSetting(line, pos);
-        const Setting& item = found.item;
+        const FileSetting& item = found.item;
         if (item.name.empty()) break;
         if (line.substr(previous, found.at - previous).find('}') != View::npos) {
             group.clear();
@@ -1464,7 +1464,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         while (last.next < input.size()) {
             last = settingLine(input, last.next);
             if (last.text.find(quote) == View::npos) continue;
-            const Setting opened = readSetting(last.text);
+            const FileSetting opened = readSetting(last.text);
             if (opened.name.empty() || last.text.substr(opened.start, 3) != quote) break;
             // This opens another block, so the first never closed.
             while (last.next < input.size()) last = settingLine(input, last.next);
@@ -1491,7 +1491,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         if (level <= column && body.front() != '-' && childSetting(body)) break;  // the list item's next setting
         if (last.next == first.next && trimSetting(value, " \t\"'").empty() && childSetting(body)) break;
         last = next;
-        const Setting found = readSetting(next.text);
+        const FileSetting found = readSetting(next.text);
         const auto opened = found.name.empty() ? next.text.find_first_not_of("- \t", level) : found.start;
         if (opened != View::npos && opensQuote(next.text.substr(opened))) {
             last = quotedSettingEnd(input, next, opened);
@@ -1517,7 +1517,7 @@ std::string redactConfigSecrets(const std::string& text) {
     for (size_t offset = 0; offset < input.size();) {
         auto current = settingLine(input, offset);
         const View line = current.text;
-        Setting item = readSetting(line);
+        FileSetting item = readSetting(line);
         const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {

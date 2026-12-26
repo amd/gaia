@@ -60,6 +60,7 @@
 #include "context7.h"
 #include "gaia_setup.h"
 #include "learning.h"
+#include "path_utils.h"
 #include "piped_input.h"
 #include "result_schema.h"
 #include "sidecar.h"
@@ -361,7 +362,8 @@ void printUsage() {
         "  --config FILE             Settings file (default $GAIACPP_CONFIG, else\n"
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
-        "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
+        "                            %APPDATA%\\gaiacpp\\config.json on Windows;\n"
+        "                            with GAIACPP_ISOLATED=1, $GAIA_HOME/gaiacpp.json instead)\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills (a skill set named by\n"
         "                            --skill-manifest / --skill-set still loads)\n"
@@ -922,6 +924,7 @@ Cli parseArgs(int argc, char** argv) {
 fs::path defaultConfigPath() {
     const std::string& env = startupEnv()[gaia::Setting::GaiacppConfig];
     if (!env.empty()) return fs::u8path(env);
+    if (gaia::paths::isolated()) return fs::u8path(gaia::paths::gaiaHome()) / "gaiacpp.json";
 #ifdef _WIN32
     const std::string base = gaia::getEnvVar("APPDATA");
     return base.empty() ? fs::path() : fs::u8path(base) / "gaiacpp" / "config.json";
@@ -2883,11 +2886,17 @@ int main(int argc, char** argv) {
     // In every mode, a closed stdout, socket or server pipe shows up as a failed write, not a signal that kills.
     std::signal(SIGPIPE, SIG_IGN);
 #endif
+    Cli cli;
     try {
         startupEnv();
-        if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
-        if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
-        Cli cli = parseArgs(argc, argv);
+        const bool skills = argc > 1 && std::string(argv[1]) == "skills";
+        const bool models = argc > 1 && std::string(argv[1]) == "models";
+        if (!skills && !models) cli = parseArgs(argc, argv);
+        // An explicit config and --no-skills can skip both default path lookups.
+        // Validate isolation before touching any user state, even in that case.
+        (void)gaia::paths::isolated();
+        if (skills) return runSkills(argc, argv);
+        if (models) return runModels(argc, argv);
         if (cli.noFullModelServer) gaia::setFullModelServerOff(true);
         // Exactly "1", as the Python agent reads it.
         if (startupEnv()[gaia::Setting::MemoryDisabled] == "1") cli.noMemory = true;
@@ -3018,28 +3027,7 @@ int main(int argc, char** argv) {
         std::signal(SIGBREAK, onSignal);  // Ctrl+Break, and what a parent sends a console child on Windows
 #endif
         switch (cli.mode) {
-            case Cli::Mode::Print:
-                try {
-                    return runPrint(cli);
-                } catch (const std::exception& e) {
-                    // A JSON reader parses stdout whether or not the run got as far as an answer.
-                    if (cli.outputFormat != "text") {
-                        const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
-                        std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
-                        if (kind.empty()) kind = "setup";
-                        const PartialTurn& got = g_partialTurn;
-                        const gaia::json out = {{"type", "result"}, {"status", "error"}, {"is_error", true},
-                                                {"error_kind", kind},
-                                                {"result", std::string(e.what())},
-                                                {"steps", got.steps}, {"num_steps", got.steps},
-                                                {"num_llm_calls", 0}, {"num_tool_calls", got.toolCalls},
-                                                {"tool_errors", got.toolErrors}, {"error_count", got.toolErrors},
-                                                {"llm_retries", 0}, {"rate_limited", 0}};
-                        std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
-                                  << std::endl;
-                    }
-                    throw;
-                }
+            case Cli::Mode::Print: return runPrint(cli);
             case Cli::Mode::Serve: return runServe(cli);
             case Cli::Mode::Mcp: return runMcp(cli);
             case Cli::Mode::Stdio: return runStdio(cli);
@@ -3047,6 +3035,22 @@ int main(int argc, char** argv) {
             case Cli::Mode::Interactive: return runInteractive(cli);
         }
     } catch (const std::exception& e) {
+        // A JSON reader parses stdout whether or not the run got as far as an answer.
+        if (cli.mode == Cli::Mode::Print && cli.outputFormat != "text") {
+            const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
+            std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
+            if (kind.empty()) kind = "setup";
+            const PartialTurn& got = g_partialTurn;
+            const gaia::json out = {{"type", "result"}, {"status", "error"}, {"is_error", true},
+                                    {"error_kind", kind},
+                                    {"result", std::string(e.what())},
+                                    {"steps", got.steps}, {"num_steps", got.steps},
+                                    {"num_llm_calls", 0}, {"num_tool_calls", got.toolCalls},
+                                    {"tool_errors", got.toolErrors}, {"error_count", got.toolErrors},
+                                    {"llm_retries", 0}, {"rate_limited", 0}};
+            std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
+                      << std::endl;
+        }
         std::cerr << "gaiacpp: " << e.what() << "\n";
         return 1;
     }
