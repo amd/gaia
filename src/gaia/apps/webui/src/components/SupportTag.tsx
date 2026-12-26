@@ -7,6 +7,11 @@ import { ExperimentalTag } from './ExperimentalTag';
 import { UntestedBackendTag } from './UntestedBackendTag';
 import './setup/setup.css';
 
+export function ProviderModelWarning({ model }: { model: ProviderModel }) {
+    const t = useT();
+    return model.provider_missing ? <span className="mc-chip is-untested">{t('modelMenu.providerUnavailable')}</span> : null;
+}
+
 /**
  * Setup's Verified / Untested tag; Experimental in place of Verified for a model that may crash.
  * On an untested backend, Untested backend replaces a plain Untested, which would say the same thing.

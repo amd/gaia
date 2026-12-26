@@ -202,10 +202,14 @@ class TestFailuresExitOne:
 
     def test_stop_with_no_pid_file(self, monkeypatch, capsys, in_tmp):
         assert _run_main(monkeypatch, "mcp", "stop") == 1
-        assert "❌ No MCP bridge PID file found" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "❌ No MCP bridge PID file found" in out
+        # A bridge from before the file moved can still be stopped.
+        assert "gaia kill --port 8765" in out
 
     def test_stop_that_fails(self, monkeypatch, capsys, in_tmp):
-        pid_file = in_tmp / "gaia.mcp.pid"
+        pid_file = in_tmp / "gaia-home" / "mcp.pid"
+        pid_file.parent.mkdir()
         pid_file.write_text("4242", encoding="utf-8")
         monkeypatch.setattr(cli.sys, "platform", "win32")
         monkeypatch.setattr(cli, "_is_mcp_bridge_process", lambda _pid: True)
@@ -235,7 +239,7 @@ class TestFailuresExitOne:
         assert "MCP bridge exited during startup (exit code 2)" in out
         assert "gaia.mcp.log for the error" in out
         assert "started in background" not in out
-        assert not (in_tmp / "gaia.mcp.pid").exists()
+        assert not (in_tmp / "gaia-home" / "mcp.pid").exists()
 
     def test_start_when_lemonade_is_not_ready(self, monkeypatch, stub_bridge):
         monkeypatch.setattr(
@@ -261,6 +265,18 @@ class TestFailuresExitOne:
         )
         assert code == 1
         assert "❌ MCP bridge is already running" in capsys.readouterr().out
+
+    @pytest.mark.allow_network
+    def test_background_start_on_another_port_while_one_runs(
+        self, monkeypatch, capsys, stub_bridge, in_tmp
+    ):
+        pid_file = in_tmp / "gaia-home" / "mcp.pid"
+        pid_file.parent.mkdir()
+        pid_file.write_text("4242", encoding="utf-8")
+        monkeypatch.setattr(cli, "_is_mcp_bridge_process", lambda _pid: True)
+        assert _run_main(monkeypatch, *_BACKGROUND_START) == 1
+        assert "already running (PID: 4242)" in capsys.readouterr().out
+        assert pid_file.read_text(encoding="utf-8") == "4242"
 
     def test_start_error(self, monkeypatch, capsys, stub_bridge):
 
@@ -346,7 +362,8 @@ class TestNonFailuresStayZero:
         assert "💬 Response: hi there" in capsys.readouterr().out
 
     def test_stop_when_the_process_is_already_gone(self, monkeypatch, in_tmp):
-        pid_file = in_tmp / "gaia.mcp.pid"
+        pid_file = in_tmp / "gaia-home" / "mcp.pid"
+        pid_file.parent.mkdir()
         pid_file.write_text("4242", encoding="utf-8")
         monkeypatch.setattr(cli.sys, "platform", "linux")
         # Not the real pid 4242, which can be another user's live process on a runner.
@@ -368,7 +385,7 @@ class TestNonFailuresStayZero:
         monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: _child(None))
         assert _run_main(monkeypatch, *_BACKGROUND_START) == 0
         assert "✅ MCP bridge started in background" in capsys.readouterr().out
-        assert (in_tmp / "gaia.mcp.pid").read_text(encoding="utf-8") == "4242"
+        assert (in_tmp / "gaia-home" / "mcp.pid").read_text(encoding="utf-8") == "4242"
 
     def test_start_does_not_require_aiohttp(self, monkeypatch, capsys, stub_bridge):
         monkeypatch.setitem(sys.modules, "aiohttp", None)
