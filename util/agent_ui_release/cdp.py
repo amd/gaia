@@ -32,6 +32,20 @@ import urllib.request
 from pathlib import Path
 
 
+def app_page(pages: list) -> dict | None:
+    """GAIA's own window. A site in the browser pane is a page too, often an index.html."""
+    urls = [(p, p.get("url", "")) for p in pages]
+    for is_app in (
+        lambda u: "index.html?api=" in u,
+        lambda u: u.startswith("file:") and "index.html" in u,
+        lambda u: "index.html" in u,
+    ):
+        for page, url in urls:
+            if is_app(url):
+                return page
+    return pages[0] if pages else None
+
+
 class Page:
     """One WebSocket connection to the app's main page."""
 
@@ -49,10 +63,7 @@ class Page:
             sys.exit(
                 f"No DevTools on port {port} ({e}). Start the app with launch_isolated.py --cdp."
             )
-        page = next(
-            (p for p in pages if "index.html" in p.get("url", "")),
-            pages[0] if pages else None,
-        )
+        page = app_page(pages)
         if not page:
             sys.exit(f"No page on DevTools port {port}.")
         u = urllib.parse.urlparse(page["webSocketDebuggerUrl"])
@@ -147,11 +158,22 @@ CLICK_JS = """(() => {
   const want = %s.toLowerCase();
   // A person can't click past an open dialog, so look only inside the topmost one.
   const dialogs = [...document.querySelectorAll('[role=dialog], [role=alertdialog], [aria-modal=true]')];
-  const scope = dialogs.length ? dialogs[dialogs.length - 1] : document;
-  const els = [...scope.querySelectorAll('button, a, [role=button], [role=menuitem], [role=tab], label')];
-  const hit = els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === want)
+  const top = dialogs[dialogs.length - 1];
+  const find = scope => {
+    const els = [...scope.querySelectorAll('button, a, [role=button], [role=menuitem], [role=tab], label')];
+    return els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === want)
            .concat(els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').toLowerCase().includes(want)));
+  };
+  let hit = find(top || document);
+  // A popover or a permission card doesn't cover the page: what a mouse can reach still counts.
+  const reachable = e => {
+    const r = e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  };
+  if (!hit.length && dialogs.every(d => d.matches('.perm-card'))) hit = find(document);
+  if (!hit.length && !dialogs.some(d => d.matches('[aria-modal=true]'))) hit = find(document).filter(reachable);
   if (!hit.length) return null;
+  if (hit[0].disabled || hit[0].getAttribute('aria-disabled') === 'true') return false;
   hit[0].click();
   return (hit[0].innerText || hit[0].getAttribute('aria-label')).trim();
 })()"""
@@ -184,14 +206,19 @@ def main() -> None:
         clicked = page.eval(CLICK_JS % json.dumps(a.text))
         if clicked is None:
             sys.exit(f"No button or link reading '{a.text}' on the page.")
+        if clicked is False:
+            sys.exit(f"'{a.text}' is disabled, so a person couldn't click it.")
         print(f"clicked: {clicked}")
     elif a.cmd == "type":
         found = page.eval(
             f"(() => {{ const e = document.querySelector({json.dumps(a.selector)}); "
-            "if (!e) return false; e.focus(); return true; })()"
+            "if (!e) return null; if (e.disabled || e.readOnly) return false; "
+            "e.focus(); return true; })()"
         )
-        if not found:
+        if found is None:
             sys.exit(f"Nothing matches {a.selector}.")
+        if found is False:
+            sys.exit(f"{a.selector} is disabled, so a person couldn't type there yet.")
         # insertText goes through the browser's input path, so React sees it as typing.
         page.call("Input.insertText", {"text": a.text})
         print(f"typed {len(a.text)} chars")

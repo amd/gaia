@@ -6,8 +6,11 @@ description: Release-test the GAIA desktop Agent UI end to end with computer use
 # Release-testing the Agent UI
 
 **A release pass is finished when a retest round finds nothing new, not when the
-plan runs out.** Every round can surface the next bug, and a fix is not proven until
-someone has looked at it in the rebuilt app. `test_report.py gate` holds this rule.
+plan runs out.** It also has to cover every area in
+[references/coverage.md](references/coverage.md): crashes, stress, hostile input, security,
+privacy, memory, speed and durability, on the CLI, the TUI and the desktop app. Every
+round can surface the next bug, and a fix is not proven until someone has looked at it in
+the rebuilt app. `test_report.py gate` holds these rules.
 
 The loop: **scope → plan → test → file → fix in parallel → merge → retest**, repeated
 until a retest finds nothing, then publish the final report.
@@ -18,9 +21,19 @@ permission checks don't apply to them. All are standard-library Python and print
 | Script | Job |
 |---|---|
 | `release_scope.py` | What merged since the last RC or release → `scope.json` + `plan.md` |
-| `test_report.py` | The live report: items, findings, rounds, benchmark, `gate` |
+| `test_report.py` | The live report: items, findings, rounds, benchmark, `cover`, `compare`, `gate` |
+| `coverage.json` | The cells every pass must cover; `init` plans them and `gate` refuses a pass without them |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
+| `disk_use.py` | Find and delete the model copies and half downloads a pass leaves behind |
+| `prompt_weight.py` | Prompt and tool-list size against another build, with no model needed |
+| `context_trim.py` | A job bigger than a 32K window, finished by trimming old tool results |
+| `real_world.py` | Ordinary questions about real public files, checked against the files |
+| `undoes_main.py` | Files a PR sets back to before a fix in main: run it before calling a PR ready |
+| `controls_lost.py` | Labels one version shows and the next doesn't: run it for every release and redesign |
+| `feature_matrix.py` | Every feature on each model at each size: works, says so, or fails silently |
+| `cover_window.py` | Lay another window over the test app, the way it sits while a person works |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
+| `job_score.py` | Score a finished job: approvals, failed steps, time split, repeats |
 | `cdp.py` | Drive the page over DevTools: `shot`, `click "<text>"`, `eval`, `text` (the fallback driver) |
 | `app_state.py` | Read the backend behind the window: answer text, tool steps, idle/busy |
 | `pc_evals.py` | Optional ai-pc-evals benchmark through the window |
@@ -28,6 +41,34 @@ permission checks don't apply to them. All are standard-library Python and print
 Set `SK=util/agent_ui_release` and keep one run directory
 per pass (`RUN`, e.g. `C:\gaia-test\v0.25.4-rc3`). **Keep test paths short:** long
 paths break model downloads on Windows.
+
+## The first minute decides the release
+
+**Run this first, and don't recommend a release until it passes.** A pass with thousands
+of green checks once ended in a go for a build that a person could break in 30 seconds.
+
+On a fresh home with the settings GAIA ships with, start a new chat for each of ten
+ordinary requests, in the words a person would use: a greeting, "What can you do?", the
+weekend's weather, a budget spreadsheet, a summary of a folder, a short message to write, a
+web page to make and open, what fills the disk, a reminder, a unit conversion. Change the
+set each pass, and add whatever the person typed when it broke for them. Then judge each
+request whole:
+
+| Look at | A finding |
+|---|---|
+| Approvals | Any question about work that only reads or computes. A card for a new folder, or for a change nobody asked for, is right |
+| "Always allow" | Missing on a routine card, or covering only that exact call, so the next one asks again |
+| Waiting | Nothing useful on screen for 10 seconds, or no answer after a minute with no sign of why |
+| Steps | Any failed step, even when the answer came out right |
+| Answer | Wrong, hard to read, or missing the thing to open |
+| Wording | Tool names, internal terms, or a warning that needs nothing from the person |
+| Screen | Anything left over after the job, cut off or wrapped badly. Open every screenshot |
+
+It passes when **three rounds in a row have no finding**. Report every request that
+failed. Test windows stay off the person's screen: headless, or placed outside it.
+
+Read [references/traps.md](references/traps.md) before you report a pass, a failure or a cause:
+every line in it once produced a wrong report.
 
 ## Ground rules
 
@@ -49,9 +90,38 @@ These come from earlier passes that went wrong:
   already has Fireworks registered (`GET /api/v1/models` lists `fireworks.*` ids). Cloud
   models don't take the GPU slot, but RAG indexing of PDFs and images still loads a local
   vision model, so skip document tests while someone else's eval runs.
+- **Mostly test on Qwen4 with Loom** (`Qwen4-35B-A3B-UD-Q4_K_XL-Loom` or the build GAIA offers),
+  where this PC runs it: it is the fastest full-featured setup. Then repeat the core journey and
+  `feature_matrix.py` on Qwen4 with Vulkan, Gemma 4 E4B, Qwen3.5 2B and a DeepSeek cloud model.
+- **Check that the PC itself didn't crash.** Heavy local-model runs can reset the graphics
+  driver and restart Windows, which ends every run without a word. Compare the boot time before
+  and after a long run, and look for blue-screen records
+  (`wevtutil qe System /q:"*[System[(EventID=1001)]]" /rd:true /c:5 /f:text`). After one crash,
+  tell the person, stop local-model runs on a PC they are using, and take those results from CI.
+- **A feature that fails on a small model gets switched off for that model, with a message.** The
+  limits live in one table, `src/gaia/harness_modes.json`. Qwen4 is meant to have every feature:
+  when one fails there, write it down and tell the person, and don't switch it off yourself.
+- **Never download a model twice.** `launch_isolated.py start` gives a new home the shared models
+  folder. Use `--own-models` for one cold-download test per pass, on the smallest model, and
+  `stop --delete` that home the same day. One month of forgotten homes held 200 GB of copies and
+  filled the disk, which then blocked setup and failed tests for the wrong reason.
 - **Look before you pass.** Read every screenshot before you mark an item passed. A
   pass needs what you saw (`--note`) and, for anything visual, a saved image
   (`--evidence`).
+- **Know which agent answered.** To try a pull request's gaiacpp in the packaged app, stop
+  the app, set `GAIA_GAIACPP_PATH`, start it, and read the running `gaiacpp` process's path
+  before you believe a result. A daemon left from the last run keeps the old agent.
+- **Use CI's gaiacpp for folder limits and links,** from the `cpp-agents-win-x64` artifact.
+  A MinGW build doesn't resolve folder links as the release does, so its results there don't count.
+- **Test Ctrl+C with a control.** A console started from a script can pass on "ignore
+  Ctrl+C", so every program seems to hang. Clear that flag, and stop a plain
+  `python -c "sleep"` the same way first.
+- **Copy a test home without its running state.** Delete `.gaia/host/*.json`, the locks,
+  `isolated-run.json` and `.gaia/lemonade/last_port.json` from the copy, or it drives the first
+  app's daemon and its older agent. Before testing, check the path of the running `gaiacpp`.
+- **A silent wait is your script until the screen says otherwise.** Permission buttons change
+  their words ("Save 8 files", "Allow for this chat"). A driver that meets one it doesn't know
+  stops and takes a picture.
 - **Match the evidence to the claim.** A check for "the answer kept its text" must look in
   the answer, not the whole page. A page-wide match once found the word in the question
   and passed an answer that had no text at all.
@@ -62,7 +132,8 @@ These come from earlier passes that went wrong:
   Check a "should be" number against the code before you file it. A 34% context meter
   looked wrong but was GAIA's deliberate 64K cloud budget, and the issue had to be corrected.
 - **A finding a person reports is a gap in this skill.** Add a check to
-  `references/checklist.md` in the same change.
+  `references/checklist.md` in the same change, or a cell to `coverage.json` when no area
+  would have caught it.
 
 ## 1. Scope the build
 
@@ -82,6 +153,11 @@ it by the surface it touches, and ranks it:
 - **P3**: not reachable from the Agent UI (TUI-only, CLI-only). Marked out of scope, with the reason.
 - **skip**: docs, tests or CI only.
 
+**Check what was moved out of the release.** List PRs taken off this milestone, and any
+that change a default or fix something the user asked for. Report each as "not in this
+build": Auto-by-default was written on December 18, moved to the next milestone in a bulk
+sweep, and nobody noticed until a demo.
+
 ## 2. Plan
 
 `plan.md` is a draft, not a plan. Before testing:
@@ -92,7 +168,12 @@ it by the surface it touches, and ranks it:
    model downloads it *and switches to it*", not "model picker works".
 3. **Add the always-check areas** from [references/checklist.md](references/checklist.md).
    These are the defect classes earlier passes kept finding, whatever the diff says.
-4. **Say what you can't test on this machine.** Examples: NPU paths without an NPU,
+4. **Keep the coverage cells.** `init` adds every cell of `coverage.json` as a P1 item.
+   [references/coverage.md](references/coverage.md) says how to run them. A cell leaves the
+   pass only as `out-of-scope`, with a reason.
+5. **Testing the whole release, not only the app?** Pass `--include P1,P2,P3`, or CLI and
+   TUI fixes are marked out of scope.
+6. **Say what you can't test on this machine.** Examples: NPU paths without an NPU,
    macOS, a cloud provider without a key. Those items go `not-tested` with the reason,
    up front.
 
@@ -148,6 +229,11 @@ granted as itself:
 request_access(apps=["C:\\gaia-test\\app-v0.25.4-rc3\\gaia-desktop.exe"], clipboardWrite=true)
 ```
 
+**A script that answers approval cards must deny commands that open the person's own browser or apps**
+(`explorer`, `start`, `webbrowser`, `rundll32`). An off-screen test once approved
+`explorer.exe todo.html`, and the page opened in the person's Chrome. Deny writes outside the test
+home too. Read the whole card, not a cut-off copy.
+
 **Never call `open_application` on GAIA.** It launches a new GAIA on the person's real
 profile, and one such launch started upgrading their own `~/.gaia/venv`. Bring the test
 window forward by clicking it. When Windows *Click to Do* covers it, grant `clicktodo.exe`
@@ -166,6 +252,7 @@ granted by its exe name. The Claude app itself is never grantable.
 | Crop full-desktop screenshots to the app before they go anywhere public | They show the person's other windows: file names, folders, chats |
 | Keep Settings › Model out of evidence | It shows the tail of the person's cloud API key |
 | Press a native dialog's default button through UI Automation, or `SetForegroundWindow` then Enter, when computer use can't reach it | The crash dialog's buttons are panes with no invoke pattern; say in the report that it was driven this way |
+| Keep the window open or minimised, never closed to the tray, while you capture | A window hidden in the tray gives no picture, and `capture_window.py` saves nothing |
 | To simulate a crash, end the process listening on the UI port | Killing the `gaia.exe` launcher leaves its Python child answering, so "may still finish" is then true and the test proves nothing |
 
 **Check every chat result twice: the pixels and the backend.**
@@ -208,6 +295,8 @@ python $SK/test_report.py find $RUN --title "Picking an undownloaded model never
     --severity high --items PR6123 --repro "1. Model picker 2. pick Qwen3.6 (not downloaded) 3. wait" \
     --expected "Qwen becomes active" --actual "download finishes, Gemma stays selected" \
     --evidence shots/015_still_gemma.png
+python $SK/test_report.py set $RUN PERF-2 passed --note "window stayed usable" \
+    --metric health_p95_ms=27 index_s=222
 python $SK/test_report.py status $RUN
 ```
 
@@ -216,6 +305,14 @@ a P1 feature is broken. **medium** means it's wrong but there's a workaround. **
 means cosmetic. Testing never stops at the first failure: record it and keep going.
 `report.md` re-renders on every command; [publish it as an Artifact](#9-publish-the-report)
 early and update it as you go.
+
+### Run the demo jobs
+
+Features that pass one by one can still make a bad job. After the item checks, run the
+jobs in [references/demos.md](references/demos.md): one demo per headline feature, plus
+the everyday set. Score each with `job_score.py` (approvals, failed steps, time split,
+repeats), watch the recording, read the trace, fix what turns up and run the same demo
+again. A pass without demo jobs is not finished.
 
 ## 5. Benchmark (optional)
 
@@ -326,9 +423,15 @@ PRs.
    Then launch it from a **fresh** home:
    `launch_isolated.py start --app <wt>/src/gaia/apps/webui/node_modules/electron/dist/electron.exe --electron-app <wt>/src/gaia/apps/webui --wheel <wt>/dist/amd_gaia-*.whl --home ...`
 
-   This covers frontend and backend fixes. The flagship agent ships as a downloaded
-   binary, so agent-side fixes aren't in this build: mark those "retest on the next
-   RC", not passed.
+   This covers frontend and backend fixes. The flagship agent is a separate program: build
+   `gaiacpp` from the same branch and start the app with `GAIA_GAIACPP_PATH` set to it, or
+   the downloaded one answers and agent fixes look broken. Check the running `gaiacpp`'s
+   path before you judge one. Retest every finding here, **and count the questions again**:
+   rc13's merged build showed eight permission cards where each fix alone looked fine.
+
+   **When the same test is red on several PRs, look at `main` first.** Two changes that each
+   passed can break it together, such as one renaming a Settings page while the other names
+   the old one. Fix that in a PR of its own and say it merges first.
 2. **Authoritative retest.** Once the PRs are merged, retest the packaged build users
    will get. That means the next RC (ask the person to cut one; this skill never tags),
    or a `build-installers.yml` run on `main`
@@ -357,8 +460,8 @@ get findings like any other, and they force another round.
 
 **Stop when `test_report.py gate $RUN` exits 0.** At that point every item has a
 result, every failure has a finding, every finding is verified, `wontfix` or
-`duplicate` (with a reason), no P1 item is left `not-tested`, and the last round found
-nothing new. A P1 you truly can't test here (no NPU, an unsigned build that computer use
+`duplicate` (with a reason), no coverage cell was skipped, no P1 item is left
+`not-tested`, and the last round found nothing new. A P1 you truly can't test here (no NPU, an unsigned build that computer use
 can't reach) is set `out-of-scope` with that reason. In rc4, four P1 flows deferred in
 round 2 were never revisited, and two of them hid bugs. If you have to stop
 early, the gate's output is the honest list of what's left. Put it in the report.
@@ -370,6 +473,8 @@ first), give the person the link, and update it after every round. If the person
 for "just the table in chat", do that instead. The report must say:
 
 - the verdict in one sentence, first
+- every round of the pass, newest on top, with every result, failed or not. The page title and
+  verdict name the newest RC, so nobody reads an old build's result as this one's
 - which build was tested, and how: packaged app, dev Electron, or browser pane
 - what was **not** tested, and why
 - every finding, with its issue, fix PR and retest result
@@ -378,5 +483,6 @@ for "just the table in chat", do that instead. The report must say:
 Keep tables tight, and drop anything that wasn't measured.
 
 Finally, `launch_isolated.py stop` every home you started, confirm `isolation` reports
-the real profile untouched, and delete the throwaway homes unless the person wants
-them.
+the real profile untouched, and delete the throwaway homes (`stop --delete`) unless the person
+wants them. Then run `disk_use.py TEST_ROOT --delete`, remove build folders and worktrees this pass
+made, and record DISK-1. Say in the report how much space is free now and at the start.

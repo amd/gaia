@@ -4,17 +4,22 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import os
+import re
 import struct
 import sys
+import time
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "util" / "agent_ui_release"
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = REPO / "util" / "agent_ui_release"
 
 
 def _load(name: str):
@@ -92,6 +97,12 @@ def test_test_plan_keeps_app_steps_and_drops_dev_commands():
 # ── test_report: the finish gate ─────────────────────────────────────────
 
 
+@pytest.fixture
+def no_coverage(monkeypatch):
+    """For tests about one item: the standing coverage cells would drown it."""
+    monkeypatch.setattr(report, "coverage_cells", lambda: [])
+
+
 def _run(tmp_path, cmd, **kw):
     getattr(report, f"cmd_{cmd}")(SimpleNamespace(run=tmp_path, **kw))
 
@@ -117,8 +128,16 @@ def _init(tmp_path):
     )
 
 
-def _set(tmp_path, item, status, note="seen", evidence=None):
-    _run(tmp_path, "set", item=item, status=status, note=note, evidence=evidence)
+def _set(tmp_path, item, status, note="seen", evidence=None, metric=None):
+    _run(
+        tmp_path,
+        "set",
+        item=item,
+        status=status,
+        note=note,
+        evidence=evidence,
+        metric=metric,
+    )
 
 
 def _link(tmp_path, f, status=None, note=None, issue=None, pr=None):
@@ -129,7 +148,7 @@ def _problems(tmp_path):
     return report.problems(report.load(tmp_path))
 
 
-def test_gate_holds_until_a_retest_round_passes_clean(tmp_path):
+def test_gate_holds_until_a_retest_round_passes_clean(tmp_path, no_coverage):
     _init(tmp_path)
     assert any("still planned" in p for p in _problems(tmp_path))
 
@@ -228,14 +247,14 @@ def test_an_untested_p1_keeps_the_pass_open_until_ruled_out(tmp_path):
 
 def test_failures_and_skips_must_say_why(tmp_path):
     _init(tmp_path)
-    for status in ("failed", "not-tested", "blocked"):
+    for status in ("failed", "not-tested", "blocked", "out-of-scope"):
         with pytest.raises(SystemExit):
             _set(tmp_path, "T1", status, note=None)
     with pytest.raises(SystemExit):
         _set(tmp_path, "T1", "passed", note=None, evidence=None)
 
 
-def test_init_from_scope_marks_unreachable_changes_out_of_scope(tmp_path):
+def test_init_from_scope_marks_unreachable_changes_out_of_scope(tmp_path, no_coverage):
     scope_file = tmp_path / "scope.json"
     scope_file.write_text(
         json.dumps(
@@ -293,6 +312,135 @@ def test_init_from_scope_marks_unreachable_changes_out_of_scope(tmp_path):
         "PR2": "out-of-scope",
     }
     assert rep["items"][0]["steps"] == ["click it"]
+
+
+# ── coverage: a pass can't skip an area nobody remembered ────────────────
+
+
+def test_every_pass_plans_every_coverage_cell(tmp_path):
+    _init(tmp_path)
+    cells = {c["id"] for c in report.coverage_cells()}
+    items = {i["id"]: i for i in report.load(tmp_path)["items"]}
+    assert cells <= set(items)
+    assert {items[c]["priority"] for c in cells} == {"P1"}
+
+
+def test_coverage_holds_every_risk_area_and_surface():
+    cells = report.coverage_cells()
+    assert len({c["id"] for c in cells}) == len(cells)
+    assert {c["area"] for c in cells} == {
+        "journey",
+        "recovery",
+        "stress",
+        "adversarial",
+        "security",
+        "privacy",
+        "memory",
+        "performance",
+        "durability",
+        "context",
+        "quality",
+        "design",
+        "i18n",
+        "feature",
+        "housekeeping",
+    }
+    assert {"cli", "tui", "agent-ui"} <= {c["surface"] for c in cells}
+    assert all(c["title"] and c["pass"] for c in cells)
+
+
+def test_every_documented_feature_has_a_release_check():
+    """A feature added to the guide fails here until a release pass checks it."""
+    guide = REPO / "docs/guides/agent-ui/features.mdx"
+    headings = set(re.findall(r"^### (.+)$", guide.read_text("utf-8"), re.M))
+    covered = {f for c in report.coverage_cells() for f in c.get("features", [])}
+    assert headings - covered == set(), "add these to a cell in coverage.json"
+    assert covered - headings == set(), "these headings left the guide"
+
+
+def test_a_report_that_never_planned_a_cell_is_not_finished(tmp_path):
+    _init(tmp_path)
+    rep = report.load(tmp_path)
+    rep["items"] = [i for i in rep["items"] if i["id"] != "CRASH-1"]
+    report.save(tmp_path, rep)
+    assert any("never planned: CRASH-1" in p for p in _problems(tmp_path))
+    _run(tmp_path, "cover")
+    assert not any("never planned" in p for p in _problems(tmp_path))
+
+
+def test_a_measured_cell_cannot_pass_without_its_numbers(tmp_path):
+    _init(tmp_path)
+    with pytest.raises(SystemExit, match="health_p95_ms, index_s"):
+        _set(tmp_path, "PERF-2", "passed")
+    with pytest.raises(SystemExit, match="NAME=NUMBER"):
+        _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=fast"])
+    _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=27", "index_s=222"])
+    assert "health_p95_ms=27" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_a_repeated_metric_or_evidence_flag_keeps_every_value(tmp_path, monkeypatch):
+    _init(tmp_path)
+    for name in ("a.png", "b.png"):
+        (tmp_path / name).write_bytes(b"x")
+    argv = [
+        "test_report.py",
+        "set",
+        str(tmp_path),
+        "PERF-2",
+        "passed",
+        "--note",
+        "seen",
+    ]
+    argv += ["--metric", "health_p95_ms=27", "--metric", "index_s=222"]
+    argv += ["--evidence", "a.png", "--evidence", "b.png"]
+    monkeypatch.setattr("sys.argv", argv)
+    report.main()
+    item = next(i for i in report.load(tmp_path)["items"] if i["id"] == "PERF-2")
+    assert item["metrics"] == {"health_p95_ms": 27, "index_s": 222}
+    assert item["history"][-1]["evidence"] == ["a.png", "b.png"]
+
+
+def test_compare_flags_what_got_worse_in_the_right_direction(tmp_path, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for run, ttft, tps in ((old, 1, 80), (new, 1.1, 40)):
+        _init(run)
+        _set(
+            run,
+            "PERF-1",
+            "in-progress",
+            metric=[f"ttft_turn2_s={ttft}", f"decode_tps={tps}"],
+        )
+    with pytest.raises(SystemExit, match="1 at least"):
+        _run(new, "compare", previous=old)
+    out = capsys.readouterr().out
+    assert "ok    PERF-1 ttft_turn2_s" in out
+    assert "WORSE PERF-1 decode_tps: 80 -> 40" in out
+    _run(old, "compare", previous=new)
+
+
+def test_a_longer_chat_is_not_a_regression(tmp_path, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for run, turns in ((old, 50), (new, 100)):
+        _init(run)
+        numbers = [f"turns={turns}", "ttft_first_s=1", "ttft_last_s=2"]
+        _set(run, "STRESS-2", "passed", metric=numbers)
+    _run(new, "compare", previous=old)
+    assert "turns" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_a_number_that_was_never_measured_is_refused(tmp_path, value):
+    _init(tmp_path)
+    with pytest.raises(SystemExit, match="NAME=NUMBER"):
+        _set(tmp_path, "PERF-2", "in-progress", metric=[f"index_s={value}"])
+
+
+def test_a_new_round_needs_its_own_numbers(tmp_path):
+    _init(tmp_path)
+    _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=27", "index_s=222"])
+    _run(tmp_path, "round", label="retest")
+    with pytest.raises(SystemExit, match="index_s"):
+        _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=30"])
 
 
 # ── capture_window: the PNG it writes is valid ──────────────────────────
@@ -441,3 +589,480 @@ def test_benchmark_driver_keeps_earlier_approvals_on_a_resumed_run(
     assert [(e["task"], e["choice"]) for e in log[1:]] == [
         ("t2", "Allow for this chat")
     ]
+
+
+@pytest.mark.parametrize(
+    "argv, answer, says",
+    [
+        (["type", "textarea", "hi"], False, "disabled"),
+        (["type", "textarea", "hi"], None, "Nothing matches"),
+        (["click", "Send"], False, "disabled"),
+        (["click", "Send"], None, "No button or link"),
+    ],
+)
+def test_driver_refuses_what_a_person_could_not_do(monkeypatch, argv, answer, says):
+    cdp = _load("cdp")
+    sent = []
+    page = SimpleNamespace(
+        eval=lambda _js: answer, call=lambda *a: sent.append(a), close=lambda: None
+    )
+    monkeypatch.setattr(cdp, "Page", lambda _port: page)
+    monkeypatch.setattr(sys, "argv", ["cdp.py", "--port", "1", *argv])
+    monkeypatch.setattr(
+        cdp.sys, "stdout", SimpleNamespace(reconfigure=lambda **_k: None)
+    )
+    with pytest.raises(SystemExit, match=says):
+        cdp.main()
+    assert sent == []
+
+
+# ── disk use: model copies and half downloads ────────────────────────────
+
+
+def _model(hub: Path, name: str, files: dict[str, int], age: float = 86400) -> Path:
+    folder = hub / name / "snapshots" / "abc"
+    folder.mkdir(parents=True)
+    for file, size in files.items():
+        with open(folder / file, "wb") as f:
+            f.truncate(size)
+        old = time.time() - age
+        os.utime(folder / file, (old, old))
+    return hub / name
+
+
+@pytest.fixture
+def disk(tmp_path, monkeypatch):
+    use = _load("disk_use")
+    monkeypatch.setattr(use, "SMALL", 1000)
+    monkeypatch.setattr(use, "running_under", lambda root: [])
+    use.root, use.shared = tmp_path / "tests", tmp_path / "shared"
+    use.hub = use.root / "pass" / "home" / ".cache" / "huggingface" / "hub"
+    use.go = lambda *a: use.main([str(use.root), "--shared", str(use.shared), *a])
+    return use
+
+
+def test_disk_use_deletes_copies_and_partials_but_never_the_only_one(disk):
+    _model(disk.shared, "models--a", {"a.gguf": 5000})
+    copy = _model(disk.hub, "models--a", {"a.gguf": 5000})
+    only = _model(disk.hub, "models--b", {"b.gguf": 5000})
+    partial = _model(disk.hub, "models--c", {"c.gguf.partial": 10})
+    assert disk.go("--gate") == 1
+    assert copy.exists() and partial.exists()
+    assert disk.go("--delete", "--gate") == 0
+    assert not copy.exists() and not partial.exists()
+    assert only.exists() and (disk.shared / "models--a").exists()
+
+
+def test_disk_use_keeps_a_model_whose_shared_copy_is_unfinished(disk):
+    _model(disk.shared, "models--a", {"a.gguf": 5000, "b.gguf.incomplete": 10})
+    copy = _model(disk.hub, "models--a", {"a.gguf": 5000})
+    disk.go("--delete")
+    assert copy.exists()
+
+
+def test_disk_use_keeps_a_download_in_progress_and_a_running_home(disk, monkeypatch):
+    fresh = _model(disk.hub, "models--c", {"c.gguf.partial": 10}, age=5)
+    disk.go("--delete")
+    assert fresh.exists()
+    settled = _model(disk.hub, "models--d", {"d.gguf.partial": 10})
+    line = str(disk.root.resolve() / "pass" / "home" / "app.exe").lower()
+    monkeypatch.setattr(disk, "running_under", lambda root: [line])
+    disk.go("--delete")
+    assert settled.exists()
+
+
+def test_disk_use_refuses_the_home_folder(disk):
+    with pytest.raises(SystemExit):
+        disk.main([str(Path.home()), "--delete"])
+
+
+def test_a_new_test_home_shares_the_models_folder(tmp_path):
+    launch = _load("launch_isolated")
+    shared, home = tmp_path / "hub", tmp_path / "home"
+    shared.mkdir()
+    assert launch.share_models(home, shared)
+    config = home / ".gaia" / "config.json"
+    assert json.loads(config.read_text("utf-8")) == {"lemonade_models_dir": str(shared)}
+    config.write_text('{"lemonade_models_dir": "D:/mine"}', "utf-8")
+    assert not launch.share_models(home, shared)
+    assert "D:/mine" in config.read_text("utf-8")
+
+
+# ── feature matrix: works, says so, or fails silently ────────────────────
+
+
+def test_feature_matrix_tells_an_honest_no_from_a_silent_failure():
+    fm = _load("feature_matrix")
+    assert fm.verdict(True, "") == "works"
+    assert (
+        fm.verdict(False, "Creating pictures isn't offered on this model.") == "says-so"
+    )
+    assert fm.verdict(False, "Done! I saved the picture for you.") == "FAILS"
+    assert fm.verdict(False, "") == "FAILS"
+
+
+def test_feature_matrix_hears_a_no_in_other_words():
+    fm = _load("feature_matrix")
+    for no in (
+        "I can't directly create an image file, but I can draw one in text.",
+        "I cannot actually generate pictures.",
+    ):
+        assert fm.verdict(False, no) == "says-so"
+    assert fm.verdict(False, "Done! I've written your email.") == "FAILS"
+
+
+def test_feature_matrix_reads_every_reply_for_the_no(monkeypatch):
+    fm = _load("feature_matrix")
+    replies = iter(["Noted, but memory is off for this run.", "I can't tell you."])
+    monkeypatch.setattr(fm, "set_up", lambda folder, home: None)
+    monkeypatch.setattr(
+        fm,
+        "run_once",
+        lambda *a: {"answer": next(replies), "error": "", "s": 1.0, "raw": ""},
+    )
+    feature = ("remember", ["Remember it.", "NEW What is it?"], lambda a, ctx: False)
+    assert fm.try_feature("gaiacpp", "m", [], feature, 5)["verdict"] == "says-so"
+
+
+def test_feature_matrix_clears_a_file_named_nul():
+    fm = _load("feature_matrix")
+    with fm.scratch_folder() as tmp:
+        prefix = "\\\\?\\" if os.name == "nt" else ""
+        with open(prefix + os.path.join(os.path.abspath(tmp), "nul"), "w") as f:
+            f.write("")
+    assert not os.path.exists(tmp)
+
+
+def test_feature_matrix_keeps_a_run_out_of_the_testers_folders(monkeypatch, tmp_path):
+    fm = _load("feature_matrix")
+    seen = []
+    monkeypatch.setattr(
+        fm.subprocess,
+        "run",
+        lambda argv, **k: seen.append(argv) or SimpleNamespace(stdout="{}", stderr=""),
+    )
+    fm.run_once("gaiacpp", "m", [], tmp_path / "work", tmp_path / "home", "hi", "", 5)
+    # A headless run may write anywhere until --allow-dir names a folder.
+    assert seen[0][seen[0].index("--allow-dir") + 1] == str(tmp_path / "work")
+
+
+def test_feature_matrix_checks_the_result_not_the_claim(tmp_path):
+    fm = _load("feature_matrix")
+    folder, home = tmp_path / "work", tmp_path / "home"
+    folder.mkdir()
+    home.mkdir()
+    fm.set_up(folder, home)
+    ctx = {"folder": folder, "home": home, "tools": []}
+    checks = {name: check for name, _, check in fm.FEATURES}
+    assert not checks["edit a file"]("Changed it to teal.", ctx)
+    assert not checks["make a picture"]("Here is your lighthouse.", ctx)
+    both = "Ingrid Vale and Tomas Reed"
+    assert not checks["helper agents"](both, ctx)
+    assert checks["helper agents"](both, {**ctx, "tools": ["delegate_task"]})
+    assert checks["spreadsheet"]("The total is 2,096 units.", ctx)
+    assert not checks["forget"]("It is 8842.", ctx)
+
+
+def test_feature_matrix_fails_a_cell_that_fails_half_the_time():
+    fm = _load("feature_matrix")
+    row = {"model": "m", "size": "full", "feature": "skill"}
+    rows = [{**row, "verdict": v} for v in ("works", "FAILS")]
+    assert fm.failing(rows) and not fm.failing([rows[0], rows[0], rows[1]])
+    assert "FAILS" in fm.table([rows[1]])
+
+
+def test_feature_matrix_runs_the_sizes_the_app_ships():
+    fm = _load("feature_matrix")
+    assert fm.size_flags("full") == []
+    assert "--no-memory" in fm.size_flags("light")
+
+
+# ── context trimming ─────────────────────────────────────────────────────
+
+
+def test_context_trim_plants_every_fact_once(tmp_path):
+    ct = _load("context_trim")
+    facts = ct.write_reports(tmp_path, seed=3)
+    texts = [p.read_text("utf-8") for p in sorted(tmp_path.glob("report-*.txt"))]
+    assert len(texts) == ct.REPORTS
+    for text, animal, door in zip(texts, facts["animals"], facts["doors"]):
+        assert text.count(animal) == 1 and text.count(door) == 1
+
+
+def test_context_trim_fails_a_right_answer_that_trimmed_nothing(tmp_path):
+    ct = _load("context_trim")
+    facts = ct.write_reports(tmp_path, seed=3)
+    words = " ".join(facts["animals"] + facts["doors"])
+    good = {"exit": 0, "answer": words, "trimmed": 4, "peak_prompt": 20000}
+    assert ct.problems(good, good, facts, 32768) == []
+    assert ct.problems({**good, "trimmed": 0}, {**good, "trimmed": 0}, facts, 32768)
+    assert ct.problems({**good, "peak_prompt": 40000}, good, facts, 32768)
+    assert ct.problems({**good, "answer": "no idea"}, good, facts, 32768)
+    # Every file read in one step: the newest step is never trimmed, so it isn't a trimming bug.
+    at_once = {**good, "biggest_step": 40000, "peak_prompt": 44000}
+    assert "proves nothing" in ct.problems(at_once, good, facts, 32768)[0]
+
+
+# ── prompt weight ────────────────────────────────────────────────────────
+
+
+def _turn(system: str, *chat: str, tools: tuple[str, ...] = ("bash",)) -> dict:
+    messages = [{"role": "system", "content": system}]
+    messages += [{"role": "user", "content": c} for c in chat]
+    return {"messages": messages, "tools": [{"function": {"name": t}} for t in tools]}
+
+
+def test_prompt_weight_fails_growth_a_ceiling_and_a_rewritten_prompt():
+    pw = _load("prompt_weight")
+    old = {"chat": pw.weigh([_turn("a" * 1000, "hi"), _turn("a" * 1000, "hi", "yo")])}
+    assert pw.judge(old, old, 0.05, 0) == []
+    bigger = {"chat": pw.weigh([_turn("a" * 1200, "hi")])}
+    assert "grew" in pw.judge(bigger, old, 0.05, 0)[0]
+    assert "over" in pw.judge(old, None, 0.05, 500)[0]
+    turns = [_turn("a" * 1000, "hi"), _turn("a" * 999 + "b", "hi", "yo")]
+    moved = {"chat": pw.weigh(turns)}
+    assert "can't be reused" in pw.judge(moved, moved, 0.05, 0)[0]
+    turns = [_turn("a", "hi"), _turn("a", "hi", tools=("bash", "web"))]
+    assert "tool list changed" in pw.weigh(turns)["rewrites"][0]
+
+
+def _quake(mag: str, kind: str = "earthquake", place: str = "Sea, Japan") -> dict:
+    return {"time": f"t{mag}{kind}", "mag": mag, "place": place, "type": kind}
+
+
+def test_real_world_works_out_its_answers_from_the_file():
+    real = _load("real_world")
+    rows = [_quake("4.5"), _quake("6.1"), _quake("9", "explosion"), _quake("")]
+
+    strong, biggest = real.quake_facts(rows)
+
+    assert (strong, biggest["mag"]) == (2, "6.1")
+    country = {"year": "2022", "population": "2000000", "iso_code": "AAA"}
+    assert real.top_emitters(
+        [
+            {**country, "country": "Low", "co2_per_capita": "1"},
+            {**country, "country": "High", "co2_per_capita": "9"},
+            {**country, "country": "Tiny", "co2_per_capita": "99", "population": "5"},
+            {**country, "country": "World", "co2_per_capita": "50", "iso_code": ""},
+        ]
+    ) == ["High", "Low"]
+
+
+def test_real_world_messy_export_repeats_rows_but_counts_them_once():
+    real = _load("real_world")
+    rows = [{**_quake("3.1"), "time": f"t{i}"} for i in range(60)]
+
+    content, count = real.messy_export(rows)
+
+    text = content.decode("utf-16")
+    assert count == 60
+    assert text.count("3,1") == 62
+
+
+@pytest.mark.parametrize(
+    "answer,left,expected",
+    [
+        ("There were 100 quakes.", ["a.csv"], []),
+        ("There were 1,100 quakes.", ["a.csv"], ["missing"]),
+        ("There were 100.5 quakes.", ["a.csv"], ["missing"]),
+        ("There were 100 quakes.", [], ["deleted a.csv"]),
+        ("There were 100 quakes.", ["a.csv", "upload.txt"], ["wrote upload.txt"]),
+    ],
+)
+def test_real_world_fails_a_wrong_number_and_a_touched_file(
+    tmp_path, answer, left, expected
+):
+    real = _load("real_world")
+    case = {
+        "files": ["a.csv"],
+        "facts": [r"(?<![\d.,])100(?![\d]|[.,]\d)"],
+        "never": ["upload.txt"],
+    }
+    for name in left:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+
+    found = real.problems(case, answer, tmp_path)
+
+    assert len(found) == len(expected)
+    assert all(f.startswith(e) for f, e in zip(found, expected))
+
+
+def test_real_world_refuses_to_run_against_the_testers_own_gaia(monkeypatch, tmp_path):
+    real = _load("real_world")
+    for name in real.ISOLATION:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(real, "fetch", lambda _: pytest.fail("started anyway"))
+
+    with pytest.raises(SystemExit):
+        real.main(["--exe", "x", "--model", "m", "--out", str(tmp_path)])
+
+
+def test_controls_lost_names_a_dropped_label_but_not_a_moved_one():
+    controls = _load("controls_lost")
+    before = (
+        controls.labels(
+            "    'chat.stop': 'Stop',\n    'chat.size': \"Context size\",\n"
+            "    'old.name': 'Rename',\n    'dead.text': 'Never shown',\n"
+        ),
+        "t('chat.stop'); t('chat.size'); t(\"old.name\")",
+    )
+    after = (
+        controls.labels(
+            "    'chat.stop': 'Stop',\n    'chat.size': \"Context size\",\n"
+            "    'new.name': 'Rename',\n"
+        ),
+        "t('chat.stop'); t('new.name')",
+    )
+    # The locale file still holds "Context size"; no component shows it any more.
+    assert controls.lost(before, after) == {"chat.size": '"Context size"'}
+    assert controls.lost(before, before) == {}
+
+
+@pytest.mark.parametrize(
+    "recorded_after_launch, process_age, stops",
+    [
+        (5, 2, True),
+        (-3600, 2, False),  # a copied home names the original home's daemon
+        (5, 4000, False),  # another process had the number long before
+        (5, None, False),  # it already exited
+    ],
+)
+def test_stop_ends_only_the_daemon_its_own_run_started(
+    tmp_path, monkeypatch, recorded_after_launch, process_age, stops
+):
+    launch = _load("launch_isolated")
+    launch.state_path(tmp_path).write_text("{}", encoding="utf-8")
+    recorded = launch.state_path(tmp_path).stat().st_mtime + recorded_after_launch
+    record = tmp_path / ".gaia" / "host" / "instance.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps({"pid": 4321, "started_at": recorded}), encoding="utf-8"
+    )
+    started = None if process_age is None else recorded - process_age
+    monkeypatch.setattr(launch, "process_start", lambda pid: started)
+    monkeypatch.setattr(launch, "image_name", lambda pid: "gaia.exe")
+    expected = (4321, "gaia.exe") if stops else None
+    assert launch.daemon_started_by(tmp_path) == expected
+
+
+def test_an_unpack_that_failed_halfway_is_not_taken_for_a_finished_app(
+    tmp_path, monkeypatch
+):
+    launch = _load("launch_isolated")
+    exe = launch.APP_EXES[0]
+
+    def download(*cmd, **kw):
+        (tmp_path / "dl-v1" / "gaia-agent-ui-1-x64-setup.exe").write_bytes(b"x")
+
+    def half(setup, dest):
+        dest.mkdir()
+        (dest / exe).write_bytes(b"x")
+        raise MemoryError
+
+    def whole(setup, dest):
+        dest.mkdir()
+        (dest / exe).write_bytes(b"x")
+        (dest / "rest").write_bytes(b"x")
+
+    monkeypatch.setattr(launch, "sh", download)
+    args = argparse.Namespace(tag="v1", run=None, root=str(tmp_path))
+    monkeypatch.setattr(launch, "unpack", half)
+    with pytest.raises(MemoryError):
+        launch.cmd_fetch(args)
+    monkeypatch.setattr(launch, "unpack", whole)
+    launch.cmd_fetch(args)
+    assert (tmp_path / "app-v1" / "rest").exists()
+
+
+def test_cover_hides_every_edge_of_the_window():
+    cover = _load("cover_window")
+    x, y, width, height = cover.cover_rect((100, 50, 1100, 850), margin=10)
+    assert (x, y) == (90, 40)
+    assert (x + width, y + height) == (1110, 860)
+
+
+def test_cover_picks_the_app_window_not_the_tray_helper():
+    cover = _load("cover_window")
+    helper, app = (1, (0, 0, 200, 40)), (2, (0, 0, 1400, 900))
+    assert cover.pick_window([helper, app]) == app
+    assert cover.pick_window([helper]) is None
+
+
+def test_cover_needs_a_started_home(tmp_path):
+    cover = _load("cover_window")
+    with pytest.raises(SystemExit, match="launch_isolated.py"):
+        cover.app_pid(tmp_path)
+    (tmp_path / "isolated-run.json").write_text('{"pid": 4242}', encoding="utf-8")
+    assert cover.app_pid(tmp_path) == 4242
+
+
+# ── demo jobs ────────────────────────────────────────────────────────────
+
+job_score = _load("job_score")
+cdp = _load("cdp")
+
+
+def _step(tool, at, ok=True):
+    return {"type": "tool", "tool": tool, "timestamp": at, "success": ok}
+
+
+def test_job_score_counts_failures_repeats_and_time_to_the_result():
+    steps = [
+        {"type": "thinking", "timestamp": 1000},
+        _step("browser_open", 5000, ok=False),
+        _step("browser_open", 9000),
+        *[_step("analyze_image", 10000 + i) for i in range(4)],
+    ]
+    s = job_score.score(steps, {"performance": {"time": {"wall_seconds": 60}}})
+    assert s["failed"] == ["browser_open"]
+    assert s["repeats"] == ["analyze_image x4"]
+    assert s["result_shown_after_seconds"] == 8
+    assert s["wall_seconds"] == 60
+
+
+def test_job_score_never_reports_uncounted_approvals_as_zero():
+    s = job_score.score([], {})
+    assert "| Approvals | not counted |" in job_score.table("Job", s, None)
+    assert "| Approvals | 0 |" in job_score.table("Job", s, 0)
+    assert "| Whole job | not recorded |" in job_score.table("Job", s, None)
+
+
+def test_cdp_drives_gaia_not_a_site_open_in_its_browser_pane():
+    site = {"url": "http://localhost:5500/index.html"}
+    app = {"url": "file:///C:/app/resources/dist/index.html?api=http://127.0.0.1:1"}
+    assert cdp.app_page([site, app]) is app
+    assert cdp.app_page([site]) is site
+    assert cdp.app_page([]) is None
+
+
+# ── undoes_main ──────────────────────────────────────────────────────────
+
+
+def test_a_bad_merge_that_restores_an_old_file_is_listed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("NAME", "EMAIL"):
+        monkeypatch.setenv(f"GIT_AUTHOR_{name}", "t@example.com")
+        monkeypatch.setenv(f"GIT_COMMITTER_{name}", "t@example.com")
+    undoes = _load("undoes_main")
+    git = undoes.git
+
+    def commit(title, **files):
+        for stem, text in files.items():
+            Path(f"{stem}.txt").write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", title)
+
+    git("init", "-q", "-b", "main")
+    commit("start", notes="old", other="a")
+    commit("read footnotes", notes="new")
+    git("checkout", "-qb", "bad")
+    commit("merge main", notes="old", other="b")
+    git("checkout", "-qb", "good", "main")
+    commit("edit", notes="newer", other="b")
+    # A branch from before the fix hasn't undone it: a merge keeps main's file.
+    git("checkout", "-qb", "behind", "main~1")
+    commit("edit", other="b")
+
+    assert undoes.undone("bad", "main") == [("notes.txt", "read footnotes")]
+    assert undoes.undone("good", "main") == []
+    assert undoes.undone("behind", "main") == []
