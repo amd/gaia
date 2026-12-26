@@ -236,6 +236,11 @@ a skill of the same `name` found earlier.
 | 2 | `~/.gaia/skills/<name>/` | `user` | This user, all projects. The **writable** root — where `gaia skill create` and `gaia skill import` install. Moves with `GAIA_HOME` (or `GAIA_CONFIG_DIR`). |
 | 3 | `./.claude/skills/` then `~/.claude/skills/` | `claude-project` / `claude-import` | **Read-only import** for Claude Code compatibility. When the agent knows its project root (`SkillManager(project_dir=...)`), that root's `.claude/skills` is labelled `claude-project` instead of the working directory's `claude-import`. The skills of the Claude Code plugins this user has enabled come last, also as `claude-import`, named as Claude Code names them: `<plugin>:<skill>`. |
 
+`gaia skill export <name>` backs up your local copy even when a built-in skill
+of the same name takes precedence at runtime. It checks the usual user and
+import roots before the built-in pack. If your copy fails validation, export
+reports the error and leaves any existing ZIP untouched.
+
 Roots 1–2 are native GAIA. Root 3 lets an existing Claude Code skill library work
 in GAIA with zero migration (see [Compatibility](#agent-skills--claude-code-compatibility)).
 
@@ -487,7 +492,7 @@ functions act for that agent and that skill:
 | `open_write(path, mode="w", *, encoding=None, errors=None, newline=None)` | — | Create, replace (`"w"`), create-only (`"x"`) or append (`"a"`), each with `"b"` for bytes, after `check_write` and its overwrite confirmation. Missing parent folders are created. |
 | `list_readable(root, *, recursive=True, include_hidden=False)` | — | The files under a `check_read`-approved folder, sorted. Never prompts per file: secrets and links that resolve outside the scope are left out, and linked folders are not entered. |
 | `run_program(name, args, *, timeout, cwd=None)` | `program:run:<name>` | Starts the named program, found on PATH or in its usual install folder. Runs with no shell, stdin closed, and an environment without the agent's keys and tokens. Returns a `CompletedProcess`. The program is killed at its `timeout`, or as soon as the agent stops waiting for the tool call. It does **not** block network access. |
-| `temp_dir(sub=None)`, `write_temp_file(name, data)`, `copy_to_temp(path)` | `scratch:write` | A fresh folder under `<gaia_home>/skill-temp/<skill>/`, deleted when the call returns. If the call timed out, it is deleted when the abandoned tool body finishes. Names that leave the folder, including through a link planted in it, are refused. `copy_to_temp` read-checks its source first. |
+| `temp_dir(sub=None)`, `write_temp_file(name, data)`, `copy_to_temp(path)` | `scratch:write` | A fresh folder under `<gaia_home>/skill-temp/<skill>/` (under the system temporary folder when that path is too long for Windows programs), deleted when the call returns. If the call timed out, it is deleted when the abandoned tool body finishes. Names that leave the folder, including through a link planted in it, are refused. `copy_to_temp` read-checks its source first. |
 | `preferences().get()` / `.update(dict)` / `.reset()` | — | The skill's own saved preferences, described below. |
 
 Every path-named argument (`path`, `file_path`, `*_path`, `*_dir`, `*_file`,

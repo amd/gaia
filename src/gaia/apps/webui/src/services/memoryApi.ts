@@ -154,8 +154,8 @@ export interface ForgottenCopy {
     due_at?: string | null;
 }
 
-export function deleteKnowledge(id: string) {
-    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`);
+export function deleteKnowledge(id: string, options?: { keepalive?: boolean }) {
+    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`, undefined, undefined, undefined, options?.keepalive);
 }
 
 // ── Entities & Contexts ─────────────────────────────────────────────────────
@@ -477,6 +477,6 @@ export function retryGoal(goalId: string) {
     return apiFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/retry`);
 }
 
-export function deleteGoal(goalId: string) {
-    return apiFetch<void>('DELETE', `/goals/${encodeURIComponent(goalId)}`);
+export function deleteGoal(goalId: string, options?: { keepalive?: boolean }) {
+    return apiFetch<void>('DELETE', `/goals/${encodeURIComponent(goalId)}`, undefined, undefined, undefined, options?.keepalive);
 }

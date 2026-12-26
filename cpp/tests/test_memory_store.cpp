@@ -1764,6 +1764,9 @@ TEST(MemoryStoreTest, ForgetEverythingErasesEveryMemoryIncludingSensitiveAndProf
         raw.execute(
             "INSERT INTO synthesis_marks VALUES ('s-trip', 'unusable', 'Plan my QQZGOAL trip with Sam', "
             "'QQZGOAL detail text', '2026-11-29T10:00:00-08:00')");
+        raw.execute("CREATE TABLE procedure_goals (procedure_id TEXT NOT NULL, embedding BLOB NOT NULL, "
+                    "PRIMARY KEY (procedure_id, embedding))");
+        raw.execute("INSERT INTO procedure_goals VALUES ('proc-1', CAST('QQZGOAL vector' AS BLOB))");
         raw.execute("INSERT INTO deleted_sessions VALUES ('s-deleted', '2026-11-29T10:00:00-08:00')");
     }
     m.storeTurn("s-old", "user", "Trip to Lisbon with Sam at QQZTRIP hotel");
@@ -1836,6 +1839,7 @@ TEST(MemoryStoreTest, ForgetEverythingErasesEveryMemoryIncludingSensitiveAndProf
         EXPECT_TRUE(s.isNull(1)) << "the goal keeps the user's first message";
         EXPECT_TRUE(s.isNull(2));
     }
+    EXPECT_EQ(rawRowCount(db, "procedure_goals"), 0) << "erase the vectors of the first messages too";
     EXPECT_EQ(rawRowCount(db, "deleted_sessions"), 1) << "deleted chats stay deleted";
     EXPECT_TRUE(m.sessionDeleted("s-deleted"));
 

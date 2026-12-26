@@ -2003,7 +2003,7 @@ def build_parser(argv=None):
         parents=[parent_parser],
     )
     telegram_subparsers = telegram_parser.add_subparsers(
-        dest="telegram_action", help="telegram action to perform"
+        dest="telegram_action", required=True, help="telegram action to perform"
     )
 
     # Start subcommand
@@ -2359,7 +2359,7 @@ def build_parser(argv=None):
         parents=[parent_parser],
     )
     schedule_subparsers = schedule_parser.add_subparsers(
-        dest="schedule_action", help="schedule action to perform"
+        dest="schedule_action", required=True, help="schedule action to perform"
     )
 
     s_add = schedule_subparsers.add_parser("add", help="Register a new schedule")
@@ -2617,6 +2617,7 @@ Run 'gaia eval agent --help' for full options.
     # Nested eval subcommands
     eval_subparsers = eval_parser.add_subparsers(
         dest="eval_command",
+        required=True,
         help="Evaluation utilities",
     )
 
@@ -3794,7 +3795,7 @@ afterwards (or `swebench <run_dir>` does, later).
         help="Manage the headless GAIA daemon (single machine-wide custody process)",
     )
     daemon_subparsers = daemon_parser.add_subparsers(
-        dest="daemon_action", help="Daemon action to perform"
+        dest="daemon_action", required=True, help="Daemon action to perform"
     )
     daemon_subparsers.add_parser(
         "start", help="Start the daemon (or attach if one is already running)"
@@ -3920,7 +3921,7 @@ afterwards (or `swebench <run_dir>` does, later).
         help="Manage agent memory (bootstrap onboarding, view status)",
     )
     memory_subparsers = memory_parser.add_subparsers(
-        dest="memory_action", help="Memory action to perform"
+        dest="memory_action", required=True, help="Memory action to perform"
     )
 
     # Memory status command
@@ -5272,11 +5273,7 @@ def _handle_schedule(args):
             sys.exit(1)
         return
 
-    print(
-        "No schedule action specified. Use: "
-        "gaia schedule add|list|show|remove|pause|resume|run|daemon",
-        file=sys.stderr,
-    )
+    raise AssertionError(f"unhandled schedule action {action!r}")
 
 
 #: `gaia init --plan` / a model choice that needs the user to confirm it.
@@ -5903,11 +5900,7 @@ def main(argv=None):
                 print("Telegram adapter: not running")
             return
 
-        print(
-            "No telegram action specified. Use: gaia telegram start|stop|status",
-            file=sys.stderr,
-        )
-        return
+        raise AssertionError(f"unhandled telegram action {action!r}")
 
     if args.action == "schedule":
         _handle_schedule(args)
@@ -6194,6 +6187,8 @@ Let me know your answer!
                         "   - HuggingFace cache: %USERPROFILE%\\.cache\\huggingface\\hub\\"
                     )
 
+                if fail_count > 0:
+                    sys.exit(1)
                 return
 
             # List mode: show required models without downloading
@@ -6723,11 +6718,7 @@ Let me know your answer!
             print(f"[OUTPUT] {report_path.resolve()}")
             return
 
-        # Bare "gaia eval" without subcommand - show help
-        print("Usage: gaia eval agent [OPTIONS]")
-        print("")
-        print("Run 'gaia eval agent --help' for full options.")
-        return
+        raise AssertionError(f"unhandled eval command {args.eval_command!r}")
 
     # Handle MCP command
     if args.action == "mcp":
@@ -8295,12 +8286,6 @@ def handle_memory_command(args):
         status    — Show memory stats (entries by source/category/context, DB size)
         bootstrap — Run day-zero onboarding (conversation + discovery)
     """
-    if not hasattr(args, "memory_action") or args.memory_action is None:
-        print("❌ Error: No memory action specified")
-        print("Available actions: status, bootstrap, forget")
-        print("Run 'gaia memory --help' for more information")
-        return
-
     if args.memory_action == "status":
         _handle_memory_status()
     elif args.memory_action == "bootstrap":
@@ -9821,13 +9806,6 @@ def _check_daemon_deps():
 def handle_daemon_command(args):
     """Handle `gaia daemon status|stop|restart|logs|start|agents|start-agent|stop-agent`."""
     action = getattr(args, "daemon_action", None)
-    if action is None:
-        print(
-            "❌ No daemon action specified. Use 'gaia daemon --help' to see "
-            "available actions (start, status, stop, restart, logs, agents, "
-            "start-agent, stop-agent)."
-        )
-        return
     _check_daemon_deps()
     if action == "start":
         _handle_daemon_start()
@@ -9846,7 +9824,7 @@ def handle_daemon_command(args):
     elif action == "stop-agent":
         _handle_daemon_stop_agent(args)
     else:
-        print(f"❌ Unknown daemon action: {action}")
+        raise AssertionError(f"unhandled daemon action {action!r}")
 
 
 def _fmt_uptime(seconds: float) -> str:

@@ -42,12 +42,10 @@ describe('a message an automation posted', () => {
         expect(text(note({ failed: true }))).toContain('Ran into a problem');
     });
 
-    it('can be deleted, after asking', () => {
+    it('can be deleted', () => {
         const onDelete = vi.fn();
         render(<MessageBubble message={note()} onDelete={onDelete} />);
         fireEvent.click(screen.getByRole('button', { name: /Delete/ }));
-        expect(onDelete).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole('button', { name: /delet/i }));
         expect(onDelete).toHaveBeenCalledWith(9);
     });
 });
