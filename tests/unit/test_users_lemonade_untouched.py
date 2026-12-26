@@ -851,31 +851,26 @@ class TestModelLoad:
         assert users_server.setup_writes() == []
 
     def test_rag_embedder_reload_does_not_unload_on_the_users_server(
-        self, users_server, monkeypatch
+        self, users_server, client
     ):
-        from contextlib import nullcontext
+        users_server.catalog = [
+            {"id": EMBEDDER, "downloaded": True, "recipe": "llamacpp"}
+        ]
+        self._load_rag_embedder(client)
+        assert [b["model_name"] for b in users_server.posts("load")] == [EMBEDDER]
+        assert users_server.posts("pull") == []
+        assert users_server.setup_writes() == []
 
-        from gaia.daemon import broker_client
-        from gaia.llm.lemonade_client import LemonadeClient
-
-        monkeypatch.setattr(broker_client, "model_lease", lambda *a, **k: nullcontext())
-        llm = mock.Mock(spec=LemonadeClient)
-        llm.is_users_server.return_value = True
-        self._load_rag_embedder(llm)
-        llm.unload_model.assert_not_called()
-        llm.load_model.assert_called_once()
-
-    def test_control_rag_embedder_reload_unloads_on_gaias_server(self, monkeypatch):
-        from contextlib import nullcontext
-
-        from gaia.daemon import broker_client
-        from gaia.llm.lemonade_client import LemonadeClient
-
-        monkeypatch.setattr(broker_client, "model_lease", lambda *a, **k: nullcontext())
-        llm = mock.Mock(spec=LemonadeClient)
-        llm.is_users_server.return_value = False
-        self._load_rag_embedder(llm)
-        llm.unload_model.assert_called_once()
+    def test_control_rag_embedder_reload_unloads_on_gaias_server(
+        self, env_server, client
+    ):
+        env_server.catalog = [
+            {"id": EMBEDDER, "downloaded": True, "recipe": "llamacpp"}
+        ]
+        self._load_rag_embedder(client)
+        assert [b["model_name"] for b in env_server.posts("unload")] == [EMBEDDER]
+        assert [b["model_name"] for b in env_server.posts("load")] == [EMBEDDER]
+        assert env_server.posts("pull") == []
 
     @staticmethod
     def _load_rag_embedder(llm):
@@ -887,7 +882,8 @@ class TestModelLoad:
         rag.embedder = None
         rag.use_lemonade_embeddings = False
         rag.log = mock.Mock()
-        rag._load_embedder()
+        with mock.patch("gaia.daemon.broker_client.model_lease"):
+            rag._load_embedder()
 
 
 # ---------------------------------------------------------------------------

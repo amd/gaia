@@ -3,9 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Stage gaiacpp, the native GAIA agent, for the terminal installers.
 
-The terminal UI runs gaiacpp when it sits beside gaia-cli and gaia-agent when
-it does not, so each terminal installer ships the gaiacpp its release built for
-its platform. The bytes come from one named source, never a guessed "latest":
+The terminal UI and the compatibility launcher both require gaiacpp.
+Each terminal installer must ship the matching build from a named release.
 
 ``bundle --bundle DIR --tag TAG --version V --out OUT``
     build_agents.yml's release bundle (its ``lemonade/`` folder) from the
@@ -26,8 +25,8 @@ binary that is not stamped ``gaiacpp V``.
 ``has --platform P``
     Exits 0 when the release builds gaiacpp for P.
 
-``stage`` and ``has`` exit 3 for a platform with no gaiacpp build: its
-installer ships without one, and the terminal UI runs gaia-agent there.
+``stage`` and ``has`` exit 3 for an unsupported platform. Do not build a
+terminal package when either command fails.
 """
 
 from __future__ import annotations
@@ -61,6 +60,7 @@ PLATFORM_BINARIES = {
     "win-x64": "gaiacpp-windows-x64.exe",
     "linux-x64": "gaiacpp-linux-x64",
     "darwin-arm64": "gaiacpp-darwin-arm64",
+    "darwin-x64": "gaiacpp-darwin-x64",
 }
 
 EXIT_NO_GAIACPP_FOR_PLATFORM = 3
@@ -82,8 +82,7 @@ def binary_for(platform: str) -> str:
         return PLATFORM_BINARIES[platform]
     except KeyError:
         raise NoGaiacppForPlatform(
-            f"no gaiacpp is built for {platform}, so its installer ships without "
-            "one and the terminal UI runs gaia-agent there"
+            f"No native agent is built for {platform}. Chat requires a matching gaiacpp."
         ) from None
 
 

@@ -25,6 +25,7 @@ binary), so the module is loaded by file path, exactly like
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -325,3 +326,34 @@ def test_a_route_hidden_from_the_schema_is_off_the_contract(tmp_path):
     )
     count, _, ops = capability_matrix._derive_rest(server)
     assert ops == ["memory"] and count == 1
+
+
+def test_native_comparison_separates_names_from_coverage():
+    report = capability_matrix.compare_native_tools(["file_read", "remember"])
+    assert report["same_name"] == ["remember"]
+    assert report["native_only"] == ["file_read"]
+    assert report["enabled_count"] == 2
+    assert "read_file" in report["historical_only"]
+    assert "set_reasoning_effort" not in report["historical_only"]
+    assert report["historical_count"] == len(report["historical_only"]) + 1
+
+
+def test_matrix_distinguishes_native_catalog_from_reference(matrix):
+    doc = capability_matrix.render_markdown(matrix)
+    native, baseline = doc.split("## Historical Python baseline")
+    assert "--compare-native" in native
+    assert "`file_read`" in native.split("### Native catalog only")[1]
+    assert "`read_file`" in native.split("### Python reference only")[1]
+    assert "**tools_count**" in baseline
+
+
+def test_migration_routes_cover_each_retired_name_once():
+    fixture = capability_matrix._REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    catalog = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
+    historical = capability_matrix.compare_native_tools(catalog)["historical_only"]
+    mapped = []
+    for previous, current, note in capability_matrix.MIGRATION_ROUTES:
+        mapped.extend(previous.split())
+        assert current.split() and set(current.split()) <= set(catalog)
+        assert note.strip()
+    assert sorted(mapped) == historical

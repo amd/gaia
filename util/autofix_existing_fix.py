@@ -205,6 +205,13 @@ def find(
     )
 
 
+def _fix_pr(fix: str) -> str | None:
+    """A closing link or our branch identifies a proposal. A mention alone does not."""
+    if fix.endswith((" is open and closes it", " is open from its autofix branch")):
+        return fix.split()[1].removeprefix("#")
+    return None
+
+
 def deferral_comment(stage: str, fix: str) -> str | None:
     """The issue comment for a run that deferred to ``fix``, or None for none."""
     if fix == CLOSED:
@@ -214,15 +221,10 @@ def deferral_comment(stage: str, fix: str) -> str | None:
             "An automated fix was ready, but this issue was closed meanwhile, "
             "so no PR was opened."
         )
-    lead = (
-        "Auto-fix didn't start"
-        if stage == "start"
-        else "An automated fix was ready but wasn't opened as a PR"
-    )
-    return (
-        f"{lead}: {fix}. If that closes without fixing this issue, re-add the "
-        "`bug` label to run auto-fix again."
-    )
+    pr = _fix_pr(fix)
+    if pr:
+        return f"PR #{pr} already proposes a fix. Please share any test results there."
+    return f"{fix.replace('mentions it', 'mentions this issue')}. We’ll hold off on a separate fix."
 
 
 def _post_comment(repo: str, number: int, body: str) -> None:
@@ -251,15 +253,32 @@ def tell_issue(
     if body is None:
         return False
     marker = f"<!-- autofix-deferred: {fix} -->"
+    # A rerun can now see a closing link for the PR the previous run published
+    # or found by branch name. The PR number stays the same across those paths.
+    pr = _fix_pr(fix)
+    markers = {marker}
+    if pr:
+        proposal = f"<!-- gaia-fix-pr: {pr} -->"
+        markers.update(
+            {
+                proposal,
+                f"<!-- autofix-deferred: PR #{pr} is open and closes it -->",
+                f"<!-- autofix-deferred: PR #{pr} is open from its autofix branch -->",
+            }
+        )
+        marker += f"\n{proposal}"
     pages = gh_json(
         ["api", "--paginate", "--slurp", f"repos/{repo}/issues/{number}/comments"]
     )
-    if any(
-        (c.get("user") or {}).get("login") == BOT and marker in (c.get("body") or "")
-        for page in pages
-        for c in page
-    ):
-        return False
+    for page in pages:
+        for comment in page:
+            if (comment.get("user") or {}).get("login") != BOT:
+                continue
+            text = comment.get("body") or ""
+            if any(m in text for m in markers) or (
+                pr and text.startswith(f"A fix is ready for review in PR #{pr}.")
+            ):
+                return False
     post(repo, number, f"{body}\n\n{marker}")
     return True
 

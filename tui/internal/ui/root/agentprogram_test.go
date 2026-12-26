@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/gaiaprogram"
 	"github.com/amd/gaia/tui/internal/ui/chat"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
@@ -57,6 +58,10 @@ func (f programFixture) resolve(program string) (*catalog.Catalog, string, error
 			Lookup: catalog.Lookup{Looked: []string{"your PATH", f.dir}}}
 	}
 	cat := catalog.NewCatalog()
+	if program == catalog.PythonAgentBinary {
+		cat.Get(catalog.FlagshipID).BinaryPath = path
+		return cat, "", nil
+	}
 	notice, err := cat.SelectFlagshipAgent(path)
 	return cat, notice, err
 }
@@ -81,7 +86,11 @@ func (f programFixture) saved(t *testing.T) string {
 // programSession is a live flagship chat on choice, on fixture f.
 func programSession(t *testing.T, f programFixture, choice string) (FlagshipModel, *nullClient) {
 	t.Helper()
-	cat, _, err := f.resolve(preflight.FlagshipAgentProgram(choice))
+	program := preflight.FlagshipAgentProgram(choice)
+	if choice == preflight.FlagshipAgentPython {
+		program = catalog.PythonAgentBinary
+	}
+	cat, _, err := f.resolve(program)
 	if err != nil {
 		t.Fatalf("test setup: %v", err)
 	}
@@ -129,7 +138,7 @@ func header(t *testing.T, m FlagshipModel) string {
 	return strings.Join(lines, "\n")
 }
 
-func TestAgentProgramSwitchesToNativeAndBack(t *testing.T) {
+func TestAgentProgramSwitchesToNativeAndStaysNative(t *testing.T) {
 	f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
 	m, oldClient := programSession(t, f, preflight.FlagshipAgentPython)
 	m.chat.AppendStatus("earlier line")
@@ -184,22 +193,9 @@ func TestAgentProgramSwitchesToNativeAndBack(t *testing.T) {
 	}
 
 	updated, _ = m.Update(chat.AgentProgramMsg{Arg: "gaiapy"})
-	m = passGate(t, updated.(FlagshipModel))
-	if m.agent.Native || m.agent.BinaryPath != f.path(catalog.PythonAgentBinary) || len(m.agent.BinaryArgs) != 0 {
-		t.Fatalf("the session is not back on the Python agent: %+v", m.agent)
-	}
-	if got := f.saved(t); got != preflight.FlagshipAgentPython {
-		t.Fatalf("the saved choice is %q after switching back", got)
-	}
-	if strings.Contains(header(t, m), "(Fast and light)") {
-		t.Fatalf("the header still marks gaiacpp after switching back:\n%s", header(t, m))
-	}
-	texts = nil
-	for _, msg := range m.chat.Messages() {
-		texts = append(texts, msg.Content)
-	}
-	if !strings.Contains(strings.Join(texts, "\n"), "from gaiacpp to gaiapy") {
-		t.Fatalf("no divider for the switch back:\n%s", strings.Join(texts, "\n"))
+	m = updated.(FlagshipModel)
+	if !m.agent.Native || f.saved(t) != preflight.FlagshipAgentNative {
+		t.Fatal("legacy alias switched off gaiacpp")
 	}
 }
 
@@ -255,10 +251,13 @@ func TestAgentProgramPinnedSessionSavesButDoesNotSwitch(t *testing.T) {
 	}
 }
 
-func TestAgentProgramRefusesNativeInClaudeModeAndReopenedSessions(t *testing.T) {
+func TestAgentProgramRefusesAReopenedSessionOnAnOlderGaiacpp(t *testing.T) {
 	cases := map[string]func(FlagshipModel) FlagshipModel{
-		"--use-claude": func(m FlagshipModel) FlagshipModel { return m.WithClaude(true, "") },
-		"--resume":     func(m FlagshipModel) FlagshipModel { m.reopened = true; return m },
+		"--resume": func(m FlagshipModel) FlagshipModel {
+			t.Cleanup(client.StubGaiacppWithoutSessionsForTest())
+			m.reopened = true
+			return m
+		},
 	}
 	for want, arrange := range cases {
 		f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
@@ -278,6 +277,18 @@ func TestAgentProgramRefusesNativeInClaudeModeAndReopenedSessions(t *testing.T) 
 		if saved := f.saved(t); saved != "" {
 			t.Errorf("%s: a refused switch still saved %q", want, saved)
 		}
+	}
+}
+
+// gaiacpp reads the same session files, so a reopened session may move to it.
+func TestAReopenedSessionMayMoveToACurrentGaiacpp(t *testing.T) {
+	f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
+	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
+	m.reopened = true
+	updated, _ := m.agentProgram("gaiacpp")
+	m = updated.(FlagshipModel)
+	if m.programSwitch == nil {
+		t.Fatalf("the switch did not start:\n%s", lastLine(t, m))
 	}
 }
 
@@ -312,13 +323,13 @@ func TestAgentProgramAlreadyRunningSavesAndStays(t *testing.T) {
 	}
 }
 
-func TestAgentProgramUnknownNameNamesBothChoices(t *testing.T) {
+func TestAgentProgramUnknownNameNamesOnlyNative(t *testing.T) {
 	f := installPrograms(t, catalog.PythonAgentBinary)
 	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
 	updated, cmd := m.agentProgram("rust")
 	m = updated.(FlagshipModel)
 	got := lastLine(t, m)
-	if cmd != nil || !strings.Contains(got, `"rust"`) || !strings.Contains(got, "/agent gaiapy") || !strings.Contains(got, "/agent gaiacpp") {
+	if cmd != nil || !strings.Contains(got, `"rust"`) || strings.Contains(got, "/agent gaiapy") || !strings.Contains(got, "/agent gaiacpp") {
 		t.Fatalf("got %q", got)
 	}
 	if f.saved(t) != "" {
@@ -397,7 +408,7 @@ func TestAgentProgramSwitchReportsAFailedSave(t *testing.T) {
 	}
 }
 
-func TestAgentProgramListingNamesBothMarksCurrentAndUnavailable(t *testing.T) {
+func TestAgentProgramListingOnlyShowsNative(t *testing.T) {
 	f := installPrograms(t, catalog.PythonAgentBinary)
 	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
 
@@ -407,32 +418,9 @@ func TestAgentProgramListingNamesBothMarksCurrentAndUnavailable(t *testing.T) {
 		t.Fatal("the listing must not start anything")
 	}
 	got := lastLine(t, m)
-	var py, cpp string
-	for _, l := range strings.Split(got, "\n") {
-		switch {
-		case strings.Contains(l, " gaiapy — "):
-			py = l
-		case strings.Contains(l, " gaiacpp — "):
-			cpp = l
-		}
+	if strings.Contains(got, "/agent gaiapy") || !strings.Contains(got, "Not on this PC yet: /agent gaiacpp") {
+		t.Errorf("listing: %s", got)
 	}
-	if !strings.Contains(py, "running now") || strings.Contains(py, "Beta") || !strings.HasPrefix(py, "●") {
-		t.Errorf("the Python row is wrong: %q", py)
-	}
-	if strings.Contains(cpp, "Beta") || strings.Contains(cpp, "running now") || !strings.HasPrefix(cpp, "○") {
-		t.Errorf("the native row is wrong: %q", cpp)
-	}
-	for _, want := range []string{
-		"Full-featured", "Every tool and feature.", "Heavier",
-		"Fast and light", "Starts quickly", "Fewer tools",
-		"Not on this PC yet: /agent gaiacpp offers to download it.",
-		"No saved choice yet: GAIA runs the default, " + catalog.DefaultFlagshipChoice(), "/agent gaiapy", "/agent gaiacpp",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the listing does not say %q:\n%s", want, got)
-		}
-	}
-
 	// Installed, saved and pinned all show up once they are true.
 	f2 := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
 	if _, err := preflight.WriteFlagshipAgent(preflight.FlagshipAgentNative); err != nil {

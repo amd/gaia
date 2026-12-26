@@ -85,8 +85,8 @@ on:
       allow_fork_prs:
         description: "'true' to run on pull requests from forks. The action skips them by default since v1.0.290. Pass it only from jobs whose permissions are contents: read, so Claude can't push a branch built from fork commits."
         required: false
-        type: string
-        default: "false"
+        type: boolean
+        default: false
       generate_evidence:
         description: "true to run the gaia-testing skill and write evidence-bundle.md before the Claude call, for the reviewer to fold in. Gated in-step to SAME-REPO PRs touching a testable surface — it never runs on fork code (fork execution with secrets is the boundary this repo forbids)."
         required: false
@@ -122,7 +122,7 @@ jobs:
       uploaded: ${{ steps.upload.outcome == 'success' }}
     steps:
       - name: Block network egress outside the allowlist
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
           allowed-endpoints: >
@@ -297,7 +297,7 @@ jobs:
       # Egress allowlist: a fooled agent has nowhere to send a secret. Keep it the first
       # step. To switch it off without a merge, set repo variable CLAUDE_EGRESS_POLICY=audit.
       - name: Block network egress outside the allowlist
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
           allowed-endpoints: >
@@ -613,8 +613,9 @@ jobs:
         run: |
           # pipefail: the default `bash -e` would report tee's status, not claude's.
           set -o pipefail
-          # Same pin as .github/actions/install-claude-cli (a local action is unsafe here). Direct CLI = no GitHub auth / no github token.
-          npm install -g @anthropic-ai/claude-code@2.1.322
+          # The CLI the pinned claude-code-action bundles, not the eval pin: that one predates
+          # Opus 5.6 and runs it with a 200K window (a local action is unsafe here). Direct CLI = no GitHub auth / no github token.
+          npm install -g @anthropic-ai/claude-code@2.1.358
           # One token per step: the agent runs Bash, so the other account's token is
           # never in this environment. The tail decides whether to retry on it.
           printf '%s' "$EVIDENCE_PROMPT" > "$RUNNER_TEMP/evidence-prompt.txt"
@@ -623,7 +624,8 @@ jobs:
             --disallowedTools Agent,Task \
             --settings "$CLAUDE_SETTINGS" \
             --max-turns 100 \
-            --model claude-opus-5-5 2>&1 | tee "$RUNNER_TEMP/evidence-primary.log"
+            --model claude-opus-5-6 \
+            --effort medium 2>&1 | tee "$RUNNER_TEMP/evidence-primary.log"
 
       - name: Check whether the evidence run was refused for quota
         id: evidence_quota
@@ -651,7 +653,8 @@ jobs:
             --disallowedTools Agent,Task \
             --settings "$CLAUDE_SETTINGS" \
             --max-turns 100 \
-            --model claude-opus-5-5
+            --model claude-opus-5-6 \
+            --effort medium
 
       # Fail loudly, don't mask: the evidence steps are continue-on-error, so a broken
       # harness leaves no bundle, which otherwise reads as "nothing to test". Two shapes
@@ -747,7 +750,7 @@ jobs:
       - name: Run Claude (attempt 1)
         id: a1
         if: steps.actor.outputs.allowed != 'false'
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         continue-on-error: true
         with:
           # Prefer subscription OAuth, fall back to API key — see claude.yml "Authentication".
@@ -816,7 +819,7 @@ jobs:
       - name: Run Claude (attempt 2 — retry install-phase crash)
         id: a2
         if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == '' && steps.ratewait.outputs.retry == 'true'"
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         continue-on-error: true
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -834,8 +837,7 @@ jobs:
       # Reads the CLI's own result record, like the classification below. Two
       # conditions, both required:
       #   - the call never reached a model (is_error, empty modelUsage, $0). A run
-      #     that did may already have posted through `gh` (pr-comment,
-      #     issue-triage), and a retry would post twice;
+      #     that did may already have written to GitHub, and a retry would post twice;
       #   - quota WORDING (QUOTA_RE, never a bare per-minute 429). A refusal with no
       #     text, or one naming the credential, never fails over: the other account
       #     would hide a token to rotate.
@@ -881,7 +883,7 @@ jobs:
       - name: Run Claude on the secondary account (primary out of quota)
         id: b1
         if: "!cancelled() && steps.quota.outputs.retry == 'true'"
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
@@ -987,6 +989,7 @@ jobs:
           # Reviews only: a pr-comment reply carries no verdict, so a stamp would fail the status.
           REVIEWED_SHA: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || '' }}
           IS_PR: ${{ github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null }}
+          OPENING_ISSUE: ${{ github.event_name == 'issues' && github.event.action == 'opened' }}
           COMMENT_MARKER: ${{ inputs.comment_marker }}
           NUMBER: ${{ (github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment') && github.event.pull_request.number || github.event.issue.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -1008,6 +1011,39 @@ jobs:
             echo "No comment at $COMMENT_FILE — nothing to post (silence is a valid outcome for this job)."
             exit 0
           fi
+          # Check again at posting time. A contributor may have opened a PR
+          # while the reply was written. Auto-fix links it on the issue.
+          if [ "${OPENING_ISSUE:-false}" = true ]; then
+            status=$(gh api graphql -F number="$NUMBER" -f query='
+              query($number: Int!) {
+                repository(owner: "amd", name: "gaia") {
+                  issue(number: $number) {
+                    state
+                    closedByPullRequestsReferences(first: 100) { nodes { state url } }
+                  }
+                }
+              }' | jq -er '
+                .data.repository.issue |
+                if .state == "CLOSED" then "closed"
+                elif .state != "OPEN" then error("Missing issue state")
+                elif any(.closedByPullRequestsReferences.nodes[];
+                  .state == "OPEN" and (.url | startswith("https://github.com/amd/gaia/pull/")))
+                then "linked" else "reply" end')
+            if [ "$status" != reply ]; then
+              echo "Skipping opening reply for #$NUMBER ($status)."
+              exit 0
+            fi
+            # Replaying an opened event must not ask the same question twice.
+            # Only the opening reply owns this marker. Later conversations can continue.
+            previous=$(gh api --paginate --slurp "repos/amd/gaia/issues/$NUMBER/comments?per_page=100" |
+              jq -er 'if any(.[][]; .user.login == "github-actions[bot]" and
+                ((.body // "") | contains("<!-- gaia-issue-opening -->")))
+                then "posted" else "new" end')
+            if [ "$previous" = posted ]; then
+              echo "The opening reply for #$NUMBER was already posted."
+              exit 0
+            fi
+          fi
           # Only this step may stamp a comment, on every event: drop any stamp the model wrote.
           # Not `sed -i`: BSD sed reads its next argument as a suffix, and Git Bash cannot
           # rename its temp file across drives.
@@ -1015,6 +1051,9 @@ jobs:
           printf '%s\n' "$stripped" > "$COMMENT_FILE"
           if [ -n "$COMMENT_MARKER" ]; then
             printf '\n\n%s\n' "$COMMENT_MARKER" >> "$COMMENT_FILE"
+          fi
+          if [ "${OPENING_ISSUE:-false}" = true ]; then
+            printf '\n<!-- gaia-issue-opening -->\n' >> "$COMMENT_FILE"
           fi
           # Shows which commit a review read; the merge check reads the artifact below.
           if [ -n "${REVIEWED_SHA:-}" ]; then
@@ -1101,7 +1140,8 @@ jobs:
 
       # The only verdict the merge check trusts (util/check_review_verdict.py): written by
       # this step, only for a review that ran on the pinned model and was posted. An absent
-      # comment here is a silent re-review, recorded as "clear".
+      # comment here is a silent re-review, recorded as "clear": it leaves the verdict
+      # before it standing, so it never lifts a Request changes.
       - name: Record the review verdict
         if: >-
           !cancelled() && github.event_name == 'pull_request_target' &&

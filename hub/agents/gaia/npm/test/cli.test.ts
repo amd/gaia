@@ -110,21 +110,25 @@ describe("executable names", () => {
 
 describe("contract constants", () => {
   it("matches the sidecar's API_VERSION", () => {
-    // Derived from the Python source, not restated, so a bump on one side
-    // without the other fails here instead of silently drifting.
-    const serverPy = fs.readFileSync(
-      path.join(__dirname, "..", "..", "python", "gaiapy", "server.py"),
+    const sidecar = fs.readFileSync(
+      path.resolve(__dirname, "../../../../../cpp/agents/gaiacpp/sidecar.cpp"),
       "utf8",
     );
-    const match = serverPy.match(/^API_VERSION = "([^"]+)"/m);
-    if (!match) {
-      throw new Error(
-        "could not find `API_VERSION = \"...\"` in gaiapy/server.py — " +
-          "update this test's regex if the sidecar's declaration moved",
-      );
-    }
+    const match = sidecar.match(/\bkApiVersion\s*=\s*"([^"]+)"/);
+    if (!match) throw new Error("Missing kApiVersion in gaiacpp/sidecar.cpp");
     expect(API_VERSION).toBe(match[1]);
   });
+
+  it.each(["README.md", "SPEC.md", "SKILL.md"])(
+    "%s documents the native contract and Intel Mac engine",
+    (file) => {
+      const guide = fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+      expect(guide).toContain(`apiVersion: "${API_VERSION}"`);
+      expect(guide).toContain("gaiacpp-darwin-x64");
+      expect(guide).toMatch(/^\| `darwin-x64`\s*\|\s*(?:yes|✅)\s*\|/m);
+      expect(guide).not.toMatch(/gaiapy\.server|provider:\s*"claude"/i);
+    },
+  );
 
   /** Read a caller-auth name from Python, so a rename on one side fails here. */
   function callerAuthEnvVar(name: string): string {

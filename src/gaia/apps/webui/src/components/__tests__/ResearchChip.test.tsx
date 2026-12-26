@@ -7,7 +7,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, withResearch } from '../ResearchChip';
 import { AddMenu } from '../AddMenu';
 import { addMenuRow, pickFromAddMenu } from '../../test/addMenu';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import { forgetInstalledSkills } from '../../utils/installedSkills';
@@ -27,7 +26,6 @@ function Research({ sessionId, disabled }: { sessionId: string | null; disabled?
 }
 
 beforeEach(() => {
-    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ research: {} });
     forgetInstalledSkills();
     listSkills.mockReset();
@@ -135,7 +133,6 @@ describe('a new chat takes the Research choice', () => {
 describe('ResearchChip on gaiacpp', () => {
     it('renders the chip and prepends /research when gaiacpp is active', async () => {
         useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
 
         render(<Research sessionId={null} />);
         const chip = screen.getByRole('button', { name: 'Research' });
@@ -148,8 +145,7 @@ describe('ResearchChip on gaiacpp', () => {
         expect(researchNeedsSkills('/docx draft a memo', null)).toBe(true);
     });
 
-    it('is offered when Full-featured is active', async () => {
-        useActiveAgentStore.setState({ current: 'gaiapy' });
+    it('is offered from the add menu in a new chat', async () => {
         render(<Research sessionId={null} />);
         expect(await addMenuRow('Research')).toBeEnabled();
     });

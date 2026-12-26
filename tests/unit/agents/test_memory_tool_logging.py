@@ -11,7 +11,6 @@ import pytest
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY, tool
 from gaia.chat.sdk import AgentResponse
-from gaia.print_mode import summarize
 
 
 class _MemoryAgent(Agent):
@@ -63,12 +62,6 @@ def test_memory_call_is_private_through_the_agent_loop(native, action, caplog):
     assert "ivory-jasper" not in caplog.text
     assert "silver-quince" not in caplog.text
     assert "amber-orchid" not in caplog.text
-    for messages in (result["conversation"], result["model_messages"]):
-        record = summarize(
-            {"status": "success", "conversation": messages}, "m", 0, verbose=True
-        )
-        assert "silver-quince" not in json.dumps(record)
-        assert "amber-orchid" not in json.dumps(record)
 
 
 @pytest.mark.parametrize(
@@ -100,12 +93,3 @@ def test_first_malformed_call_omits_payload_from_retries_and_errors(
 
     assert "Malformed tool_call arguments" in str(result["error_history"])
     assert "silver-quince" not in caplog.text
-    for messages in (result["conversation"], result["model_messages"]):
-        record = summarize(
-            {**result, "status": "error", "conversation": messages},
-            "m",
-            0,
-            verbose=True,
-        )
-        assert "Malformed tool_call arguments" in record["error"]
-        assert "silver-quince" not in json.dumps(record)

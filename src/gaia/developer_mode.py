@@ -9,7 +9,7 @@ places, and runs only on a model that has passed GAIA's coding evals:
   ``--developer-mode``), else by ``developer_mode`` in ``~/.gaia/config.json``,
   which the Developer screens of the Agent UI and the terminal UI write.
 - **Runs** only when the chat model is one of ``DEVELOPER_MODELS`` (DeepSeek
-  served by Fireworks) and the agent is the Python harness. Anything else leaves the engineering skill
+  served by Fireworks) with the engineering service installed. Anything else leaves the engineering skill
   and tools out, and :func:`resolve` says why so both apps can show it.
 - **Who fixes** is ``developer_coder`` in the same file: GAIA itself, or the
   Claude Code CLI. The same two screens write it.
@@ -21,7 +21,9 @@ places, and runs only on a model that has passed GAIA's coding evals:
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
 ENV_VAR = "GAIA_DEVELOPER_MODE"
@@ -101,6 +103,28 @@ def is_requested() -> bool:
     return requested()[0]
 
 
+def interpreter() -> Optional[str]:
+    """The trusted Python installation running the core, or the operator's explicit path."""
+    explicit = os.environ.get("GAIA_ENGINEERING_PYTHON")
+    if explicit:
+        return (
+            explicit
+            if Path(explicit).is_absolute() and Path(explicit).is_file()
+            else None
+        )
+    return None if getattr(sys, "frozen", False) else sys.executable
+
+
+def launch_env() -> dict[str, str]:
+    """Carry the saved switch through to this native session."""
+    if not is_requested():
+        return {}
+    python = interpreter()
+    if python is None:
+        return {}
+    return {ENV_VAR: "1", "GAIA_ENGINEERING_PYTHON": python}
+
+
 def check_coder(name: object) -> str:
     """*name* when it is a coder GAIA can run, else a ValueError naming them."""
     if name not in CODERS:
@@ -155,7 +179,7 @@ class DeveloperMode:
 
 def resolve(
     model_id: Optional[str],
-    harness: str = "gaiapy",
+    harness: str = "gaiacpp",
     environ: Optional[Mapping[str, str]] = None,
     asked: Optional[bool] = None,
 ) -> DeveloperMode:
@@ -169,7 +193,7 @@ def resolve(
     else:
         locked = False
     blocked = ""
-    if harness != "gaiapy":
+    if harness not in ("gaiacpp", "gaiapy") or not interpreter():
         blocked = BLOCKED_BY_HARNESS
     elif not is_developer_model(model_id):
         blocked = BLOCKED_BY_MODEL

@@ -55,6 +55,14 @@ TEST(AppHelpTest, TheAgentUiGetsAControlAndAnswersFromItsOwnGuide) {
         << out["note"];
 }
 
+TEST(AppHelpTest, CommandConfirmationFindsThePermissionGuideWithoutChangingTheMode) {
+    for (const auto* topic : {"disable command confirmation", "stop asking before running commands"}) {
+        const auto out = appHelp(topic, "agent_ui");
+        EXPECT_EQ(out.at("app_card").at("items").at(0), (json{{"open", "settings.permissions.full_access"}}));
+        EXPECT_NE(out.at("sections").dump().find("Full access"), std::string::npos) << topic;
+    }
+}
+
 TEST(AppHelpTest, OnlyTheAgentUiGetsACard) {
     for (const std::string surface : {"tui", "cli", ""}) {
         json out = appHelp("turn on dark mode", surface);
