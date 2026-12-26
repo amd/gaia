@@ -2140,9 +2140,10 @@ GAIA versions released before this setting existed ignore the file.
 
 ### Full access
 
-By default the agent asks before it runs a shell command or writes a file.
-**Full access** stops the asking, and the refusing: every gated tool runs
-without a prompt, and the shell and Python tools run what the agent gives them.
+The terminal normally starts in [accept edits](/guides/tui#permission-modes).
+It can save ordinary files in the starting folder without asking and still asks
+about commands, Python and protected files. In **Full access**, the shell and
+Python tools run what the agent gives them without a prompt.
 
 - **Any program.** There is no command list. `pip`, `where`, `gaia`, `rm`,
   `rmdir`, `del`, a program given by its full path and one GAIA has never heard

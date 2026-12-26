@@ -932,8 +932,12 @@ out once it is up.
 
 ### When the agent asks first
 
-Before the agent runs a shell command or Python, or writes a file, it asks. The
-prompt shows the command once, labelled by what it does:
+In `accept edits`, GAIA can save ordinary files in your starting folder without
+asking. It still asks about shell commands, Python and protected files. Switch to
+`ask` with `Shift+Tab` to review each write. See [Permission modes](#permission-modes)
+for when a session starts in `ask`.
+
+The prompt shows the command once, labelled by what it does:
 
 ```
  RUNS CODE  Run this command?
