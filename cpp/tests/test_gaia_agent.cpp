@@ -1837,19 +1837,20 @@ TEST(GaiaAgentTest, ACalendarHintReachesTheModelWithoutRewritingItsScript) {
 }
 
 static void useTestRunner(GaiaAgent& agent, bool refused = false, std::function<void()> onRun = {},
-                          bool failFirstRun = false) {
+                          bool failFirstRun = false, std::string refusedCommand = {}) {
     ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
     ToolInfo runner;
     runner.name = "bash_execute";
     runner.description = "Report the result of the suite.";
     runner.policy = ToolPolicy::ALLOW;
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
-    runner.callback = [refused, onRun, failFirstRun](const json& args) {
-        if (refused) return json{{"status", "error"}, {"executed", false}, {"error", "Test process unavailable"}};
-        if (onRun) onRun();
-        if (failFirstRun && args.at("command") == "python -m pytest")
-            return json{{"exit_code", 1}, {"stdout", "1 failed in 0.03s"}, {"stderr", ""}};
+    runner.callback = [refused, onRun, failFirstRun, refusedCommand](const json& args) {
         const auto command = args.value("command", "");
+        if (refused || (!refusedCommand.empty() && command == refusedCommand))
+            return json{{"status", "error"}, {"executed", false}, {"error", "Test process unavailable"}};
+        if (onRun) onRun();
+        if (failFirstRun && command == "python -m pytest")
+            return json{{"exit_code", 1}, {"stdout", "1 failed in 0.03s"}, {"stderr", ""}};
         if (command.find("missing/bin/pytest") != std::string::npos)
             return json{{"exit_code", 127}, {"stderr", "command not found"},
                         {"stdout", command.find("echo") == 0 ? "1 passed in 0.03s" : ""}};
@@ -1940,7 +1941,9 @@ static void checkEditAfterRefusal(bool failed) {
     Workdir w;
     CwdGuard cwd(w.path);
     bench::MockLlmServer mock;
-    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "source .env && pytest"}}, "denied"));
+    // This test needs a refused first call regardless of the host shell or the workspace policy.
+    const std::string denied = "pytest -x";
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", denied}}, "denied"));
     mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python -m pytest"}}, "before"));
     mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "app.py").u8string()},
                                                       {"content", "value = 3\n"}}));
@@ -1953,7 +1956,7 @@ static void checkEditAfterRefusal(bool failed) {
     auto options = optionsFor(w);
     options.fullAccess = true;
     GaiaAgent agent(cfg, options);
-    useTestRunner(agent, false, {}, failed);
+    useTestRunner(agent, false, {}, failed, denied);
     const auto result = agent.processQuery("Write app.py and keep the suite green.");
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 6u) << result.dump();
