@@ -888,7 +888,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Commands and code Undo can't reverse",
-        "A Python snippet or script that may change files gets the same care for the\nfolders its code names by full path, such as a \"tidy my inbox folder\" snippet\nthat moves and renames files into subfolders: GAIA copies the files in those\nfolders before it runs, so Undo puts each file back under its old name and\nremoves the new files and folders. Up to 1,000 files and 128 MB are copied\nfor one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,\nbecause it could also have changed files somewhere else. The exception is short\nPython on Fast and light that only makes a spreadsheet or document under a name\nwritten in its code: Undo covers that file, so nothing is listed.",
+        "A Python snippet or script that may change files gets the same care for the\nfolders its code names by full path, such as a \"tidy my inbox folder\" snippet\nthat moves and renames files into subfolders: GAIA copies the files in those\nfolders before it runs, so Undo puts each file back under its old name and\nremoves the new files and folders. Up to 1,000 files and 128 MB are copied\nfor one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,\nbecause it could also have changed files somewhere else.",
     ),
     (
         "agent_ui",

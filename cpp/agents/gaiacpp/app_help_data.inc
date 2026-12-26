@@ -2021,9 +2021,7 @@ constexpr SectionEntry kSections[] = {
          "folders before it runs, so Undo puts each file back under its old name and\n"
          "removes the new files and folders. Up to 1,000 files and 128 MB are copied\n"
          "for one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,\n"
-         "because it could also have changed files somewhere else. The exception is short\n"
-         "Python on Fast and light that only makes a spreadsheet or document under a name\n"
-         "written in its code: Undo covers that file, so nothing is listed.",
+         "because it could also have changed files somewhere else.",
      "",
      ""},
     {"agent_ui",

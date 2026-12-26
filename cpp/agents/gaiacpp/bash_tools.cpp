@@ -183,12 +183,6 @@ public:
             if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host);
         }
         if (complete_) return;
-        const auto saved = judged.compound || !judged.writes.paths.empty() ? std::nullopt : filesPythonSaves(command);
-        if (saved) {
-            complete_ = true;
-            for (const auto& file : *saved) before((fs::u8path(session.cwd()) / fs::u8path(file)).u8string());
-            return;
-        }
         noteUntrackedWork("shell", command);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;

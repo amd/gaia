@@ -13,8 +13,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <regex>
-#include <sstream>
 
 #include "gaia/security.h"
 #include "gaia/types.h"
@@ -335,61 +333,6 @@ std::vector<std::string> foldersNamedIn(const std::string& source) {
         if (std::find(folders.begin(), folders.end(), real.u8string()) == folders.end()) folders.push_back(real.u8string());
     }
     return folders;
-}
-
-std::optional<std::vector<std::string>> filesPythonSaves(const std::string& command) {
-    constexpr std::size_t kMaxCode = 16 * 1024;
-    static const std::regex inlinePython(R"re(^\s*(?:python3?|py)(?:\.exe)?\s+(?:-c\s|-?\s*<<))re");
-    static const std::regex imports(
-        R"re(\bfrom\s+([\w.]+)\s+import\b|\bimport\s+([\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*))re");
-    static const std::set<std::string> harmless = {
-        "calendar", "collections", "csv", "datetime", "decimal", "docx", "functools", "importlib", "itertools", "json",
-        "math", "openpyxl", "pdfplumber", "pptx", "pypdf", "re", "statistics", "string", "sys", "textwrap", "time"};
-    static const std::regex risky(
-        R"re(__|\$\(|`|\b(?:os|system|exec\w*|eval|compile|vars|globals|locals|getattr|import_module|load_module|modules|write\w*|dump|remove|unlink|rename|extract\w*|repair|outfile|\w*[Ww]riter|\w*[Mm]erger)\b)re");
-    static const std::regex opens(R"re(\bopen\b)re");
-    static const std::regex reads(
-        R"re(\bopen\([^(),]{1,300}(?:,\s*['"][rbt]{1,2}['"])?(?:,\s*(?:encoding|newline|errors)\s*=\s*['"][^'"]{0,20}['"])*\s*\))re");
-    static const std::regex saves(R"re(\bsave\w*)re");
-    static const std::regex saveTo(R"re(\.save\(\s*(?:(r?)(['"])([^'"\n]{1,300})\2|([A-Za-z_]\w*))\s*\))re");
-    const auto count = [&](const std::regex& what) {
-        return std::distance(std::sregex_iterator(command.begin(), command.end(), what), std::sregex_iterator());
-    };
-    if (command.size() > kMaxCode || !std::regex_search(command, inlinePython) || std::regex_search(command, risky) ||
-        count(opens) != count(reads) || count(saves) != count(saveTo)) {
-        return std::nullopt;
-    }
-    for (std::sregex_iterator m(command.begin(), command.end(), imports), end; m != end; ++m) {
-        std::stringstream names((*m)[1].matched ? (*m)[1].str() : (*m)[2].str());
-        for (std::string name; std::getline(names, name, ',');) {
-            name.erase(0, name.find_first_not_of(" \t"));
-            if (!harmless.count(name.substr(0, name.find_first_of(". \t")))) return std::nullopt;
-        }
-    }
-    std::vector<std::string> files;
-    for (std::sregex_iterator m(command.begin(), command.end(), saveTo), end; m != end; ++m) {
-        std::string raw = (*m)[1].str(), file = (*m)[3].str();
-        if ((*m)[4].matched) {
-            // `path = r"C:\x.xlsx"`, then save(path): the name must be given its value once, in full.
-            const std::string word = "\\b" + (*m)[4].str(), name = word + "\\s*=";
-            const std::regex given(name + R"re(\s*(r?)(['"])([^'"\n]{1,300})\2\s*(?:[;\n]|$))re");
-            std::smatch value;
-            // `for path in`, `as path`, `path += x` and `path, n = f()` would each make it name another file.
-            const std::regex rebound("\\b(?:for|as|global)\\s[^\\n:]*" + word + "\\b|" + word +
-                                     "\\s*(?:[-+*/%|&@:]+=|,[^\\n()=]*=[^=])");
-            if (count(std::regex(name)) != 1 || std::regex_search(command, rebound) ||
-                !std::regex_search(command, value, given)) {
-                return std::nullopt;
-            }
-            raw = value[1].str();
-            file = value[3].str();
-        }
-        // The shell or Python would still turn these into something else.
-        if (file.find_first_of("$`{%") != std::string::npos) return std::nullopt;
-        if (raw.empty() && file.find('\\') != std::string::npos) return std::nullopt;
-        files.push_back(file);
-    }
-    return files;
 }
 
 std::vector<std::string> missingParents(const std::string& path) {
