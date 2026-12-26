@@ -56,7 +56,7 @@ def test_a_mistyped_environment_value_is_refused(monkeypatch):
         developer_mode.requested()
 
 
-def test_it_runs_on_the_python_agent_with_a_developer_model():
+def test_it_runs_on_the_native_agent_with_a_developer_model():
     state = developer_mode.resolve(developer_mode.RECOMMENDED_MODEL, asked=True)
     assert state.active and state.blocked_by == ""
 
@@ -67,7 +67,9 @@ def test_another_model_blocks_it_and_says_so():
     assert state.blocked_by == developer_mode.BLOCKED_BY_MODEL
 
 
-def test_the_native_agent_blocks_it_whatever_the_model():
+def test_frozen_launch_requires_an_explicit_engineering_interpreter(monkeypatch):
+    monkeypatch.setattr(developer_mode.sys, "frozen", True, raising=False)
+    monkeypatch.delenv("GAIA_ENGINEERING_PYTHON", raising=False)
     state = developer_mode.resolve(
         developer_mode.RECOMMENDED_MODEL, "gaiacpp", asked=True
     )

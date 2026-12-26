@@ -4,6 +4,7 @@
 package root
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,6 +75,15 @@ func (m *FlagshipModel) sessionLaunch(agent catalog.Agent) (sessionPlan, error) 
 	}
 	id := m.resumeID
 	m.resumeID = ""
+	if id != "" && agent.Native {
+		keeps, err := client.GaiacppKeepsSessions(agent)
+		if err != nil {
+			return sessionPlan{}, err
+		}
+		if !keeps {
+			return sessionPlan{}, errors.New("cannot reopen this session: " + client.NativeSessionsUnavailable)
+		}
+	}
 	if id == "" {
 		if pinned := os.Getenv(client.HistoryFileEnv); pinned != "" {
 			return pinnedPlan(dir, pinned), nil

@@ -27,7 +27,7 @@ export default defineConfig({
         launchOptions: { executablePath: process.env.GAIA_VISUAL_CHROMIUM || undefined },
     },
     webServer: {
-        command: `npx vite preview --port ${PORT} --strictPort --host 127.0.0.1`,
+        command: `npx vite preview --config visual/preview.config.ts --port ${PORT} --strictPort --host 127.0.0.1`,
         cwd: '..',
         url: `http://127.0.0.1:${PORT}`,
         reuseExistingServer: false,

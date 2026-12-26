@@ -89,14 +89,14 @@ describe('browser pre-tool commentary', () => {
         expect(screen.queryByText('Checking current tab first.')).toBeNull();
     });
 
-    it('keeps non-browser commentary before web_search and read_file as top-level notes', () => {
+    it.each(['file_read', 'read_file'])('keeps non-browser commentary before web_search and %s as top-level notes', (readTool) => {
         const webNote = 'Searching the web for release notes.';
         const fileNote = 'Checking the local config file next.';
         const rows: ActivityRow[] = [
             commentary(1, webNote),
             toolCall(2, 'web_search', 'Searching web: release notes'),
             commentary(3, fileNote),
-            toolCall(4, 'read_file', 'Reading file: config.yaml'),
+            toolCall(4, readTool, 'Reading file: config.yaml'),
         ];
 
         const timeline = toTimeline(rows);

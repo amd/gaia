@@ -5,7 +5,10 @@
 #include "text_util.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <mutex>
 #include <filesystem>
 #include <regex>
 #include <sstream>
@@ -18,6 +21,8 @@
 #include <windows.h>
 
 #include "win_utf8.h"
+#else
+#include <unistd.h>
 #endif
 
 namespace gaia {
@@ -128,7 +133,8 @@ Status classify(const CliPolicy& p, const ProcessResult& result) {
     }
     std::vector<json> accounts;
     if (payload.is_object() && payload.contains("hosts") && payload["hosts"].is_object()) {
-        for (const auto& host : payload["hosts"]) {
+        for (const auto& [name, host] : payload["hosts"].items()) {
+            if (name != "github.com") continue;
             if (!host.is_array()) continue;
             for (const auto& a : host) {
                 if (a.is_object()) accounts.push_back(a);
@@ -316,22 +322,50 @@ std::string cliInstallCommand(const std::string& binary, const std::string& plat
     return argv ? joined(*argv) : "";
 }
 
+// Resolve before running either auth command. A project-local gh must not
+// shadow the installed CLI through cmd.exe's current-directory search.
+static std::string githubExecutable() {
+#ifdef _WIN32
+    const std::string exe = findProgramOnPath("gh.exe");
+    if (exe.empty()) return {};
+    if (exe.find_first_of("\"%!^&|<>\r\n") != std::string::npos)
+        throw std::runtime_error("Cannot safely launch the GitHub CLI from that PATH entry");
+    return "\"" + exe + "\"";
+#else
+    std::istringstream path(getEnvVar("PATH"));
+    for (std::string dir; std::getline(path, dir, ':');) {
+        if (dir.empty() || dir.front() != '/') continue;
+        const auto exe = dir + "/gh";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(exe, ec) || access(exe.c_str(), X_OK)) continue;
+        if (exe.find('\'') != std::string::npos)
+            throw std::runtime_error("Cannot safely launch the GitHub CLI from that PATH entry");
+        return "'" + exe + "'";
+    }
+    return {};
+#endif
+}
+
 CliSetupHost realCliSetupHost() {
     CliSetupHost host;
 #ifdef _WIN32
     host.platform = "win32";
-    host.which = [](const std::string& program) { return !findProgramOnPath(program).empty(); };
 #else
 #ifdef __APPLE__
     host.platform = "darwin";
 #else
     host.platform = "linux";
 #endif
-    host.which = [](const std::string& program) {
-        return ProcessRunner::run("command -v '" + program + "' >/dev/null 2>&1", 5000).exitCode == 0;
-    };
 #endif
+    host.which = [](const std::string& program) { return program == "gh" && !githubExecutable().empty(); };
     host.run = [](const std::string& line, int timeoutMs) {
+        if (line.rfind("gh auth ", 0) == 0) {
+            const auto exe = githubExecutable();
+            if (exe.empty()) throw std::runtime_error("GitHub CLI is no longer on PATH");
+            return ProcessRunner::run(exe + line.substr(2), timeoutMs, "",
+                                      {{"GH_BROWSER", ""}, {"BROWSER", ""}, {"GH_DEBUG", ""}, {"NO_COLOR", "1"}},
+                                      kCapturedBytes, kCapturedTailBytes);
+        }
         return ProcessRunner::run(line, timeoutMs, "", {}, kCapturedBytes, kCapturedTailBytes);
     };
     host.refreshPath = [] {
@@ -477,12 +511,97 @@ ToolInfo checkCliSetupTool(CliSetupHost host) {
         "Check whether a skill's CLI is installed and signed in. Call this BEFORE install_cli or telling the user "
         "anything is missing. State is ready, missing (not installed), unauthenticated, insufficient_scopes (signed "
         "in, lacking a permission), or env_token (signed in via an env var, which signing in will NOT fix). "
-        "Read-only. Signing in from here is not available yet: for unauthenticated or insufficient_scopes, give the "
-        "user the sign_in_command to run themselves.";
+        "Read-only. For unauthenticated or insufficient_scopes, offer sign_in_cli if available. Otherwise "
+        "give the user the sign_in_command to run themselves.";
     info.parameters = {{"binary", ToolParamType::STRING, true, "The CLI to check, e.g. 'gh'."}};
     info.atomic = true;
     info.policy = ToolPolicy::ALLOW;
     info.callback = [host = std::move(host)](const json& args) { return checkCliSetup(args.value("binary", ""), host); };
+    return info;
+}
+
+// gh writes the device code to stderr and waits for authorization. Keep
+// both streams private even if a command-output observer surrounds this call.
+static json signIn(const CliSetupHost& host, const json& args) {
+    const auto* policy = cliPolicy(args.value("binary", ""));
+    if (!policy || policy->authLoginArgv.empty()) return errorResult("No sign-in policy for that CLI");
+    const auto expected = signInCommand(*policy);
+    if (args.value("command", "") != expected)
+        return errorResult("Refusing sign-in. Copy sign_in_command exactly from check_cli_setup.");
+    if (!host.showDeviceCode) return errorResult("Sign-in needs an interactive display");
+    const auto stopped = [&] { return host.cancelled && host.cancelled(); };
+    CommandOutputScope quiet({});
+    CommandCancelScope cancel(stopped);
+    if (stopped()) return errorResult("Sign-in cancelled or unavailable offline");
+    const auto before = detect(*policy, host);
+    if (before.state == kMissing || before.state == kEnvToken)
+        return errorResult(before.detail);
+    if (before.state == kReady) {
+        auto out = statusPayload(before, *policy, host);
+        out["signed_in"] = true;
+        return out;
+    }
+    std::mutex mutex;
+    std::string output;
+    std::atomic<bool> shown{false}, failed{false};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    ProcessResult result;
+    {
+        CommandCancelScope abort([&] {
+            return stopped() || failed || (!shown && std::chrono::steady_clock::now() >= deadline);
+        });
+        CommandOutputScope watch([&](const std::string& chunk) {
+            try {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (shown || failed) return;
+                if (chunk.size() > 8192 - output.size()) {
+                    failed = true;
+                    return;
+                }
+                output += chunk;
+                static const std::regex device(R"(one-time code:\s*([A-Za-z0-9]{4,8}-[A-Za-z0-9]{4,8})\s)");
+                std::smatch match;
+                if (std::regex_search(output, match, device)) {
+                    // The destination is fixed by policy, never taken from subprocess text.
+                    host.showDeviceCode(match[1].str());
+                    shown = true;
+                    output.clear();
+                }
+            } catch (...) {
+                // Pipe readers can run on worker threads. End the child and report below.
+                failed = true;
+            }
+        });
+        result = host.run(expected, 600000);
+    }
+    if (stopped()) return errorResult("GitHub sign-in cancelled");
+    if (failed || !shown) return errorResult("GitHub CLI did not provide a usable device code. Try gh auth login --web.");
+    if (result.timedOut) return errorResult("GitHub sign-in timed out");
+    if (result.exitCode || result.cancelled) return errorResult("GitHub sign-in did not complete");
+    const auto after = detect(*policy, host);
+    if (after.state != kReady) return errorResult("Sign-in could not be verified. " + after.detail);
+    auto out = statusPayload(after, *policy, host);
+    out["signed_in"] = true;
+    return out;
+}
+
+ToolInfo signInCliTool(CliSetupHost host) {
+    ToolInfo info;
+    info.name = "sign_in_cli";
+    info.description = "Start GitHub CLI browser sign-in after check_cli_setup reports unauthenticated or "
+                       "insufficient_scopes. The user must approve and finish in their own browser. Never ask for a code.";
+    info.parameters = {{"binary", ToolParamType::STRING, true, "gh"},
+                       {"command", ToolParamType::STRING, true, "Exact sign_in_command from check_cli_setup."}};
+    info.policy = ToolPolicy::CONFIRM;
+    info.allowAlways = false;
+    info.usesWorkingFolder = false;
+    info.callback = [host = std::move(host)](const json& args) {
+        try {
+            return signIn(host, args);
+        } catch (const std::exception&) {
+            return errorResult("GitHub CLI sign-in failed. Check the installation and run check_cli_setup again.");
+        }
+    };
     return info;
 }
 

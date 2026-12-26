@@ -381,7 +381,10 @@ def test_extra_sidecar_fields_are_not_passed_through(client, sidecar):
     assert r.json()["skills"] is None
 
 
-@pytest.mark.parametrize("chosen, program", [(None, "gaiapy"), ("gaiacpp", "gaiacpp")])
+@pytest.mark.parametrize(
+    "chosen, program",
+    [(None, "gaiacpp"), ("gaiapy", "gaiacpp"), ("gaiacpp", "gaiacpp")],
+)
 def test_a_relayed_flagship_says_which_program_runs_it(
     client, sidecar, chosen, program
 ):

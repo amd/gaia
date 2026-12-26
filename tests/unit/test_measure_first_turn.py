@@ -44,6 +44,44 @@ def _on():
     return [_turn("hello", [13500], [0]), _turn("math", [100], [13500])]
 
 
+def test_native_counts_subtract_hits_and_keep_the_followup_separate(tmp_path):
+    log = tmp_path / "steps.jsonl"
+    call = {
+        "schema": "gaiacpp.step/1",
+        "kind": "llm",
+        "input_tokens": 1100,
+        "cached_tokens": 1000,
+    }
+    log.write_text(json.dumps(call) + "\n", encoding="utf-8")
+    offset, reads, hits = measure._counts(log, 0)
+    assert (reads, hits) == ([100], [1000])
+    with log.open("a", encoding="utf-8") as stream:
+        for record in (dict(call, kind="tool"), dict(call, input_tokens=1200), call):
+            print(json.dumps(record), file=stream)
+    _, reads, hits = measure._counts(log, offset)
+    assert (reads, hits) == ([200, 100], [1000, 1000])
+
+
+def test_unknown_schema_or_impossible_tokens_stop_the_measurement(tmp_path):
+    log = tmp_path / "steps.jsonl"
+    log.write_text('{"schema":"gaia.turn/1"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="native"):
+        measure._counts(log, 0)
+    log.write_text(
+        json.dumps(
+            {
+                "schema": "gaiacpp.step/1",
+                "kind": "llm",
+                "input_tokens": 1,
+                "cached_tokens": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cache count"):
+        measure._counts(log, 0)
+
+
 def test_a_healthy_run_passes():
     assert measure.judge(_on(), _off()) == []
 
@@ -75,6 +113,16 @@ def test_missing_timings_fail_instead_of_passing_every_gate():
     on = [_turn("hello", [0], [0]), _turn("math", [0], [0])]
     assert any("no server timings" in p for p in measure.judge(on, _off()))
     assert any("no server timings" in p for p in measure.judge(_on(), on))
+
+
+def test_a_later_call_cannot_hide_missing_first_call_counts():
+    on = [_turn("hello", [0, 20000], [0, 0]), _on()[1]]
+    assert any("no server timings" in p for p in measure.judge(on, _off()))
+
+
+def test_a_fully_cached_followup_has_valid_counts():
+    on = [_on()[0], _turn("math", [0], [13500])]
+    assert measure.judge(on, _off()) == []
 
 
 def test_a_turn_with_no_model_call_fails():
@@ -137,9 +185,20 @@ def _resolve_in(env, monkeypatch):
 def test_a_leg_under_an_empty_home_reaches_the_embedded_server(
     embedded_home, monkeypatch
 ):
+    monkeypatch.setenv("GAIA_API_KEY", "wrong-provider-key")
+    monkeypatch.setenv("GAIA_BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("GAIA_FAST", "1")
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
     env = _leg_env(monkeypatch, measure._lemonade_env())
 
     assert env["GAIA_HOME"] != str(embedded_home)
+    assert env["GAIA_CONFIG_DIR"] == env["GAIA_HOME"]
+    assert Path(env["GAIA_CONFIG_FILE"]).parent == Path(env["GAIA_HOME"])
+    assert env["GAIA_AUTO_APPROVE_TOOLS"] == "0"
+    assert env["GAIA_FAST"] == "0"
+    assert env["GAIA_DYNAMIC_TOOLS"] == "1"
+    assert not {"GAIA_BASE_URL", "GAIA_API_KEY", "GAIA_FEATURE_TIER"} & env.keys()
+    assert Path(env["GAIA_STEP_LOG"]).parent == Path(env["GAIA_HOME"]).parent
     assert "GAIA_LEMONADE_EMBEDDED" not in env
     assert _resolve_in(env, monkeypatch) == (
         f"http://localhost:{_PORT}/api/v1",

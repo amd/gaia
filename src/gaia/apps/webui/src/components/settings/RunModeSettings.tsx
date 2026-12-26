@@ -7,7 +7,6 @@ import { Loader2, RotateCcw } from 'lucide-react';
 import * as api from '../../services/api';
 import { keepRunModes, lastConnectedModes, lastModels, lastProviders, lastRunModes, readModels, readProviders, readRunModes, rememberConnectedModes } from '../../services/modelReads';
 import { requestErrorText } from '../../utils/requestErrors';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { MODE_ICONS, sameListedModel } from '../modelMeta';
@@ -46,9 +45,6 @@ function knownLists(): Record<string, ModelList> {
 
 const CLOUD_KEY_TARGET = '[data-settings-target="cloud-key"]';
 
-/** Capabilities that only Full-featured (gaiapy) supports. */
-const FULL_AGENT_ONLY = new Set(['speech_to_text']);
-
 /** Local models a mode can run now: downloaded, and runnable on this PC. */
 function usable(m: ProviderModel, remote: boolean): boolean {
     return m.available !== false && (remote || m.downloaded);
@@ -60,7 +56,6 @@ function usable(m: ProviderModel, remote: boolean): boolean {
  */
 export function RunModeSettings() {
     const t = useT();
-    const isFastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const turnRunning = useChatStore((s) => s.isStreaming);
@@ -311,17 +306,13 @@ export function RunModeSettings() {
                         </dd>
                     </div>
                     {mode.capabilities.map((c) => {
-                        const fastAgentOff = isFastAgent && FULL_AGENT_ONLY.has(c.id);
-                        const fastAgentKeywordDocs = isFastAgent && c.id === 'documents';
-                        const unavailable = fastAgentOff ? 'fast_agent' : c.unavailable;
-                        const cloudNote = !fastAgentOff && !fastAgentKeywordDocs ? c.cloud_note : null;
+                        const unavailable = c.unavailable;
+                        const cloudNote = c.cloud_note;
                         return (
                             <div className="run-mode-row" key={c.id}>
                                 <dt>{t(`runMode.cap.${c.id}`)}</dt>
                                 <dd>
-                                    {fastAgentKeywordDocs ? (
-                                        <span className="run-mode-value">{t('runMode.documents.keywordOnly')}</span>
-                                    ) : unavailable || !c.model ? (
+                                    {unavailable || !c.model ? (
                                         <span className="run-mode-value is-off">{t(`runMode.unavailable.${unavailable ?? 'platform'}`)}</span>
                                     ) : (
                                         <span className="run-mode-value">
