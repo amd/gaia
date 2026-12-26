@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it } from 'vitest';
-import { followSlideEvent, settleSlideDraft, useSlideDraftStore } from '../slideDraftStore';
+import { followSlideEvent, leaveSlideDraft, settleSlideDraft, useSlideDraftStore } from '../slideDraftStore';
 import type { StreamEvent } from '../../types';
 
 const TOOL = 'slide-decks/build_deck_from_markdown';
@@ -13,6 +13,26 @@ const build = () => send({ type: 'tool_args', tool: TOOL, args: { markdown: MD }
 
 describe('slideDraftStore', () => {
     beforeEach(() => useSlideDraftStore.setState({ drafts: {} }));
+
+    it('drops a detached build before another turn can mark it failed', () => {
+        build();
+        useSlideDraftStore.getState().update('s2', { status: 'writing', markdown: MD });
+        leaveSlideDraft('s1');
+        expect(draft()).toBeUndefined();
+        settleSlideDraft('s1');
+        expect(draft()).toBeUndefined();
+        expect(useSlideDraftStore.getState().drafts.s2.status).toBe('writing');
+    });
+
+    it('accepts a replay on return and keeps the completed deck on the next switch', () => {
+        send({ type: 'draft', tool: TOOL, text: MD });
+        leaveSlideDraft('s1');
+        expect(draft()).toBeUndefined();
+        build();
+        send({ type: 'tool_result', tool: TOOL, success: true, path: 'ferry.pptx' });
+        leaveSlideDraft('s1');
+        expect(draft()).toMatchObject({ status: 'done', path: 'ferry.pptx', markdown: MD });
+    });
 
     it('bounds retained decks and discards finished previews before a live draft', () => {
         build();

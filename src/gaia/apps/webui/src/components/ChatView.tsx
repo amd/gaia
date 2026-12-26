@@ -87,7 +87,7 @@ import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants'
 import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
-import { followSlideEvent, settleSlideDraft } from '../stores/slideDraftStore';
+import { followSlideEvent, leaveSlideDraft, settleSlideDraft } from '../stores/slideDraftStore';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
@@ -526,6 +526,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             streamBufferRef.current = '';
             // Clear this view's live turn now, before the next view's effects re-attach theirs.
             leaveDocumentTurn(sessionId);
+            leaveSlideDraft(sessionId);
             useChatStore.getState().resetStreaming();
         };
     }, [sessionId]);

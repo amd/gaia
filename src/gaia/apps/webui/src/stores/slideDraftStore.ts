@@ -110,6 +110,16 @@ export function followSlideEvent(sessionId: string, event: StreamEvent): boolean
     return false;
 }
 
+/** Detaching loses the result event. Only a replay can restore a live preview. */
+export function leaveSlideDraft(sessionId: string): void {
+    useSlideDraftStore.setState((state) => {
+        if (finished(state.drafts[sessionId])) return state;
+        const drafts = { ...state.drafts };
+        delete drafts[sessionId];
+        return { drafts };
+    });
+}
+
 /** The turn ended, failed or was stopped: a draft still in progress will not be finished. */
 export function settleSlideDraft(sessionId: string): void {
     const cur = useSlideDraftStore.getState().drafts[sessionId];
