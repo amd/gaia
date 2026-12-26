@@ -2472,7 +2472,7 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
 // A command GAIA's own check can read, so only Auto stands between it and a card.
 TEST_F(GaiacppSidecar, AutoRunsWhatItsCheckAllowsAndAsksWithTheReasonOtherwise) {
     mock().pushResponse(toolReply("file_write", {{"path", (work_ / "a.txt").string()}, {"content", "1"}}));
-    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".env").string()}, {"content", "1"}}));
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
     mock().pushResponse(answerReply("ALLOW"));
     mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".npmrc").string()}, {"content", "1"}}));
     mock().pushResponse(answerReply("CHECK"));
@@ -2489,7 +2489,7 @@ TEST_F(GaiacppSidecar, AutoRunsWhatItsCheckAllowsAndAsksWithTheReasonOtherwise) 
     EXPECT_EQ(card->value("auto_reason", ""), "It changes npm.");
     EXPECT_EQ(card->value("auto_reason_code", ""), "flagged");
     EXPECT_TRUE(fs::exists(work_ / "a.txt"));
-    EXPECT_TRUE(fs::exists(work_ / ".env"));
+    EXPECT_TRUE(fs::exists(work_ / ".prettierrc"));
     const auto deny = decide("auto1", "deny", card->at("confirm_id").get<std::string>());
     ASSERT_TRUE(deny && deny->status == 200);
     ASSERT_TRUE(turn.waitDone()) << turn.describe();
@@ -2529,7 +2529,7 @@ TEST_F(GaiacppSidecar, AChatPutBackInAskDoesNotKeepAuto) {
 
 TEST_F(GaiacppSidecar, AnAllowThatArrivesAfterAutoWasTurnedOffStillAsks) {
     std::promise<void> release;
-    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".env").string()}, {"content", "1"}}));
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
     mock().holdNextResponse(release.get_future().share(), answerReply("ALLOW"));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -2548,12 +2548,12 @@ TEST_F(GaiacppSidecar, AnAllowThatArrivesAfterAutoWasTurnedOffStillAsks) {
     EXPECT_FALSE(card->contains("auto_reason"));
     ASSERT_TRUE(decide("mid1", "deny", card->at("confirm_id").get<std::string>()));
     ASSERT_TRUE(turn.waitDone()) << turn.describe();
-    EXPECT_FALSE(fs::exists(work_ / ".env"));
+    EXPECT_FALSE(fs::exists(work_ / ".prettierrc"));
 }
 
 TEST_F(GaiacppSidecar, FullAccessPickedDuringTheCheckRunsAFlaggedCall) {
     std::promise<void> release;
-    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".env").string()}, {"content", "1"}}));
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
     mock().holdNextResponse(release.get_future().share(), answerReply("CHECK"));
     mock().pushResponse(answerReply(R"({"decision": "ask", "reason": "It changes a hidden file."})"));
     mock().pushResponse(answerReply("Done."));
@@ -2570,7 +2570,7 @@ TEST_F(GaiacppSidecar, FullAccessPickedDuringTheCheckRunsAFlaggedCall) {
     EXPECT_EQ(off->status, 200) << off->body;
     ASSERT_TRUE(turn.waitDone()) << turn.describe();
     EXPECT_EQ(indexOf(turn.events(), "needs_confirmation"), -1) << turn.describe();
-    EXPECT_TRUE(fs::exists(work_ / ".env"));
+    EXPECT_TRUE(fs::exists(work_ / ".prettierrc"));
 }
 
 TEST_F(GaiacppSidecar, AMalformedAutoFieldIsRefused) {
