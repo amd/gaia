@@ -886,7 +886,7 @@ jobs:
           elif [ "$STOPPED" = "true" ]; then
             WHAT="found v${TARGET} with every installer, archive and digest published, but the agent stopped without committing a bump, so **no PR was opened**"
           else
-            WHAT="prepared the bump to v${TARGET}, but it did not pass the checks run before a PR is opened (its changes went beyond what a bump may touch, the pin or docs-version checks failed, or filing proposals or opening the PR failed), so **no PR was opened**. If *publish* got as far as pushing \`${BRANCH}\`, delete that branch before re-running. Feature-proposal issues may already be filed"
+            WHAT="prepared the bump to v${TARGET}, but it did not pass the checks run before a PR is opened (its changes went beyond what a bump may touch, the pin or docs-version checks failed, or refreshing the model support lists, filing proposals or opening the PR failed), so **no PR was opened**. If *publish* got as far as pushing \`${BRANCH}\`, delete that branch before re-running. Feature-proposal issues may already be filed"
           fi
           RERUN="via the workflow's *Run workflow* button (force_version=${TARGET})"
           if [ "$TARGET" = "unknown" ]; then
