@@ -494,6 +494,7 @@ const messages: Messages = {
     'msg.scheduledRun': 'Geplanter Lauf {n} · {time}',
     'msg.thinking': 'Denkt nach...',
     'live.readingRequest': 'Liest deine Anfrage',
+    'live.readingPromptNpu': 'Liest den Prompt auf der NPU',
     'live.readingResults': 'Liest die Tool-Ergebnisse',
     'live.reasoning': 'Überlegt',
     'live.reasoningWords': 'Überlegt – bisher {n} Wörter',
