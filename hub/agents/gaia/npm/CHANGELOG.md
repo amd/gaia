@@ -10,10 +10,6 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Changed
 
-- **One question for a command that reaches outside the chat's folders.** `gaiacpp`
-  no longer sends an `allow_path_access` for each place first: the command's own
-  prompt lists them all in `prompt_context.places`. `allow` opens them for that run
-  only; `always` opens them for the chat.
 - **One native engine.** Chat, terminal and Python sessions now run on
   `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
   Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
@@ -35,6 +31,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
+- **One question for a command that reaches outside the chat's folders.** `gaiacpp`
+  no longer sends an `allow_path_access` for each place first: the command's own
+  prompt lists them all in `prompt_context.places`. `allow` opens them for that run
+  only; `always` opens them for the chat.
 
 ### Fixed
 
