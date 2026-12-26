@@ -201,6 +201,12 @@ def _reset_model_broker_state():
 
 
 @pytest.fixture(autouse=True)
+def _forget_app_ports(monkeypatch):
+    """Start each test with no app port noted; a listener an earlier test ran leaves its own."""
+    monkeypatch.setattr("gaia.ports._app_ports", set())
+
+
+@pytest.fixture(autouse=True)
 def _isolate_ui_model_record(tmp_path, monkeypatch):
     """Keep the Agent UI's record of the models it loaded out of the real home.
 
