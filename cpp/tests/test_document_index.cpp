@@ -1391,6 +1391,77 @@ TEST(DocxTextTest, UnclosedMoveKeepsTheRestOfTheDocument) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
+std::string mathRun(const std::string& text) { return "<m:r><m:t>" + text + "</m:t></m:r>"; }
+
+std::string mathArg(const std::string& tag, const std::string& text) {
+    return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
+}
+
+// The same equations as tests/unit/rag/test_docx_extraction.py, and three more.
+TEST(DocxTextTest, AnEquationIsPartOfItsSentence) {
+    TempDir d;
+    const std::string limit =
+        "<m:limLow>" + mathArg("e", "lim") + mathArg("lim", u8"x\u2192" "0") + "</m:limLow>";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {mathRun("D=5 mg"), "D=5 mg"},
+        {"<m:f>" + mathArg("num", "a+b") + mathArg("den", "c") + "</m:f>", "(a+b)/c"},
+        {"<m:sSup>" + mathArg("e", "x") + mathArg("sup", "2") + "</m:sSup>", "x^2"},
+        {"<m:sSup>" + mathArg("e", "x") + mathArg("sup", "2a") + "</m:sSup>", "x^(2a)"},
+        {"<m:sSup>" + mathArg("e", "(a+b)") + mathArg("sup", "2") + "</m:sSup>", "(a+b)^2"},
+        {"<m:sSup>" + mathArg("e", "(a)+(b)") + mathArg("sup", "2") + "</m:sSup>", "((a)+(b))^2"},
+        {"<m:func><m:fName>" + limit + "</m:fName>" + mathArg("e", "f") + "</m:func>", u8"lim_(x\u2192" "0)(f)"},
+        {"<m:limUpp>" + mathArg("e", "x") + mathArg("lim", "n") + "</m:limUpp>", "x^n"},
+        {"<m:sSub>" + mathArg("e", "x") + mathArg("sub", "i+1") + "</m:sSub>", "x_(i+1)"},
+        {"<m:rad><m:deg/>" + mathArg("e", "x") + "</m:rad>", u8"\u221A(x)"},
+        {"<m:rad>" + mathArg("deg", "3") + mathArg("e", "x") + "</m:rad>", "root 3 of (x)"},
+        {u8"<m:nary><m:naryPr><m:chr m:val='\u2211'/></m:naryPr>" + mathArg("sub", "i=1") + mathArg("sup", "n") +
+             mathArg("e", "i") + "</m:nary>",
+         u8"\u2211_(i=1)^n i"},
+        {"<m:d>" + mathArg("e", "a") + mathArg("e", "b") + "</m:d>", "(a|b)"},
+        {"<m:d><m:dPr><m:begChr m:val='['/><m:endChr m:val=''/></m:dPr>" + mathArg("e", "a") + "</m:d>", "[a"},
+        {"<m:func>" + mathArg("fName", "sin") + mathArg("e", "x") + "</m:func>", "sin(x)"},
+        {"<m:m><m:mr>" + mathArg("e", "1") + mathArg("e", "2") + "</m:mr><m:mr>" + mathArg("e", "3") +
+             mathArg("e", "4") + "</m:mr></m:m>",
+         "[1, 2; 3, 4]"},
+        {"<w:del w:id='1' w:author='me'>" + mathRun("9") + "</w:del>" + mathRun("8"), "8"},
+        {"<m:sSup>" + mathArg("e", u8"\u03B1") + mathArg("sup", u8"\u00E9") + "</m:sSup>", u8"\u03B1^\u00E9"},
+        {"<m:nary>" + mathArg("e", "x") + "</m:nary>", u8"\u222B x"},
+        {mathRun("a &lt; b &amp;amp; c"), "a < b &amp; c"},
+    };
+    for (const auto& [omml, expected] : cases) {
+        EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Dose </w:t></w:r><m:oMath>" + omml +
+                                      "</m:oMath><w:r><w:t> per day</w:t></w:r></w:p>"),
+                  "Dose " + expected + " per day\n")
+            << omml;
+    }
+}
+
+TEST(DocxTextTest, DisplayEquationsAreOnePerLine) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><m:oMathPara><m:oMath><m:r><m:t>a=1</m:t></m:r></m:oMath><m:oMath><m:r>"
+                              "<m:t>b=2</m:t></m:r></m:oMath></m:oMathPara></w:p>"),
+              "a=1\nb=2\n");
+}
+
+TEST(DocxTextTest, ADamagedOrVeryDeepEquationKeepsTheDocument) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><m:oMath><m:f></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>"), "\nAfter.\n");
+    std::string open, close;
+    for (int i = 0; i < 100000; ++i) {
+        open += "<m:d><m:e>";
+        close += "</m:e></m:d>";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::string text = docxBodyText(d, "<w:p><m:oMath>" + open + "<m:r><m:t>x</m:t></m:r>" + close +
+                                                 "</m:oMath><w:r><w:t>End.</w:t></w:r></w:p>");
+    EXPECT_NE(text.find("(x)"), std::string::npos);
+    EXPECT_NE(text.find("End.\n"), std::string::npos);
+    std::string many;
+    for (int i = 0; i < 200000; ++i) many += "<m:oMath>";
+    EXPECT_EQ(docxBodyText(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p>"), "End.\n");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
 TEST(DocxTextTest, LineBreaksBecomeNewlines) {
     TempDir d;
     EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100\n");

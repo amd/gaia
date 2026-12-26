@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <regex>
 #include <set>
@@ -1300,9 +1301,147 @@ std::string builtinPdfText(const std::string& path) {
     }
 }
 
-// Paragraph text of a .docx: <w:t> runs, <w:p> ends and line breaks become newlines. Text
-// moved with Track Changes is left out of its old place (<w:moveFrom>), and a textbox's
-// VML copy (<mc:Fallback>) is skipped, so each is read once.
+// Whether `c` is a letter an equation uses as a name: x, é, α, ℝ, 𝑥. Not an operator or arrow.
+bool equationLetter(char32_t c) {
+    if (c < 0x80) return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z');
+    if (c < 0xC0) return c == 0xAA || c == 0xB5 || c == 0xBA;
+    return (c < 0x2000 && c != 0xD7 && c != 0xF7 && c != 0x3F6) || (c >= 0x2102 && c <= 0x2139) ||
+           (c >= 0x3041 && c <= 0x9FFF) || (c >= 0x1D400 && c <= 0x1D7CB);
+}
+
+// Parentheses around `text`, unless it is a single name, number or group.
+std::string equationGroup(const std::string& text) {
+    const bool number = !text.empty() && text.find_first_not_of("0123456789.") == std::string::npos;
+    bool name = true;
+    for (size_t i = 0; name && i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        const size_t n = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+        char32_t c = n == 1 ? lead : lead & (0xFF >> (n + 1));
+        for (size_t k = 1; k < n && i + k < text.size(); ++k) {
+            c = (c << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        }
+        name = equationLetter(c);
+        i += n;
+    }
+    if (number || name) return text;
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
+        if (depth <= 0) {
+            if (text[i] == ')' && i + 1 == text.size()) return text;
+            break;
+        }
+    }
+    return "(" + text + ")";
+}
+
+struct EquationPart {
+    std::string name;
+    std::string value;                                       // its m:val
+    std::map<std::string, std::string> props;                // the values its properties set
+    std::vector<std::pair<std::string, std::string>> parts;  // each child's name and text
+};
+
+// One finished element as text, with fractions, powers and roots on one line.
+std::string equationPartText(const EquationPart& e) {
+    const auto part = [&](const char* name) {
+        for (const auto& [child, text] : e.parts) {
+            if (child == name) return text;
+        }
+        return std::string();
+    };
+    const auto prop = [&](const char* name, const char* fallback) {
+        const auto found = e.props.find(name);
+        return found == e.props.end() ? std::string(fallback) : found->second;
+    };
+    const auto joined = [&](const std::string& between, bool skipEmpty) {
+        std::string out;
+        bool first = true;
+        for (const auto& [_, text] : e.parts) {
+            if (skipEmpty && text.empty()) continue;
+            if (!first) out += between;
+            out += text;
+            first = false;
+        }
+        return out;
+    };
+    const auto scripts = [&] {
+        const std::string sub = equationGroup(part("sub")), sup = equationGroup(part("sup"));
+        return (sub.empty() ? "" : "_" + sub) + (sup.empty() ? "" : "^" + sup);
+    };
+    const std::string& n = e.name;
+    if (n == "f") return equationGroup(part("num")) + "/" + equationGroup(part("den"));
+    if (n == "sSup" || n == "sSub" || n == "sSubSup") return equationGroup(part("e")) + scripts();
+    if (n == "limLow" || n == "limUpp") return part("e") + (n == "limLow" ? "_" : "^") + equationGroup(part("lim"));
+    if (n == "rad") {
+        const std::string degree = part("deg");
+        return (degree.empty() ? "\xE2\x88\x9A" : "root " + degree + " of ") + "(" + part("e") + ")";
+    }
+    if (n == "nary") return prop("chr", "\xE2\x88\xAB") + scripts() + " " + part("e");
+    if (n == "func") return part("fName") + "(" + part("e") + ")";
+    if (n == "d") return prop("begChr", "(") + joined(prop("sepChr", "|"), true) + prop("endChr", ")");
+    if (n == "m") return "[" + joined("; ", true) + "]";
+    if (n == "mr") return joined(", ", false);
+    if (n == "eqArr" || n == "oMathPara") return joined("\n", true);
+    return joined("", false);
+}
+
+// The text of the equation whose opening tag is `tag`, and in `after` where it ends. nullopt
+// when it never closes. Mirrors equation_text in src/gaia/rag/docx_math.py.
+std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t& after) {
+    constexpr size_t kMaxDepth = 256;  // deeper parts keep their text and lose their layout
+    std::vector<EquationPart> open;
+    size_t tooDeep = 0;
+    do {
+        after = tag.end;
+        const std::string name(tag.local);
+        if (!tag.closing) {
+            if ((tag.fullName == "w:del" || tag.fullName == "w:moveFrom") && !tag.selfClosing) {
+                size_t end = 0;
+                if (findMatchingClose(xml, tag.end, tag.local, end) == std::string_view::npos) return std::nullopt;
+                after = end;
+                continue;
+            }
+            if (name == "t" && !tag.selfClosing) {
+                const size_t close = xml.find("</", tag.end);
+                if (close == std::string_view::npos || open.empty()) return std::nullopt;
+                open.back().parts.emplace_back("t", decodeXmlEntities(xml.substr(tag.end, close - tag.end)));
+                after = xml.find('>', close);
+                if (after == std::string_view::npos) return std::nullopt;
+                ++after;
+                continue;
+            }
+            if (open.size() >= kMaxDepth) {
+                if (!tag.selfClosing) ++tooDeep;
+                continue;
+            }
+            open.push_back({name, extractXmlAttr(tag.attrs, "m:val"), {}, {}});
+            if (!tag.selfClosing) continue;
+        } else if (tooDeep > 0) {
+            --tooDeep;
+            continue;
+        } else if (open.empty() || open.back().name != name) {
+            return std::nullopt;
+        }
+        EquationPart done = std::move(open.back());
+        open.pop_back();
+        if (open.empty()) return equationPartText(done);
+        EquationPart& parent = open.back();
+        if (done.name == parent.name + "Pr") {
+            parent.props = std::move(done.props);
+        } else if (detail::endsWith(parent.name, "Pr")) {
+            parent.props.emplace(done.name, done.value);
+        } else {
+            parent.parts.emplace_back(done.name, equationPartText(done));
+        }
+    } while (nextXmlTag(xml, after, tag));
+    return std::nullopt;
+}
+
+// Paragraph text of a .docx: <w:t> runs, <w:p> ends and line breaks become newlines, and an
+// equation is written on one line ("(a+b)/c"). Text moved with Track Changes is left out of
+// its old place (<w:moveFrom>), and a textbox's VML copy (<mc:Fallback>) is skipped, so each
+// is read once.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
@@ -1314,6 +1453,7 @@ std::string docxText(const std::string& path) {
     std::string out;
     std::vector<size_t> moves;      // where each open <w:moveFrom> began in `out`
     std::vector<size_t> fallbacks;  // where each open <mc:Fallback> began in `out`
+    bool equations = true;
     XmlTag tag;
     size_t i = 0;
     while (i < xml.size()) {
@@ -1330,6 +1470,19 @@ std::string docxText(const std::string& path) {
         } else if (xml.compare(i, 7, "<w:tab/") == 0) {
             out += '\t';
             i += 7;
+        } else if (equations && xml.compare(i, 8, "<m:oMath") == 0) {
+            if (!nextXmlTag(xml, i, tag)) break;
+            size_t after = tag.end;
+            if (!tag.selfClosing) {
+                if (const auto text = equationText(xml, tag, after)) {
+                    for (const char c : *text) out += c == '&' ? std::string("&amp;") : std::string(1, c);
+                } else {
+                    // Damaged: read the rest as before, once, not from every later equation too.
+                    equations = false;
+                    after = tag.end;
+                }
+            }
+            i = after;
         } else if (xml.compare(i, 7, "<w:ptab") == 0 || xml.compare(i, 16, "<w:noBreakHyphen") == 0 ||
                    xml.compare(i, 5, "<w:br") == 0 || xml.compare(i, 5, "<w:cr") == 0 ||
                    xml.compare(i, 11, "<w:moveFrom") == 0 || xml.compare(i, 12, "</w:moveFrom") == 0 ||
