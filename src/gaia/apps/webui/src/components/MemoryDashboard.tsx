@@ -226,7 +226,7 @@ export function MemoryDashboard() {
     const [mcpMemoryEnabled, setMcpMemoryEnabled] = useState(false);
     const [systemDiscoveryConsent, setSystemDiscoveryConsent] = useState(false);
     const [settingsLoading, setSettingsLoading] = useState(false);
-    const [deleteConfirm, setDeleteConfirm] = useState(false);
+    const [deleteCount, setDeleteCount] = useState<number | null>(null);
     const [reinitConfirm, setReinitConfirm] = useState(false);
     const [betaConfirm, setBetaConfirm] = useState<null | 'memory' | 'mcp' | 'discovery'>(null);
 
@@ -764,6 +764,22 @@ export function MemoryDashboard() {
     const shownEntries = (knowledge?.items ?? []).filter((entry) => !goneEntries.some((x) => x.id === entry.id));
     // An Undo bar shows on its own tab only, so leaving the tab settles it.
     useEffect(() => () => { void flushEntryDelete(); void flushGoalDelete(); }, [activeTab, flushEntryDelete, flushGoalDelete]);
+
+    const askDeleteAll = async (trigger: HTMLButtonElement) => {
+        setSettingsLoading(true);
+        try {
+            if (await flushEntryDelete() || !trigger.isConnected) return;
+            // The page can be filtered, and one pending deletion can remove several copies.
+            const count = (await memoryApi.getMemoryStats())?.knowledge?.total;
+            if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid memory count');
+            if (trigger.isConnected) setDeleteCount(count);
+        } catch (err) {
+            log.system.warn('Failed to count saved memories before deletion', err);
+            showToast(t('mem.loadFailed'), 'error');
+        } finally {
+            setSettingsLoading(false);
+        }
+    };
 
     const handleToggleSensitive = useCallback(async (entry: KnowledgeEntry) => {
         try {
@@ -2439,13 +2455,15 @@ export function MemoryDashboard() {
                                     <button
                                         className="mem-btn-danger"
                                         disabled={settingsLoading}
-                                        onClick={() => { void flushEntryDelete(); setDeleteConfirm(true); }}
+                                        onClick={(e) => void askDeleteAll(e.currentTarget)}
                                     >
                                         {t('mem.settings.deleteButton')}
                                     </button>
-                                    {deleteConfirm && (
+                                    {deleteCount !== null && (
                                         <ConfirmSheet
-                                            title={t('mem.settings.deleteAll')}
+                                            title={deleteCount === 0
+                                                ? t('mem.settings.deleteHistory')
+                                                : t.plural('mem.settings.deleteAsk', deleteCount)}
                                             confirmLabel={t('mem.settings.deleteConfirm')}
                                             cancelLabel={t('mem.cancel')}
                                             danger
@@ -2461,10 +2479,10 @@ export function MemoryDashboard() {
                                                     showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
                                                 } finally {
                                                     setSettingsLoading(false);
-                                                    setDeleteConfirm(false);
+                                                    setDeleteCount(null);
                                                 }
                                             }}
-                                            onCancel={() => setDeleteConfirm(false)}
+                                            onCancel={() => setDeleteCount(null)}
                                         >
                                             <p>{t('mem.settings.deleteAllDesc')}</p>
                                         </ConfirmSheet>
