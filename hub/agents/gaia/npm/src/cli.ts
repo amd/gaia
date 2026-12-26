@@ -392,11 +392,21 @@ async function cmdRun(args: ParsedArgs): Promise<number> {
   // The TUI starts gaiacpp over stdio and owns the daemon handshake.
   // Only serve starts an HTTP listener here.
   const childPath = pathWithoutOwnShim();
-  return runTui({
-    binaryPath: tui.binaryPath,
-    args: args.passthrough,
-    env: childPath === undefined ? {} : { PATH: childPath, Path: childPath },
-  });
+  const env: Record<string, string> = childPath === undefined ? {} : { PATH: childPath, Path: childPath };
+  // Older terminal releases still resolve a saved gaiapy to gaia-agent.
+  // Pin only the child, retaining custom program paths and explicit CLI precedence.
+  const legacy = (name: string): boolean => name === "gaiapy" || name === "gaia-agent";
+  const selected = process.env["GAIA_TUI_AGENT"]?.trim() || program;
+  if (selected === "gaiacpp" || legacy(selected)) env["GAIA_TUI_AGENT"] = "gaiacpp";
+  const argv = [...args.passthrough];
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    const arg = argv[i]!;
+    if (arg === "--agent-program" && legacy(argv[i + 1] ?? "")) argv[++i] = "gaiacpp";
+    else if (arg.startsWith("--agent-program=") && legacy(arg.slice("--agent-program=".length))) {
+      argv[i] = "--agent-program=gaiacpp";
+    }
+  }
+  return runTui({ binaryPath: tui.binaryPath, args: argv, env });
 }
 
 async function cmdFetch(args: ParsedArgs): Promise<number> {

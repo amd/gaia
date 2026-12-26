@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UsageError, main } from "../src/cli.js";
 import { ConfigError, IntegrityError, PlatformError } from "../src/errors.js";
+import * as downloads from "../src/fetch.js";
 import { daemonSidecarCacheDir, fetchForRun, fetchGaiacpp } from "../src/fetch.js";
 import {
   GAIACPP_PATH_ENV,
@@ -174,6 +175,32 @@ describe("fetchForRun", () => {
     delete lock.components["gaiacpp"]!.platforms[HOST];
     await expect(run()).rejects.toThrow(/GAIA_GAIACPP_PATH/);
     expect(urls).toEqual([]);
+  });
+
+  it.each([
+    [undefined, "gaiacpp"],
+    ["gaiapy", "gaiacpp"],
+    ["gaia-agent", "gaiacpp"],
+    ["/custom/agent", "/custom/agent"],
+  ])("passes the selected program to the actual child with override %s", async (override, expected) => {
+    saveConfig('{"flagship_agent": "gaiapy"}');
+    vi.stubEnv("GAIA_TUI_AGENT", override);
+    const got = await run();
+    const launch = vi.spyOn(downloads, "fetchForRun").mockResolvedValue({
+      ...got,
+      tui: { ...got.tui, binaryPath: process.execPath },
+    });
+    try {
+      const probe = [
+        'const assert = require("node:assert/strict");',
+        'assert.equal(process.env.GAIA_TUI_AGENT, process.argv[1]);',
+      ].join(" ");
+      expect(await main(["run", "--", "-e", probe, expected!])).toBe(0);
+      expect(process.env["GAIA_TUI_AGENT"]).toBe(override);
+      expect(launch).toHaveBeenCalledOnce();
+    } finally {
+      launch.mockRestore();
+    }
   });
 
   it("fetches Intel Mac gaiacpp and its matching TUI without the wrapper", async () => {

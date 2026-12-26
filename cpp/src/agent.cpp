@@ -87,6 +87,16 @@ std::string keyIfSet(const AgentConfig& config) {
 
 }  // namespace
 
+std::optional<std::chrono::steady_clock::duration> Agent::turnTimeLeft(bool reserveAnswer) const {
+    if (!turnDeadline_) return std::nullopt;
+    auto left = *turnDeadline_ - turnClock();
+    if (reserveAnswer) {
+        const std::chrono::duration<double> reserve(closingReserveSec(config().timeLimitSec));
+        left -= std::chrono::ceil<std::chrono::steady_clock::duration>(reserve);
+    }
+    return left;
+}
+
 std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRun) {
     const auto continues = [&text](size_t at) {
         return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
@@ -4745,6 +4755,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Build conversation
     std::vector<Message> messages;
+    // Both tool protocols use the identity recorded by executeTool for document
+    // results. A later detach must find the source even through call_tool.
+    auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
+                                std::optional<std::string> id = std::nullopt) {
+        const auto& call = turnToolCalls_.back();
+        const bool document = document_sources::tracks(call.name);
+        Message msg;
+        msg.role = MessageRole::TOOL;
+        msg.name = document ? call.name : name;
+        msg.toolCallId = std::move(id);
+        msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        messages.push_back(std::move(msg));
+    };
+
 
     // Prepopulate with history
     const bool carryReasoning = cfg.resendReasoningAcrossRequests && cfg.resendReasoning &&
@@ -6059,12 +6083,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
-                Message toolMsg;
-                toolMsg.role = MessageRole::TOOL;
-                toolMsg.name = tc.name;
-                toolMsg.toolCallId = tc.id;
-                toolMsg.content = toolResultForModel(tc.name, toolArgs, toolResult, cfg);
-                messages.push_back(toolMsg);
+                appendToolResult(tc.name, toolArgs, toolResult, tc.id);
 
                 lastToolFailed = false;
                 if (auto err = toolFailure(toolResult)) {
@@ -6407,11 +6426,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
-            Message toolMsg;
-            toolMsg.role = MessageRole::TOOL;
-            toolMsg.name = toolName;
-            toolMsg.content = toolResultForModel(toolName, toolArgs, toolResult, cfg);
-            messages.push_back(toolMsg);
+            appendToolResult(toolName, toolArgs, toolResult);
 
             lastToolFailed = false;
             if (auto err = toolFailure(toolResult)) {

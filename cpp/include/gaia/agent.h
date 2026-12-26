@@ -548,10 +548,7 @@ public:
 
 protected:
     /// The time left before this turn's time limit, if it has one.
-    std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
-        if (!turnDeadline_) return std::nullopt;
-        return *turnDeadline_ - turnClock();
-    }
+    std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
 
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }

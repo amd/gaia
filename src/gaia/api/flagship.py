@@ -19,10 +19,22 @@ FROZEN_API_UNAVAILABLE = (
 
 
 def api_unavailable_reason() -> Optional[str]:
-    """Check the native executable in a packaged install before binding."""
-    if is_frozen():
-        from gaia.daemon.sidecars.fetch import native_flagship
+    """Verify an installed engine supports structured requests before binding."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError, PlatformError
 
-        if native_flagship() is None:
-            return FROZEN_API_UNAVAILABLE
+    try:
+        binary = fetch.verified_native_flagship()
+        if binary is None:
+            # Source hosts can supply their agent at request time. Packaged
+            # installs always need the external executable at startup.
+            return FROZEN_API_UNAVAILABLE if is_frozen() else None
+        if "--api-request" not in fetch.native_flagship_flags(binary):
+            return (
+                f"The installed gaiacpp at {binary} lacks --api-request. "
+                "Run `gaia agent-program download` to update it or set "
+                "GAIA_GAIACPP_PATH to a compatible build."
+            )
+    except (IntegrityError, PlatformError) as exc:
+        return f"{FROZEN_API_UNAVAILABLE} {exc}"
     return None

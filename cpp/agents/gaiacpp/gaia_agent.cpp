@@ -1185,7 +1185,10 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(std::move(list));
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
-    toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
+    toolRegistry().registerTool(sleepTool([this] {
+        const auto left = turnTimeLeft(/*reserveAnswer=*/true);
+        return isCancelled() || (left && *left <= std::chrono::steady_clock::duration::zero());
+    }));
     workspace_ = ws;
     shellReadStaysInside_ = readStaysInside;
     // As on the Python agent: what a tool starts is marked as an agent's, except with full access.

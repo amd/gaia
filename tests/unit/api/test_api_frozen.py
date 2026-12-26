@@ -51,13 +51,48 @@ def test_reason_only_for_a_frozen_build_without_the_agent(monkeypatch, no_flagsh
     _assert_one_honest_message(FROZEN_API_UNAVAILABLE)
 
 
+@pytest.mark.parametrize("packaged", [True, False])
+def test_old_binary_is_rejected_before_api_startup(packaged, monkeypatch, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    monkeypatch.setattr(sys, "frozen", packaged, raising=False)
+    old = tmp_path / "gaiacpp"
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: old)
+    monkeypatch.setattr(fetch, "native_flagship_flags", lambda binary: {"--stdio"})
+    reason = api_unavailable_reason()
+    _assert_one_honest_message(reason)
+    assert str(old) in reason
+    assert "--api-request" in reason
+
+
+def test_unverified_agent_is_never_probed(frozen, monkeypatch):
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+
+    def corrupt():
+        raise IntegrityError("checksum mismatch")
+
+    monkeypatch.setattr(fetch, "verified_native_flagship", corrupt)
+    monkeypatch.setattr(
+        fetch, "native_flagship_flags", lambda _: pytest.fail("unverified process")
+    )
+    reason = api_unavailable_reason()
+    _assert_one_honest_message(reason)
+    assert "checksum mismatch" in reason
+
+
 def test_a_frozen_build_needs_no_python_agent(frozen, monkeypatch, tmp_path):
     from gaia.api.agent_registry import AgentRegistry
     from gaia.api.native_agent import NativeApiAgent
 
     monkeypatch.setitem(sys.modules, "gaiapy", None)
     monkeypatch.setattr(
-        "gaia.daemon.sidecars.fetch.native_flagship", lambda: tmp_path / "gaiacpp"
+        "gaia.daemon.sidecars.fetch.verified_native_flagship",
+        lambda: tmp_path / "gaiacpp",
+    )
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.native_flagship_flags",
+        lambda _: {"--stdio", "--api-request"},
     )
     assert api_unavailable_reason() is None
     agent = AgentRegistry().get_agent("gaia")

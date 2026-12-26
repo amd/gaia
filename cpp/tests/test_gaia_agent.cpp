@@ -2546,7 +2546,7 @@ TEST(GaiaAgentTest, RevokingWatchRemovesEvictedPassagesBeforeTheNextModelRequest
     EXPECT_NE(agent.history().front().content.find("meadows"), std::string::npos);
 }
 
-TEST(GaiaAgentTest, ReindexRevokesClippedReadsAndPagesButKeepsOtherOutputs) {
+static void checkReindexedOutputs(bool deferred) {
     Workdir w;
     CwdGuard cwd(w.path);
     bench::MockLlmServer mock;
@@ -2562,8 +2562,22 @@ TEST(GaiaAgentTest, ReindexRevokesClippedReadsAndPagesButKeepsOtherOutputs) {
         std::ofstream out(file);
         for (int i = 0; i < 120; ++i) out << "Report " << i << (file == first ? " orchards\n" : " meadows\n");
     }
-    mock.pushResponse(toolCallResponse("file_read", {{"path", first.u8string()}}, "read1"));
-    mock.pushResponse(toolCallResponse("read_tool_output", {{"output_id", 1}, {"length", 350}}, "page"));
+    const json readArgs = {{"path", first.u8string()}};
+    const json pageArgs = {{"output_id", 1}, {"length", 350}};
+    if (deferred) {
+        // call_tool only dispatches tools held back from the current model request.
+        agent.setStepLogger([&, reply = 0](const json& step) mutable {
+            if (step["kind"] != "llm") return;
+            agent.toolRegistry().setListed("file_read", reply != 0);
+            agent.toolRegistry().setListed("read_tool_output", false);
+            ++reply;
+        });
+        mock.pushResponse(toolCallResponse("call_tool", {{"name", "file_read"}, {"arguments", readArgs.dump()}}, "read1"));
+        mock.pushResponse(toolCallResponse("call_tool", {{"name", "read_tool_output"}, {"arguments", pageArgs}}, "page"));
+    } else {
+        mock.pushResponse(toolCallResponse("file_read", readArgs, "read1"));
+        mock.pushResponse(toolCallResponse("read_tool_output", pageArgs, "page"));
+    }
     mock.pushResponse(toolCallResponse("file_read", {{"path", second.u8string()}}, "read2"));
     mock.pushResponse(answer("Read both files."));
     agent.processQuery("Read one.txt and two.txt.");
@@ -2580,6 +2594,9 @@ TEST(GaiaAgentTest, ReindexRevokesClippedReadsAndPagesButKeepsOtherOutputs) {
     };
     ASSERT_TRUE(has(saved, "document_sources"));
     ASSERT_TRUE(has(saved, "orchards"));
+    ASSERT_TRUE(std::any_of(saved.begin(), saved.end(), [](const Message& m) {
+        return m.name == "read_tool_output" && m.content.find("orchards") != std::string::npos;
+    }));
     std::ofstream(first) << "revised report";
     agent.reindexFile(first.u8string());
     EXPECT_TRUE(page(1).contains("error"));
@@ -2595,6 +2612,35 @@ TEST(GaiaAgentTest, ReindexRevokesClippedReadsAndPagesButKeepsOtherOutputs) {
     EXPECT_FALSE(has(reopened.history(), "orchards"));
     EXPECT_TRUE(has(reopened.history(), "meadows"));
     EXPECT_EQ(reopened.history().size(), saved.size());
+}
+
+TEST(GaiaAgentTest, ReindexRevokesClippedReadsAndPagesButKeepsOtherOutputs) {
+    checkReindexedOutputs(false);
+}
+
+TEST(GaiaAgentTest, ReindexRevokesDeferredReadsAndPagesAfterRestore) {
+    checkReindexedOutputs(true);
+}
+
+TEST(GaiaAgentTest, SleepStopsForTheClosingAnswerInsteadOfReportingSuccess) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.timeLimitSec = 4;
+    mock.pushResponse(toolCallResponse("sleep", {{"seconds", 6}}, "pause"));
+    mock.pushResponse(answer("Interrupted before six seconds elapsed."));
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.processQuery("Wait six seconds, then report whether the delay completed.");
+    const auto history = agent.history();
+    const auto pause = std::find_if(history.begin(), history.end(), [](const auto& msg) {
+        return msg.role == MessageRole::TOOL && msg.name == "sleep";
+    });
+    ASSERT_NE(pause, history.end());
+    const auto result = json::parse(pause->content);
+    EXPECT_EQ(result.at("status"), "cancelled");
+    EXPECT_EQ(result.at("requested_seconds"), 6);
+    EXPECT_LT(result.at("slept_seconds").get<double>(), 4.0);
 }
 
 TEST(GaiaAgentTest, ChatWatchRequiresLiveConsentAndStopsOnHistoryReset) {
