@@ -8450,7 +8450,11 @@ TEST(GaiaAgentTest, ContextPressureDoesNotSuggestWritingFilesForAQuestion) {
 TEST(GaiaAgentTest, CacheAndNewToolOutputTogetherTriggerAReminderEvenForAnUnresolvedDestination) {
     Workdir w;
     CwdGuard cwd(w.path);
-    writeText("orders.csv", std::string(4096, 'a'));
+    // A repeated character is compacted into a short placeholder by file_read.
+    // Real rows supply the new history that takes a cached prompt past 60%.
+    std::string orders = "id,note\n";
+    for (int i = 0; i < 350; ++i) orders += std::to_string(i) + ",order\n";
+    writeText("orders.csv", orders);
     bench::MockLlmServer mock;
     auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
     read["usage"] = {{"prompt_tokens", 42}, {"completion_tokens", 20}};
@@ -8464,6 +8468,7 @@ TEST(GaiaAgentTest, CacheAndNewToolOutputTogetherTriggerAReminderEvenForAnUnreso
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 4u);
     EXPECT_EQ(bodies[0].find("[Context]"), std::string::npos);
+    ASSERT_NE(bodies[1].find("99,order"), std::string::npos);
     EXPECT_NE(bodies[1].find("[Context]"), std::string::npos);
     EXPECT_EQ(json::parse(bodies.back())["tool_choice"], "none");
     EXPECT_FALSE(fs::exists("totals.md"));
