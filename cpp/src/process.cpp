@@ -807,6 +807,7 @@ ProcessResult runWithTimeout(const std::string& command,
                 result.exitCode = WEXITSTATUS(status);
             } else if (WIFSIGNALED(status)) {
                 result.exitCode = -1;
+                result.signal = WTERMSIG(status);
             }
         } else if (!readAny) {
             // Brief sleep to avoid busy-waiting

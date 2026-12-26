@@ -1322,13 +1322,6 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
     return pages;
 }
 
-// A reader's error text for a locked PDF: pdftotext says "Incorrect password",
-// PDFKit "password-protected", others "Encrypted". All mean the same thing.
-bool looksPasswordProtected(const std::string& readerError) {
-    const std::string text = detail::lowerAscii(readerError);
-    return text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos;
-}
-
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
 std::string builtinPdfText(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -1978,6 +1971,9 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     std::vector<std::pair<int, std::string>> pages;
     if (ext == ".pdf") {
         const ShellSafePath safe(path);
+        constexpr int timeoutMs = detail::kPdfReaderTimeoutMinutes * 60000;
+        // Git for Windows ships Xpdf, which defaults to Latin-1.
+        const std::string args = " -layout -enc UTF-8 " + detail::shellQuote(safe.str()) + " -";
 #ifdef _WIN32
         // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
         const std::string pdftotext = findProgramOnPath("pdftotext");
@@ -1985,23 +1981,29 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         bool noPdftotext = pdftotext.empty();
         if (!noPdftotext) {
             // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-            const std::string extract =
-                "\"\"" + pdftotext + "\" -layout " + detail::shellQuote(safe.str()) + " -\"";
-            r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+            const std::string extract = "\"\"" + pdftotext + "\"" + args + "\"";
+            r = ProcessRunner::run(extract, timeoutMs, "", {}, kMaxExtractBytes);
         }
 #else
-        const std::string extract = "pdftotext -layout " + detail::shellQuote(safe.str()) + " -";
-        ProcessResult r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+        ProcessResult r = ProcessRunner::run("pdftotext" + args, timeoutMs, "", {}, kMaxExtractBytes);
         bool noPdftotext = r.exitCode == 127;
 #endif
         const char* reader = "pdftotext";
+#ifdef _WIN32
+        const std::string program = pdftotext;
+#else
+        std::string program;
+        if (!noPdftotext && r.exitCode != 0) {
+            program = detail::trim(ProcessRunner::run("command -v pdftotext", 5000).stdout_output);
+        }
+#endif
 #ifdef __APPLE__
         // No poppler on a stock Mac: the system's own PDF reader, one form feed after each page.
         if (noPdftotext) {
             r = ProcessRunner::run("/usr/bin/osascript -l JavaScript -e " + detail::shellQuote(kPdfKitScript) + " " +
                                        detail::shellQuote(path),
-                                   120000, "", {}, kMaxExtractBytes);
-            reader = "macOS";
+                                   timeoutMs, "", {}, kMaxExtractBytes);
+            reader = "the macOS PDF reader";
             noPdftotext = false;
         }
 #endif
@@ -2011,19 +2013,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             r.stdout_output = builtinPdfText(path);
             r.exitCode = 0;
         }
+        if (r.cancelled || r.timedOut || r.exitCode != 0) {
+            throw std::runtime_error("Can't read PDF " + fs::u8path(path).filename().u8string() + ": " +
+                                     detail::pdfReaderError(reader, r, program));
+        }
         if (r.stdout_output.size() >= kMaxExtractBytes) {
             throw std::runtime_error("PDF " + path + " has more than " +
                                      std::to_string(kMaxExtractBytes >> 20) +
                                      " MB of text; split it before indexing.");
-        }
-        if (r.exitCode != 0) {
-            const std::string readerError = r.stderr_output.substr(0, 300);
-            if (looksPasswordProtected(readerError)) {
-                throw std::runtime_error("Can't read PDF " + path + ": " +
-                                         detail::pdfPasswordProtectedMessage());
-            }
-            throw std::runtime_error("Can't read PDF " + path + ": " + reader +
-                                     " failed: " + readerError);
         }
         size_t start = 0;
         int page = 1;

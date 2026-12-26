@@ -7345,7 +7345,121 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
     }
 }
 
+// A good PDF must not be called damaged when it is the PC's own reader that broke.
+TEST_F(GaiacppSidecar, ACrashedPdfReaderIsNamedInsteadOfBlamingThePdf) {
+    const fs::path uploads = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(uploads);
+    const fs::path pdf = uploads / "report.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf", pdf);
+    const fs::path bin = root_ / "bin";
+    fs::create_directories(bin);
+    std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+#ifdef _WIN32
+    path = bin.string() + ";" + path;
+    const fs::path reader = bin / "pdftotext.cmd";
+    std::ofstream(reader) << "@echo off\necho partial\necho Syntax Error: bad table>&2\nexit /b "
+                          << static_cast<int>(0xC0000374u) << '\n';
+#else
+    path = bin.string() + ":" + path;
+    const fs::path reader = bin / "pdftotext";
+    std::ofstream(reader) << "#!/bin/sh\necho partial\necho 'Syntax Error: bad table' >&2\nkill -SEGV $$\n";
+    fs::permissions(reader, fs::perms::owner_exec, fs::perm_options::add);
+#endif
+    mock().pushResponse(answerReply("Could not read the PDF."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", path}}));
+
+    Turn t(port_, queryBody("run-crash-pdf", "check the file",
+                            {{"session_id", "chat-crash-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_TRUE(data["indexed"].empty()) << data.dump();
+    const std::string summary = data.value("summary", "");
+    for (const std::string& part : {std::string("report.pdf"), reader.string(), std::string("crashed"), std::string("Update or remove")}) {
+        EXPECT_NE(summary.find(part), std::string::npos) << part << " in: " << summary;
+    }
+    EXPECT_EQ(summary.find("damaged"), std::string::npos) << summary;
+}
+
 #ifndef _WIN32
+TEST_F(GaiacppSidecar, StopInterruptsReadingAnAttachedPdfBeforeTheFirstModelCall) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf) << "%PDF-1.4\n";
+    std::ofstream(root_ / "pdftotext") << "#!/bin/sh\necho partial\necho ready > \"$4.started\"\nexec /bin/sleep 30\n";
+    fs::permissions(root_ / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", root_.string()}}));
+
+    Turn t(port_, queryBody("run-stop-pdf", "check the file",
+                            {{"session_id", "chat-stop-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(waitUntil([&] { return fs::exists(pdf.string() + ".started"); }, seconds(10))) << t.describe();
+    auto stop = send("POST", "/v1/gaia/query/run-stop-pdf/cancel", bearer());
+    ASSERT_TRUE(stop && stop->status == 200);
+    ASSERT_TRUE(t.waitDone(seconds(10))) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("cancelled"), std::string::npos) << data.dump();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_LT(call, idx);
+    EXPECT_EQ(mock().requestCount(), 0);
+
+    // The stopped read was no reading of the file, so the next turn doesn't call it changed or unreadable.
+    std::ofstream(root_ / "pdftotext") << "#!/bin/sh\necho 'Launch code HP-2291.'\n";
+    mock().pushResponse(answerReply("Ok."));
+    Turn next(port_, queryBody("run-after-stop-pdf", "check the file again",
+                               {{"session_id", "chat-stop-pdf"}, {"documents", json::array({pdf.string()})},
+                                {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    const auto nextEvents = next.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(nextEvents, "final")) << next.describe();
+    const int again = indexOf(nextEvents, "tool_result");
+    ASSERT_GE(again, 0) << next.describe();
+    EXPECT_EQ(nextEvents[again]["data"].value("status", ""), "ok") << next.describe();
+    const auto bodies = mock().receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_EQ(bodies[0].find("Attached documents that changed on disk"), std::string::npos) << bodies[0];
+    EXPECT_EQ(bodies[0].find("Attached documents GAIA can't read anymore"), std::string::npos) << bodies[0];
+}
+
+TEST_F(GaiacppSidecar, AFailedPdfReaderReportsItsExitCodeWithoutLeakingDiagnostics) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf) << "%PDF-1.4\n";
+    std::ofstream(root_ / "pdftotext") << "#!/bin/sh\necho partial\necho 'error at /private/file' >&2\nexit 17\n";
+    fs::permissions(root_ / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    mock().pushResponse(answerReply("Could not read the PDF."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", root_.string()}}));
+
+    Turn t(port_, queryBody("run-idx-pdf", "check the file",
+                            {{"session_id", "chat-idx-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_TRUE(data["indexed"].empty()) << data.dump();
+    const std::string summary = data.value("summary", "");
+    for (const char* part : {"report.pdf", "pdftotext", "exit code 17", "save a new copy"}) {
+        EXPECT_NE(summary.find(part), std::string::npos) << summary;
+    }
+    EXPECT_EQ(summary.find('/'), std::string::npos) << summary;
+    EXPECT_EQ(summary.find("partial"), std::string::npos) << summary;
+}
+
 TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
@@ -7771,6 +7885,70 @@ TEST_F(GaiacppEditedAttachment, IsReadAgainAndTheModelIsTold) {
     EXPECT_EQ(replay.find("Priya"), std::string::npos);
     EXPECT_NE(replay.find("Budget owner: Marcus"), std::string::npos);
 }
+
+#ifndef _WIN32
+TEST_F(GaiacppEditedAttachment, StopWhileReadingAgainKeepsWhatWasLearnedBeforeIt) {
+    const fs::path pdf = root_ / "outside" / "report.pdf";
+    auto reader = [&](const std::string& script) { std::ofstream(root_ / "pdftotext") << "#!/bin/sh\n" << script; };
+    auto query = [&](const std::string& run) {
+        return queryBody(run, "who owns the budget?",
+                         {{"session_id", "chat-stop-again"},
+                          {"turns", turns_},
+                          {"allowed_paths", json::array({work_.string(), plan().string(), pdf.string()})},
+                          {"documents", json::array({plan().string(), pdf.string()})}});
+    };
+    auto finish = [&](Turn& t) {
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        expectSingleTerminal(events, "final");
+        if (!events.empty() && events.back().contains("model_messages")) turns_.push_back(events.back()["model_messages"]);
+        return events;
+    };
+    const std::string readable = "echo 'Launch code HP-2291.'\n";
+    reader(readable);
+    fs::permissions(root_ / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    rewrite(plan(), "Budget owner: Priya.\n");
+    rewrite(pdf, "%PDF-1.4\n");
+    mock().pushResponse(toolReply("file_read", {{"path", plan().string()}}));
+    mock().pushResponse(answerReply("It's in the plan."));
+    mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", root_.string()}}));
+    {
+        Turn t(port_, query("run-stop-again-1"));
+        finish(t);
+    }
+    ASSERT_NE(turns_.dump().find("Priya"), std::string::npos) << turns_.dump();
+    const size_t sent = mock().receivedBodies().size();
+
+    // plan.txt is read again, then Stop ends the read of report.pdf, saved again with the same text.
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    rewrite(pdf, "%PDF-1.4\n");
+    reader("echo ready > \"$4.started\"\nexec /bin/sleep 30\n");
+    {
+        Turn t(port_, query("run-stop-again-2"));
+        ASSERT_TRUE(waitUntil([&] { return fs::exists(pdf.string() + ".started"); }, seconds(10))) << t.describe();
+        auto stop = send("POST", "/v1/gaia/query/run-stop-again-2/cancel", bearer());
+        ASSERT_TRUE(stop && stop->status == 200);
+        const json step = indexStep(finish(t));
+        ASSERT_TRUE(step.is_object()) << t.describe();
+        EXPECT_EQ(step.value("status", ""), "partial") << step.dump();
+    }
+    EXPECT_EQ(mock().receivedBodies().size(), sent);
+
+    reader(readable);
+    {
+        Turn t(port_, query("run-stop-again-3"));
+        EXPECT_EQ(indexStep(finish(t)).value("status", ""), "ok") << t.describe();
+    }
+    ASSERT_GT(mock().receivedBodies().size(), sent);
+    const json request = json::parse(mock().receivedBodies()[sent]);
+    const std::string messages = request["messages"].dump();
+    EXPECT_EQ(messages.find("Priya"), std::string::npos) << messages;
+    EXPECT_NE(messages.find("Refreshed: plan.txt"), std::string::npos) << messages;
+    EXPECT_EQ(messages.find("Attached documents that changed on disk"), std::string::npos) << messages;
+    EXPECT_EQ(messages.find("Attached documents GAIA can't read anymore"), std::string::npos) << messages;
+}
+#endif
 
 TEST_F(GaiacppEditedAttachment, SavedAgainWithTheSameTextIsNotCalledChanged) {
     rewrite(plan(), "Launch code HP-2291.\n");

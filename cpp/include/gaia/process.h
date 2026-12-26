@@ -50,7 +50,8 @@ struct GAIA_API ProcessResult {
     std::string stderrTail;     ///< The end of the stderr past maxOutputBytes, at most maxTailBytes of it
     std::uint64_t stdoutDropped = 0;  ///< Bytes of stdout past maxOutputBytes, stdoutTail included
     std::uint64_t stderrDropped = 0;  ///< Bytes of stderr past maxOutputBytes, stderrTail included
-    int exitCode = -1;          ///< Process exit code (-1 if not started)
+    int exitCode = -1;          ///< Process exit code (-1 if not started, or ended by a signal)
+    int signal = 0;             ///< The signal that ended it, 0 if none (Linux and Mac)
     bool timedOut = false;      ///< True if process was killed due to timeout
     bool cancelled = false;     ///< True if a CommandCancelScope ended it early
 

@@ -40,6 +40,7 @@
 #include <gaia/local_only.h>
 #include <gaia/memory_store.h>
 #include <gaia/model_registry.h>
+#include <gaia/process.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_audit.h>
@@ -610,9 +611,17 @@ constexpr const char* kReplyCut = "reply_cut";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
 
-// One file's failure as the person reads it: its name and a short reason, never a path or parser output.
+// One file's failure as the person reads it: its name and a short reason, never the file's path or parser output.
 std::string plainIndexFailure(const std::string& name, const std::string& path, std::string err) {
     const std::string prefix = "Can't index " + name + ": ";
+    const std::string pdfPrefix = "Can't read PDF " + name + ": ";
+    if (err.rfind(pdfPrefix, 0) == 0) {
+        const std::string why = err.substr(pdfPrefix.size());
+        if (why.rfind("it is password-protected", 0) == 0) {
+            return prefix + "it is password-protected. Save an unlocked copy and add it again.";
+        }
+        return prefix + why.substr(0, why.find('\n'));
+    }
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
     if (has("is not installed")) {
@@ -2576,9 +2585,18 @@ private:
                     }
                 }
                 std::set<std::string> lostDocuments, refreshedDocuments;
-                const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
-                                                              lostDocuments, refreshedDocuments);
-                if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                {
+                    // Attachments are read before the agent installs its command cancellation scope.
+                    const CommandCancelScope stopReaders([run] { return run->cancelled.load(); });
+                    const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
+                                                                  lostDocuments, refreshedDocuments);
+                    if (run->cancelled) {
+                        // Files read again before the stop are current next turn, so record their stale results now.
+                        s->agent->prepareAttachedDocuments(history, {}, lostDocuments, refreshedDocuments, s->documentReplay);
+                        throw std::runtime_error("cancelled");
+                    }
+                    if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                }
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =
                     isHybridModel(model) || (model.empty() && isHybridModel(opts_.defaultModel));
@@ -3122,12 +3140,17 @@ private:
         std::string unreadable;
         json names = json::array();
         for (const auto& d : pending) names.push_back(nameOf(d));
-        s.console->emit({{"type", "tool_call"}, {"tool", "index_documents"}, {"args", {{"documents", names}}}});
+        bool announced = false;
         json indexed = json::array();
         json failed = json::array();
         size_t totalChunks = 0;
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
+            if (CommandCancelScope::requested()) break;
+            if (!announced) {
+                s.console->emit({{"type", "tool_call"}, {"tool", "index_documents"}, {"args", {{"documents", names}}}});
+                announced = true;
+            }
             const std::string name = nameOf(d);
             const std::string file = fs::absolute(fs::u8path(d)).lexically_normal().u8string();
             std::error_code ec;
@@ -3188,14 +3211,18 @@ private:
                     err = plainIndexFailure(name, d, err);
                 }
             }
-            // A restored chat may contain only file_read results and no previous index.
-            if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
-            s.indexed.erase(d);
-            s.readAt[d] = FileStamp{};
-            lost.insert(file);
-            add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
+            // A read stopped by the user says nothing about the file; the next turn reads it again.
+            if (!now[d].exists || !CommandCancelScope::requested()) {
+                // A restored chat may contain only file_read results and no previous index.
+                if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
+                s.indexed.erase(d);
+                s.readAt[d] = FileStamp{};
+                lost.insert(file);
+                add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
+            }
             failed.push_back({{"document", name}, {"file", d}, {"error", err}});
         }
+        if (indexed.empty() && failed.empty()) return "";
         noteDocuments();
         const std::string status = failed.empty() ? "ok" : (indexed.empty() ? "error" : "partial");
         auto passageLabel = [](size_t n) { return std::to_string(n) + (n == 1 ? " passage" : " passages"); };

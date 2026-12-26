@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -12,6 +13,7 @@
 #include "pdf_text.h"
 
 using gaia::detail::inflate;
+using gaia::detail::pdfReaderError;
 using gaia::detail::pdfText;
 namespace fs = std::filesystem;
 
@@ -96,6 +98,109 @@ TEST(InflateTest, CorruptOrOversizedDataFailsLoudly) {
         "\x52\x70\x0d\x01\x00\x7a\xae\x0f\x80",
         63);
     EXPECT_THROW(inflate(fixed, 10), std::runtime_error) << "a size cap stops a decompression bomb";
+}
+
+TEST(PdfTextTest, ReaderTimeoutAndCancellationExplainWhyReadingStopped) {
+    gaia::ProcessResult result;
+    result.timedOut = true;
+    result.stderr_output = "Syntax Error: file ended early";
+    const auto timeout = pdfReaderError("the macOS PDF reader", result);
+    EXPECT_NE(timeout.find("macOS PDF reader timed out after 2 minutes"), std::string::npos) << timeout;
+    EXPECT_NE(timeout.find("Split"), std::string::npos) << timeout;
+    EXPECT_EQ(timeout.find("exit code"), std::string::npos) << timeout;
+
+    result.timedOut = false;
+    result.cancelled = true;
+    const auto stopped = pdfReaderError("pdftotext", result);
+    EXPECT_NE(stopped.find("cancelled"), std::string::npos) << stopped;
+    EXPECT_EQ(stopped.find("damaged"), std::string::npos) << stopped;
+    EXPECT_EQ(stopped.find("exit code"), std::string::npos) << stopped;
+}
+
+TEST(PdfTextTest, AQuietReaderFailureHasAnExitCodeAndNextStep) {
+    gaia::ProcessResult result;
+    result.exitCode = 17;
+    const auto quiet = pdfReaderError("pdftotext", result);
+    EXPECT_NE(quiet.find("pdftotext"), std::string::npos) << quiet;
+    EXPECT_NE(quiet.find("exit code 17"), std::string::npos) << quiet;
+    EXPECT_NE(quiet.find("save a new copy"), std::string::npos) << quiet;
+    result.stderr_output = "unrecognized data at /private/report.pdf";
+    EXPECT_EQ(pdfReaderError("pdftotext", result), quiet);
+}
+
+TEST(PdfTextTest, ACrashNamesTheReaderAndIsNeverBlamedOnThePdf) {
+    gaia::ProcessResult result;
+    result.stderr_output = "Syntax Error: Couldn't read xref table";  // also printed for files that read fine
+    const std::string program = "/opt/tools/pdftotext";
+#ifdef _WIN32
+    const std::vector<std::pair<int, int>> crashes = {{static_cast<int>(0xC0000374u), 0}, {static_cast<int>(0xC0000005u), 0}};
+    const std::string cause = "exit code 0xC0000";
+#else
+    const std::vector<std::pair<int, int>> crashes = {{-1, 11}, {139, 0}};
+    const std::string cause = "signal 11";
+#endif
+    for (const auto& [exitCode, signal] : crashes) {
+        result.exitCode = exitCode;
+        result.signal = signal;
+        const auto crash = pdfReaderError("pdftotext", result, program);
+        for (const std::string& part : {std::string("crashed"), cause, program, std::string("Update or remove")}) {
+            EXPECT_NE(crash.find(part), std::string::npos) << part << " in: " << crash;
+        }
+        for (const char* part : {"damaged", "new copy"}) EXPECT_EQ(crash.find(part), std::string::npos) << crash;
+        const auto system = pdfReaderError("the macOS PDF reader", result);
+        EXPECT_NE(system.find("crashed"), std::string::npos) << system;
+        EXPECT_EQ(system.find("remove"), std::string::npos) << system;
+    }
+}
+
+TEST(PdfTextTest, AReaderThatCannotStartIsNotCalledACrash) {
+    gaia::ProcessResult result;  // exit code -1 and no signal
+    result.stderr_output = "Fork failed: Resource temporarily unavailable";
+    const auto why = pdfReaderError("pdftotext", result, "/opt/tools/pdftotext");
+    EXPECT_NE(why.find("couldn't be started"), std::string::npos) << why;
+    EXPECT_EQ(why.find("crashed"), std::string::npos) << why;
+}
+
+#ifndef _WIN32
+TEST(PdfTextTest, AReaderTheShellCannotRunIsNotADamagedDocument) {
+    gaia::ProcessResult result;
+    result.exitCode = 126;
+    result.stderr_output = "permission denied at /private/file";
+    const auto error = pdfReaderError("pdftotext", result, "/opt/tools/pdftotext");
+    for (const auto* part : {"/opt/tools/pdftotext", "couldn't be started", "Update or remove"})
+        EXPECT_NE(error.find(part), std::string::npos) << error;
+    for (const auto* part : {"crashed", "damaged", "new copy", "/private/file"})
+        EXPECT_EQ(error.find(part), std::string::npos) << error;
+    EXPECT_EQ(pdfReaderError("the macOS PDF reader", result).find("remove"), std::string::npos);
+}
+
+TEST(PdfTextTest, AnExternalStopDoesNotImplyTheReaderCrashed) {
+    for (int sig : {SIGKILL, SIGTERM, SIGINT, SIGHUP}) {
+        for (bool viaShell : {false, true}) {
+            gaia::ProcessResult result;
+            result.exitCode = viaShell ? 128 + sig : -1;
+            result.signal = viaShell ? 0 : sig;
+            const auto error = pdfReaderError("pdftotext", result, "/opt/tools/pdftotext");
+            EXPECT_NE(error.find("was stopped (signal " + std::to_string(sig)), std::string::npos) << error;
+            EXPECT_NE(error.find("split the PDF"), std::string::npos) << error;
+            for (const auto* part : {"crashed", "damaged", "remove", "new copy"})
+                EXPECT_EQ(error.find(part), std::string::npos) << error;
+        }
+    }
+}
+#endif
+
+TEST(PdfTextTest, APasswordAfterLongSyntaxWarningsStillWins) {
+    gaia::ProcessResult result;
+    result.exitCode = 1;
+    for (int i = 0; i < 12; ++i) result.stderr_output += "Syntax Error: Couldn't read xref table\r\n";
+    const auto damaged = pdfReaderError("pdftotext", result);
+    EXPECT_NE(damaged.find("damaged"), std::string::npos) << damaged;
+    EXPECT_NE(damaged.find("fresh copy"), std::string::npos) << damaged;
+    EXPECT_EQ(damaged.find("xref"), std::string::npos) << damaged;
+    EXPECT_EQ(damaged.find('\n'), std::string::npos) << damaged;
+    result.stderr_output += "Command Line Error: Incorrect password";
+    EXPECT_EQ(pdfReaderError("pdftotext", result), gaia::detail::pdfPasswordProtectedMessage());
 }
 
 TEST(PdfTextTest, ReadsEveryPageOfAGeneratedReport) {
