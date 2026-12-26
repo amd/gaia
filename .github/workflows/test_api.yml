@@ -113,7 +113,7 @@ jobs:
     # Runs on the AMD Ryzen DevLab Dispatch ephemeral pool via the devlab-dispatch label.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
     timeout-minutes: 30
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
 
     steps:
       - uses: actions/checkout@v7
@@ -122,7 +122,8 @@ jobs:
         uses: ./.github/actions/setup-venv
         with:
           python-version: '3.12'
-          install-package: '.[dev,api]'
+          # This job exercises the checkout without installing a packaged native agent.
+          install-package: '-e .[dev,api]'
 
       - name: Install additional test dependencies
         shell: powershell

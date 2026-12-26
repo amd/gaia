@@ -195,7 +195,8 @@ export function relativeDay(iso: string, t: Translate): MessageRef | string | nu
     const then = new Date(iso);
     if (Number.isNaN(then.getTime())) return null;
     const days = calendarDaysAgo(then);
-    if (days <= 0) return ref('mem.day.today');
+    // The list is newest first; without the time, same-day rows look unordered.
+    if (days <= 0) return ref('mem.day.todayAt', { time: then.toLocaleTimeString(dateLocale(t), { hour: 'numeric', minute: '2-digit' }) });
     if (days === 1) return ref('mem.day.yesterday');
     if (days < 30) return ref('mem.day.daysAgo', { n: days });
     return then.toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric', year: 'numeric' });

@@ -7,6 +7,7 @@ import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../../utils/modelWait';
+import { applyStatusEvent } from '../../utils/statusEvents';
 import { tEn } from '../../i18n/useT';
 import { stripIsolates } from '../../i18n/registry';
 import { useModelStore } from '../../stores/modelStore';
@@ -46,9 +47,28 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     useModelStore.setState({ active: null });
+    act(() => {
+        useChatStore.getState().resetStreaming();
+        useChatStore.getState().setLocale('en');
+    });
 });
 
 describe('model wait hint', () => {
+    it('keeps the NPU reading line through native step notices, then shows reasoning', () => {
+        const ids = { current: 0 };
+        const message = 'Reading the prompt on the NPU';
+        applyStatusEvent({ type: 'status', phase: 'reading', message }, ids);
+        applyStatusEvent({ type: 'status', message: 'Thinking' }, ids);
+        applyStatusEvent({ type: 'status', message: 'Step 1 of 50' }, ids);
+        const { rerender } = renderBubble(useChatStore.getState().liveStatus);
+        expect(screen.getByText(message)).toBeVisible();
+        act(() => useChatStore.getState().setLocale('de'));
+        expect(screen.getByText('Liest den Prompt auf der NPU')).toBeVisible();
+        applyStatusEvent({ type: 'status', phase: 'reasoning', words: 3 }, ids);
+        rerenderWith(rerender, useChatStore.getState().liveStatus!);
+        expect(screen.getByText(/Überlegt – bisher .*3.* Wörter/)).toBeVisible();
+    });
+
     it('is absent one second before the threshold and shown at it', () => {
         renderBubble('Reading your request');
         act(() => { vi.advanceTimersByTime((MODEL_WAIT_HINT_S - 1) * 1000); });
@@ -141,8 +161,6 @@ describe('model wait hint', () => {
 });
 
 describe('live status line in Arabic', () => {
-    afterEach(() => act(() => useChatStore.getState().setLocale('en')));
-
     it('reads in Arabic, with the seconds counter kept left to right', () => {
         act(() => useChatStore.getState().setLocale('ar'));
         const { container } = renderBubble('Reading your request');

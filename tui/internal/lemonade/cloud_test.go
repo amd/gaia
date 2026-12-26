@@ -162,6 +162,23 @@ func TestProviderURLValidation(t *testing.T) {
 		t.Fatal("remote administration accepted")
 	}
 }
+func TestLocalCatalogRecognizesOnlyLoadedLlamaCppModels(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[
+            {"id":"active","owned_by":"llamacpp","meta":{"n_ctx":32768}},
+            {"id":"unloaded","owned_by":"llamacpp"},
+            {"id":"missing","owned_by":"llamacpp","meta":{"n_ctx":4096},"downloaded":false},
+            {"id":"other","owned_by":"other","meta":{"n_ctx":4096}},
+            {"id":"embed","owned_by":"llamacpp","meta":{"n_ctx":4096},"labels":["embeddings"]}
+        ]}`)
+	}))
+	defer s.Close()
+	models, err := New(s.URL).Models(context.Background(), "local")
+	if err != nil || len(models) != 1 || models[0].ID != "active" || !models[0].Downloaded || models[0].ContextLength != 32768 {
+		t.Fatalf("models = %+v, error = %v", models, err)
+	}
+}
+
 func TestLocalCatalogExcludesCloudAndNonChat(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"data":[{"id":"Gemma-4","downloaded":true},{"id":"fireworks.gemma","downloaded":true},{"id":"qwen","downloaded":false},{"id":"embed","downloaded":true,"labels":["embeddings"]}]}`)

@@ -1187,7 +1187,7 @@ class TestSpecializedAgents:
     def test_chat_agent_exists(self):
         """Verify ChatAgent can be imported."""
         pytest.importorskip("gaiapy")
-        from gaiapy.chat_agent import ChatAgent
+        from gaia_reference.chat_agent import ChatAgent
 
         assert ChatAgent is not None
 

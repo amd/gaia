@@ -50,7 +50,7 @@ $logs = "$work\logs"
 
 $rel = Get-Content $env:RELEASE_JSON -Raw | ConvertFrom-Json
 $version = $rel.version
-# gaia-cli stamps the tag itself: `gaia-cli version` -> "gaia v0.25.1-rc2 (...)".
+# Older raw binaries used the tag spelling, e.g. v0.25.1-rc2.
 $tuiVersion = $rel.tui_version
 $pep440 = $rel.pep440
 
@@ -193,9 +193,7 @@ function Tui-Exe {
     return "$tuiDir\gaia-cli.exe"
 }
 
-# A release stamps gaia-cli in two spellings today: the raw binaries say the
-# tag (v0.25.1-rc2), the setup's copy the package version (0.25.1-rc.2).
-# Either names this release.
+# Older releases could spell the same RC as v0.25.1-rc2 or 0.25.1-rc.2.
 function Check-TuiVersion([string[]]$Expected) {
     $out = & (Tui-Exe) version 2>&1 | Out-String
     Write-Host "gaia-cli version -> $out"
@@ -515,7 +513,7 @@ switch ($Step) {
                 $env:HOME = $userHome
                 & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw '$script' | Invoke-Expression"
                 if ($LASTEXITCODE -ne 0) { Fail "install.ps1 failed (exit $LASTEXITCODE)" }
-                foreach ($f in "$gaiaHome\bin\_internal", "$gaiaHome\bin\gaia.exe", "$gaiaHome\bin\gaia-mcp.exe", "$gaiaHome\bin\gaia-cli.exe", "$gaiaHome\bin\gaia-agent.exe") {
+                foreach ($f in "$gaiaHome\bin\_internal", "$gaiaHome\bin\gaia.exe", "$gaiaHome\bin\gaia-mcp.exe", "$gaiaHome\bin\gaia-cli.exe") {
                     if (-not (Test-Path $f)) { Fail "install.ps1 finished but $f is not there" }
                 }
                 # The venv's python.exe must not reach the user's PATH.
@@ -569,6 +567,14 @@ switch ($Step) {
     'launch' {
         if (Wants 'ui') { Start-AgentUi }
         if (Wants 'tui') {
+            if ($rel.requires_native) {
+                $native = Join-Path (Split-Path -Parent (Tui-Exe)) 'gaiacpp.exe'
+                if (-not (Test-Path -LiteralPath $native -PathType Leaf)) { Fail "$native did not land" }
+                $reported = & $native --version 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0 -or $reported.Trim() -ne "gaiacpp $version") {
+                    Fail "$native --version returned $reported, expected gaiacpp $version"
+                }
+            }
             if ($env:KIND -eq 'install-ps1') { Check-TuiVersion @() } else { Check-TuiVersion @($tuiVersion, $version) }
             if ($env:KIND -eq 'install-ps1') {
                 # The copy on PATH, which is what `gaia` in a new terminal runs.
@@ -669,7 +675,7 @@ switch ($Step) {
             if (Test-Path $uiKey) { Write-Host "::warning::$uiKey survived the uninstall" }
         }
         $running = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -in @('gaia-ui', 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent') -or ($_.Path -and $_.Path -like "$gaiaHome\venv\*")
+            $_.ProcessName -in @('gaia-ui', 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent', 'gaiacpp') -or ($_.Path -and $_.Path -like "$gaiaHome\venv\*")
         }
         foreach ($r in $running) { $problems += "still running: $($r.ProcessName) ($($r.Path))" }
         foreach ($d in Daemon-Processes) { $problems += "still running: the daemon, pid $($d.ProcessId) ($($d.CommandLine))" }

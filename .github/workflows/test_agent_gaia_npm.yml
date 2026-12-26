@@ -19,6 +19,7 @@ on:
     branches: [ main ]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'cpp/agents/gaiacpp/sidecar.cpp'
       - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'src/gaia/harnesses.py'
       - 'src/gaia/daemon/sidecars/fetch.py'
@@ -35,6 +36,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'cpp/agents/gaiacpp/sidecar.cpp'
       - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'src/gaia/harnesses.py'
       - 'src/gaia/daemon/sidecars/fetch.py'
@@ -165,6 +167,14 @@ jobs:
         with:
           uv-only: 'true'
 
+      - name: Build the native engine for the Python launcher
+        working-directory: .
+        run: |
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build cpp/build --target gaiacpp --parallel 3
+
       - name: Install the source sidecar
         # Same extras the flagship agent's own PR workflow tests, so a pass here
         # predicts the shape a developer installs.
@@ -193,6 +203,7 @@ jobs:
 
       - name: Drive the real sidecar through the launcher
         env:
+          GAIA_GAIACPP_PATH: ${{ github.workspace }}/cpp/build/gaiacpp
           GAIA_REAL_SIDECAR_PYTHON: python
           DEBUG: gaia
         run: npm run test:real-sidecar
@@ -206,7 +217,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME"
           node dist/cli.js fetch
-          cd "$HOME"   # outside the checkout, whose agent the daemon would pick
+          # An editable core finds cpp/build relative to its package, regardless
+          # of cwd. Install the consumer wheels in a fresh, isolated environment.
+          uv venv "$RUNNER_TEMP/consumer" --python "$(command -v python)"
+          uv pip install --python "$RUNNER_TEMP/consumer" \
+            "${GITHUB_WORKSPACE}[api,rag]" "$GITHUB_WORKSPACE/hub/agents/gaia/python"
+          export PATH="$RUNNER_TEMP/consumer/bin:$PATH"
+          cd "$HOME"
           trap 'gaia daemon stop' EXIT
           gaia daemon start
           gaia daemon start-agent gaia
@@ -215,6 +232,7 @@ jobs:
           from gaia.home import gaia_home
 
           assert fetch.chosen_flagship() == "gaiacpp", fetch.chosen_flagship()
+          assert not fetch.checkout_native_flagships(), "expected a non-editable install"
           binary = fetch.verified_native_flagship()
           assert binary == gaia_home() / "bin" / "gaiacpp", binary
           assert fetch.native_install_record(binary), "no install record"

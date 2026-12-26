@@ -264,6 +264,7 @@ def test_each_job_downloads_the_artifact_by_id_with_its_digest_checked(jobs, job
                 "Download the bump",
                 "Confirm this is the bump verify checked",
                 "Check and apply the bump",
+                "Refresh the shipped model support lists",
                 "Write the PR body",
                 "Open the bump PR",
             ],
