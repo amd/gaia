@@ -4440,7 +4440,7 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
     }
     ASSERT_EQ(outsideCards.size(), 1u) << "only the write asks: " << t.describe();
     EXPECT_NE(outsideCards[0]["prompt_context"]["places"].dump().find("deck-notes"), std::string::npos) << outsideCards[0].dump();
-    EXPECT_EQ(results[5]["data"].value("status", ""), "error") << results[5].dump();
+    EXPECT_EQ(results[5]["data"].value("status", ""), "denied") << results[5].dump();
     EXPECT_FALSE(fs::exists(skill / "references" / "new.md")) << "a loaded skill's folder was written";
 }
 
