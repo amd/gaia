@@ -14,6 +14,7 @@ only when asked.
 
 from __future__ import annotations
 
+import copy
 import os
 from typing import Any, Dict, List, Optional
 
@@ -85,6 +86,37 @@ def _client(url: Optional[str]):
         logger.info("Setup plan: no Lemonade at %s yet (%s)", url, e)
         return None
     return client
+
+
+def _read_once(client):
+    """A copy of *client* that asks the server for each thing once.
+
+    For one plan only: its helpers each read the same hardware and catalog, and a
+    busy server takes seconds per answer. Nothing that changes the server may use it.
+    """
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    def once(read):
+        answers: Dict[Any, Any] = {}
+
+        def ask(*args, timeout=None, **kwargs):
+            key = (args, tuple(sorted(kwargs.items())))
+            if key not in answers:
+                limit = {} if timeout is None else {"timeout": timeout}
+                try:
+                    answers[key] = read(*args, **limit, **kwargs)
+                except LemonadeClientError as e:
+                    answers[key] = e
+            if isinstance(answers[key], LemonadeClientError):
+                raise answers[key]
+            return answers[key]
+
+        return ask
+
+    reader = copy.copy(client)
+    for name in ("health_check", "get_system_info", "list_models"):
+        setattr(reader, name, once(getattr(client, name)))
+    return reader
 
 
 class _NoServer:
@@ -642,6 +674,8 @@ def build_plan(
         )
     lemonade = _lemonade()
     client = _client(lemonade["url"])
+    if client is not None:
+        client = _read_once(client)
     lemonade["reachable"] = client is not None
     try:
         if skip_chat_model is None:

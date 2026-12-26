@@ -463,6 +463,10 @@ def current(model: Optional[str] = None) -> HarnessSetup:
     on *model* (default: the one chat runs)."""
     from gaia.config import GaiaConfig
 
+    if os.environ.get("GAIA_FEATURE_TIER", "").strip():
+        raise ValueError(
+            "GAIA_FEATURE_TIER was removed. Unset it and choose a size under Features."
+        )
     cfg = GaiaConfig.load()
     model = model or chat_model_in_use(cfg)
     if cfg.harness_mode is not None:

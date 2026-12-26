@@ -707,6 +707,13 @@ void JsonEventOutputHandler::printWarning(const std::string& message) {
           {"message", message}});
 }
 
+void JsonEventOutputHandler::printKeyedWarning(const std::string& message, const std::string& key,
+                                               const json& params) {
+    if (!stdio()) return printWarning(message);
+    flushTokens();
+    emit({{"type", "status"}, {"message", message}, {"level", "warning"}, {"key", key}, {"params", params}});
+}
+
 void JsonEventOutputHandler::printInfo(const std::string& message) {
     if (stdio()) return status(message);
     emit({{"type", "status"},

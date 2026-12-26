@@ -102,6 +102,33 @@ describe('the folded line', () => {
         expect(stepsSummary(two)).toBe('Read 2 web pages');
     });
 
+    it('says what was done, not how GAIA got ready for it', () => {
+        const ready = [
+            tool(1, 'load_skill', 'Loading skill: automations'),
+            tool(2, 'search_tools', 'Looking up tools: reminder'),
+        ];
+        expect(stepsSummary([...ready, tool(3, 'create_automation', 'Creating automation: Call dentist')], tEn, true)).toBe('Created automation');
+        // With nothing else done, or a skill that didn't load, it is still said.
+        expect(stepsSummary(ready)).toBe('Used automations skill, looked up tools');
+        const broken = { ...ready[0], success: false };
+        expect(stepsSummary([broken, tool(3, 'read_file', 'Reading file: a.md')], tEn, true)).toBe('Could not use automations skill, read 1 file');
+    });
+
+    it('leaves out a page another one replaced, once the turn answered', () => {
+        const site = (id: number, tool_: string, at: string, success = true) => tool(id, tool_, `Reading web page: ${at}`, { success });
+        const weather = [
+            tool(1, 'search_web', 'Searching web: Seattle weather'), site(2, 'fetch_page', 'a.example'),
+            site(3, 'fetch_page', 'b.example', false), site(4, 'fetch_page', 'c.example', false),
+        ];
+        expect(stepsSummary(weather, tEn, true)).toBe('Searched the web, read 1 web page');
+        expect(stepsSummary(weather)).toBe('Searched the web, read 3 web pages, 2 failed');
+        const shown = site(6, 'browser_open', 'localhost');
+        expect(stepsSummary([site(5, 'browser_open', 'file', false), shown], tEn, true)).toBe('Opened 1 page');
+        // The page it ended on is the one that failed, and a page that never opened at all: both are news.
+        expect(stepsSummary([shown, site(7, 'browser_open', 'file', false)], tEn, true)).toContain("1 didn't work");
+        expect(stepsSummary([weather[0], weather[2]], tEn, true)).toBe('Searched the web, tried reading web page');
+    });
+
     it('says a failure calmly once the turn went on and answered', () => {
         const rows = [tool(1, 'run_shell_command', 'Running tests', { success: false }), tool(2, 'run_shell_command', 'Listing files in src')];
         expect(stepsSummary(rows)).toBe('Ran 2 commands, 1 failed');
@@ -112,6 +139,26 @@ describe('the folded line', () => {
         const searches = [1, 2, 3].map((id) => tool(id, 'search_web', `Searching web: q${id}`, { success: false }));
         expect(stepsSummary(searches, tEn, true)).toBe('Tried searching web 3 times');
         expect(stripIsolates(stepsSummary(searches, translator('ar'), true))).not.toMatch(/فشل/);
+    });
+
+    it('counts only the files that were really written', () => {
+        const write = (id: number, opts: Partial<AgentStep> = {}) => tool(id, 'write_file', `Writing file: f${id}.py`, opts);
+        const cutOff = { success: undefined, result: undefined };
+        const failed = [1, 2, 3, 4].map((id) => write(id, { success: false }));
+        expect(stepsSummary([...failed, write(5)])).toBe('Wrote 1 file, 4 failed');
+        // The prompt it waited on died with the backend: it has no outcome, and no file.
+        expect(stepsSummary([...failed, write(5, cutOff)])).toBe("Writing file failed 4 times, writing file didn't finish");
+        expect(stepsSummary([write(1), write(2, { success: false, timedOut: true }), write(3, { success: false, declined: true })]))
+            .toBe('Wrote 1 file, a step timed out, you declined a step');
+        // One file, refused once and then saved twice.
+        const again = { narration: 'Writing file: a.py' };
+        expect(stepsSummary([write(1, { ...again, success: false }), write(2, again), write(3, again)])).toBe('Wrote file 2 times, 1 failed');
+    });
+
+    it('says a save that was cut off did not finish', () => {
+        const row = tool(1, 'write_file', 'Writing file: a.py', { success: undefined, result: undefined });
+        expect(toolRowText(row)).toBe("Writing file: a.py didn't finish");
+        expect(toolRowText({ ...row, active: true })).toBe('Writing file: a.py');
     });
 
     it('wears a check when its steps went fine', () => {

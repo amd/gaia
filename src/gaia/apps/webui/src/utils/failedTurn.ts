@@ -4,6 +4,7 @@
 import type { MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
+import { diskFullRef, localizeDiskFull } from './diskFull.core';
 
 /** What a failed turn's card is headed with. */
 export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'memoryDamaged' | 'unknown';
@@ -29,7 +30,7 @@ const RAW_MAX_CHARS = 1500;
 // A remedy written for a terminal never reads as the answer in the app.
 const COMMAND_RE = /\brun:\s|re-run your|`gaia [a-z]/i;
 
-const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b/i;
+const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b|doesn't offer [^\n]{0,80} any more/i;
 // Anchored on the model: "GAIA's assistant failed to load" is a setup fault, not a model one.
 const MODEL_LOAD_RE = /\bmodel\b[^\n]{0,40}\b(?:couldn't|didn't|failed to) (?:pre)?load|failed to (?:pre)?load (?:lemonade )?model/i;
 const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available context|maximum context|too many tokens/i;
@@ -87,8 +88,9 @@ export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
 ];
 
-/** *text* in the app's language when it is only the backend's outage sentences, else as written. */
+/** *text* in the app's language when it is only the backend's outage sentences or names a full disk, else as written. */
 export function serverMessageText(t: Translate, text: string): string {
+    if (diskFullRef(text)) return localizeDiskFull(t, text);
     const said: string[] = [];
     let rest = text.trim();
     while (rest) {

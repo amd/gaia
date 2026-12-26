@@ -110,6 +110,15 @@ def test_a_size_nobody_measured_is_known_to_be_a_default():
         assert not hm.resolve("balanced", {}).for_model(model).measured, model
 
 
+@pytest.mark.parametrize("mode", hm.MODES)
+def test_replacement_model_does_not_inherit_old_measurements(mode):
+    assert (
+        not hm.resolve(mode, {})
+        .for_model("fireworks.deepseek-v4p1-flash-1214")
+        .measured
+    )
+
+
 def test_a_tool_set_saved_by_an_older_gaia_still_loads(tmp_path):
     path = tmp_path / "config.json"
     path.write_text('{"feature_tier": "full", "profile": "chat"}', encoding="utf-8")

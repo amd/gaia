@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Cloud, Eye, EyeOff, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
+import { forgetProviders } from '../../services/modelReads';
 import { shortModelName, useModelStore } from '../../stores/modelStore';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
@@ -169,6 +170,7 @@ export function ProviderConnect({
                     ctrl.signal,
                 );
             }
+            forgetProviders();
             if (!live()) return;
             setWaiting(null);
             setStage('models');

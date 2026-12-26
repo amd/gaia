@@ -44,10 +44,15 @@ GAIA says so and names what to do. You can still turn it on.
 Pick a different chat model and Automatic looks again. When that changes a part,
 the app says what changed and why in one line.
 
+If you previously set `GAIA_FEATURE_TIER`, unset it before starting the agent.
+Choose a size here or use `gaiacpp --all-features` to offer every part. Saved
+`feature_tier` values no longer override your choice.
+
 ### What was measured
 
-GAIA's feature tests ran at Full on Qwen4 (Loom), DeepSeek V4.1 Flash, Gemma 4
-E4B and Qwen3.5 2B, and at Light and Balanced on Qwen4 (Loom) and DeepSeek. Any other pairing
+GAIA's feature tests ran at Full on Qwen4 (Loom), Gemma 4 E4B and Qwen3.5 2B,
+and at Light and Balanced on Qwen4 (Loom). Tests on the earlier DeepSeek V4.1
+Flash do not apply to its 1214 replacement. Any other pairing
 is a default, and Features says so. When you pick a size or a part by hand that a
 model hasn't passed, GAIA respects it and marks the part **Not reliable on** that
 model, with whether it failed the tests or hasn't been tested.

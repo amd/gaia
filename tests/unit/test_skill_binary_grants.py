@@ -2804,7 +2804,7 @@ _TRIAGE_TIERS = {
     "**Reads — run with no prompt.**": ALLOW,
     "**Writes — the user approves each one.**": TIER_CONFIRM,
     _REFUSED_LEAD: TIER_REFUSE,
-    "**Outside this skill's grant — approved one run at a time.**": TIER_CONFIRM_ONCE,
+    "**Outside this skill's grant — GAIA asks the user first.**": TIER_CONFIRM_ONCE,
 }
 
 

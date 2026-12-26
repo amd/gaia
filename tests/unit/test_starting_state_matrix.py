@@ -32,7 +32,7 @@ from tests.fixtures.fake_lemonade import FakeLemonade, _server_module
 # The recording server is a socket on this machine; nothing leaves it.
 pytestmark = pytest.mark.allow_network
 
-CLOUD = "fireworks.deepseek-v4p1-flash"
+CLOUD = "fireworks.deepseek-v4p1-flash-1214"
 EMBEDDER = "user.embeddinggemma-300m-GGUF"
 
 #: Models a "cloud-only" user never chose and must never be given.

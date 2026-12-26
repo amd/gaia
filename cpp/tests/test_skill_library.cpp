@@ -5,6 +5,7 @@
 
 #include "support/env.h"
 
+#include <gaia/browser_pane.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -374,6 +376,9 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     EXPECT_EQ(equipped.find("transcribe"), std::string::npos) << "a transcription model is set: " << equipped;
     EXPECT_EQ(equipped.find("email"), std::string::npos) << "a mail server is connected: " << equipped;
     EXPECT_NE(equipped.find("You can't save speech to a file, "), std::string::npos) << equipped;
+    EXPECT_NE(full.find("or open pages in the browser pane"), std::string::npos) << full;
+    const std::string desktop = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", {}, false, false, false, false, true);
+    EXPECT_EQ(desktop.find("browser pane"), std::string::npos) << "a desktop chat has the pane's tools: " << desktop;
     EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, save speech to a file"),
               std::string::npos)
         << full;
@@ -405,6 +410,34 @@ TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, ASkillToolTheAgentHasItselfIsNotCalledMissing) {
+    TempTree t;
+    t.raw("user", "pane",
+          "---\nname: pane\ndescription: Drive a page.\nmetadata:\n  gaia:\n    tools:\n"
+          "      - name: page_shot\n        description: Take a picture.\n"
+          "      - name: page_tabs\n        description: List tabs.\n---\n\nCall pane/page_shot.\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto told = [&] {
+        return reg.executeTool("load_skill", json{{"name", "pane"}})["instructions"].get<std::string>();
+    };
+    EXPECT_NE(told().find("do not exist in this agent: page_shot, page_tabs."), std::string::npos) << told();
+
+    reg.registerTool("page_tabs", "List tabs.", [](const json&) { return json{}; });
+    EXPECT_NE(told().find("This agent has its own page_tabs."), std::string::npos) << told();
+    EXPECT_NE(told().find("do not exist in this agent: page_shot."), std::string::npos) << told();
+    ASSERT_TRUE(lib.loadSkill("pane"));
+    EXPECT_NE(lib.renderPrompt().find("This agent has its own page_tabs."), std::string::npos);
+
+    reg.registerTool("page_shot", "Take a picture.", [](const json&) { return json{}; });
+    EXPECT_NE(told().find("This agent has its own page_shot, page_tabs."), std::string::npos) << told();
+    EXPECT_EQ(told().find("do not exist"), std::string::npos) << told();
+
+    ASSERT_TRUE(reg.setEnabled("page_shot", false));
+    EXPECT_NE(told().find("do not exist in this agent: page_shot."), std::string::npos) << told();
+}
+
 TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
     TempTree t;
     const auto skill = [&](const std::string& name, const std::string& tools) {
@@ -430,6 +463,31 @@ TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
 
     const json plain = reg.executeTool("load_skill", json{{"name", "notes"}});
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ListSkillsSaysWhichSkillsTheModelOpened) {
+    TempTree t;
+    t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto loaded = [](const json& listed) {
+        std::set<std::string> out;
+        for (const auto& s : listed["skills"]) {
+            if (s["loaded"].get<bool>()) out.insert(s["name"].get<std::string>());
+        }
+        return out;
+    };
+
+    const json before = reg.executeTool("list_skills", json::object());
+    EXPECT_TRUE(loaded(before).empty()) << before.dump();
+    EXPECT_FALSE(before.contains("note"));
+
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "coding"}})["status"], "success");
+    const json after = reg.executeTool("list_skills", json::object());
+    EXPECT_EQ(loaded(after), std::set<std::string>{"coding"}) << after.dump();
+    EXPECT_NE(after.value("note", std::string()).find("load_skill"), std::string::npos);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
@@ -474,6 +532,28 @@ TEST(SkillLibraryTest, RealHubSkillsParse) {
     for (const auto& [name, _] : lib.skills()) {
         EXPECT_NO_THROW(lib.loadFull(name)) << name;
     }
+}
+
+TEST(SkillLibraryTest, TheBrowserPaneSkillFitsTheToolsThisAgentHas) {
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    if (!fs::is_directory(hub)) GTEST_SKIP() << "hub/skills not present in this checkout";
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.string(), true, false}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    BrowserPaneSession::registerTools(reg, std::make_shared<BrowserPaneSession>("chat"), nullptr);
+
+    const std::string told =
+        reg.executeTool("load_skill", json{{"name", "browser-pane"}})["instructions"].get<std::string>();
+    const std::string lead = "do not exist in this agent: ";
+    const size_t at = told.find(lead);
+    ASSERT_NE(at, std::string::npos) << told;
+    const std::string missing = ", " + told.substr(at + lead.size(), told.find('.', at) - at - lead.size()) + ",";
+    EXPECT_NE(missing.find(", browser_logs,"), std::string::npos) << missing;
+    for (const auto& [name, tool] : reg.allTools()) {
+        EXPECT_EQ(missing.find(", " + name + ","), std::string::npos) << name << " exists here: " << missing;
+    }
+    EXPECT_NE(told.find("look again only after you change something"), std::string::npos);
+    EXPECT_NE(told.find("never start Chrome, Edge or another browser"), std::string::npos);
 }
 
 TEST(SkillLibraryTest, RealHubSkillsKeepTheirWholeDescriptionInTheCatalog) {

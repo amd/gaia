@@ -90,7 +90,14 @@ def _mode(client, mode, overrides=None):
 # ---------------------------------------------------------------- the API
 
 
-def test_a_new_install_on_a_large_pc_runs_everything(client):
+def test_a_new_install_follows_the_default_chat_model(client):
+    body = client.get("/api/harness").json()
+    assert body["chat_model"] == "Gemma 4 E4B (Multimodal)"
+    assert (body["mode"], body["auto_reason"]) == ("balanced", "model")
+    assert body["auto"] and not body["parts"]["pictures"]
+
+
+def test_a_large_pc_with_qwen4_runs_everything(client):
     GaiaConfig.save_key("default_model", QWEN4)
     body = client.get("/api/harness").json()
     assert body["mode"] == "full" and all(body["parts"].values())
@@ -102,6 +109,18 @@ def test_a_new_install_on_a_large_pc_runs_everything(client):
     assert body["part_ids"] == list(hm.PARTS)
     assert body["harness"] == "gaiapy"
     assert body["mode_saved_mb"]["light"] > body["mode_saved_mb"]["balanced"] > 0
+
+
+def test_removed_tier_names_the_replacement_in_settings(client, monkeypatch):
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
+    response = client.get("/api/harness")
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert detail["status"] == "features_unreadable"
+    assert "GAIA_FEATURE_TIER was removed" in detail["message"]
+    assert "Features" in detail["message"]
+    monkeypatch.setenv("GAIA_FEATURE_TIER", " ")
+    assert client.get("/api/harness").status_code == 200
 
 
 def test_automatic_says_what_the_chat_model_goes_without(client):

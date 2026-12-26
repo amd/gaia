@@ -721,6 +721,9 @@ class ChatRequest(BaseModel):
     page_elements: Optional[List[PageElement]] = Field(
         None, max_length=_MAX_PAGE_ELEMENTS
     )
+    #: Id of the earlier question this message asks again. It and everything after
+    #: it are replaced once this one is answered, and kept if it never is.
+    replace_from: Optional[int] = None
 
 
 class SourceInfo(BaseModel):
@@ -989,6 +992,11 @@ class MessageResponse(BaseModel):
     failure: Optional[str] = None
     # Whether asking again could succeed, when the failure was classified; None is unknown.
     retryable: Optional[bool] = None
+    # On a question asked again without getting an answer: the earlier question,
+    # still in the chat with its answer.
+    retry_of: Optional[int] = None
+    # This reply holds only the reason its question got no answer.
+    no_answer: bool = False
     # Set when an automation delivered this message rather than a turn.
     automation: Optional[AutomationOrigin] = None
 
@@ -1023,7 +1031,7 @@ class DocumentResponse(BaseModel):
     # (nothing to index), "unsupported_workbook" (.xls or password-protected)
     # or "workbook_too_large" (past the .xlsx size, row or cell caps).
     # "model_server_down" / "model_server_busy" / "model_server_failed": the
-    # file is fine; retry later.
+    # file is fine; retry later. "disk_full": free some space, then retry.
     error_kind: Optional[str] = None
 
 
@@ -1121,7 +1129,7 @@ class FolderFailure(BaseModel):
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
     # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
-    # ``model_server_busy`` or ``model_server_failed``;
+    # ``model_server_busy``, ``model_server_failed`` or ``disk_full``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 

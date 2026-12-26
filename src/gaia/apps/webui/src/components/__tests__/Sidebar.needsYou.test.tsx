@@ -11,6 +11,7 @@ import { useModelStore } from '../../stores/modelStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { stripIsolates } from '../../i18n/registry';
 import * as api from '../../services/api';
+import { refreshActiveRuns } from '../../services/activeRuns';
 import * as messageQueue from '../../utils/messageQueue';
 import type { GaiaNotification } from '../../types/agent';
 import type { Session } from '../../types';
@@ -69,6 +70,20 @@ describe('Needs you', () => {
         const needsYou = groupOf('Needs you');
         expect(within(needsYou).getByRole('button', { name: 'Plan the trip, Needs your OK' })).toBeInTheDocument();
         expect(within(groupOf('Today')).queryByText('Plan the trip')).not.toBeInTheDocument();
+    });
+
+    it('lets a background chat go once GAIA no longer waits, and shows how its turn ended', async () => {
+        useChatStore.setState({ runningSessionIds: ['b'], awaitingBySession: { b: 'permission' } });
+        useNotificationStore.setState({ notifications: [{ ...prompt('b'), timestamp: Date.now() - 1 }] });
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
+        mockedApi.getSession.mockResolvedValue(chat('b', 'Plan the trip', { last_run_status: 'failed' }));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect(headings()).toEqual(['Needs you', 'Today']);
+
+        await act(() => refreshActiveRuns());
+
+        expect(headings()).toEqual(['Today']);
+        expect(within(list()).getByRole('button', { name: 'Plan the trip, Failed' })).toBeInTheDocument();
     });
 
     it('also lists background chats the backend reports as waiting on a question', () => {

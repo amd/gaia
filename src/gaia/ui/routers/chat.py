@@ -25,6 +25,7 @@ from starlette.background import BackgroundTask
 
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.browser.picked import page_elements_json, with_page_elements
+from gaia.disk_full import disk_full_message, full_drive, is_disk_full
 from gaia.ui.event_narration import grant_phrase
 
 from .. import answer_retry, followups
@@ -33,6 +34,7 @@ from .. import saved_grants, session_environment
 from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
+    _sse,
     model_context_messages,
     refuse_unstreamed_sidecar_chat,
     stuck_producer,
@@ -41,6 +43,7 @@ from .._chat_helpers import (
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import ChatRequest, ChatResponse, WireModel
+from ..replaced_turns import forget_replaced_turns
 from ..restart_recovery import CANCELLED_TURN_NOTICE
 from ..run_manager import run_manager
 from ..security import (
@@ -134,6 +137,14 @@ async def send_message(
     )
     if not request.stream:
         refuse_unstreamed_sidecar_chat(request.agent_type)
+    if request.replace_from is not None:
+        replaced = db.get_message_record(request.session_id, request.replace_from)
+        if replaced is None or replaced["role"] != "user":
+            raise HTTPException(
+                status_code=404,
+                detail="The question to ask again is no longer in this chat. "
+                "Reopen the chat, then try again.",
+            )
 
     # ── Per-session lock ─────────────────────────────────────────────
     # setdefault is atomic: safe under concurrent requests for the same session
@@ -194,13 +205,23 @@ async def send_message(
     question_id = None
     if not request.stream:
         try:
-            question_id = db.begin_turn(sid, request.message, picked)
+            question_id = db.begin_turn(
+                sid, request.message, picked, request.replace_from
+            )
             _set_provisional_title(db, sid, request.message)
             if takes_line:
                 await turn_queue.acquire(sid)
                 holds_turn = True
         except TurnCancelled:
-            db.add_message(sid, "assistant", "Cancelled.", ends_turn=True, stopped=True)
+            db.add_message(
+                sid,
+                "assistant",
+                "Cancelled.",
+                ends_turn=True,
+                stopped=True,
+                answered=False,
+                no_answer=True,
+            )
             session_lock.release()
             raise HTTPException(
                 status_code=409,
@@ -209,7 +230,14 @@ async def send_message(
             )
         except asyncio.CancelledError:
             # The client left while waiting: close the turn it saved.
-            db.add_message(sid, "assistant", "Cancelled.", ends_turn=True)
+            db.add_message(
+                sid,
+                "assistant",
+                "Cancelled.",
+                ends_turn=True,
+                answered=False,
+                no_answer=True,
+            )
             session_lock.release()
             raise
         except BaseException:
@@ -249,7 +277,26 @@ async def send_message(
 
             async def _stream():
                 try:
-                    db.begin_turn(request.session_id, request.message, picked)
+                    try:
+                        db.begin_turn(
+                            request.session_id,
+                            request.message,
+                            picked,
+                            request.replace_from,
+                        )
+                    except sqlite3.Error as exc:
+                        if not is_disk_full(exc):
+                            raise
+                        # The stream has begun: cutting it reads as a lost
+                        # connection, and the app would keep reconnecting.
+                        logger.error("Could not save the message: %s", exc)
+                        yield _sse(
+                            {
+                                "type": "error",
+                                "content": disk_full_message(full_drive(exc)),
+                            }
+                        )
+                        return
                     _set_provisional_title(db, request.session_id, request.message)
                     # The detached lifecycle owns producer + persistence;
                     # this subscriber only relays buffered and live events.
@@ -300,6 +347,7 @@ async def send_message(
                         model_messages=model_messages or None,
                         ends_turn=True,
                         failed=bool(turn_box.get("failed")),
+                        answered=bool(response_text and turn_box.get("answered")),
                     )
                     if "recording" in turn_box:
                         turn_box["recording"].link_message(msg_id)
@@ -339,6 +387,8 @@ async def send_message(
                 )
             finally:
                 _record_run_outcome(db, request.session_id, run_status)
+                if request.replace_from is not None:
+                    _spawn_background(asyncio.to_thread(forget_replaced_turns, db))
                 session_lock.release()
     finally:
         if holds_turn:
@@ -784,7 +834,7 @@ async def list_permissions():
     """Every chat not in ask, or with "always allow" grants, for Settings.
 
     ``default_mode`` is the mode a new chat starts in (``full_access``, else
-    ``auto_mode``, in config).
+    ``ask_mode``, in config, else auto).
     ``saved`` lists the grants kept for every chat; an unreadable file is a 500
     that names it, never an empty list.
     """
@@ -855,7 +905,7 @@ async def remove_saved_grants(key: Optional[str] = None):
     response_model_exclude_unset=True,
 )
 async def set_default_permission_mode(body: PermissionModeRequest):
-    """Set the mode new chats start in: ``full_access`` and ``auto_mode`` in
+    """Set the mode new chats start in: ``full_access`` and ``ask_mode`` in
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
@@ -882,7 +932,7 @@ async def set_default_permission_mode(body: PermissionModeRequest):
             GaiaConfig.save_keys,
             {
                 "full_access": body.mode == session_permissions.MODE_FULL_ACCESS,
-                "auto_mode": body.mode == session_permissions.MODE_AUTO,
+                "ask_mode": body.mode == session_permissions.MODE_ASK,
             },
         )
     except (GaiaConfigError, OSError) as exc:

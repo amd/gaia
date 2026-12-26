@@ -61,6 +61,15 @@ struct NoPdftotextOnPath {
     NoPdftotextOnPath() { setenv("PATH", "/nonexistent-gaia-test", 1); }
     ~NoPdftotextOnPath() { setenv("PATH", saved.c_str(), 1); }
 };
+
+// Puts a folder first on PATH for one test, and restores PATH after.
+struct PathPrefix {
+    std::string saved = std::getenv("PATH") ? std::getenv("PATH") : "";
+    explicit PathPrefix(const fs::path& dir) {
+        setenv("PATH", (dir.string() + ":" + saved).c_str(), 1);
+    }
+    ~PathPrefix() { setenv("PATH", saved.c_str(), 1); }
+};
 #endif
 
 const fs::path kNorthwind =
@@ -366,6 +375,32 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
     const json r = registry.executeTool("index_document", {{"path", kNorthwind.string()}});
     EXPECT_EQ(r.value("status", ""), "success") << r.dump();
     EXPECT_FALSE(r.contains("failed")) << r.dump();
+}
+#endif
+
+#ifndef _WIN32
+TEST(DocumentIndexTest, ALockedPdfTellsTheAgentToAskForThePassword) {
+    TempDir d;
+    const std::string pdf = d.write("locked.pdf", "%PDF-1.4\n");
+    // A stand-in pdftotext that fails the way poppler does on a locked PDF.
+    const fs::path bin = d.path / "bin";
+    fs::create_directories(bin);
+    std::ofstream(bin / "pdftotext")
+        << "#!/bin/sh\necho 'Command Line Error: Incorrect password' >&2\nexit 1\n";
+    fs::permissions(bin / "pdftotext",
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec,
+                    fs::perm_options::replace);
+    PathPrefix path(bin);
+    try {
+        DocumentIndex::extractPages(pdf);
+        FAIL() << "a locked PDF was read";
+    } catch (const std::runtime_error& e) {
+        const std::string why = e.what();
+        EXPECT_NE(why.find("locked.pdf"), std::string::npos) << why;
+        EXPECT_NE(why.find("password-protected"), std::string::npos) << why;
+        EXPECT_NE(why.find("save an unlocked copy"), std::string::npos) << why;
+        EXPECT_NE(why.find("Never guess or try passwords"), std::string::npos) << why;
+    }
 }
 #endif
 
@@ -1296,6 +1331,85 @@ TEST(OfficeReaderHardeningTest, WordFilesGetTheSameChecks) {
     const std::string damagedErr = extractError(damaged);
     EXPECT_NE(damagedErr.find("Can't read Word file damaged.docx"), std::string::npos) << damagedErr;
     EXPECT_EQ(damagedErr.find(d.path.filename().string()), std::string::npos) << damagedErr;
+}
+
+std::string docxBodyText(const TempDir& d, const std::string& body) {
+    const std::string docx = writeBinary(
+        d.path / "body.docx",
+        buildStoredZip({{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"}}));
+    std::vector<std::pair<int, std::string>> pages;
+    EXPECT_EQ(extractError(docx, &pages), "");
+    return pages.empty() ? "" : pages[0].second;
+}
+
+TEST(DocxTextTest, CharactersStoredAsElementsAreKept) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0199</w:t></w:r></w:p>"), "555-0199\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>2019</w:t><w:noBreakHyphen /><w:t>2021</w:t></w:r></w:p>"),
+              "2019-2021\n");
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Invoice</w:t><w:ptab w:relativeTo="margin" w:alignment="right" )"
+                              R"(w:leader="none"/><w:t>42</w:t></w:r></w:p>)"),
+              "Invoice\t42\n");
+}
+
+TEST(DocxTextTest, TabStopDefinitionsAddNoText) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>)"
+                              R"(<w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>)"),
+              "A\tB\n");
+}
+
+TEST(DocxTextTest, TrackedMoveIsReadOnceAtItsNewPlace) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>A.</w:t></w:r><w:moveFrom w:id="1" w:author="a>b"><w:r>)"
+                              R"(<w:t>Pay 100.</w:t><w:noBreakHyphen/></w:r></w:moveFrom></w:p>)"
+                              R"(<w:p><w:r><w:t>B.</w:t></w:r><w:moveTo w:id="2" w:author="me"><w:r>)"
+                              R"(<w:t>Pay 100.</w:t></w:r></w:moveTo></w:p>)"),
+              "A.\nB.Pay 100.\n");
+}
+
+TEST(DocxTextTest, MoveMarkersWithoutContentSwallowNothing) {
+    TempDir d;
+    // Word marks a moved paragraph with an empty <w:moveFrom/> in its properties.
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:moveFromRangeStart w:id="1" w:name="move1"/><w:pPr><w:rPr>)"
+                              R"(<w:moveFrom w:id="2" w:author="me"/></w:rPr></w:pPr><w:r><w:t>Kept.</w:t></w:r>)"
+                              R"(<w:moveFrom w:id="3"><w:r><w:t>Moved.</w:t></w:r></w:moveFrom>)"
+                              R"(<w:moveFromRangeEnd w:id="1"/></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
+              "Kept.\nAfter.\n");
+}
+
+TEST(DocxTextTest, UnclosedMoveKeepsTheRestOfTheDocument) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
+                              R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
+                              R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)"),
+              "One.\nTwo.\nThree.\n");
+    std::string many;
+    for (int i = 0; i < 200000; ++i) many += "<w:moveFrom>";
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(docxBodyText(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom"), "End.\n");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+TEST(DocxTextTest, LineBreaksBecomeNewlines) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100\n");
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Page one</w:t><w:br w:type="page"/><w:t>Page two</w:t>)"
+                              R"(<w:cr/><w:t>End</w:t></w:r></w:p>)"),
+              "Page one\nPage two\nEnd\n");
+}
+
+TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Before.</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps">)"
+                              R"(<w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p>)"
+                              R"(</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox>)"
+                              R"(<w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></v:textbox>)"
+                              R"(</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>)"
+                              R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
+              "Before.Boxed.\n\nAfter.\n");
+    // An unclosed fallback keeps the rest of the document.
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)"), "Kept.\n");
 }
 
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {

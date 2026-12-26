@@ -28,8 +28,8 @@ Drag files into the chat, or attach them with **+** in the message box, and ask 
 |----------|---------|
 | **Documents** | PDF, Word, PowerPoint, Excel, TXT, Markdown |
 | **Data** | CSV, JSON, XML, YAML, HTML |
-| **Code** | Python, JavaScript, TypeScript, Java, C/C++, Go, Rust, Ruby, Shell |
-| **Config** | INI, CFG, TOML |
+| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |
+| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |
 
 </Accordion>
 
@@ -76,6 +76,21 @@ The list shows the open chat's documents first, under **In this chat**, then the
 rest under **Other documents**. Each row has the name, then its size, when it
 was added and which other chats use it. The buttons at the row's end open its
 folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.
+
+</Accordion>
+
+<Accordion title="Editing a document after you attach it">
+
+A document you added by its path or from the file browser is read from where it
+is on your PC. Edit and save it, and GAIA reads it again before it answers your
+next message, so you don't have to add it again.
+
+A file you dropped, attached in the message box, or picked with your PC's own
+file window is a copy that GAIA keeps. Changes to your original don't reach the
+copy: add the file again and remove the old one.
+
+If a document was moved, renamed or deleted, or another program has it locked,
+GAIA says it can't read it instead of answering from its old text.
 
 </Accordion>
 
@@ -453,7 +468,7 @@ PC running GAIA, not over mobile access.
 
 ## Undo a turn
 
-Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. Changes made by shell commands, Python snippets or connected tools may not be tracked; the answer lists them.
+Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.
 
 <AccordionGroup>
 <Accordion title="What Undo does, and when it refuses">
@@ -468,12 +483,11 @@ since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
 
-Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
-changes yet, so its answers show no Undo or Review changes buttons. For the
-same kind of reason, **Context & performance** says that Fast
-and light doesn't report what fills its context, unless its requests were
-counted, by Lemonade for a local model or by the provider for an online one:
-then it shows that count.
+Undo works with both agents, Fast and light and Full-featured.
+
+On Fast and light, **Context & performance** says that the agent doesn't report
+what fills its context, unless its requests were counted, by Lemonade for a
+local model or by the provider for an online one: then it shows that count.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS
@@ -487,9 +501,8 @@ Folders**.
 
 GAIA can't copy what a shell command, a Python snippet or a connected (MCP)
 tool is about to change. When a turn ran one that could have changed files,
-the answer says so — "GAIA ran 2 Python snippets. Undo only restores files
-GAIA edited itself, so anything they changed or installed stays." — and lists
-them, identical ones once. A snippet or script is left out only when GAIA can
+the answer says **Undo doesn't cover 2 commands**. Click that to read why and
+see each one, identical ones once. A snippet or script is left out only when GAIA can
 tell from its code that it just reads files, and no files changed in the folders
 it ran in. When in doubt — a library GAIA doesn't know, a file opened in a mode
 it can't read off the code — it is listed.
@@ -497,8 +510,14 @@ it can't read off the code — it is listed.
 A plain shell delete of named files in your workspace, such as `del notes.txt`,
 `rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those
 files first, so they show as deleted files with a diff and Undo puts them back.
-A delete with a wildcard, a variable, a folder or a file outside the workspace
-is still listed as a command Undo can't reverse.
+On Full-featured, a delete with a wildcard, a variable, a folder or a file
+outside the workspace is still listed as a command Undo can't reverse.
+
+Fast and light copies more: files a plain command deletes, moves, renames,
+copies over or writes with `>` can be undone too, wildcards and folders
+included, up to 64 MB a file and 1,000 files or 128 MB of folders for one
+command. That needs Git Bash on Windows; without it, every command that may
+write is listed.
 
 A Python snippet or script that may change files gets the same care for the
 folders its code names by full path, such as a "tidy my inbox folder" snippet
@@ -516,7 +535,8 @@ A step that never ran says why. "You declined" means you said no at a prompt,
 "Timed out" means nobody answered it, "Not run, not needed for this request"
 means GAIA judged the step unnecessary, and "Blocked by GAIA" means one of
 GAIA's own rules stopped it without asking. A finished turn's line says how many
-steps failed, for example "Ran 3 commands, 1 failed".
+steps failed, for example "Ran 3 commands, 1 failed". It counts only the files
+GAIA really wrote. A save cut off when GAIA closed says it "didn't finish".
 
 </Accordion>
 
@@ -540,7 +560,8 @@ The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, 
   **Documents** and **Skills**, then your chats. Memory opens as a page;
   Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
-  **Needs you** at the top holds chats waiting on a permission or a question;
+  **Needs you** at the top holds chats waiting on a permission or a question, and a chat
+  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;
   **Pinned** comes next, then Today, Yesterday, Previous 7 days
   and older. A mark and a word on each chat say how it stands: **Working**,
   **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps
@@ -563,7 +584,8 @@ The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, 
 <Accordion title="The bottom of the sidebar">
 
 Here you see where answers are generated right now (the place, such as Local or
-Fireworks AI, above the model's name; hover for the full text), then notifications,
+Fireworks AI, above the model's name, which wraps onto a second line rather than
+being cut off; hover for the full text and the model's exact ID), then notifications,
 mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS).
 
 </Accordion>
@@ -571,8 +593,9 @@ mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS)
 <Accordion title="Chat icons">
 
 - When GAIA names a chat, it also gives it a small colored icon, such as a plane for
-  a trip or a bug for a code problem. It comes with the title, in the same request, so nothing
-  extra is sent. If the model names no icon, GAIA picks one from the words in the title. Older chats
+  a trip or a bug for a code problem. No extra request is sent
+  for it: most models name it along with the title. If the model names no icon, or is too small to be
+  asked for one (Qwen3.5 2B), GAIA picks one from the words in the title. Older chats
   get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.
 - While a chat works, waits for you or has failed, that status shows in the icon's place.
 - To change one, right-click the chat (on a phone, tap **⋯**) and choose **Change icon**,
@@ -648,5 +671,6 @@ you from it stays under **About you** in Memory. The chat menus and the
 | `Ctrl+Shift+B` | Show or hide the [browser pane](/guides/agent-ui/desktop#browser-pane) (desktop app) |
 | `Ctrl+Shift+S` | [Select an element](/guides/agent-ui/desktop#send-page-elements-to-the-chat) in the browser pane |
 | `` Ctrl+` `` | Show or hide the [terminal](/guides/agent-ui/desktop#terminal) (desktop app) |
+| `Ctrl` and `+`, `-` or `0` | [Zoom](/guides/agent-ui/desktop#text-size-and-zoom) in, out or back to normal size (desktop app) |
 
 On macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.

@@ -354,7 +354,7 @@ Register additional agents in `AGENT_MODELS` ([`src/gaia/api/agent_registry.py`]
 | Issue | Solution |
 |-------|----------|
 | "Model not found" | Confirm the model id is registered in `AGENT_MODELS` — `GET /v1/models` lists what's actually available |
-| "Agent processing failed" | Check the model server with `gaia daemon status`; start it with `gaia daemon start` |
+| HTTP 500 with `server_error` | The agent failed before it replied; the terminal running `gaia api` shows the cause. Check the model server with `gaia daemon status`; start it with `gaia daemon start` |
 | "Port already in use" | Stop existing server or use `--port` flag |
 | Streaming not working | Ensure `"stream": true` in request |
 

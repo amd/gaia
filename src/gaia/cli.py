@@ -1,7 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-import asyncio
 import inspect
 import json
 import logging
@@ -11,32 +10,19 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from gaia.agents.base.console import AgentConsole
-from gaia.agents.install_hints import (
-    gaia_extras_install_args,
-    missing_extra_hint,
-    pip_install_hint,
-)
+# Every command pays for what is imported here, `gaia -p` and `--version` too.
+# Import the agent framework, HTTP clients and Lemonade client where they are
+# used (tests/unit/cli/test_cli_startup_imports.py).
 from gaia.config import gaia_agents_dir
 from gaia.env import load_env
 from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.harness_cli import CLI_DEFAULT_HARNESS
 from gaia.harnesses import HARNESSES
 from gaia.llm import create_client
-from gaia.llm.lemonade_client import (
-    DEFAULT_LEMONADE_URL,
-    DEFAULT_MODEL_NAME,
-    DEFAULT_PORT,
-    LemonadeClient,
-    LemonadeClientError,
-    _get_lemonade_config,
-    resolve_lemonade_base_url,
-    resolve_local_chat_model,
-)
-from gaia.llm.lemonade_launcher import describe_start_hint
-from gaia.llm.providers.claude import DEFAULT_CLAUDE_MODEL
+from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
+from gaia.llm.lemonade_defaults import DEFAULT_LEMONADE_URL, DEFAULT_PORT
 from gaia.log_rotation import log_family
 from gaia.logger import get_logger
 from gaia.login_path import apply_login_path
@@ -58,6 +44,9 @@ from gaia.print_mode import READ_STDIN
 from gaia.tls import use_os_trust_store
 from gaia.version import version
 
+if TYPE_CHECKING:
+    from gaia.llm.lemonade_client import LemonadeClientError
+
 # Load environment variables from .env file
 load_env()
 
@@ -72,6 +61,12 @@ sys.path.append(str(parent_dir))
 
 def check_lemonade_health(host=None, port=None):
     """Check if Lemonade server is running and healthy using LemonadeClient."""
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        LemonadeClientError,
+        _get_lemonade_config,
+    )
+
     log = get_logger(__name__)
 
     # Use provided host/port, or get from env var, or use defaults
@@ -163,7 +158,11 @@ def initialize_lemonade_for_agent(
         if not success:
             sys.exit(1)
     """
-    from gaia.llm.lemonade_client import resolve_ctx_size
+    from gaia.llm.lemonade_client import (
+        LemonadeClientError,
+        _get_lemonade_config,
+        resolve_ctx_size,
+    )
     from gaia.llm.lemonade_manager import LemonadeManager
 
     # Use provided base_url, or host/port, or get from env var, or use defaults
@@ -228,7 +227,7 @@ def initialize_lemonade_for_agent(
 
 def _lemonade_answers(base_url: str | None = None) -> bool:
     """Whether the Lemonade Server a command uses answers its health check now."""
-    from gaia.llm.lemonade_client import running_embedded_lemonade_url
+    from gaia.llm.lemonade_client import LemonadeClient, running_embedded_lemonade_url
     from gaia.llm.lemonade_launcher import gaia_runs_lemonade
     from gaia.llm.lemonade_supervisor import _probe
 
@@ -291,7 +290,7 @@ class GaiaCliClient:
 
     def __init__(
         self,
-        model=DEFAULT_MODEL_NAME,
+        model=None,
         max_tokens=512,
         show_stats=False,
         logging_level="INFO",
@@ -299,6 +298,10 @@ class GaiaCliClient:
         use_claude=False,
         claude_model=None,
     ):
+        if model is None:
+            from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
+            model = DEFAULT_MODEL_NAME
         self.log = self.__class__.log  # Use the class-level logger for instances
         # Set the logging level for this instance's logger
         self.log.setLevel(getattr(logging, logging_level))
@@ -391,6 +394,8 @@ class GaiaCliClient:
 
             if use_interactive:
                 # Interactive mode using AgentSDK
+                import asyncio
+
                 config = AgentConfig(**config_kwargs)
                 chat = AgentSDK(config)
                 asyncio.run(chat.start_interactive_session())
@@ -419,7 +424,7 @@ class GaiaCliClient:
             sys.exit(1)
 
 
-def _probe_error_is_unreachable(err: LemonadeClientError) -> bool:
+def _probe_error_is_unreachable(err: "LemonadeClientError") -> bool:
     """True when a device probe failed only because Lemonade isn't reachable
     yet (connection refused / timeout), not because the server errored."""
     import requests
@@ -490,7 +495,12 @@ def device_chat_model(device: str) -> str:
     twin, or Gemma when it has none.
     """
     from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
-    from gaia.llm.lemonade_client import NPU_TWINS, runs_on_npu
+    from gaia.llm.lemonade_client import (
+        DEFAULT_MODEL_NAME,
+        NPU_TWINS,
+        resolve_local_chat_model,
+        runs_on_npu,
+    )
 
     model = resolve_local_chat_model()
     if device == "npu":
@@ -538,6 +548,8 @@ def resolve_device_run(device: str, device_was_explicit: bool, log) -> tuple:
     An explicit NPU that isn't there exits (``resolve_effective_device``); an
     unreachable Lemonade skips the probe, and the load reports it instead.
     """
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
     try:
         devices = LemonadeClient(verbose=False).get_system_info().get("devices", {})
         device = resolve_effective_device(device, device_was_explicit, devices)
@@ -707,6 +719,8 @@ async def async_main(action, **kwargs):
                     "   ℹ️  NPU mode requires: gaia init --profile npu", file=sys.stderr
                 )
 
+            from gaia.llm.lemonade_client import resolve_lemonade_base_url
+
             # Create configuration with CLI values
             config = GaiaAgentConfig(
                 use_claude=kwargs.get("use_claude", False),
@@ -800,6 +814,8 @@ async def async_main(action, **kwargs):
         index_file = kwargs.get("index")
         rag_documents = [index_file] if index_file else None
 
+        from gaia.llm.lemonade_client import resolve_local_chat_model
+
         config = TalkConfig(
             whisper_model_size=kwargs.get("whisper_model_size", "base"),
             audio_device_index=kwargs.get(
@@ -835,6 +851,8 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
+        from gaia.llm.lemonade_client import LemonadeClientError
+
         try:
             stats = client.get_stats()
         except (LemonadeClientError, ConnectionError) as e:
@@ -861,6 +879,8 @@ async def async_main(action, **kwargs):
 
 
 def run_cli(action, **kwargs):
+    import asyncio
+
     return asyncio.run(async_main(action, **kwargs))
 
 
@@ -922,6 +942,7 @@ def _registry_with_agent(agent_id: str):
 
 def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     """Run ``gaia chat --agent <id>`` on an agent *registry* already holds."""
+    from gaia.llm.lemonade_client import resolve_lemonade_base_url
 
     debug = kwargs.get("debug", False)
     create_kwargs = {
@@ -1124,6 +1145,11 @@ def _launch_agent_ui(
         print(f"\nError: {e}")
         sys.exit(64)
     except ImportError as e:
+        from gaia.agents.install_hints import (
+            gaia_extras_install_args,
+            pip_install_hint,
+        )
+
         print(f"\nMissing dependencies for Agent UI: {e}")
         print("\n   The Agent UI requires extra dependencies that are not installed.")
         print("   Install them with:\n")
@@ -1179,6 +1205,8 @@ def _launch_interactive_cli(log=None):
         except ImportError:
             # The agent ships as its own binary: chat with it through the daemon.
             sys.exit(_gaia_chat_relay({}))
+
+        from gaia.llm.lemonade_client import resolve_lemonade_base_url
 
         config = GaiaAgentConfig(
             base_url=base_url or resolve_lemonade_base_url(),
@@ -1342,7 +1370,11 @@ def _tool_patterns(value: str) -> list[str]:
     return names
 
 
-def build_parser():
+#: ``gaia skill``'s line in ``gaia -h``, as gaia.skills.cli registers it.
+_SKILL_HELP = "Author and manage agent skills (SKILL.md capabilities)"
+
+
+def build_parser(argv=None):
     """Build and return the root argparse parser."""
     import argparse
 
@@ -1402,7 +1434,8 @@ def build_parser():
         default=None,
         metavar="PROMPT",
         help="Run the GAIA agent once on PROMPT, print the answer and exit "
-        "(reads the prompt from stdin when PROMPT is omitted). Runs gaiacpp, "
+        "(reads the prompt from stdin when PROMPT is omitted; gaiacpp also takes "
+        "text piped in beside PROMPT). Runs gaiacpp, "
         "the native agent, unless --harness says otherwise, and also takes "
         "gaiacpp's own -p switches (see `gaiacpp --help`)",
     )
@@ -4056,9 +4089,12 @@ afterwards (or `swebench <run_dir>` does, later).
 
     # Skills runtime (issue #888) — SKILL.md discovery, scaffolding, and
     # import/export. The subparser tree lives in gaia.skills.cli.
-    from gaia.skills import cli as skills_cli
+    if argv is None or "skill" in argv:
+        from gaia.skills import cli as skills_cli
 
-    skills_cli.add_subparser(subparsers)
+        skills_cli.add_subparser(subparsers)
+    else:
+        subparsers.add_parser("skill", help=_SKILL_HELP)
 
     # gaia project trust {list|add|decline|forget}, alias gaia trust
     from gaia import project_trust_cli
@@ -4437,7 +4473,10 @@ afterwards (or `swebench <run_dir>` does, later).
 def _serve_gateway(args):
     """gaia eval tasks gateway: the model gateway, in the foreground."""
     from gaia.eval.bench.gateway import Gateway
-    from gaia.llm.lemonade_client import resolve_lemonade_api_key
+    from gaia.llm.lemonade_client import (
+        resolve_lemonade_api_key,
+        resolve_lemonade_base_url,
+    )
 
     upstream = resolve_lemonade_base_url(args.upstream)
     gateway = Gateway(
@@ -4811,6 +4850,8 @@ def _handle_eval_tasks(args):
                 "(e.g. fireworks.glm-5p3-flash)."
             )
             sys.exit(2)
+        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
         model = args.model or DEFAULT_MODEL_NAME
         only = [t.strip() for t in (args.tasks or "").split(",") if t.strip()]
         instances = [i.strip() for i in (args.instances or "").split(",") if i.strip()]
@@ -5182,6 +5223,8 @@ def _handle_schedule(args):
     if action == "run":
         from datetime import datetime, timezone
 
+        from gaia.llm.lemonade_client import LemonadeClientError
+
         try:
             schedule = store.get(args.name)
         except KeyError as exc:
@@ -5363,11 +5406,10 @@ def main(argv=None):
 
     log_manager = configure()
 
-    use_os_trust_store()
-    parser = build_parser()
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser(argv)
     log = get_logger(__name__)
 
-    argv = sys.argv[1:] if argv is None else list(argv)
     retired = _retired_command_message(argv, parser)
     if retired:
         parser.exit(2, f"gaia: error: {retired}\n")
@@ -5394,6 +5436,17 @@ def main(argv=None):
             f'`gaia -p "<prompt>" {print_passthrough[0]}`.'
         )
     apply_login_path()  # after parsing, so --version and -h skip the shell
+    harness = args.print_harness or CLI_DEFAULT_HARNESS
+    starts_native = (
+        harness != "gaiapy"
+        and not args.action
+        and not args.ui
+        and (args.print_prompt is not None or args.cli)
+    )
+    # Before any HTTPS. It imports requests, so a native run leaves it to
+    # print_mode._start_server, the first thing there that may use the network.
+    if not starts_native:
+        use_os_trust_store()
     if args.action == "engineering":
         from gaia.engineering.cli import run as run_engineering
 
@@ -5445,7 +5498,6 @@ def main(argv=None):
         )
     if args.print_harness is not None and args.print_prompt is None and not args.cli:
         parser.error("--harness applies to -p and --cli.")
-    harness = args.print_harness or CLI_DEFAULT_HARNESS
     if args.print_prompt is not None:
         if args.action:
             parser.error("-p runs one prompt on its own; it takes no subcommand.")
@@ -6053,7 +6105,14 @@ Let me know your answer!
 
     # Handle model download command
     if args.action == "download":
-        from gaia.llm.lemonade_client import AGENT_PROFILES, MODELS
+        from gaia.agents.base.console import AgentConsole
+        from gaia.llm.lemonade_client import (
+            AGENT_PROFILES,
+            MODELS,
+            LemonadeClient,
+            LemonadeClientError,
+        )
+        from gaia.llm.lemonade_launcher import describe_start_hint
 
         log.info(f"Download models command - agent: {args.agent}")
         verbose = getattr(args, "verbose", False)
@@ -6552,12 +6611,9 @@ Let me know your answer!
         if getattr(args, "eval_command", None) == "code":
             from gaia.eval.code_bench import run, save, scorecard
             from gaia.eval.session_eval import TUIDriver
+            from gaia.home import tui_home
 
-            control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
-                "control.json",
-            )
+            control = args.control or str(tui_home() / "control.json")
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
@@ -6618,6 +6674,7 @@ Let me know your answer!
         if getattr(args, "eval_command", None) == "sessions":
             from gaia.eval.session_dataset import build_dataset
             from gaia.eval.session_eval import TUIDriver, run, save, scorecard
+            from gaia.home import tui_home
 
             out_dir = Path(
                 args.out or f"eval/results/sessions-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -6634,11 +6691,7 @@ Let me know your answer!
                 print(f"[OUTPUT] {path.resolve()}")
                 return
 
-            control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
-                "control.json",
-            )
+            control = args.control or str(tui_home() / "control.json")
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
@@ -6852,6 +6905,7 @@ Let me know your answer!
         if args.check:
             from gaia.config import GaiaConfigError
             from gaia.installer.init_command import check_setup_status
+            from gaia.llm.lemonade_client import LemonadeClientError
             from gaia.llm.model_fit import ModelFitError
 
             try:
@@ -6999,7 +7053,10 @@ def kill_lemonade() -> int:
     """
     from urllib.parse import urlparse
 
-    from gaia.llm.lemonade_client import configured_lemonade_url
+    from gaia.llm.lemonade_client import (
+        configured_lemonade_url,
+        resolve_lemonade_base_url,
+    )
     from gaia.llm.lemonade_embedded import EmbeddedLemonade, EmbeddedLemonadeError
 
     if configured_lemonade_url() is None:
@@ -7846,7 +7903,10 @@ def handle_gateway_command(args):
         remember_token,
     )
     from gaia.llm.hybrid import is_hybrid_model
-    from gaia.llm.lemonade_client import CloudModelUnavailableError
+    from gaia.llm.lemonade_client import (
+        CloudModelUnavailableError,
+        LemonadeClientError,
+    )
 
     action = getattr(args, "gateway_action", None)
     if not action:
@@ -8601,64 +8661,41 @@ def _bootstrap_chat():
 
 # ---- Bootstrap: LLM-assisted profile inference ----
 
-_INFER_PROMPT = """\
-You are analyzing a user's computing environment to generate personalized profile insights.
-
-Based on the data below, generate 5-10 concise profile facts about this user. Focus on:
-- Professional role or domain (e.g. software developer, data scientist, designer)
-- Key technologies, languages, and tools they regularly use
-- Technical interests and areas of focus
-- Non-technical interests or hobbies (if clearly evident)
-
-Raw data:
-{sections}
-
-Respond with a JSON array of insight objects. Each object must have:
-  "content"    - A clear, specific fact about the user (1 sentence, ≤120 chars)
-  "confidence" - Float 0.0–1.0 (how confident you are, given the evidence)
-  "domain"     - One of: "work", "technical", "personal", "general"
-
-Rules:
-- Only state what the data clearly supports — do not guess.
-- Skip generic facts that apply to almost everyone.
-- Return ONLY the JSON array, no other text, no markdown fences.
-
-Example output:
-[
-  {{"content": "Primarily a Python developer with strong AI/ML focus", "confidence": 0.9, "domain": "work"}},
-  {{"content": "Regularly contributes to open-source projects on GitHub", "confidence": 0.8, "domain": "technical"}}
-]"""
-
 _INFER_REFRESH_DAYS = 30  # Re-run LLM inference after this many days
 
 
-def _collect_signal(source_key: str, scanner):
-    """Run `scanner` unless this platform has no branch for `source_key`.
+def _scanner_failure(source_key: str, exc: Exception) -> str:
+    return f"  '{source_key}' scan failed, continuing without it: {exc}"
 
-    Applies the same platform gate as ``scan_all``, which a direct scanner call
-    bypasses — otherwise an unsupported source is indistinguishable from a user
-    who genuinely has nothing to find.
 
-    Args:
-        source_key: A discovery source name as used by ``scan_all``.
-        scanner: Zero-argument callable returning the scanner's fact dicts.
+def _local_inference_model() -> str:
+    """The local model profile inference runs on; RuntimeError says how to get one."""
+    from gaia.llm.lemonade_launcher import describe_start_hint
+    from gaia.llm.local_model import (
+        LocalModelError,
+        LocalModelNotDownloadedError,
+        LocalModelUncheckedError,
+        local_chat_model,
+    )
 
-    Returns:
-        The scanner's fact dicts, or [] after printing why there are none.
-    """
-    from gaia.agents.base.discovery import covered_by_twin, unsupported_reason
-
-    if covered_by_twin(source_key):
-        return []
-    reason = unsupported_reason(source_key)
-    if reason:
-        print(f"\n  Skipped: {reason}")
-        return []
     try:
-        return scanner()
-    except Exception as e:
-        print(f"\n  '{source_key}' scan failed, continuing without it: {e}")
-        return []
+        return local_chat_model()
+    except LocalModelUncheckedError as e:
+        raise RuntimeError(
+            f"Profile inference runs only on a local model, and {e} ({e.__cause__}).\n"
+            f"  Make sure Lemonade Server is running. {describe_start_hint().instruction}"
+        ) from e
+    except LocalModelNotDownloadedError as e:
+        raise RuntimeError(
+            f"Profile inference runs only on a local model, and {e}.\n"
+            "  Run `gaia init` to download a chat model, then try again."
+        ) from e
+    except LocalModelError as e:
+        raise RuntimeError(
+            f"Profile inference runs only on a local model, and {e}.\n"
+            "  Choose a local one with `gaia config set default_model <model>`, "
+            "then try again."
+        ) from e
 
 
 def _bootstrap_infer():
@@ -8676,6 +8713,7 @@ def _bootstrap_infer():
         parse_inferred_insights,
     )
     from gaia.agents.base.memory_store import MemoryStore
+    from gaia.agents.base.profile_inference import build_prompt, collect_sections
 
     print("\n=== GAIA Memory — AI Profile Inference ===")
     print(
@@ -8724,6 +8762,9 @@ def _bootstrap_infer():
         # did not, or a broken store looks like "no facts yet".
         print(f"  Could not check for existing inferred facts: {e}")
 
+    # Before anything is read: a missing model would be downloaded on first use.
+    model = _local_inference_model()
+
     # Explicit consent for browser history access
     try:
         consent = input("  Read browser history for inference? [Y/n]: ").strip().lower()
@@ -8732,100 +8773,37 @@ def _bootstrap_infer():
         return
     use_browser = consent != "n"
 
-    print("\n  Collecting data...", end="", flush=True)
+    print("\n  Collecting data...")
     try:
         discovery = SystemDiscovery()
     except Exception as e:
         raise RuntimeError(f"Error initializing system discovery: {e}") from e
 
-    # --- Collect raw signals ---
     sections: list[str] = []
-
-    # 1. Browser history (top domains, visit counts)
-    if use_browser:
-        browser_results = _collect_signal(
-            "browser_history", lambda: discovery.scan_browser_history(days=30)
-        )
-        if browser_results:
-            # content is "Frequently visited: domain.com (N visits)"
-            lines = [f"  {item['content']}" for item in browser_results[:40]]
-            sections.append(
-                "BROWSER HISTORY (top domains, last 30 days):\n" + "\n".join(lines)
-            )
-
-    # 2. Installed applications
-    app_results = _collect_signal("installed_apps", discovery.scan_installed_apps)
-    apps = [
-        item["content"][len("Installed app: ") :].strip()
-        for item in app_results
-        if item.get("content", "").startswith("Installed app: ")
-    ]
-    if apps:
-        sections.append("INSTALLED APPS:\n  " + ", ".join(apps))
-
-    # 3. Git identity (name / employer domain — not raw email)
-    git_results = _collect_signal("git_identity", discovery.scan_git_identity)
-    git_lines = [
-        f"  {item['content']}"
-        for item in git_results
-        if not item.get("sensitive") and item.get("content")
-    ]
-    if git_lines:
-        sections.append("GIT IDENTITY:\n" + "\n".join(git_lines))
-
-    # 4. Project languages / manifests (non-sensitive)
-    manifest_results = _collect_signal(
-        "project_manifests", discovery.scan_project_manifests
-    )
-    manifest_lines = [
-        f"  {item['content']}"
-        for item in manifest_results[:10]
-        if not item.get("sensitive") and item.get("content")
-    ]
-    if manifest_lines:
-        sections.append("PROJECT MANIFESTS (sample):\n" + "\n".join(manifest_lines))
-
-    # 5. App launch frequency — covers consumer apps like Spotify and Outlook
-    usage_results = _collect_signal(
-        "windows_userassist", discovery.scan_windows_userassist
-    ) + _collect_signal("macos_app_usage", discovery.scan_macos_app_usage)
-    if usage_results:
-        lines = [f"  {item['content']}" for item in usage_results[:20]]
-        sections.append(
-            "FREQUENTLY LAUNCHED APPS (actual usage frequency):\n" + "\n".join(lines)
-        )
-
-    # 6. Recent file type patterns
-    filetype_results = _collect_signal(
-        "recent_file_types", discovery.scan_recent_file_types
-    )
-    if filetype_results:
-        lines = [f"  {item['content']}" for item in filetype_results]
-        sections.append("RECENT FILE TYPES (work patterns):\n" + "\n".join(lines))
-
-    # 7. Gaming and media
-    gaming_results = _collect_signal(
-        "gaming_and_media", discovery.scan_gaming_and_media
-    )
-    if gaming_results:
-        lines = [f"  {item['content']}" for item in gaming_results]
-        sections.append("GAMING AND MEDIA:\n" + "\n".join(lines))
-
-    print(" done.")
+    # Personal files stay out: nothing here asks before reading them.
+    for line in collect_sections(
+        discovery,
+        sections,
+        include_browser=use_browser,
+        include_personal_files=False,
+        on_failure=_scanner_failure,
+    ):
+        print(f"  {line}")
 
     if not sections:
         print("\n  No data collected for inference.  Nothing to process.")
         return
 
     # --- Build and send LLM prompt ---
-    prompt_sections = "\n\n".join(sections)
-    prompt = _INFER_PROMPT.format(sections=prompt_sections)
+    prompt = build_prompt(sections)
 
     print(
-        "  Calling local LLM for insights (this may take ~30s)...", end="", flush=True
+        f"  Calling local LLM ({model}) for insights (this may take ~30s)...",
+        end="",
+        flush=True,
     )
     try:
-        llm = create_client()
+        llm = create_client(model=model)
         raw_response = llm.chat(
             [{"role": "user", "content": prompt}],
             temperature=0.2,
@@ -8836,6 +8814,8 @@ def _bootstrap_infer():
             raw_response = "".join(raw_response)
     except Exception as e:
         print()
+        from gaia.llm.lemonade_launcher import describe_start_hint
+
         raise RuntimeError(
             f"LLM call failed: {e}\n"
             f"  Make sure Lemonade Server is running. {describe_start_hint().instruction}"
@@ -9331,6 +9311,8 @@ def _diag_lemonade_server_log():
 
     None when GAIA runs its own Lemonade: its ``lemond.log`` is bundled as a file.
     """
+    import asyncio
+
     from gaia.config import GaiaConfigError
     from gaia.llm import lemonade_choice as choice
     from gaia.llm.lemonade_logs import MAX_LINES, read_lemonade_log
@@ -11621,6 +11603,8 @@ def _exit_mcp_server_unavailable(what: str, error: ImportError) -> None:
     print(f"❌ Error: Could not load {what}")
     print(f"   {error}")
     if (error.name or "").split(".")[0] == "mcp":
+        from gaia.agents.install_hints import missing_extra_hint
+
         print(f"   {missing_extra_hint('mcp')}")
     sys.exit(1)
 

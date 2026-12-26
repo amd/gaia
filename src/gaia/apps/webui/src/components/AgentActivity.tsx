@@ -33,7 +33,7 @@ import {
     Clock,
     type LucideIcon,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { drawMarkdown } from './render/drawMarkdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
@@ -211,7 +211,7 @@ function toolFallbackLabel(step: AgentStep, t: Translate, title?: string): strin
     const meta = getToolMeta(step.tool, step);
     const label = title ?? meta.activeLabel;
     // The done-label ("Wrote file") would claim a failed, denied or stopped call succeeded.
-    const unfinished = step.success == null && !step.result;
+    const unfinished = neverFinished(step);
     return step.active
         ? say(t, meta.activeLabel)
         : step.skipped ? t('tool.notSaved')
@@ -220,7 +220,7 @@ function toolFallbackLabel(step: AgentStep, t: Translate, title?: string): strin
         : step.declined ? t('tool.declined', { label })
         : step.refused ? t('tool.refused', { label })
         : step.success === false ? t('tool.failed', { label: meta.activeLabel })
-        : unfinished ? t('tool.unfinished', { label: meta.activeLabel }) : say(t, meta.label);
+        : unfinished ? t('tool.unfinished', { label }) : say(t, meta.label);
 }
 
 /** The detail of a narration that only spells out the tool's id ("Running calculators/show tip calculator"), or null. */
@@ -262,7 +262,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
     // A present-tense narration alone would read as if a call that never ran had run; it says what was turned down.
-    if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped) && !step.active) {
+    // Nor may a save that was cut off read as one that is still going.
+    const cutOff = FILE_WRITING_TOOLS.has(bare ?? '') && neverFinished(step);
+    if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped || cutOff) && !step.active) {
         // Each language gets its own title, so a bracketed line brackets once.
         return t.compose((_, code) => {
             const own = plainTranslator(code);
@@ -712,7 +714,8 @@ const SUMMARY_KINDS = 3;
  * On a turn that went on and `answered`, a call that failed is said calmly ("1 didn't work",
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
-export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered = false): string {
+export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false): string {
+    const rows = worthSaying(all, answered);
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
 }
@@ -723,6 +726,31 @@ const TARGET_COUNTED_TOOLS = new Set([
     'tree', 'get_file_info', 'file_info', 'query_specific_file', 'index_document', 'read_email', 'analyze_image',
     'answer_question_about_image', 'download_file', 'browser_open',
 ]);
+
+/** Tools that leave a file behind: only the calls that worked are counted as done. */
+const FILE_WRITING_TOOLS = new Set(['write_file', 'edit_file', 'download_file']);
+
+const bareTool = (tool: string | undefined) => (tool ?? '').slice((tool ?? '').lastIndexOf('/') + 1);
+
+/** How GAIA got ready rather than what it did: left out of the line once a real step ran. Its rows stay. */
+const GETTING_READY_TOOLS = new Set(['load_skill', 'use_skill', 'unload_skill', 'list_skills', 'search_tools', 'update_plan']);
+
+/** Tools whose failed try is no news once another try answered instead; one that opens a page needs a later one. */
+const RETRIED_TOOLS = new Set(['search_web', 'fetch_page', 'fetch_webpage', 'browser_open']);
+
+/** The steps the line speaks for: what was done, without getting ready for it or a failed try another made up for. */
+function worthSaying(rows: ActivityRow[], answered: boolean): ActivityRow[] {
+    const worked = (r: ActivityRow) => r.type === 'tool' && r.success !== false && !declinedCall(r) && !r.timedOut && !r.skipped;
+    const madeUpFor = (r: ActivityRow, at: number) => r.success === false && !declinedCall(r) && !r.timedOut
+        && RETRIED_TOOLS.has(bareTool(r.tool))
+        && rows.some((o, i) => o.tool === r.tool && worked(o) && (i > at || bareTool(r.tool) !== 'browser_open'));
+    const said = answered ? rows.filter((r, i) => !madeUpFor(r, i)) : rows;
+    const gettingReady = (r: ActivityRow) => r.type === 'plan' || (worked(r) && GETTING_READY_TOOLS.has(bareTool(r.tool)));
+    return said.some((r) => worked(r) && !gettingReady(r)) ? said.filter((r) => !gettingReady(r)) : said;
+}
+
+/** A call with no outcome, on a turn that is over: it was cut off, maybe before it began. */
+const neverFinished = (step: AgentStep) => !step.active && step.success == null && !step.result;
 
 /** "searching web": a tool's action in the middle of a sentence. */
 function actionRef(tool: string | undefined, meta: ToolMeta): MessageRef {
@@ -739,7 +767,7 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
 }
 
 function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; tool?: string }[] = [];
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
     const notSaved = new Map<string, number>();
@@ -756,6 +784,9 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');
         else if (row.type === 'tool' && row.refused) label = ref('activity.gaiaRefused');
+        else if (row.type === 'tool' && FILE_WRITING_TOOLS.has(bareTool(row.tool)) && neverFinished(row)) {
+            label = ref('tool.unfinished', { label: getToolMeta(row.tool, row).activeLabel });
+        }
         else if (row.type === 'tool') {
             const skill = skillName(row);
             const meta = getToolMeta(row.tool, row);
@@ -777,13 +808,15 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
         // The same page read four times is one page: what it was read for is in the row.
         const target = counted ? (row.narration ?? row.detail ?? `#${row.id}`) : undefined;
+        const made = target && FILE_WRITING_TOOLS.has(bareTool(row.tool)) ? new Set(failures ? [] : [target]) : undefined;
         const seen = kinds.find((k) => k.id === id);
         if (seen) {
             seen.count += n;
             seen.failures += failures;
             if (target) seen.targets?.add(target);
+            made?.forEach((file) => seen.made?.add(file));
         }
-        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, tool: failedLabel ? row.tool : undefined });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -792,11 +825,14 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
     if (kinds.length === 0) return sayIn('activity.thoughtThrough');
     const phrase = (k: (typeof kinds)[number]): string => {
         const label = allFailed(k) ? k.failedLabel! : k.label;
-        const things = k.targets?.size ?? k.count;
+        // "Wrote 5 files, 4 failed" would claim four files nobody has.
+        const onlyMade = !!k.made && !allFailed(k);
+        const count = onlyMade ? k.count - k.failures : k.count;
+        const things = (onlyMade ? k.made : k.targets)?.size ?? count;
         let text: string;
-        if (things >= k.count) text = countedPhrase(label, k.count, sayIn);
+        if (things >= count) text = countedPhrase(label, count, sayIn);
         // "Read web page 4 times", not "Read 4 web pages", when it was one page.
-        else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: k.count });
+        else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: count });
         else text = countedPhrase(label, things, sayIn);
         const refused = k.tool ? notSaved.get(k.tool) : undefined;
         return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
@@ -1667,6 +1703,13 @@ function FlowDone({ step }: { step: AgentStep }) {
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
 function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
+    const note = useMemo(() => drawMarkdown({
+        remarkPlugins: [remarkGfm],
+        rehypePlugins: [rehypeRemoteImageLinks],
+        disallowedElements: [...SAFE_DISALLOWED_ELEMENTS],
+        urlTransform: safeUrlTransform,
+        children: text,
+    }), [text]);
     return (
         // An English note in the Arabic UI keeps its full stop at its own end.
         <div
@@ -1674,14 +1717,7 @@ function FlowNote({ text, className = 'flow-note' }: { text: string; className?:
             dir="auto"
             style={className === 'flow-note' ? undefined : { fontSize: '13px', color: 'var(--text-secondary)', padding: '2px 0' }}
         >
-            <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeRemoteImageLinks]}
-                disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
-                urlTransform={safeUrlTransform}
-            >
-                {text}
-            </ReactMarkdown>
+            {note}
         </div>
     );
 }

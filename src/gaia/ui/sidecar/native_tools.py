@@ -91,8 +91,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
     WRITE_FILES_PROMPT: "Writing files",
-    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
-    # words when it can, so this only names the wrapper itself.
+    # gaiacpp's wrapper for a held-back tool, when it doesn't say which.
     "call_tool": "Running a found tool",
 }
 
@@ -117,8 +116,18 @@ _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
 NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_search"}
 
 
+def unwrap_call_tool(tool: str, args: Any) -> Tuple[str, Any]:
+    """The held-back tool gaiacpp's ``call_tool`` ran, with its arguments; any other call unchanged."""
+    if tool == "call_tool" and isinstance(args, dict):
+        inner, inner_args = args.get("name"), args.get("arguments")
+        if isinstance(inner, str) and inner and inner != tool:
+            return inner, inner_args if isinstance(inner_args, dict) else {}
+    return tool, args
+
+
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
     """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    tool, args = unwrap_call_tool(tool, args)
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)
@@ -161,21 +170,33 @@ def _count(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
 
 
-def is_native_denied(tool: str, data: Any) -> bool:
-    """Whether *data* is a user-declined result from a gaiacpp tool."""
+def is_native_denied(data: Any) -> bool:
+    """Whether *data* says the call was turned down before it ran."""
     if not isinstance(data, dict):
         return False
-    err = data.get("error")
-    if isinstance(err, str) and _DENIED_BY_USER_RE.match(err.strip()):
+    if data.get("status") == "denied" or data.get("already_declined") is True:
         return True
-    if tool not in NATIVE_TOOL_NAMES:
-        return False
-    return data.get("status") == "denied" or data.get("already_declined") is True
+    err = data.get("error")
+    return isinstance(err, str) and bool(_DENIED_BY_USER_RE.match(err.strip()))
 
 
-def normalize_native_result(tool: str, data: Any) -> Any:
-    """Ensure a gaiacpp user-declined tool result carries ``status: "denied"``."""
-    if not is_native_denied(tool, data) or data.get("status") == "denied":
+def _is_unanswered(data: Any) -> bool:
+    """Whether gaiacpp says a call never ran because nobody answered its prompt."""
+    return (
+        isinstance(data, dict)
+        and data.get("status") == "error"
+        and data.get("not_executed") is True
+    )
+
+
+def normalize_native_result(data: Any) -> Any:
+    """Ensure a gaiacpp call that was turned down carries ``status: "denied"``.
+
+    One nobody answered also carries ``timed_out``, as the Python agent sends it.
+    """
+    if _is_unanswered(data):
+        return {**data, "status": "denied", "timed_out": True}
+    if not is_native_denied(data) or data.get("status") == "denied":
         return data
     return {**data, "status": "denied"}
 
@@ -208,12 +229,20 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
     """
     if not isinstance(data, dict):
         return None
-    if is_native_denied(tool, data):
+    if is_native_denied(data):
+        # The Python agent's sidecar words its own refusals, not all of them the user's.
+        if tool not in NATIVE_TOOL_NAMES and isinstance(data.get("summary"), str):
+            return None
         # GAIA's own redirect (read the file first, a guarded file): nobody was asked.
         if data.get("declined_by") == "agent":
             return "Not run: GAIA took another route"
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
+        if data.get("timed_out") and data.get("not_executed") is True:
+            return "Timed out with no answer. Nothing ran."
+        # Nobody answered, or a policy refused it: the generic path gives that reason.
+        if data.get("timed_out") or data.get("denied_by") == "policy":
+            return None
         return "Declined by user"
     if tool in ("web_fetch", "web_search") and data.get("error"):
         err = str(data["error"]).strip()

@@ -176,6 +176,41 @@ TEST(WaitForConditionTest, TheGaiaAgentWaitsForARealCommandAfterApproval) {
     EXPECT_NE(r.value("stdout", "").find("ready"), std::string::npos);
 }
 
+TEST(WaitForConditionTest, ACommandApprovedOneRunAtATimeIsNotPolled) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    for (const char* command : {"git push origin main", "gh auth token", "cd . && git -c a.b=c status"}) {
+        const json r = agent.toolRegistry().executeTool("wait_for_condition", json{{"command", command}});
+        const std::string error = r.value("error", "");
+        EXPECT_NE(error.find("approval each time"), std::string::npos) << r.dump();
+        EXPECT_NE(error.find("Run it once with bash_execute"), std::string::npos) << r.dump();
+        EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    }
+    EXPECT_EQ(asked, 0);
+}
+
+TEST(WaitForConditionTest, WithFullAccessAnyCommandIsPolled) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "the command needs a POSIX shell";
+    for (const bool atLaunch : {true, false}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.fullAccess = atLaunch;
+        GaiaAgent agent(cfgFor(mock), o);
+        if (!atLaunch) agent.setFullAccessCheck([] { return true; });
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const json r = agent.toolRegistry().executeTool("wait_for_condition", json{{"command", "echo $(echo ready)"}});
+        EXPECT_EQ(r.value("condition_met", false), true) << r.dump();
+    }
+}
+
 TEST(WaitForConditionTest, ADeclinedWaitDoesNotRun) {
     Workdir w;
     bench::MockLlmServer mock;

@@ -343,14 +343,15 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
 }
 
 std::string unavailableFeaturesPrompt(const std::string& modelId, const std::vector<std::string>& notOffered,
-                                      bool canTranscribe, bool hasMailTools, bool picturesOff, bool helpersOff) {
+                                      bool canTranscribe, bool hasMailTools, bool picturesOff, bool helpersOff,
+                                      bool hasBrowserPane) {
     std::vector<std::string> missing;
     if (!hasMailTools) missing.push_back("read or send email");
     if (!canTranscribe) missing.push_back("transcribe audio or video");
-    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects",
-                          "open pages in the browser pane"}) {
+    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects"}) {
         missing.push_back(f);
     }
+    if (!hasBrowserPane) missing.push_back("open pages in the browser pane");
     const auto spoken = [](const std::vector<std::string>& items) {
         std::string list;
         for (size_t i = 0; i < items.size(); ++i) {

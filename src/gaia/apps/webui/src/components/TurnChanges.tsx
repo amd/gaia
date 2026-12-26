@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useState } from 'react';
-import { AlertTriangle, FileDiff as FileDiffIcon, Undo2 } from 'lucide-react';
+import { AlertTriangle, FileDiff as FileDiffIcon, Info, Undo2 } from 'lucide-react';
 import * as api from '../services/api';
 import { useTurnChanges } from '../hooks/useTurnChanges';
 import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
@@ -26,7 +26,7 @@ interface TurnChangesProps {
 export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     const t = useT();
     const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
-    // An agent that keeps no record of a turn's changes (gaiacpp) simply shows nothing here.
+    // A turn that changed no files has no record.
     const unrecorded = !turn || (turn.files.length === 0 && !turn.incomplete);
     const [phase, setPhase] = useState<Phase>('idle');
     const [message, setMessage] = useState<string | null>(null);
@@ -105,8 +105,8 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
                     )}
                     {turn.incomplete && (
                         <QuietNote
-                            className="turn-changes-warning is-warning"
-                            icon={<AlertTriangle size={12} aria-hidden="true" />}
+                            className="turn-changes-warning"
+                            icon={<Info size={12} aria-hidden="true" />}
                             label={t('untracked.chip', { work: describeUntracked(turn.untracked, t) })}
                             text={untrackedWarning(turn.untracked, { also: count > 0 }, t)}
                         >

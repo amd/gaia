@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from gaia.disk_full import DISK_FULL, says_disk_full
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -83,6 +84,8 @@ NON_CHAT_LABELS = frozenset(
         "image-to-video",
         "3d",
         "audio-generation",
+        "voice-design",
+        "upscaling",
     }
 )
 _NETWORK_RE = re.compile(
@@ -98,10 +101,6 @@ _PERMANENT_NETWORK_RE = re.compile(
 # Windows' 260-character path limit; retrying can never get past it.
 _PATH_TOO_LONG_RE = re.compile(
     r"filename or extension is too long|winerror 206", re.IGNORECASE
-)
-_DISK_FULL_RE = re.compile(
-    r"no space|disk full|not enough (disk|space)|insufficient disk|enospc",
-    re.IGNORECASE,
 )
 
 
@@ -553,8 +552,8 @@ def error_kind(message: Optional[str]) -> Optional[str]:
         return None
     if _PATH_TOO_LONG_RE.search(message):
         return "path_too_long"
-    if _DISK_FULL_RE.search(message):
-        return "disk_full"
+    if says_disk_full(message):
+        return DISK_FULL
     if _NETWORK_RE.search(message):
         return "network"
     return "lemonade"

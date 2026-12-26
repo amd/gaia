@@ -80,6 +80,27 @@ describe("trusted input", () => {
     expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
   });
 
+  test("a click that leads to an address the pane refuses says so; a refused pop-up the page tried does not", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const onPress = (then) => cdp.send.mockImplementation((_method, p) => {
+      if (p && p.type === "mouseReleased") then();
+      return Promise.resolve({});
+    });
+    const event = { url: "file:///C:/notes.html", preventDefault: jest.fn() };
+    onPress(() => wc.emit("will-navigate", event));
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
+      code: "blocked_url",
+      message: expect.stringMatching(/only http and https pages/),
+    });
+    expect(event.preventDefault).toHaveBeenCalled();
+    onPress(() => {
+      wc.windowOpenHandler({ url: "http://127.0.0.1:5000/one" });
+      wc.windowOpenHandler({ url: "http://127.0.0.1:5000/two" });
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
+  });
+
   test("the page is watched for the press before it is sent, and asked after the release", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, POINT);
@@ -95,15 +116,69 @@ describe("trusted input", () => {
     expect(calls.invocationCallOrder[askAt]).toBeGreaterThan(sends.invocationCallOrder[releaseAt]);
   });
 
-  test("a click the page never sees fails, naming a hidden window and a covered element", async () => {
-    const { host, wc } = makeHost();
+  const pageNeverSeesThePress = (wc) =>
     wc.mainFrame.executeJavaScript.mockImplementation((code) =>
       Promise.resolve(code.includes("scrollIntoView") ? POINT : code.includes("typeof window[key]") ? false : true)
     );
+
+  test("a click the page never sees in an open window fails, naming a covered element, and may be retried", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageNeverSeesThePress(wc);
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
       code: "not_actionable",
-      message: expect.stringMatching(/hidden or still in the tray[\s\S]*open the GAIA window[\s\S]*close anything covering the element/),
+      message: expect.stringMatching(/observe the page again, close anything covering the element/),
     });
+    expect(host.listTabs("chat-1")).not.toHaveProperty("windowNeeded");
+    cdp.send.mockClear();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test.each([
+    ["in the tray", (win) => win.hide(), (win) => win.show()],
+    ["minimized", (win) => win.minimize(), (win) => win.restore()],
+  ])("a click the page never sees while the window is %s stops clicks and typing until it is opened", async (_where, hide, open) => {
+    const { host, wc, cdp } = makeHost();
+    hide(host.window);
+    pageNeverSeesThePress(wc);
+    const stopped = { code: "window_hidden", message: expect.stringMatching(/open the GAIA window[\s\S]*Don't try again until/) };
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject(stopped);
+    expect(host.listTabs("chat-1")).toMatchObject({ windowNeeded: true });
+
+    cdp.send.mockClear();
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject(stopped);
+    await expect(host.agentAct("chat-1", null, { kind: "fill", text: "a", pressEnter: false }, TARGET, APP)).rejects.toMatchObject(stopped);
+    expect(inputSent(cdp)).toEqual([]);
+
+    // Opened once is enough, even if it is hidden again before the next click.
+    open(host.window);
+    hide(host.window);
+    expect(host.listTabs("chat-1")).not.toHaveProperty("windowNeeded");
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test.each([
+    ["never laid out", false, "window_hidden"],
+    ["laid out", true, "not_actionable"],
+  ])("with the window minimized, an unseen element on a page %s", async (_page, hasRoom, code) => {
+    const { host, wc, cdp } = makeHost();
+    host.window.minimize();
+    wc.mainFrame.executeJavaScript.mockImplementation((js) =>
+      Promise.resolve(js.includes("scrollIntoView") ? { fail: "hidden" } : js.includes("innerWidth * innerHeight") ? hasRoom : true)
+    );
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({ code });
+    expect(Boolean(host.listTabs("chat-1").windowNeeded)).toBe(code === "window_hidden");
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
+  test("a hidden window alone doesn't stop a click the page does get", async () => {
+    const { host, wc } = makeHost();
+    host.window.hide();
+    pageSays(wc, POINT);
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({ tabId: host.activeTabId });
   });
 
   test("a click that navigates the page away still counts as landed", async () => {
@@ -230,6 +305,70 @@ describe("trusted input", () => {
       deltaX: 0,
       deltaY: -300,
     });
+  });
+});
+
+describe("a page nobody can see is kept drawing while the agent works in it", () => {
+  const throttling = (wc) => wc.setBackgroundThrottling.mock.calls.map(([on]) => on);
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask"] }));
+  afterEach(() => jest.useRealTimers());
+
+  async function click(host) {
+    const done = host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    await jest.advanceTimersByTimeAsync(1000);
+    return done;
+  }
+
+  test("it is woken before any input is sent, and rests once the agent is done", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    await click(host);
+    expect(throttling(wc)).toEqual([false]);
+    const firstInput = cdp.send.mock.calls.findIndex(([m]) => m.startsWith("Input."));
+    expect(wc.setBackgroundThrottling.mock.invocationCallOrder[0]).toBeLessThan(cdp.send.mock.invocationCallOrder[firstInput]);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(throttling(wc)).toEqual([false, true]);
+  });
+
+  test("a navigation during the work wakes the new page too, and one after it doesn't", async () => {
+    const { host, wc } = makeHost();
+    pageSays(wc, POINT);
+    await click(host);
+    wc.emit("did-navigate", {}, "http://127.0.0.1:5000/next.html");
+    expect(throttling(wc)).toEqual([false, false]);
+    await jest.advanceTimersByTimeAsync(5000);
+    wc.emit("did-navigate", {}, "http://127.0.0.1:5000/later.html");
+    expect(throttling(wc)).toEqual([false, false, true]);
+  });
+
+  test("a tab the agent opens is awake before its page loads", async () => {
+    const { host } = makeHost();
+    const opening = host.agentOpen("chat-1", "http://127.0.0.1:5000/new.html", APP);
+    await jest.advanceTimersByTimeAsync(1000);
+    await opening;
+    const { webContents } = host.tabs.get(host.activeByChat.get("chat-1")).view;
+    expect(throttling(webContents)[0]).toBe(false);
+    expect(webContents.setBackgroundThrottling.mock.invocationCallOrder[0]).toBeLessThan(webContents.loadURL.mock.invocationCallOrder[0]);
+  });
+
+  test("handing the tab over for sign-in lets it rest at once", async () => {
+    const { host, wc } = makeHost();
+    pageSays(wc, POINT);
+    await click(host);
+    host.agentPauseForLogin("chat-1", null);
+    expect(throttling(wc)).toEqual([false, true]);
+  });
+
+  test.each([
+    ["in the tray", (win) => win.hide()],
+    ["minimized", (win) => win.minimize()],
+  ])("a window %s is left alone, so it still asks the user to open it", async (_where, hide) => {
+    const { host, wc } = makeHost();
+    hide(host.window);
+    pageSays(wc, POINT);
+    await click(host);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(throttling(wc)).toEqual([]);
   });
 });
 
@@ -422,6 +561,7 @@ describe("pictures never show frames from sites that are not approved", () => {
     const image = { getSize: () => ({ width: 800, height: 600 }), toPNG: () => Buffer.from("png"), resize: () => image };
     nativeImage.createFromBuffer = jest.fn(() => image);
     cdp.screenshot.mockResolvedValue(Buffer.from("png"));
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ x: 0, y: 0, width: 800, height: 600 });
     return { host, wc, cdp };
   }
 

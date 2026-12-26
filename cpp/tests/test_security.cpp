@@ -395,6 +395,31 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, AnEchoOfTheExitStatusStillOnlyReads) {
+    for (const char* ok : {"ls missing; echo \"exit=$?\"", "ls missing 2>/dev/null; echo \"exit=$?\"",
+                           "ls missing || echo $?", "ls && echo exit $? done", "echo \"$?\" | wc -c",
+                           "echo $? $?", "ls;echo $?"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    for (const char* no : {// Any other expansion, alone or beside it.
+                           "ls; echo $HOME", "ls; echo \"$? $HOME\"", "ls; echo $(rm x)", "ls; echo \"$? $(rm x)\"",
+                           "ls; echo `rm x`", "ls; echo $? `rm x`", "ls; echo ${?}", "ls; echo $$?", "ls; echo $((1))",
+                           "ls; echo $!", "ls; echo $1", "ls; echo \\$?", "ls; echo '$?'",
+                           // A redirect, whatever its file is called.
+                           "ls; echo $? > file", "ls; echo $? >file", "ls; echo x > $?", "ls; echo x >$?x",
+                           "ls; echo $?>x", "ls; echo x 2>/dev/null$?", "ls; echo $? >> log",
+                           // Something that isn't a read, before it or after it.
+                           "rm x; echo $?", "echo x > f; echo $?", "ls & echo $?", "ls; echo $? | tee f",
+                           "ls; echo $?; rm x", "ls\nrm x; echo $?", "pytest; echo $?",
+                           // Only in an echo: elsewhere it names a file or a program.
+                           "cat $?", "ls $?", "echo hi; cat $?", "echo hi | cat $?", "echo hi && $?", "$? echo", "echo$? x",
+                           "\"echo\" $?", "ECHO $?", "cat .env; echo $?", "ls ..; echo $?"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("dir & echo $?", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("echo $?", false)) << "cmd.exe has no $?";
+}
+
 // A Windows program reads a backslash as a folder break even when bash started it; in a grep
 // or find pattern it is an escaped character.
 TEST(ReadOnlyShellCommandTest, ADotFolderNamedWithBackslashesIsJudgedAsTheProgramReadsIt) {

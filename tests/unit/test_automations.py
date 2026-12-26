@@ -7,9 +7,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -430,6 +434,274 @@ def test_a_daily_run_keeps_its_clock_time():
     assert (after.hour, after.minute) == (8, 0)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="time.tzset is POSIX only")
+def test_a_gap_day_does_not_move_a_daily_run_for_good(monkeypatch):
+    # US DST starts Sun 14 Mar 2027: 02:30 does not exist that day, so the
+    # run lands at 03:30 -- but Monday is a valid 02:30 again, for a plain
+    # daily repeat and for a weekday one that skips the Sunday entirely.
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        for days, start, expected in [
+            ("", (2027, 3, 13, 2, 30), [(14, 3), (15, 2), (16, 2)]),
+            ("mon,tue,wed,thu,fri", (2027, 3, 12, 2, 30), [(15, 2), (16, 2)]),
+        ]:
+            item = store.Automation(
+                "demo",
+                "Brief",
+                store.KIND_SUMMARY,
+                prompt="News",
+                every_seconds=86400,
+                next_at=datetime(*start).timestamp(),
+                days=days,
+            )
+            seen = []
+            for _ in expected:
+                item.next_at = store._next_run(item, item.next_at)
+                local = datetime.fromtimestamp(item.next_at)
+                seen.append((local.day, local.hour))
+                assert local.minute == 30
+            assert seen == expected
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="time.tzset is POSIX only")
+def test_a_half_hour_gap_day_does_not_move_a_daily_run_for_good(monkeypatch):
+    # Australia/Lord_Howe starts DST Sun 3 Oct 2027 by only 30 minutes
+    # (02:00 -> 02:30): a 02:15 run lands at 02:45 that Sunday, but Monday
+    # is a valid 02:15 again. A weekday repeat skips the Sunday entirely.
+    # Guards against a fix that assumes a one-hour correction.
+    monkeypatch.setenv("TZ", "Australia/Lord_Howe")
+    time.tzset()
+    try:
+        for days, expected in [
+            ("", [(2, 2, 15), (3, 2, 45), (4, 2, 15)]),
+            ("mon,tue,wed,thu,fri", [(4, 2, 15), (5, 2, 15)]),
+        ]:
+            item = store.Automation(
+                "demo",
+                "Brief",
+                store.KIND_SUMMARY,
+                prompt="News",
+                every_seconds=86400,
+                next_at=datetime(2027, 10, 1, 2, 15).timestamp(),
+                days=days,
+            )
+            seen = []
+            for _ in expected:
+                item.next_at = store._next_run(item, item.next_at)
+                local = datetime.fromtimestamp(item.next_at)
+                seen.append((local.day, local.hour, local.minute))
+            assert seen == expected
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+posix_tz = pytest.mark.skipif(
+    sys.platform == "win32", reason="time.tzset is POSIX only"
+)
+
+
+@pytest.fixture
+def local_tz(monkeypatch):
+    def use(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield use
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _cli_now(monkeypatch, *when):
+    fixed = datetime(*when)
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(cli, "datetime", Fixed)
+
+
+def _daily(start, days=""):
+    return store.Automation(
+        "demo",
+        "Brief",
+        store.KIND_SUMMARY,
+        prompt="News",
+        every_seconds=86400,
+        next_at=datetime(*start).timestamp(),
+        days=days,
+    )
+
+
+@posix_tz
+def test_a_repeat_set_up_the_day_before_the_gap_keeps_the_typed_time(
+    monkeypatch, local_tz
+):
+    # Set on the Saturday evening for 02:30: Sunday has no 02:30, so the first
+    # run is 03:30, but every later run keeps the 02:30 that was typed.
+    local_tz("America/New_York")
+    _cli_now(monkeypatch, 2027, 3, 13, 20, 0)
+    assert _add(name="Added", every="1d", at="02:30", prompt="News")[0] == 0
+    _add(name="Edited", every="1d", at="05:00", prompt="News")
+    assert cli.run_edit(ref="Edited", at="2:30am", emit=[].append) == 0
+    for item in store.load():
+        assert item.clock == "02:30:00", item.name
+        seen = []
+        for _ in range(3):
+            local = datetime.fromtimestamp(item.next_at)
+            seen.append((local.day, local.hour, local.minute))
+            item.next_at = store._next_run(item, item.next_at)
+        assert seen == [(14, 3, 30), (15, 2, 30), (16, 2, 30)], item.name
+
+
+@posix_tz
+def test_the_fall_back_day_runs_a_daily_repeat_once_at_its_time(local_tz):
+    # US DST ends Sun 7 Nov 2027, so 01:30 happens twice that day. A daily
+    # 01:30 runs once on it, and Monday's run is 25 hours later at 01:30.
+    local_tz("America/New_York")
+    for days, start, expected in [
+        ("", (2027, 11, 6, 1, 30), [(7, 1, 30), (8, 1, 30), (9, 1, 30)]),
+        ("mon,tue,wed,thu,fri", (2027, 11, 5, 1, 30), [(8, 1, 30), (9, 1, 30)]),
+    ]:
+        item = _daily(start, days)
+        runs = []
+        for _ in expected:
+            item.next_at = store._next_run(item, item.next_at)
+            runs.append(item.next_at)
+        seen = [
+            (local.day, local.hour, local.minute)
+            for local in map(datetime.fromtimestamp, runs)
+        ]
+        assert seen == expected
+        if not days:
+            assert runs[1] - runs[0] == 25 * 3600
+
+
+def test_an_edit_keeps_or_sets_again_the_time_a_daily_repeat_keeps():
+    _add(name="Brief", every="1d", at="08:00", prompt="News")
+    assert store.load()[0].clock == "08:00:00"
+    # Off its next run's time, as a spring-forward day leaves it.
+    store.update("Brief", clock="07:45:00")
+    out = []
+    assert cli.run_edit(ref="Brief", days="mon-fri", emit=out.append) == 0
+    item = store.load()[0]
+    assert item.clock == "07:45:00", "a --days edit keeps the time"
+    local = datetime.fromtimestamp(item.next_at)
+    assert (local.hour, local.minute) == (7, 45)
+    assert cli.run_edit(ref="Brief", at="9:15", emit=out.append) == 0
+    assert store.load()[0].clock == "09:15:00", "an --at edit sets it again"
+    assert cli.run_edit(ref="Brief", every="6h", emit=out.append) == 0
+    assert store.load()[0].clock == "", "a 6-hour repeat keeps no time of day"
+
+
+def test_a_record_from_before_the_clock_field_gets_one_on_its_first_run():
+    _add(name="Brief", every="1d", at="08:00", prompt="News")
+    store.update("Brief", clock="")
+    runner.run_due(Sink(), store.load()[0].next_at + 1)
+    assert store.load()[0].clock == "08:00:00"
+
+
+@pytest.mark.parametrize("bad", ["8:00", 8, 0, True, None, ["08:00:00"]])
+def test_a_bad_clock_stops_only_its_own_automation(bad):
+    _add(name="Broken", every="1d", at="08:00", prompt="News")
+    _add(name="Fine", every="1d", at="08:00", prompt="Weather")
+    store.update("Broken", clock=bad)
+    sink = Sink()
+    due = store.load()[0].next_at + 1
+    runner.run_due(sink, due)
+    assert len(sink.turns) == 1 and "Weather" in sink.turns[0]["prompt"]
+    (said,) = sink.posts
+    for part in ("**Broken**", repr(bad), "automations.json", "automation edit"):
+        assert part in said
+    broken = store.find(store.load(), "Broken")
+    assert broken.paused and broken.clock == bad, "paused, never rewritten"
+    runner.run_due(sink, due + 86400)
+    assert [p for p in sink.posts if "Broken" in p] == [said], "said once"
+    out = []
+    assert cli.run_edit(ref="Broken", days="mon-fri", emit=out.append) == 2
+    assert repr(bad) in out[-1]
+    assert cli.run_edit(ref="Broken", at="08:00", emit=out.append) == 0
+    assert store.find(store.load(), "Broken").clock == "08:00:00"
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("every_seconds", "1d"),
+        ("every_seconds", 10**15),
+        ("every_seconds", True),
+        ("every_seconds", False),
+        ("next_at", "08:00"),
+        ("next_at", None),
+        ("next_at", True),
+        ("quiet", 8),
+        ("days", ["mon"]),
+        ("runs", "x"),
+        ("runs", True),
+    ],
+)
+def test_a_field_of_the_wrong_type_stops_only_its_own_automation(field, bad):
+    _add(name="Broken", every="1d", at="08:00", prompt="News")
+    _add(name="Fine", every="1d", at="08:00", prompt="Weather")
+    due = store.load()[0].next_at + 1
+    store.update("Broken", **{field: bad})
+    sink = Sink()
+    runner.run_due(sink, due)
+    assert len(sink.turns) == 1 and "Weather" in sink.turns[0]["prompt"]
+    (said,) = sink.posts
+    for part in ("**Broken**", repr(field), repr(bad), "automations.json", "resume"):
+        assert part in said
+    assert "try again" not in said
+    broken = store.find(store.load(), "Broken")
+    assert broken.paused and getattr(broken, field) == bad, "paused, never rewritten"
+    out = []
+    cli.run_list(emit=out.append)
+    row, fine = json.loads(out[-1])
+    assert field in row["status"] and fine["status"] == "active"
+
+
+def test_a_one_time_reminder_fires_whatever_its_days_and_quiet_hours_hold():
+    _add(name="Stretch", at="10m", say="Stand up")
+    store.update("Stretch", days=["mon"], quiet=8)
+    sink = Sink()
+    runner.run_due(sink, store.load()[0].next_at + 1)
+    assert sink.posts == ["⏰ **Stand up**"] and store.load() == []
+
+
+def test_an_interval_saved_as_a_decimal_still_runs():
+    _add(name="Digest", every="1d", at="08:00", prompt="News")
+    due = store.load()[0].next_at
+    store.update("Digest", every_seconds=86400.0)
+    sink = Sink()
+    runner.run_due(sink, due + 1)
+    assert len(sink.turns) == 1 and not sink.posts
+    assert store.load()[0].next_at > due
+
+
+def test_an_edit_replaces_a_field_of_the_wrong_type():
+    _add(name="Broken", every="1d", at="08:00", prompt="News")
+    out = []
+    for field, bad, fix in (
+        ("every_seconds", "1d", {"every": "1d"}),
+        ("next_at", "08:00", {"at": "08:00"}),
+        ("days", ["mon"], {"days": "mon"}),
+        ("quiet", 8, {"quiet": "22:00-07:00"}),
+    ):
+        store.update("Broken", **{field: bad})
+        if field != "quiet":
+            other = {"at": "09:00"} if field != "next_at" else {"days": "mon-fri"}
+            assert cli.run_edit(ref="Broken", emit=out.append, **other) == 2
+            assert repr(field) in out[-1]
+        assert cli.run_edit(ref="Broken", emit=out.append, **fix) == 0, out[-1]
+        store.check_schedule(store.load()[0])
+
+
 def test_an_edit_while_a_check_runs_keeps_the_new_baseline():
     item = store.add(
         store.Automation(
@@ -635,6 +907,26 @@ def _planted(folder, name="gh"):
     path.write_bytes(b"planted")
     path.chmod(0o755)
     return path
+
+
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize(
+    "app_file", [None, "chat/gaia_chat.db", "electron-install-state.json"]
+)
+def test_a_new_reminder_names_only_places_that_can_deliver_it(
+    app_file, paired, tmp_path, monkeypatch
+):
+    if app_file:
+        (tmp_path / app_file).parent.mkdir(exist_ok=True)
+        (tmp_path / app_file).touch()
+    monkeypatch.setattr("gaia.automations.daemon_tick.discord_paired", lambda: paired)
+
+    note = cli._delivery_note()
+
+    assert ("It arrives in" in note) is bool(app_file or paired)
+    assert ("nothing here can deliver it" in note) is not bool(app_file or paired)
+    assert ("the next time you open it" in note) is bool(app_file)
+    assert ("your Discord DM" in note) is paired
 
 
 @pytest.fixture
@@ -915,3 +1207,41 @@ def test_other_gaia_commands_keep_their_always_offer(command):
     from gaia.agents.base.tool_grants import grant_scope
 
     assert grant_scope("run_shell_command", {"command": command}) is not None
+
+
+# ----------------------------------------------------------------------
+# What the automations skill teaches
+# ----------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _skill() -> str:
+    path = ROOT / "hub" / "skills" / "automations" / "SKILL.md"
+    return path.read_text(encoding="utf-8")
+
+
+def test_the_skill_prefers_the_tools_that_know_the_chat():
+    """gaiacpp's tools tie a reminder to its chat; the shell command cannot."""
+    fixture = ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    tools = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
+    body = _skill()
+
+    assert "create_automation" in tools
+    assert "If you have a `create_automation` tool, use it" in body
+    assert body.index("`create_automation`") < body.index("`gaia automation")
+
+
+def test_the_skills_repeating_reminder_works_the_first_time():
+    """A model sent --say for it, was refused, and had to ask the user again."""
+    row = next(
+        line for line in _skill().splitlines() if "**repeating reminder**" in line
+    )
+    flags = shlex.split(" ".join(re.findall(r"`(--(?:every|prompt)[^`]*)`", row)))
+    given = {k[2:]: v for k, v in zip(flags[::2], flags[1::2])}
+    assert set(given) == {"every", "at", "days", "prompt"}
+
+    code, message = _add(name="Greenhouse", **given)
+
+    assert code == 0, message
+    assert store.load()[0].days == "mon,tue,wed,thu,fri"

@@ -1,0 +1,256 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Undoing what a gaiacpp turn changed, through the Agent UI backend.
+
+The real backend starts the real gaiacpp through the daemon, a scripted model
+calls its file and shell tools, and the host's own routes list, diff and undo
+the turn: gaiacpp writes the record, the backend's existing code reads it.
+Run by .github/workflows/build_agents.yml on the gaiacpp it just built.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+from tests.integration.harness_contract.surfaces import ask_print, ask_ui
+from tests.integration.harness_contract.world import (
+    SAVED_MODEL,
+    World,
+    _kill,
+    gaiacpp_binary,
+)
+
+pytestmark = pytest.mark.integration
+
+needs_posix_shell = pytest.mark.skipif(
+    sys.platform == "win32" and shutil.which("git") is None,
+    reason="gaiacpp runs POSIX commands through Git Bash on Windows",
+)
+
+
+def _root(tmp_path_factory) -> Path:
+    """A home outside shared temp folders, which the agent never writes to."""
+    named = os.environ.get("GAIA_TEST_WORLD_ROOT") or os.environ.get("RUNNER_TEMP")
+    if not named:
+        return tmp_path_factory.mktemp("undo")
+    root = Path(named) / f"undo-contract-{uuid.uuid4().hex[:8]}"
+    root.mkdir(parents=True)
+    return root.resolve()
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    harnesses = os.environ.get("GAIA_TEST_HARNESSES", "gaiapy,gaiacpp").split(",")
+    if "gaiacpp" not in harnesses:
+        pytest.skip("GAIA_TEST_HARNESSES leaves gaiacpp out of this run")
+    if gaiacpp_binary() is None:
+        pytest.fail(
+            "no gaiacpp to test: build it (cmake -S cpp -B cpp/build && cmake --build "
+            "cpp/build --target gaiacpp) or set GAIA_TEST_GAIACPP to one."
+        )
+    made = World(_root(tmp_path_factory), source_agent=False)
+    made.harness = "gaiacpp"
+    try:
+        made.configure(default_model=SAVED_MODEL, flagship_agent="gaiacpp")
+        made.mark_agent_installed()
+        made.start_model_server()
+        made.start_backend()
+        yield made
+    finally:
+        made.stop()
+
+
+@pytest.fixture(autouse=True)
+def _logs_of_a_failure(request, world):
+    failed = request.session.testsfailed
+    yield
+    if request.session.testsfailed > failed:
+        print(world.describe())
+
+
+def _new_chat(world: World, **settings: Any):
+    """A new chat working in an empty folder of its own: ``(session id, folder)``."""
+    folder = world.work / f"مشروع one {uuid.uuid4().hex[:6]}"
+    folder.mkdir()
+    body = {"folders": [str(folder)], **settings}
+    reply = world.api("POST", "/api/sessions", json=body)
+    assert reply.status_code == 200, reply.text
+    return reply.json()["id"], folder
+
+
+@pytest.fixture
+def chat(world):
+    return _new_chat(world)
+
+
+def _call(name: str, **arguments: Any) -> Dict[str, Any]:
+    return {"name": name, "arguments": arguments}
+
+
+def _turn(world: World, session: str, calls: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One message whose reply makes *calls*; returns the turn's record, or {}."""
+    before = {t["turn_id"] for t in _turns(world, session)}
+    said = f"please-{uuid.uuid4().hex[:8]}"
+    world.play([{"when": said, "tool_calls": calls, "then": "Done."}])
+    turn = ask_ui(world, said, decide=lambda _event: True, session=session)
+    assert "Done." in turn.answer, turn.said
+    new = [t for t in _turns(world, session) if t["turn_id"] not in before]
+    assert len(new) <= 1
+    return new[0] if new else {}
+
+
+def _turns(world: World, session: str) -> List[Dict[str, Any]]:
+    reply = world.api("GET", f"/api/sessions/{session}/changes")
+    assert reply.status_code == 200, reply.text
+    return reply.json()["turns"]
+
+
+def _undo(world: World, session: str, turn: Dict[str, Any], force: bool = False):
+    return world.api(
+        "POST",
+        f"/api/sessions/{session}/changes/{turn['turn_id']}/undo",
+        json={"force": force},
+    )
+
+
+def _files(folder: Path) -> Dict[str, bytes]:
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in folder.rglob("*")
+        if p.is_file()
+    }
+
+
+def _changes(turn: Dict[str, Any]) -> Dict[str, str]:
+    return {Path(f["path"]).name: f["change"] for f in turn.get("files", [])}
+
+
+def test_a_turn_is_undone_to_the_exact_bytes_after_a_restart(world, chat):
+    session, folder = chat
+    original = b"one\r\ntwo\n\x00\xff tail"
+    (folder / "ملف قديم.txt").write_bytes(original)
+    (folder / "notes.md").write_bytes(b"alpha\nbeta\n")
+
+    turn = _turn(
+        world,
+        session,
+        [
+            _call("file_read", path=str(folder / "notes.md")),
+            _call("file_write", path=str(folder / "ملف قديم.txt"), content="new"),
+            _call(
+                "file_edit",
+                path=str(folder / "notes.md"),
+                old_string="beta",
+                new_string="gamma",
+            ),
+            _call("file_write", path=str(folder / "a" / "b" / "c.txt"), content="c"),
+        ],
+    )
+    assert _changes(turn) == {
+        "ملف قديم.txt": "edited",
+        "notes.md": "edited",
+        "c.txt": "created",
+    }
+    assert turn["message_id"], "the record is not linked to its answer"
+    assert not turn["incomplete"]
+    diff = world.api("GET", f"/api/sessions/{session}/changes/{turn['turn_id']}/diff")
+    assert "+gamma" in diff.text and "-beta" in diff.text
+
+    _kill(world.backend)
+    world.start_backend()
+
+    done = _undo(world, session, turn)
+    assert done.status_code == 200, done.text
+    assert _files(folder) == {
+        "ملف قديم.txt": original,
+        "notes.md": b"alpha\nbeta\n",
+    }
+    assert not (folder / "a").exists()
+
+
+@needs_posix_shell
+def test_a_shell_delete_and_rename_are_undone(world, chat):
+    session, folder = chat
+    before = {"gone.txt": b"g\r\n", "old name.txt": b"o", "sub/keep.txt": b"k"}
+    for name, data in before.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_bytes(data)
+    turn = _turn(
+        world,
+        session,
+        [_call("bash_execute", command="rm gone.txt && mv 'old name.txt' sub/new.txt")],
+    )
+    assert _files(folder) == {"sub/keep.txt": b"k", "sub/new.txt": b"o"}
+    assert not turn["incomplete"], turn
+    assert _undo(world, session, turn).status_code == 200
+    assert _files(folder) == before
+
+
+@needs_posix_shell
+def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
+    session, folder = chat
+    (folder / "a.txt").write_bytes(b"a")
+    read = _turn(world, session, [_call("bash_execute", command="cat a.txt")])
+    assert read == {}, "a command that only reads is not a change"
+    turn = _turn(
+        world, session, [_call("bash_execute", command="sh -c 'echo b > made.txt'")]
+    )
+    assert turn["incomplete"]
+    assert [u["kind"] for u in turn["untracked"]] == ["shell"]
+
+
+def test_two_turns_on_one_file_undo_in_order(world, chat):
+    session, folder = chat
+    target = folder / "f.txt"
+    target.write_bytes(b"0")
+    first = _turn(world, session, [_call("file_write", path=str(target), content="1")])
+    second = _turn(world, session, [_call("file_write", path=str(target), content="2")])
+    refused = _undo(world, session, first)
+    assert refused.status_code == 409, refused.text
+    assert target.read_bytes() == b"2"
+    assert _undo(world, session, second).status_code == 200
+    assert target.read_bytes() == b"1"
+    assert _undo(world, session, first).status_code == 200
+    assert target.read_bytes() == b"0"
+
+
+def test_a_private_chat_can_be_undone_too(world):
+    session, folder = _new_chat(world, private=True)
+    (folder / "f.txt").write_bytes(b"0")
+    turn = _turn(
+        world, session, [_call("file_write", path=str(folder / "f.txt"), content="1")]
+    )
+    assert _undo(world, session, turn).status_code == 200
+    assert (folder / "f.txt").read_bytes() == b"0"
+
+
+def test_deleting_the_chat_deletes_its_copies(world, chat):
+    session, folder = chat
+    (folder / "f.txt").write_bytes(b"0")
+    _turn(
+        world, session, [_call("file_write", path=str(folder / "f.txt"), content="1")]
+    )
+    copies = world.gaia_home / "snapshots" / session
+    assert copies.is_dir()
+    assert not [p for p in folder.rglob("*") if p.name != "f.txt"]
+    assert world.api("DELETE", f"/api/sessions/{session}").status_code == 200
+    assert not copies.exists()
+
+
+def test_a_headless_run_records_nothing(world):
+    kept = {p.name for p in (world.gaia_home / "snapshots").glob("*")}
+    target = world.work / f"headless-{uuid.uuid4().hex[:6]}.txt"
+    said = f"write-{uuid.uuid4().hex[:8]}"
+    calls = [_call("file_write", path=str(target), content="x")]
+    world.play([{"when": said, "tool_calls": calls, "then": "Done."}])
+    turn = ask_print(world, said)
+    assert turn.exit_code == 0, turn.said
+    assert target.read_text("utf-8") == "x"
+    assert {p.name for p in (world.gaia_home / "snapshots").glob("*")} == kept

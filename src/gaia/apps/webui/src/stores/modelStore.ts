@@ -6,12 +6,13 @@
 import { forgetModelChecks } from './modelNeededStore';
 import { create } from 'zustand';
 import * as api from '../services/api';
+import { readModels } from '../services/modelReads';
 import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
 import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { GATEWAY_PROVIDER } from '../utils/providerText';
-import type { ActiveModel, FeaturesChanged, Session, WarmUpStatus } from '../types';
+import type { ActiveModel, FeaturesChanged, LostModel, Session, WarmUpStatus } from '../types';
 import type { RestoreFailure } from '../utils/restoreNotice';
 
 /** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
@@ -31,7 +32,10 @@ interface ModelState {
     active: ActiveModel | null;
     error: string | null;
     /** One-line notice about restoring the last model, shown once per launch. */
-    restoreNotice: ({ ok: boolean } & RestoreFailure) | null;
+    restoreNotice: ({ ok: boolean; lost?: LostModel } & RestoreFailure) | null;
+    /** The saved model its provider is retiring, and the one GAIA now uses; null once dismissed. */
+    retiredMove: { from: string; to: string } | null;
+    dismissRetiredMove: () => void;
     /** A model picked while a reply was running; applied when that reply ends. */
     queued: string | null;
     /** Why applying the queued model failed, shown on the chip. */
@@ -61,6 +65,8 @@ const RESTORE_RETRIES = 24;
 export const MODEL_RETRY_INITIAL_MS = 1_000;
 export const MODEL_RETRY_MAX_MS = 30_000;
 let restoreRetries = 0;
+const RETIRED_MOVE_SEEN_KEY = 'gaia.retired-move-seen';
+let retiredMoveSeen = '';
 let restoreTimer: ReturnType<typeof setTimeout> | null = null;
 // The failure the user closed; rechecks that repeat it stay quiet until they pick a model.
 let dismissedRestore: string | null = null;
@@ -75,6 +81,29 @@ function clearRestoreRetry(): void {
     restoreTimer = null;
 }
 
+type RetiredMove = { from: string; to: string };
+const moveKey = ({ from, to }: RetiredMove) => `${from}>${to}`;
+
+/** Saved, so the notice stays closed after a reload and in a second window. */
+function rememberRetiredMove(move: RetiredMove): void {
+    retiredMoveSeen = moveKey(move);
+    try {
+        localStorage.setItem(RETIRED_MOVE_SEEN_KEY, retiredMoveSeen);
+    } catch (err) {
+        log.ui.warn('Could not remember that the retired model notice was closed', err);
+    }
+}
+
+function sawRetiredMove(move: RetiredMove): boolean {
+    if (retiredMoveSeen === moveKey(move)) return true;
+    try {
+        return localStorage.getItem(RETIRED_MOVE_SEEN_KEY) === moveKey(move);
+    } catch (err) {
+        log.ui.warn('Could not read whether the retired model notice was closed', err);
+        return false;
+    }
+}
+
 function clearFailRetry(): void {
     if (failRetryTimer) clearTimeout(failRetryTimer);
     failRetryTimer = null;
@@ -87,6 +116,7 @@ export function resetModelRetryForTests(): void {
     failRetryMs = MODEL_RETRY_INITIAL_MS;
     restoreRetries = 0;
     dismissedRestore = null;
+    retiredMoveSeen = '';
     namesRequested = false;
     pickLoadWatch += 1;
 }
@@ -129,7 +159,7 @@ function watchPickLoad(model: string, set: (s: Partial<ModelState>) => void): vo
 /** Local models' friendly names, read once so every surface names a model as the chip does. */
 async function loadLocalNames(remember: ModelState['rememberNames']): Promise<void> {
     try {
-        const r = await api.listProviderModels('local');
+        const r = await readModels('local', true);
         if (r?.models) remember(r.models);
     } catch (err) {
         namesRequested = false;
@@ -143,6 +173,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
     restoreNotice: null,
     featuresChanged: null,
     dismissFeaturesChanged: () => set({ featuresChanged: null }),
+    retiredMove: null,
+    dismissRetiredMove: () => {
+        const move = get().retiredMove;
+        if (move) rememberRetiredMove(move);
+        set({ retiredMove: null });
+    },
     queued: null,
     queueError: null,
     names: {},
@@ -163,13 +199,17 @@ export const useModelStore = create<ModelState>((set, get) => ({
                 restoreRetries += 1;
                 restoreTimer = setTimeout(() => { restoreTimer = null; void get().refresh(); }, RESTORE_RETRY_MS);
             }
-            const recovered = (r?.status === 'restored' || r?.status === 'none') && !r.message
+            // Says more than a failed restore, and shows even when there was nothing to restore.
+            const lost = active.lost ?? undefined;
+            const recovered = !lost && (r?.status === 'restored' || r?.status === 'none') && !r.message
                 && get().restoreNotice?.ok === false;
             const dismissed = r?.status !== 'restored' && !!r?.message && r.message === dismissedRestore;
             set({
                 active,
                 error: null,
-                ...(r && r.status !== 'none' && r.message && !dismissed
+                ...(r?.moved_from && r.moved_to && !sawRetiredMove({ from: r.moved_from, to: r.moved_to }) ? { retiredMove: { from: r.moved_from, to: r.moved_to } } : {}),
+                ...(lost ? (lost.message === dismissedRestore ? {} : { restoreNotice: { ok: false, message: lost.message, lost } })
+                    : r && r.status !== 'none' && r.message && !dismissed
                     ? { restoreNotice: { ok: r.status === 'restored', message: r.message, model: r.model, reason: r.reason, reasonCode: r.reason_code } }
                     : recovered ? { restoreNotice: null } : {}),
             });
@@ -306,14 +346,18 @@ export type InferenceLocation = Pick<
 >;
 
 /**
- * The open session's location, else the most recent one's (the model choice is
- * global, so it answers for every session). Undefined when there is no session.
+ * The open session's location, else the most recent one's. With no chat open the
+ * UI names the pick, so a chat on another model can't say where that one runs.
  */
 export function selectInferenceLocation(
     sessions: Session[],
     currentSessionId: string | null,
+    picked?: string | null,
 ): InferenceLocation | undefined {
-    return sessions.find((s) => s.id === currentSessionId) ?? sessions[0];
+    const open = sessions.find((s) => s.id === currentSessionId);
+    if (open) return open;
+    const latest = sessions[0];
+    return picked && latest?.effective_model && latest.effective_model !== picked ? undefined : latest;
 }
 
 /** Where new turns are answered, for the place-of-inference indicators. */
@@ -381,7 +425,7 @@ export const UNKNOWN_PLACE_TITLE =
 /** Place of inference for the open chat, from the backend's session location and the picked model. */
 export function useInferencePlace(): InferencePlace | null {
     const active = useModelStore((s) => s.active);
-    const location = useChatStore((s) => selectInferenceLocation(s.sessions, s.currentSessionId));
+    const location = useChatStore((s) => selectInferenceLocation(s.sessions, s.currentSessionId, active?.model));
     const t = useT();
     return inferencePlace(active, location, t);
 }

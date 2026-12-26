@@ -21,10 +21,26 @@ const EYES_SHEET_DATA_URL = (() => {
     const pngPath = path.join(__dirname, "..", "..", "src", "assets", "gaia-eyes.png");
     const buf = fs.readFileSync(pngPath);
     return `data:image/png;base64,${buf.toString("base64")}`;
-  } catch {
+  } catch (err) {
+    console.error("The browser cursor falls back to plain eyes:", err);
     return null;
   }
 })();
+/** What the cursor says when the agent sent no label of its own. */
+const LABELS = {
+  en: { thinking: "Thinking...", observing: "Observing page..." },
+  ar: { thinking: "جارٍ التفكير...", observing: "جارٍ قراءة الصفحة..." },
+  pt: { thinking: "Pensando...", observing: "Lendo a página..." },
+  es: { thinking: "Pensando...", observing: "Leyendo la página..." },
+  de: { thinking: "Denkt nach...", observing: "Liest die Seite..." },
+};
+
+/** The cursor's labels for an OS locale such as "ar-EG"; English for any language without them. */
+function cursorLabels(locale) {
+  const lang = String(locale || "").toLowerCase().split(/[-_]/)[0];
+  return LABELS[lang] || LABELS.en;
+}
+
 const DEFAULT_GLIDE_MS = 420;
 const DEFAULT_PULSE_MS = 220;
 
@@ -249,4 +265,4 @@ class AgentCursor {
   }
 }
 
-module.exports = { AgentCursor, DEFAULT_GLIDE_MS, DEFAULT_PULSE_MS, WORLD_SOURCE };
+module.exports = { AgentCursor, cursorLabels, DEFAULT_GLIDE_MS, DEFAULT_PULSE_MS, WORLD_SOURCE };

@@ -5,7 +5,8 @@ description: Use when integrating the @amd-gaia/gaia npm package — running GAI
 
 # Integrating `@amd-gaia/gaia`
 
-`@amd-gaia/gaia` delivers **two binaries** and owns their process lifecycle: the
+`@amd-gaia/gaia` delivers GAIA's agent and terminal UI. For your own app it gives you
+**two binaries** and owns their process lifecycle: the
 frozen **agent sidecar** (`gaia-agent`) and the Go **terminal UI** (`gaia-cli`).
 It ships no agent logic of its own, and it **builds neither binary at install
 time** — both are published artifacts it downloads and verifies. The terminal UI
@@ -47,17 +48,26 @@ built-in `fetch`. Use `import`, not `require`; from CommonJS use
 2. Reads `binaries.lock.json`, the checksum manifest published with this exact
    package version. Each component records its own hub lane, version, artifact
    name and hash — they do not share a base URL.
-3. Downloads **both** binaries, each from its own lane, and **SHA-256 verifies
-   each against the lock**.
-4. Installs the sidecar into `~/.gaia/agents/gaia/` and the TUI into
-   `~/.gaia/npm-cache/gaia-<version>/`.
-5. Writes `~/.gaia/agents/gaia/.installed` — the record the daemon and the TUI
+3. Picks the agent GAIA starts here: a saved `flagship_agent` in
+   `~/.gaia/config.json`, else `gaiacpp` (Windows x64, Linux x64, Apple-silicon
+   macOS), else the Python sidecar (Intel Mac). Downloads that agent and the TUI,
+   each from its own source, and **SHA-256 verifies each against the lock**.
+4. Installs `gaiacpp` into `~/.gaia/bin/` (never over a newer one), or the sidecar
+   into `~/.gaia/agents/gaia/`, and the TUI into
+   `~/.gaia/npm-cache/gaia-<version>/`. With `GAIA_HOME` set (else
+   `GAIA_CONFIG_DIR`), the agent goes into `$GAIA_HOME/bin/` or
+   `$GAIA_HOME/agents/gaia/`, where the daemon looks; the TUI cache stays put.
+5. Writes `gaiacpp.install.json` beside `gaiacpp`, or `.installed` beside the
+   sidecar — the record the daemon and the TUI
    both read to decide the sidecar is installed. Written on a cache hit too, so
    an install staged by an earlier release repairs itself.
 6. Execs the TUI, whose exit code becomes ours.
 
-`run` deliberately does **not** spawn a sidecar. The TUI reaches agents through
-the GAIA daemon's relay and never holds a sidecar token, and the daemon is what
+**`gaia serve`, `fetchAll()` and `startSidecar()` always use the Python sidecar**:
+it is the one with the REST surface below. Everything from §3 on is about it.
+
+`run` deliberately does **not** spawn an agent. The TUI runs `gaiacpp` itself; it
+reaches the Python sidecar through the GAIA daemon's relay and never holds a sidecar token, and the daemon is what
 spawns and supervises the sidecar — from exactly the directory step 4 wrote to.
 A second sidecar started here would only fight the daemon's own for port 8141. Use
 `gaia serve` when you want to own the process.
@@ -69,16 +79,18 @@ anything intended for the TUI goes after a bare `--` and is passed through verba
 
 ### Where each binary comes from
 
-| Component | Hub lane                                  | Artifact names            |
+| Component | Source                                    | Artifact names            |
 | --------- | ----------------------------------------- | ------------------------- |
+| `gaiacpp` | GitHub release `v<componentVersion>`      | `gaiacpp-<os>-<arch>[.exe]` |
 | `sidecar` | `agents/gaia/<agentVersion>/`             | `gaia-agent-<platformKey>[.exe]` |
 | `tui`     | `agents/terminal-hub/<componentVersion>/` | `gaia-<goPlatform>[.exe]` |
 
 Two things follow from that, and both bite if you assume otherwise:
 
-- **The two components version independently.** `lock.agentVersion` is this
+- **The components version independently.** `lock.agentVersion` is this
   package's version; `components.tui.componentVersion` is the terminal-hub release
-  it consumes. They will not match.
+  it consumes, and `components.gaiacpp.componentVersion` a core GAIA release. They
+  will not match `agentVersion`.
 - **The TUI's artifact names use `win-x64` / `win-arm64`, not `win32-*`.** Platform
   *keys* stay in Node's namespace (`process.platform` says `win32`); only the
   `filename` crosses over. Never build a TUI URL by interpolating a platform key —
@@ -102,20 +114,20 @@ env var, or option that relaxes it.
 If you need to run against a locally built binary, build it and point
 `startSidecar` / `runTui` at it directly. The fetcher will not be talked into it.
 
-## 4. Platform coverage — the sidecar has two gaps
+## 4. Platform coverage — the agents have gaps
 
 `terminal-hub` publishes the TUI for all six targets. The sidecar is a PyInstaller
 freeze built on the platform it targets, and there is **no arm64 Linux and no arm64
 Windows sidecar build**.
 
-| Platform key   | Sidecar | TUI |
-| -------------- | :-----: | :-: |
-| `win32-x64`    |   yes   | yes |
-| `darwin-arm64` |   yes   | yes |
-| `darwin-x64`   |   yes   | yes |
-| `linux-x64`    |   yes   | yes |
-| `linux-arm64`  | **no**  | yes |
-| `win32-arm64`  | **no**  | yes |
+| Platform key   | `gaiacpp` | Sidecar | TUI |
+| -------------- | :-------: | :-----: | :-: |
+| `win32-x64`    |    yes    |   yes   | yes |
+| `darwin-arm64` |    yes    |   yes   | yes |
+| `darwin-x64`   |  **no**   |   yes   | yes |
+| `linux-x64`    |    yes    |   yes   | yes |
+| `linux-arm64`  |  **no**   | **no**  | yes |
+| `win32-arm64`  |  **no**   | **no**  | yes |
 
 The `linux-x64` sidecar needs **glibc 2.34 or newer** (Ubuntu 22.04, Debian 12,
 RHEL 9 or later); an older distro fails at launch, so check `ldd --version`
@@ -198,7 +210,7 @@ it says nothing about whether a query will work.
 ```ts
 import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
 
-// Fetch + SHA-256 verify both binaries. Build step, not per request.
+// Fetch + SHA-256 verify the Python sidecar and the TUI. Build step, not per request.
 const { sidecar, tui } = await fetchAll();
 
 // Spawn -> poll /health -> check the contract apiVersion, in one call.
@@ -806,7 +818,8 @@ interface.
 
 Every failure throws a typed error extending `GaiaError`, so
 `instanceof GaiaError` catches any of ours: `IntegrityError`, `PlatformError`,
-`HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `HttpError`.
+`HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `HttpError`,
+`ConfigError` (GAIA's `config.json` can't be read).
 There is no silent null.
 
 ## Gotchas — read before debugging
@@ -871,7 +884,7 @@ Green path, in order:
 
 ```bash
 npx @amd-gaia/gaia version          # per-component version + source URL + matrix
-npx @amd-gaia/gaia fetch            # JSON: one entry per binary with its sha256
+npx @amd-gaia/gaia fetch            # JSON: the agent GAIA starts here + the TUI, with sha256
 npx @amd-gaia/gaia serve --port 8141
 ```
 

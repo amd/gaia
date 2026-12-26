@@ -34,6 +34,7 @@ from gaia.config import (
 from gaia.home import DOCUMENT_COPIES_SUBDIR
 from gaia.llm import lemonade_embedded
 from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
+from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
@@ -53,65 +54,8 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-# Allowed document extensions for upload.
-#
-# IMPORTANT: Only include extensions that have a real extractor in
-# ``src/gaia/rag/sdk.py::_extract_text_from_file``. Adding an extension here
-# without a corresponding extractor causes the RAG pipeline to fall through
-# to the "unknown file type, read as text" branch, which silently indexes
-# binary garbage (Word/PowerPoint are ZIP containers, legacy .xls is BIFF,
-# etc.) and poisons retrieval quality.
-#
-# Notable intentional exclusions (no parser ships with GAIA today):
-#   .doc/.ppt — legacy binary formats; python-docx/python-pptx read only the
-#               modern XML formats (.docx/.pptx)
-#   .xls (legacy BIFF) — openpyxl only handles .xlsx; would raise on open
-# NOTE: .pptx and .docx ARE supported — python-pptx and python-docx ship with
-# GAIA. See ``_UNSUPPORTED_CATEGORIES`` below for the user-facing rejection hint.
-#
-# FOLDER_INDEX_EXTENSIONS is what a folder walk indexes. Images are indexable
-# only when the user picks the file (see ``gaia.utils.image_formats``).
-FOLDER_INDEX_EXTENSIONS = frozenset(
-    {
-        ".pdf",
-        ".pptx",
-        ".docx",
-        ".txt",
-        ".md",
-        ".mdx",
-        ".markdown",
-        ".rst",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".xlsx",
-        ".epub",
-        ".html",
-        ".htm",
-        ".xml",
-        ".svg",
-        ".yaml",
-        ".yml",
-        ".py",
-        ".js",
-        ".ts",
-        ".java",
-        ".c",
-        ".cpp",
-        ".h",
-        ".rs",
-        ".go",
-        ".rb",
-        ".sh",
-        ".bat",
-        ".ps1",
-        ".log",
-        ".cfg",
-        ".ini",
-        ".toml",
-    }
-)
-
+# What the reader extracts, plus images, which are indexed only when picked.
+# Never .env files: they hold secrets.
 ALLOWED_EXTENSIONS = FOLDER_INDEX_EXTENSIONS | IMAGE_EXTENSIONS
 
 # Text file extensions for preview endpoint
@@ -349,6 +293,8 @@ def message_to_response(msg: dict) -> MessageResponse:
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
         retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
+        retry_of=msg.get("retry_of"),
+        no_answer=bool(msg.get("no_answer")),
         automation=msg.get("automation"),
     )
 

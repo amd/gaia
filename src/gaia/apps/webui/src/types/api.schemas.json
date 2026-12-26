@@ -149,6 +149,16 @@
         ],
         "title": "Label"
       },
+      "lost": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/LostModel"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "model": {
         "anyOf": [
           {
@@ -159,6 +169,21 @@
           }
         ],
         "title": "Model"
+      },
+      "place": {
+        "anyOf": [
+          {
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Place"
       },
       "provider": {
         "title": "Provider",
@@ -193,6 +218,7 @@
       "is_default",
       "config_error",
       "downloaded",
+      "lost",
       "restore"
     ],
     "title": "ActiveModelResponse",
@@ -2212,6 +2238,17 @@
           }
         ],
         "title": "Page Elements"
+      },
+      "replace_from": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Replace From"
       },
       "session_id": {
         "title": "Session Id",
@@ -9358,6 +9395,49 @@
     "title": "LogSourcesResponse",
     "type": "object"
   },
+  "LostModel": {
+    "additionalProperties": true,
+    "description": "Why the active model is gone, worded for the user; the UI translates by code.",
+    "properties": {
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "provider_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Provider Name"
+      },
+      "reason_code": {
+        "enum": [
+          "provider_gone",
+          "provider_gone_local_only",
+          "not_offered",
+          "not_found"
+        ],
+        "title": "Reason Code",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason_code",
+      "message",
+      "name",
+      "provider_name"
+    ],
+    "title": "LostModel",
+    "type": "object"
+  },
   "MCPServerStatus": {
     "properties": {
       "connected": {
@@ -10732,6 +10812,11 @@
         ],
         "title": "Library Notices"
       },
+      "no_answer": {
+        "default": false,
+        "title": "No Answer",
+        "type": "boolean"
+      },
       "page_elements": {
         "anyOf": [
           {
@@ -10759,6 +10844,17 @@
           }
         ],
         "title": "Rag Sources"
+      },
+      "retry_of": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Retry Of"
       },
       "retryable": {
         "anyOf": [
@@ -12211,6 +12307,21 @@
         ],
         "title": "Model"
       },
+      "place": {
+        "anyOf": [
+          {
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Place"
+      },
       "provider": {
         "title": "Provider",
         "type": "string"
@@ -12987,6 +13098,28 @@
           }
         ],
         "title": "Message"
+      },
+      "moved_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Moved From"
+      },
+      "moved_to": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Moved To"
       },
       "retry": {
         "anyOf": [

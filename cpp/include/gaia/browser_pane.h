@@ -85,6 +85,12 @@ public:
     /// Open or navigate to `url` in the browser pane and return a compact snapshot.
     json openUrl(const std::string& url);
 
+    /// Why the pane would refuse `url` whoever approves it, or "". Ask before the user is asked.
+    std::string openRefusal(const std::string& url) const;
+
+    /// The web or file address the link `ref` leads to, or "" when it isn't such a link.
+    std::string linkTarget(const std::string& ref) const;
+
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
 
@@ -137,6 +143,13 @@ public:
     /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
     bool isDestructiveRef(const std::string& ref) const;
 
+    /// The approval card's sentence for a browser_click or browser_type call: the element as the latest
+    /// snapshot named it, quoted and capped, on the site the desktop app says is open.
+    std::string actSummary(const std::string& tool, const json& args);
+
+    /// Why a click or typing can't work until the user opens the GAIA window, or "" when it can.
+    std::string windowRefusal() const;
+
     /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
     std::string activeTabSummary() const noexcept;
 
@@ -161,6 +174,7 @@ private:
         std::string label;
         std::string role;
         std::string href;
+        std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;

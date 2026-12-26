@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/recording_console.h"
 #include "support/wait_until.h"
@@ -791,6 +792,53 @@ TEST(ToolRegistryCoercion, OnlyWholeValuesAreCoerced) {
     EXPECT_EQ(bad["b"], "yes");
 }
 
+// Models fill in every argument a tool lists, writing "nothing" as null, "" or "none".
+TEST(ToolRegistryCoercion, AnOptionalArgumentSentEmptyIsLeftOut) {
+    ToolRegistry reg;
+    json got;
+    reg.registerTool("t", "", [&got](const json& a) -> json { got = a; return json{{"status", "success"}}; },
+                     {{"path", ToolParamType::STRING, true, ""},
+                      {"n", ToolParamType::INTEGER, false, ""},
+                      {"f", ToolParamType::NUMBER, false, ""},
+                      {"b", ToolParamType::BOOLEAN, false, ""},
+                      {"s", ToolParamType::STRING, false, ""},
+                      {"list", ToolParamType::ARRAY, false, ""}});
+    for (const json& empty : {json(nullptr), json(""), json("none"), json("None"), json(" null ")}) {
+        const json r = reg.executeTool("t", {{"path", "a"}, {"n", empty}, {"f", empty}, {"b", empty}});
+        EXPECT_EQ(r["status"], "success") << empty << r.dump();
+        EXPECT_EQ(got, (json{{"path", "a"}})) << empty;
+    }
+    EXPECT_EQ(reg.executeTool("t", {{"path", "a"}, {"s", nullptr}, {"list", nullptr}})["status"], "success");
+    EXPECT_EQ(got, (json{{"path", "a"}}));
+}
+
+TEST(ToolRegistryCoercion, EmptyTextAndRequiredArgumentsAreNeverLeftOut) {
+    ToolRegistry reg;
+    json got;
+    reg.registerTool("t", "", [&got](const json& a) -> json { got = a; return json{{"status", "success"}}; },
+                     {{"content", ToolParamType::STRING, true, ""}, {"quiet", ToolParamType::STRING, false, ""}});
+    // An empty file, and '' to clear a setting; "none" is a word like any other in a text argument.
+    EXPECT_EQ(reg.executeTool("t", {{"content", ""}, {"quiet", ""}})["status"], "success");
+    EXPECT_EQ(got, (json{{"content", ""}, {"quiet", ""}}));
+    reg.executeTool("t", {{"content", "none"}, {"quiet", "none"}});
+    EXPECT_EQ(got, (json{{"content", "none"}, {"quiet", "none"}}));
+
+    reg.registerTool("n", "", [](const json&) -> json { return json{{"status", "success"}}; },
+                     {{"n", ToolParamType::INTEGER, true, ""}});
+    for (const json& empty : {json(nullptr), json(""), json("none")}) {
+        const json r = reg.executeTool("n", {{"n", empty}});
+        EXPECT_EQ(r["status"], "error") << empty;
+        EXPECT_NE(r["error"].get<std::string>().find("'n' should be integer"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(ToolRegistryCoercion, ANullTheSchemaAllowsIsPassedOn) {
+    // An MCP server's nullable field: null there can mean "clear it".
+    const std::vector<ToolParameter> params = {
+        {"due", ToolParamType::STRING, false, "", json{{"anyOf", {{{"type", "string"}}, {{"type", "null"}}}}}}};
+    EXPECT_EQ(ToolRegistry::coerceArgsToSchema(params, json{{"due", nullptr}}), (json{{"due", nullptr}}));
+}
+
 TEST(WebToolsTest, RefusesLocalAndPrivateAddresses) {
     ToolRegistry reg;
     WebTools::registerAll(reg);
@@ -1224,6 +1272,34 @@ TEST(AgentStreaming, AReplyCutOffInItsReasoningIsAskedOnceMoreWithoutThinking) {
         << "the same request, not a nudge the model has to reason about";
     const auto infos = console->infos();
     EXPECT_NE(std::find(infos.begin(), infos.end(), "Trying again without extended reasoning"), infos.end());
+}
+
+// The provider bills a reply that thought to its limit, so the turn's total holds it.
+TEST(AgentStreaming, AReplyCutOffInItsReasoningCountsTowardTheTurnsTokens) {
+    const auto usage = [](int prompt, int completion) {
+        return json{{"choices", json::array()},
+                    {"usage", {{"prompt_tokens", prompt},
+                               {"completion_tokens", completion},
+                               {"total_tokens", prompt + completion}}}};
+    };
+    for (const bool headless : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(sse({delta({{"reasoning_content", "Let me count"}}),
+                                delta({{"reasoning_content", " one by one"}}, "length"), usage(1000, 4096)}));
+        mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop"), usage(1100, 9)}));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = headless;
+        cfg.maxTokens = 4096;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("go");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        ASSERT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(r["usage"]["prompt_tokens"], 2100) << "headless " << headless;
+        EXPECT_EQ(r["usage"]["completion_tokens"], 4105) << "headless " << headless;
+    }
 }
 
 TEST(AgentStreaming, AShortRequestThatOnlyDrawsReasoningTwiceIsOneToRephrase) {
@@ -2404,6 +2480,88 @@ TEST(AgentStreaming, AHeadlessRunWhoseReplyKeepsBreakingOffFailsWithTheCause) {
     EXPECT_FALSE(r.contains("reply_cut"));
 }
 
+// A proxy whose upstream died ends the reply cleanly, with neither a finish_reason nor [DONE].
+TEST(AgentStreaming, AReplyThatEndsUnfinishedKeepsItsTextAndSaysItStoppedEarly) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "The heron walked"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(mock.requestCount(), 1) << "a second send would show the first words twice";
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["result"], "This answer was cut off before it was finished. What was already written is kept above. "
+                           "Send your message again.");
+    ASSERT_TRUE(r.contains("reply_cut")) << r.dump();
+    EXPECT_EQ(r["reply_cut"]["text"], "The heron walked");
+    EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find("no finish_reason and no [DONE]"), std::string::npos)
+        << r.dump();
+}
+
+TEST(AgentStreaming, AReplyThatEndsUnfinishedWithNothingShownIsAskedForAgain) {
+    const struct { json piece; bool headless; } cases[] = {
+        {{{"reasoning_content", "Let me think"}}, false},
+        {{{"reasoning_content", "Let me think"}}, true},
+        {{{"content", "The heron walked"}}, true}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.piece.dump());
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream("data: " + delta(c.piece).dump() + "\n\n");
+        mock.pushSseStream(sse({delta({{"content", "The heron walked away."}}, "stop")}));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = c.headless;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.llmRetries = 1;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("Write a story.");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(r["result"], "The heron walked away.");
+        EXPECT_EQ(r["llm_retries"], 1);
+        EXPECT_EQ(mock.requestCount(), 2);
+    }
+}
+
+TEST(AgentStreaming, AHeadlessRunWhoseReplyKeepsEndingUnfinishedFails) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "The heron walked"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.llmRetries = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(r["status"], "error") << "gaiacpp -p exits non-zero on it";
+    const std::string why = r["result"];
+    EXPECT_NE(why.find("cut off before it was finished"), std::string::npos) << why;
+    EXPECT_EQ(why.find("not sent again"), std::string::npos) << "an unattended run does send it again: " << why;
+}
+
+TEST(AgentStreaming, AFinishReasonOrDoneAloneEndsAnAnswerNormally) {
+    const std::string text = "data: " + delta({{"content", "The heron walked."}}).dump() + "\n\n";
+    for (const std::string& end : {"data: " + delta(json::object(), "stop").dump() + "\n\n", std::string("data: [DONE]\n\n")}) {
+        SCOPED_TRACE(end);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(text + end);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("Write a story.");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(r["result"], "The heron walked.");
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
+}
+
 namespace {
 // Lemonade's error events when its connection to a cloud provider drops, before and during a reply.
 const std::string kProviderClosedBeforeReply =
@@ -2422,6 +2580,136 @@ AgentConfig cloudCfg(const bench::MockLlmServer& mock, const std::string& model 
     return cfg;
 }
 }  // namespace
+
+namespace {
+// Lemonade 2026.51.5 answers a streamed request the provider refused with HTTP 200 and this one event.
+std::string providerRefusalEvent(int status) {
+    return "data: {\"error\":{\"message\":\"cloud (fireworks) request failed\",\"status_code\":" +
+           std::to_string(status) + ",\"type\":\"backend_error\"}}\n\n";
+}
+}  // namespace
+
+TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFailed) {
+    const std::string pick = " Pick another model with /model in the TUI.";
+    const struct { int status; std::string result, kind; } cases[] = {
+        {404, "Fireworks AI doesn't offer gpt-oss-120b any more." + pick, "model_missing"},
+        {403,
+         "Fireworks AI refused this request for gpt-oss-120b: your account may not have access to it, or its "
+         "content filter blocked the message. Resending it is refused again; reword the message if it may have "
+         "been filtered." + pick,
+         "auth"},
+        {429, "Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly." + pick, "limit"}};
+    for (const auto& c : cases) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(providerRefusalEvent(c.status));
+        mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+        ResilienceAgent agent(cloudCfg(mock, "fireworks.gpt-oss-120b"));
+        agent.initForTest();
+        const json r = agent.processQuery("Reply with only: pear");
+        EXPECT_EQ(r["status"], "error") << c.status;
+        EXPECT_EQ(r["result"], c.result) << r.dump();
+        EXPECT_EQ(r.value("error_kind", ""), c.kind) << r.dump();
+        EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81") << "the next message still works";
+    }
+}
+
+TEST(AgentStreaming, ARejectedCloudKeyOrAnUnpaidAccountSaysWhatToDo) {
+    const std::string key = "Fireworks AI rejected the API key (HTTP 401): it may be wrong, expired or revoked. Run "
+                            "/provider in the TUI to reconnect the provider, and check your account's model access. If "
+                            "Lemonade itself requires authentication, verify LEMONADE_API_KEY.";
+    const auto account = [](int status) {
+        return "Fireworks AI refused the request (HTTP " + std::to_string(status) +
+               "): the account may be suspended, out of credit, or over its spending limit. Retrying will not help. "
+               "Add funds or raise the limit at https://fireworks.ai/account/billing, then send your message again, or "
+               "switch to a local model in the TUI provider settings to keep working now.";
+    };
+    const struct { int status; std::string result, kind; } cases[] = {
+        {401, key, "auth"}, {402, account(402), "limit"}, {412, account(412), "limit"}};
+    for (const auto& c : cases) {
+        for (const bool relayed : {true, false}) {  // inside the stream, or as Lemonade's own HTTP status
+            SCOPED_TRACE(std::to_string(c.status) + (relayed ? " relayed" : " direct"));
+            bench::MockLlmServer mock;
+            mock.enableSseStreaming(true);
+            if (relayed) mock.pushSseStream(providerRefusalEvent(c.status));
+            else mock.pushSseError(denialBody("Incorrect API key provided: fw_dummy_1234"), c.status);
+            AgentConfig cfg = cloudCfg(mock, "fireworks.gpt-oss-120b");
+            cfg.llmRetries = 3;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const json r = agent.processQuery("Reply with only: pear");
+            EXPECT_EQ(r["status"], "error");
+            EXPECT_EQ(r["result"], c.result) << r.dump();
+            EXPECT_EQ(r.value("error_kind", ""), c.kind) << r.dump();
+            EXPECT_EQ(r.dump().find("fw_dummy"), std::string::npos) << "a key is never shown: " << r.dump();
+            EXPECT_EQ(mock.requestCount(), 1) << "asking again is refused again";
+        }
+    }
+}
+
+TEST(AgentStreaming, AnotherProvidersUnpaidAccountNamesNoFireworksPage) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(providerRefusalEvent(402));
+    ResilienceAgent agent(cloudCfg(mock, "amd.some-model"));
+    agent.initForTest();
+    const std::string said = agent.processQuery("hi")["result"];
+    EXPECT_EQ(said.rfind("The AMD LLM Gateway refused the request (HTTP 402)", 0), 0u) << said;
+    EXPECT_NE(said.find("in your provider's billing console"), std::string::npos) << said;
+    EXPECT_EQ(said.find("fireworks"), std::string::npos) << said;
+}
+
+TEST(AgentStreaming, AServerThatHoldsNoKeyForTheProviderSaysToReconnectIt) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + json{{"error", {{"message", "No API key for cloud provider 'fireworks'. Set "
+                                                             "LEMONADE_FIREWORKS_API_KEY or POST /v1/cloud/auth."}}}}.dump() + "\n\n");
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    const std::string said = agent.processQuery("hi")["result"];
+    EXPECT_EQ(said, "GAIA's AI engine lost its connection to Fireworks AI (it may have restarted), so "
+                    "`fireworks.some-model` isn't available. Reconnect Fireworks AI in the TUI provider settings, then "
+                    "send your message again.");
+}
+
+TEST(AgentStreaming, AModelServersOwnKeyCheckIsNotBlamedOnTheProvider) {
+    // Lemonade's own refusal is a bare string; one it forwards from a provider is an object.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseError(R"({"error":"Invalid or missing API key"})", 401);
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    const std::string said = agent.processQuery("hi")["result"];
+    EXPECT_EQ(said.find("Fireworks AI rejected"), std::string::npos) << said;
+    EXPECT_NE(said.find("Invalid or missing API key"), std::string::npos) << said;
+}
+
+TEST(AgentStreaming, AProviderRefusalSentAsARealHttpStatusKeepsTheProvidersWords) {
+    // Adversarial: Lemonade's own HTTP error nests status_code under details; only the stream event is reworded.
+    for (const bool streaming : {false, true}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, denialBody("Forbidden by provider"), 403);
+        const json r = runCloud(mock, "fireworks.gpt-oss-120b", streaming);
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_NE(text.find("Forbidden by provider"), std::string::npos) << text;
+        EXPECT_EQ(text.find("refused this request"), std::string::npos) << text;
+    }
+}
+
+TEST(AgentStreaming, ALocalModelsStreamedRefusalKeepsTheServersWords) {
+    // Adversarial: no cloud provider stands behind a local model, so none is named.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(providerRefusalEvent(404));
+    ResilienceAgent agent(cloudCfg(mock, kModel));
+    agent.initForTest();
+    const json r = agent.processQuery("Reply with only: pear");
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_NE(r["result"].get<std::string>().find("cloud (fireworks) request failed"), std::string::npos) << r.dump();
+    EXPECT_EQ(r["result"].get<std::string>().find("doesn't offer"), std::string::npos) << r.dump();
+}
 
 TEST(AgentStreaming, ACloudProviderThatDropsTheConnectionIsNamedAndTheNextMessageWorks) {
     const std::string closed = " closed the connection before it finished. ";
@@ -2668,6 +2956,94 @@ TEST(AgentStreaming, AProviderThatKeepsTimingOutIsAskedOnceMoreAndNotForAClosing
         EXPECT_EQ(r["status"], "error");
         EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI took too long to answer. Try again.", 0), 0u) << r["result"];
         EXPECT_EQ(r["result"].get<std::string>().find("CURL"), std::string::npos) << r["result"];
+    }
+}
+
+namespace {
+// A reply that opens the stream, sends nothing for `silenceMs`, and only then answers.
+void pushSilentThenAnswer(bench::MockLlmServer& mock, int silenceMs) {
+    mock.pushPacedSseStream(": connected\n\n" + sse({delta({{"content", "late"}}, "stop")}), silenceMs);
+}
+}  // namespace
+
+TEST(AgentStreaming, AHostedModelThatGoesSilentIsGivenUpOnAndAskedOnceMore) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("1");
+    for (const bool recovers : {true, false}) {
+        SCOPED_TRACE(recovers);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        pushSilentThenAnswer(mock, 3000);
+        if (recovers) mock.pushSseStream(sse({delta({{"content", "Hello."}}, "stop")}));
+        else for (int i = 0; i < 3; ++i) pushSilentThenAnswer(mock, 3000);
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.llmRetries = 6;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<std::string> said;
+        agent.setOutputHandler(std::make_unique<WarningsConsole>(&said));
+        const json r = agent.processQuery("Say hello.");
+        EXPECT_EQ(r["result"], recovers ? "Hello." : "Fireworks AI took too long to answer. Try again.") << r.dump();
+        EXPECT_EQ(mock.requestCount(), 2) << "each try is a whole wait, so it is asked once more only";
+        ASSERT_FALSE(said.empty());
+        EXPECT_EQ(said[0].rfind("Fireworks AI took too long to answer. Retry 1/1 in ", 0), 0u) << said[0];
+    }
+}
+
+TEST(AgentStreaming, AHostedReplyThatGoesSilentPartWayKeepsItsText) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("1");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushPacedSseStream(sse({delta({{"content", "Once upon a time"}}), delta({{"content", " the end"}}, "stop")}), 3000);
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(r["result"], "Fireworks AI took too long to answer. What was already written is kept above. Try again.");
+    ASSERT_TRUE(r.contains("reply_cut")) << r.dump();
+    EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentStreaming, ALocalModelReadingALongPromptInSilenceIsWaitedFor) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("1");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    pushSilentThenAnswer(mock, 2500);
+    ResilienceAgent agent(cloudCfg(mock, kModel));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Read this.")["result"], "late");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentStreaming, AHostedModelThatSendsOnlyKeepAlivesWhileItThinksIsWaitedFor) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("2");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::string thinking;
+    for (int i = 0; i < 7; ++i) thinking += ": keep-alive\n\n";
+    mock.pushPacedSseStream(thinking + sse({delta({{"content", "42"}}, "stop")}), 400);
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Think hard.")["result"], "42");
+    EXPECT_EQ(mock.requestCount(), 1) << "the limit is on silence, not on the whole wait";
+}
+
+TEST(AgentStreaming, AnUnreadableIdleLimitSaysWhichSettingToFix) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    for (const char* bad : {"soon", "0", "-5", "nan"}) {
+        idle.set(bad);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(sse({delta({{"content", "hi"}}, "stop")}));
+        ResilienceAgent agent(cloudCfg(mock));
+        agent.initForTest();
+        const json r = agent.processQuery("hi");
+        EXPECT_EQ(r["status"], "error") << bad;
+        EXPECT_NE(r["result"].get<std::string>().find("GAIA_LLM_STREAM_IDLE_TIMEOUT"), std::string::npos) << r.dump();
+        EXPECT_EQ(mock.requestCount(), 0);
     }
 }
 
@@ -3450,6 +3826,32 @@ TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCo
     ASSERT_EQ(r["result"], "Acted.") << r.dump();
     ASSERT_EQ(reports.size(), 1u) << "only the counted reply is reported";
     EXPECT_EQ(reports[0]["measured"]["prompt_tokens"], 58) << reports[0].dump();
+}
+
+TEST(AgentContextReport, ToolDefinitionsAreTheSchemasTheRequestCarried) {
+    for (const auto mode : {NativeToolCalls::Always, NativeToolCalls::Never}) {
+        const bool native = mode == NativeToolCalls::Always;
+        bench::MockLlmServer mock;
+        json reply = json::parse(answer("hi"));
+        reply["x_lemonade_context"] = {{"last_prompt_tokens", 20000}, {"capacity_tokens", 65536}};
+        mock.pushResponse(reply.dump());
+        AgentConfig cfg = cfgFor(mock);
+        cfg.nativeToolCalls = mode;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<json> reports;
+        agent.setContextCallback([&reports](const json& usage) { reports.push_back(usage); });
+        agent.processQuery("hello");
+
+        ASSERT_EQ(reports.size(), 1u);
+        const json sent = json::parse(mock.receivedBodies().at(0));
+        ASSERT_EQ(sent.contains("tools"), native);
+        const size_t expected = native ? (sent["tools"].dump().size() + 3) / 4 : 0;
+        // A prompt-JSON model reads its tools in the system prompt, which already counts them.
+        EXPECT_EQ(reports[0]["tool_definitions"], expected) << reports[0].dump();
+        EXPECT_EQ(reports[0]["tools"], expected) << reports[0].dump();
+        EXPECT_EQ(reports[0]["used"], 20000);
+    }
 }
 
 TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {

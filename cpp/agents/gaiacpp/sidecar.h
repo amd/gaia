@@ -9,8 +9,11 @@
 #pragma once
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
+
+#include "gaia/types.h"
 
 namespace gaia {
 
@@ -30,6 +33,11 @@ struct SidecarOptions {
     bool noPictures = false;   // no generate_image or list_sd_models
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
+    // What --native-tools asked for, for every chat's every turn. Empty keeps the
+    // old choice: fireworks.* -> Always, others -> Auto.
+    std::optional<NativeToolCalls> nativeToolCalls;
+    // GAIA_RESEND_REASONING=1: send a reply's reasoning back within its turn, as -p does.
+    bool resendReasoning = false;
     // The settings file's role, for every chat: a /query adds to disallowedTools, never removes.
     std::string skillManifest;  // absolute; the folder changes with each chat
     std::string skillSet;

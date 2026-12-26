@@ -263,7 +263,7 @@ func TestAFailedCoderSaveKeepsTheChoiceAndShowsTheReason(t *testing.T) {
 		t.Errorf("a failed save must keep GAIA and say why:\n%s", got)
 	}
 }
-
+
 func TestClaudeCodeChosenButMissingSaysAFixCannotStart(t *testing.T) {
 	f := &fakeStore{coder: preflight.DeveloperCoderConfig{Coder: CoderClaudeCode, Model: "not-a-model"}}
 	m := newWith(f.store(), Session{}, 100, 40)
@@ -275,4 +275,3 @@ func TestClaudeCodeChosenButMissingSaysAFixCannotStart(t *testing.T) {
 		t.Fatalf("space must move the choice to GAIA, wrote %v", f.coderWrites)
 	}
 }
-

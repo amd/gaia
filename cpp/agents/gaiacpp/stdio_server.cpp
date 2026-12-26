@@ -3,8 +3,6 @@
 
 #include "stdio_server.h"
 
-#include "learning.h"
-
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -139,8 +137,9 @@ void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCal
     } else {
         cfg.nativeToolCalls = launchMode;
     }
-    // A prompt-JSON model streams its tool calls as text, which is not an answer.
-    cfg.streaming = cfg.useNativeToolCalls();
+    // Under Auto only the turn knows: it asks the server about a model GAIA doesn't list.
+    cfg.streaming = cfg.nativeToolCalls != NativeToolCalls::Never;
+    cfg.streamNativeOnly = true;
 }
 
 std::string workingFolderUtf8() {
@@ -258,7 +257,10 @@ void StdioServer::hostLeft(const std::string& why) {
         log() << "[gaiacpp] the host left (" << why << "): stopping" << std::endl;
     }
     // A model call or a tool in flight can't be interrupted, and nobody is left to read its result.
-    if (options_.exitWhenHostGone) std::_Exit(0);
+    if (options_.exitWhenHostGone) {
+        releaseAllScratchDirs();
+        std::_Exit(0);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     cancelInFlightLocked("the host left");
     queue_.clear();
@@ -297,7 +299,8 @@ std::string lemonadeStatusOf(const HttpError& e) {
             return "unreachable";
         case TransportFailure::Timeout:
             return "unresponsive";
-        case TransportFailure::Dropped:  // only a streamed reply, never a status ping
+        case TransportFailure::Dropped:  // these two: only a streamed reply, never a status ping
+        case TransportFailure::EndedEarly:
         case TransportFailure::None:
             break;
     }
@@ -644,10 +647,11 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }
 
 json switchableChatModels(GaiaAgent& agent) {
-    static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
-                                                  "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d",
-                                                  "video", "image-to-video"};
+    // The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
+    static const std::set<std::string> notChat = {"embeddings", "embedding", "image", "reranker", "reranking",
+                                                  "audio", "transcription", "realtime-transcription", "tts", "stt",
+                                                  "audio-generation", "voice-design", "classification", "upscaling",
+                                                  "3d", "video", "image-to-video"};
     const json catalog = agent.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
@@ -660,13 +664,14 @@ json switchableChatModels(GaiaAgent& agent) {
         if (!cloud && m.contains("downloaded") && m["downloaded"].is_boolean() && !m["downloaded"].get<bool>()) continue;
         bool chat = true;
         if (m.contains("labels") && m["labels"].is_array()) {
-            bool saysChat = false, saysOther = false;
+            bool saysChat = false, saysOther = false, oneMessageOnly = false;
             for (const auto& l : m["labels"]) {
                 if (!l.is_string()) continue;
                 saysChat = saysChat || l.get<std::string>() == "chat";
                 saysOther = saysOther || notChat.count(l.get<std::string>()) > 0;
+                oneMessageOnly = oneMessageOnly || l.get<std::string>() == "single-turn";
             }
-            chat = saysChat || !saysOther;
+            chat = !oneMessageOnly && (saysChat || !saysOther);
         }
         if (chat) ids.push_back(id);
     }
@@ -723,21 +728,19 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
-    std::string nextEffort = options_.launchEffort;
-    if (nextEffort.empty()) {
-        try {
-            nextEffort = savedThinkingLevel(target);
-        } catch (const std::exception& e) {
-            return {{"type", "error"}, {"detail", e.what()}};
-        }
-    }
     AgentConfig cfg = current;
     cfg.modelId = target;
-    cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
-    applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
-    resizeUnsetWindow(cfg, !provider.empty());
+    try {
+        if (options_.launchEffort.empty()) {
+            applySavedEffort(cfg, [&] { return !provider.empty() || isHostedModel(target, cfg.baseUrl); });
+        }
+        applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
+        resizeUnsetWindow(cfg, !provider.empty());
+    } catch (const std::exception& e) {
+        return {{"type", "error"}, {"detail", e.what()}};
+    }
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
@@ -750,6 +753,9 @@ void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
     if (options_.unsetWindow <= 0) return;
     cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud,
                                      [&] { return agent_.hostedContextWindow(cfg); });
+    if (!cloud && !isHostedModel(cfg.modelId, cfg.baseUrl)) {
+        cfg.contextSize = localWindowFor(agent_.lemonade(), cfg.modelId, cfg.contextSize);
+    }
     if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
@@ -773,7 +779,8 @@ json StdioServer::warmUp() {
 // left out rather than sent as a number that would read as a measurement.
 json StdioServer::memoryDump() {
     if (!options_.memory) {
-        return {{"available", false}, {"reason", "Memory is off for this session (--no-memory)."}};
+        return {{"available", false},
+                {"reason", "Memory is off for this session (--no-memory, or GAIA_MEMORY_DISABLED=1)."}};
     }
     const std::string path = options_.memoryPath.empty() ? MemoryStore::defaultPath() : options_.memoryPath;
     std::error_code ec;
@@ -838,21 +845,20 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             } else {
                 declinedPaths_.clear();
                 // One turn's level never carries into the next: with none at launch, the level
-                // saved for this model in Settings.
+                // saved for this model in Settings, or GAIA's one for hosted models.
                 if (options_.launchEffort.empty()) {
                     AgentConfig cfg = agent_.config();
-                    const std::string saved = savedThinkingLevel(cfg.modelId);
-                    if (cfg.reasoningEffort != saved) {
-                        cfg.reasoningEffort = saved;
-                        agent_.setConfig(cfg);
-                    }
+                    const std::string before = cfg.reasoningEffort;
+                    applySavedEffort(cfg, [&] {
+                        return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
+                    });
+                    if (cfg.reasoningEffort != before) agent_.setConfig(cfg);
                 }
                 // The apps' Summarize long chats switch takes effect on the next message.
                 if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
                     cfg.historyCompaction = !cfg.historyCompaction;
                     agent_.setConfig(cfg);
                 }
-                const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
                 turn = agent_.processQuery(query);
             }
         }
@@ -923,6 +929,10 @@ int StdioServer::run() {
             return askToRead(files, grant);
         };
         agent_.setFileCards(std::move(cards));
+        agent_.setFullAccessCheck([this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return fullAccess_;
+        });
         // With nobody asked, the audit log is the only record of what the shell ran.
         agent_.toolRegistry().setRunObserver(shellAuditObserver(
             [this] {

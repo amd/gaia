@@ -140,4 +140,3 @@ func WriteDeveloperCoder(coder, model string) (string, error) {
 	}
 	return writeConfigKeys(keys)
 }
-

@@ -102,7 +102,8 @@ const TELEMETRY = [
 
       <p class="g-lede animate-g-rise mt-7 max-w-[600px] text-center" style="animation-delay:0.3s">
         {LEDE}
-        Install it below, or <a href="#build" class="prose-link whitespace-nowrap">build your own&nbsp;<span aria-hidden="true">↓</span></a>
+        Install it below, or <a href="#build" class="prose-link whitespace-nowrap">build your own</a> with a{' '}
+        <a href="#agent-prompt" class="prose-link whitespace-nowrap">ready-to-copy prompt</a>.
       </p>
 
       <Downloads class="animate-g-rise mt-10 [animation-delay:0.45s]" />
@@ -195,8 +196,8 @@ const TELEMETRY = [
         ))}
       </div>
 
-      <!-- For visitors who would rather ask their own AI agent about GAIA. -->
-      <AgentPrompt class="g-reveal mt-[18px]" />
+      <!-- For visitors who would rather build with GAIA using their own AI agent. -->
+      <AgentPrompt id="agent-prompt" class="g-reveal mt-[18px]" />
     </section>
 
     <!-- 3. What the GAIA agent can do, and why it is built that way. One bullet
