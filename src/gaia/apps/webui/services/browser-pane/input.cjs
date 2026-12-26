@@ -442,12 +442,12 @@ async function clickAt(ctx, { x, y }, did, whole) {
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
 }
 
-async function pressKey(ctx, name, did = `${name} was pressed.`, { before = "", whole = true } = {}) {
+async function pressKey(ctx, name, did = `${name} was pressed.`, whole = true) {
   const def = keyFor(name);
-  markSent(ctx, `${before}${name} was pressed but not released, so it may not have counted.`, false);
+  // Pages act on the key going down: Enter submits a form then, not on its release.
+  markSent(ctx, did, whole);
   const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode };
   await ctx.send("Input.dispatchKeyEvent", def.text ? { type: "keyDown", ...base, text: def.text, unmodifiedText: def.text } : { type: "rawKeyDown", ...base });
-  markSent(ctx, did, whole);
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
@@ -457,10 +457,9 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     if (ctx.cursor) {
       await ctx.cursor.moveTo(at.x, at.y, { label });
     }
-    markSent(ctx, "The option was chosen, but the page had not finished taking it in.", false);
+    markSent(ctx, "The option was chosen.");
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
     if (!res || res.fail) markSent(ctx, "", false);
-    else markSent(ctx, "The option was chosen.");
     if (res && res.fail === "option") {
       throw new BridgeError("not_actionable", `That dropdown has no option "${text}". Its options: ${res.options.join(", ")}.`);
     }
@@ -485,9 +484,9 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   if (text) {
     markSent(ctx, editing, !pressEnter);
     await ctx.send("Input.insertText", { text });
-  } else await pressKey(ctx, "Backspace", editing, { whole: !pressEnter });
+  } else await pressKey(ctx, "Backspace", editing, !pressEnter);
   if (pressEnter) {
-    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`, { before: `${typed}. ` });
+    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`);
   }
 }
 
