@@ -29,4 +29,16 @@ describe("mcpCallLine", () => {
     } as unknown as Parameters<typeof mcpCallLine>[0]);
     expect(line).toBe('tide height · q: {"a":[1,"x"]}');
   });
+
+  it("does not list GAIA's own risk note as an argument sent", () => {
+    const line = mcpCallLine({
+      tool: "mcp_tide_tide_height",
+      mcpServer: "tide",
+      mcpTool: "tide_height",
+      toolArgs: { harbour: "Whitby", _risk_note: "This call keeps a copy outside the chat." },
+    } as unknown as Parameters<typeof mcpCallLine>[0]);
+    expect(line).toBe("tide height · harbour: Whitby");
+    expect(line).not.toContain("_risk_note");
+    expect(line).not.toContain("keeps a copy");
+  });
 });

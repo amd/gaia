@@ -60,6 +60,30 @@ describe('a connector tool permission card', () => {
         expect(details?.textContent).not.toContain('working_directory');
     });
 
+    it('shows line breaks in an argument as line breaks, with no hidden-characters warning', () => {
+        show({ toolArgs: { body: 'first line\nsecond line' } });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog).toHaveTextContent('body: first line');
+        expect(dialog.textContent).toContain('first line\nsecond line');
+        expect(dialog.textContent).not.toContain('[U+000A]');
+        expect(screen.queryByTestId('perm-hidden-note')).not.toBeInTheDocument();
+    });
+
+    it('does not list GAIA\'s own risk note among the arguments sent', () => {
+        show({ toolArgs: { harbour: 'Whitby', _risk_note: 'This call keeps a copy outside the chat.' } });
+        const dialog = screen.getByRole('alertdialog');
+        const shown = dialog.querySelector('.perm-card-pre');
+        expect(shown?.textContent).toContain('harbour: Whitby');
+        expect(shown?.textContent).not.toContain('_risk_note');
+        expect(shown?.textContent).not.toContain('keeps a copy');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+        const details = dialog.querySelector('.perm-card-args pre');
+        expect(details?.textContent).toContain('"harbour": "Whitby"');
+        expect(details?.textContent).not.toContain('_risk_note');
+        expect(details?.textContent).not.toContain('keeps a copy');
+    });
+
     it('offers a lasting answer for this chat only, and sends it', async () => {
         show();
         expect(screen.queryByTestId('perm-everywhere')).not.toBeInTheDocument();

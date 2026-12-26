@@ -59,6 +59,7 @@ const AUTO_REASONS: Record<string, MessageKey> = {
 /** A command keeps its layout, a search query reads as prose, and anything else is a name. */
 function shownField(key: string, text: string): { shown: string; coded: boolean } {
     if (COMMAND_ARG.test(key)) return { shown: visibleCommand(text), coded: unseenCommand(text) };
+    if (key === '_mcp_args') return { shown: visibleText(text, true), coded: unseen(text) };
     if (key === 'query') return { shown: visibleText(text, true), coded: unseen(text) };
     return { shown: visibleStrict(text), coded: unseenStrict(text) };
 }
@@ -464,8 +465,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const code = typeof args.code === 'string' && args.code.trim() ? args.code : script?.text?.trim() ? script.text : '';
     // GAIA screens a script's text but can't see what it does when it runs.
     const codeNote = (code || CODE_TOOLS.has(notification.tool ?? '')) && !riskNote ? t('prompt.codeRisk') : '';
-    // The script is on the card already; the raw arguments don't repeat it.
-    const detailArgs = script ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== '_script')) : args;
+    // The script is on the card already; the raw arguments don't repeat it. GAIA's own
+    // risk note rides along in the args and is spoken as the note above, never listed.
+    const detailArgs = Object.fromEntries(Object.entries(args).filter(([key]) => key !== '_risk_note' && (!script || key !== '_script')));
     // An email is approved as it will be sent, so all of it shows, uncollapsed.
     // Over the sidecar relay it arrives as the summary.
     const exactText = typeof args._exact_text === 'string'
@@ -580,8 +582,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             )}
                         </p>
                     )}
-                    {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
-                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
+                    {detail && (riskNote || shownDetail.includes('\n')) && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
+                    {detail && !riskNote && !shownDetail.includes('\n') && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
                     {riskNote && (
                         <p className="perm-card-risk" role="note">
