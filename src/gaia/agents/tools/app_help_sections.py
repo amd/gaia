@@ -683,7 +683,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Long chats › Change the context size from the chat › The sizes, and what happens when the history doesn't fit",
-        "A cloud model's window is its provider's, so the section shows no size to pick.",
+        "If a local model's window shrinks during a request on a server GAIA manages,\nthe default agent tries once to restore the size and retry the same step.\nCompleted tools don't run again. If the request still won't fit, GAIA tries\nto shorten earlier results to make room.\n\nA cloud model's window is its provider's, so the section shows no size to pick.",
     ),
     (
         "agent_ui",

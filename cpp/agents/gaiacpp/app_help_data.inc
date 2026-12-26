@@ -1416,7 +1416,12 @@ constexpr SectionEntry kSections[] = {
      "settings.agent"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 Change the context size from the chat \342\200\272 The sizes, and what happens when the history doesn't fit",
-     "A cloud model's window is its provider's, so the section shows no size to pick.",
+     "If a local model's window shrinks during a request on a server GAIA manages,\n"
+         "the default agent tries once to restore the size and retry the same step.\n"
+         "Completed tools don't run again. If the request still won't fit, GAIA tries\n"
+         "to shorten earlier results to make room.\n"
+         "\n"
+         "A cloud model's window is its provider's, so the section shows no size to pick.",
      "",
      ""},
     {"agent_ui",

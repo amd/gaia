@@ -783,7 +783,7 @@ private:
                       std::optional<bool> thinkingOverride = std::nullopt);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
-    /// one retry after eliding old tool output when the context overflows.
+    /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
     LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
                                const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
@@ -1028,6 +1028,8 @@ private:
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;
     int turnRateLimited_ = 0;
+    enum class WindowRetry { None, Restore, UseServerWindow };
+    WindowRetry turnWindowRetry_ = WindowRetry::None;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

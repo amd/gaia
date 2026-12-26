@@ -232,6 +232,9 @@ public:
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
+    /// A server can accept its default window but refuse every explicit size.
+    void setSizedLoadStatus(int status) { sizedLoadStatus_ = status; }
+
     /// Body a refused POST /api/v1/load answers with.
     void setLoadError(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -315,7 +318,8 @@ private:
 
         server_->Post("/api/v1/load", [this](const httplib::Request& req, httplib::Response& res) {
             ++loadCount_;
-            res.status = loadStatus_.load();
+            const int sized = sizedLoadStatus_.load();
+            res.status = sized && req.body.find("\"ctx_size\"") != std::string::npos ? sized : loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
             receivedLoadBodies_.push_back(req.body);
             if (res.status == 200) reportModelLoaded_ = true;
@@ -580,6 +584,7 @@ private:
     int port_ = 0;
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
+    std::atomic<int> sizedLoadStatus_{0};
     std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
