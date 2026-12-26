@@ -125,8 +125,12 @@ GAIA_API std::optional<PlainRequest> plainRequest(const std::vector<std::string>
 GAIA_API std::string loopbackServerPort(const std::vector<std::string>& words);
 
 /// The one port on this PC a plain curl reaches, by one of this PC's own names. "" for any other
-/// address or command, a second port, and a port GAIA's own services answer on.
+/// address or command, a second port, and a usual port of GAIA's own services.
 GAIA_API std::string loopbackPort(const std::vector<std::string>& words);
+
+/// Tells loopbackPort of a port GAIA itself answers on, chosen when it started. Kept until this process ends.
+GAIA_API void noteOwnPort(int port);
+GAIA_API void forgetOwnPortsForTests();
 
 /// Whether an environment variable sends curl's requests through somewhere else.
 GAIA_API bool reroutesRequests(const std::string& variable);

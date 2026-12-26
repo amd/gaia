@@ -35,6 +35,8 @@
 #include "path_utils.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include <httplib.h>
+#include <thread>
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -1129,7 +1131,15 @@ TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning)
     const auto quiet = [&](const std::string& command) { return agent.shellApprovalNote(command).empty(); };
     const std::string fetch = "curl -s -o /dev/null -w \"%{http_code}\" http://127.0.0.1:8123/index.html";
     const std::string serve = "(nohup python -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &)";
+    WebTools::setLookupAnswerForTests([](const std::string& host) -> std::string {
+        return host == "nas" ? "192.168.1.20" : host == "intranet.example.org" ? "10.0.0.5" : host == "gone.example.com" ? "" : "93.184.216.34";
+    });
     EXPECT_TRUE(quiet("cd \"" + work.generic_u8string() + "\" && " + serve + " && sleep 1 && " + fetch));
+    // A name is looked up, as page reads do: it may lead to another device on the network.
+    for (const char* host : {"nas", "intranet.example.org", "gone.example.com"}) {
+        EXPECT_FALSE(quiet("curl -s http://" + std::string(host) + "/")) << host;
+        EXPECT_FALSE(quiet("curl -s https://cdn.example.com/ https://" + std::string(host) + ":8443/x?y=1")) << host;
+    }
     EXPECT_TRUE(quiet("cd site && " + serve));
     EXPECT_TRUE(quiet("python3 -m http.server -b localhost -d site 8123 > server.log 2>&1 &"));
     EXPECT_TRUE(quiet("curl -s -o /dev/null -w \"%{http_code}\" --max-time 10 https://cdn.example.com/three.min.js"));
@@ -1147,9 +1157,22 @@ TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning)
              "curl -s -d @index.html https://example.com/", "curl -s -d x=1 https://example.com/",
              "curl -s -H \"X: 1\" https://example.com/", "curl -s -T index.html https://example.com/",
              "curl -s file:///etc/hosts", "curl -s -x http://example.com https://example.org/", "curl -s $URL",
+             "curl -s 'https://{cdn,nas}.example.com/'", "curl -s 'http://192.0.2.[1-3]/'", "curl -s 'https://example.com/[1-3]'",
+             "curl -s https://cdn.example.com/ 'https://example.com/{a,b}'",
              "curl -s https://example.com/$(cat index.html)", "https_proxy=http://example.com curl -s https://example.org/"}) {
         EXPECT_FALSE(quiet(line)) << line;
     }
+    // With the internet off for the chat, nothing is looked up.
+    int lookups = 0;
+    WebTools::setLookupObserverForTests([&](const std::string&) { ++lookups; });
+    GaiaAgent::Options offline = inItsOwnShell(work);
+    offline.internetOff = std::make_shared<std::atomic<bool>>(true);
+    GaiaAgent(cfgFor(mock), offline).shellApprovalNote("curl -s https://cdn.example.com/a");
+    EXPECT_EQ(lookups, 0);
+    quiet("curl -s https://cdn.example.com/a https://example.org/b");
+    EXPECT_EQ(lookups, 2) << "each address is looked up";
+    WebTools::setLookupObserverForTests({});
+
     // Python would run a module of the folder in place of the server's own.
     std::ofstream(work / "socket.py") << "print('hi')";
     EXPECT_FALSE(quiet(serve));
@@ -1158,13 +1181,66 @@ TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning)
 
     // Once this chat has started it, a later request to that port needs no warning either.
     agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-    agent.toolRegistry().executeTool("bash_execute", {{"command", "python3.99 -m http.server 65531 --bind 127.0.0.1"}});
-    EXPECT_FALSE(quiet("curl -s http://localhost:65531/")) << "it never started";
-    agent.toolRegistry().executeTool("bash_execute", {{"command", "(python3.99 -m http.server 65531 --bind 127.0.0.1 >/dev/null 2>&1 &)"}});
-    EXPECT_TRUE(quiet("curl -s http://localhost:65531/"));
+    const auto run = [&](const std::string& command) { agent.toolRegistry().executeTool("bash_execute", {{"command", command}}); };
+    auto page = std::make_unique<bench::MockLlmServer>();
+    const std::string port = std::to_string(page->port()), ask = "curl -s http://localhost:" + port + "/";
+    const std::string start = "(python3.99 -m http.server " + port + " --bind 127.0.0.1 >/dev/null 2>&1 &)";
+    forgetOwnPortsForTests();  // an earlier test's server may have had this number
+    // Another program holds the port, so this chat's server can't have it.
+    EXPECT_FALSE(quiet(start + " && sleep 1 && " + ask));
+    run(start);
+    EXPECT_FALSE(quiet(ask)) << "another program answers there";
+    page.reset();
+    run("python3.99 -m http.server " + port + " --bind 127.0.0.1");
+    run(start);
+    EXPECT_FALSE(quiet(ask)) << "nothing answers there, so it never started";
+    httplib::Server served;
+    ASSERT_TRUE(served.bind_to_port("127.0.0.1", std::stoi(port)));
+    std::thread serving([&] { served.listen_after_bind(); });
+    served.wait_until_ready();
+    EXPECT_TRUE(quiet(ask));
     EXPECT_FALSE(quiet("curl -s http://localhost:65530/"));
-    agent.toolRegistry().executeTool("bash_execute", {{"command", "export http_proxy=http://example.com:3128"}});
-    EXPECT_FALSE(quiet("curl -s http://localhost:65531/")) << "the request would go to the proxy";
+    run("export http_proxy=http://example.com:3128");
+    EXPECT_FALSE(quiet(ask)) << "the request would go to the proxy";
+    run("unset http_proxy");
+    EXPECT_TRUE(quiet(ask));
+    served.stop();
+    serving.join();
+    run("true");
+    httplib::Server other;
+    ASSERT_TRUE(other.bind_to_port("127.0.0.1", std::stoi(port)));
+    std::thread others([&] { other.listen_after_bind(); });
+    other.wait_until_ready();
+    EXPECT_FALSE(quiet(ask)) << "the chat's server had stopped, and another program took its port";
+    other.stop();
+    others.join();
+    WebTools::setLookupAnswerForTests({});
+    fs::remove_all(work);
+}
+
+// 8765 is GAIA's MCP bridge, and a port page servers like too.
+TEST(ShellPrivateFetchTest, AnAddOnPortAlreadyInUseIsNeverGranted) {
+    TempHome home;
+    httplib::Server bridge;
+    if (WebTools::localPortAnswers("8769") || !bridge.bind_to_port("127.0.0.1", 8769)) GTEST_SKIP() << "port 8769 is in use here";
+    const fs::path work = freshDir("shelladdon");
+    bench::MockLlmServer mock;
+    GaiaAgent before(cfgFor(mock), inItsOwnShell(work)), after(cfgFor(mock), inItsOwnShell(work));
+    const std::string ask = "curl -s --max-time 1 http://localhost:8769/";
+    const auto asks = [&](GaiaAgent& agent) {
+        int asked = 0;
+        agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) { ++asked; return ToolConfirmResult::ALWAYS_ALLOW; });
+        agent.toolRegistry().executeTool("bash_execute", {{"command", ask}});
+        return asked;
+    };
+    EXPECT_EQ(asks(before), 1);
+    std::thread serving([&] { bridge.listen_after_bind(); });
+    bridge.wait_until_ready();
+    EXPECT_EQ(asks(before), 0) << "the chat named the port while it was free, so its answer holds";
+    EXPECT_EQ(asks(after), 1);
+    EXPECT_EQ(asks(after), 1) << "an answer was kept for a service that was there first";
+    bridge.stop();
+    serving.join();
     fs::remove_all(work);
 }
 

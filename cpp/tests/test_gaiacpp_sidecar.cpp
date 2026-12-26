@@ -2725,6 +2725,38 @@ TEST_F(GaiacppSidecar, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
     EXPECT_FALSE(fs::exists(work_ / "later.txt"));
 }
 
+// The desktop app's backend takes a new port at each start, and says which.
+TEST_F(GaiacppSidecar, ThePortsTheAppNamesAreNeverGranted) {
+    httplib::Server app;
+    const int port = app.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serving([&] { app.listen_after_bind(); });
+    app.wait_until_ready();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto card = [&](const std::string& run, int target, const std::string& before = "") {
+        mock().pushResponse(toolReply("bash_execute", {{"command", before + "curl -s -m 1 http://localhost:" + std::to_string(target) + "/x"}}));
+        mock().pushResponse(answerReply("ok"));
+        Turn t(port_, queryBody(run, "go", {{"session_id", "chat-app"}, {"allowed_paths", json::array({work_.string()})}, {"app_ports", json::array({port})}}));
+        const auto shown = t.waitType("needs_confirmation");
+        EXPECT_TRUE(shown) << t.describe();
+        if (!shown) return json(json::object());
+        const auto answered = decideFor(run, "deny", (*shown)["confirm_id"].get<std::string>());
+        EXPECT_TRUE(answered && answered->status == 200) << run;
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        return *shown;
+    };
+    int n = 0;
+    for (const int own : {port, port_}) {
+        const std::string serve = "(python3.99 -m http.server " + std::to_string(own) + " --bind 127.0.0.1 >/dev/null 2>&1 &) && ";
+        for (const std::string& before : {std::string(), serve}) {
+            const json shown = card("run-app" + std::to_string(++n), own, before);
+            EXPECT_FALSE(shown.contains("always_scope")) << shown.dump();
+        }
+    }
+    app.stop();
+    serving.join();
+}
+
 // Serving the chat's folder to this PC and checking the page: one question, with an "always" that holds.
 TEST_F(GaiacppSidecar, AlwaysOnALocalServerCoversTheNextRequestToIt) {
     // A version no PC has: nothing is left serving once the test ends.
@@ -2741,7 +2773,7 @@ TEST_F(GaiacppSidecar, AlwaysOnALocalServerCoversTheNextRequestToIt) {
     auto card = runTurn(*this, port_, "run-web1", "chat-web", allowed, "always");
     ASSERT_TRUE(card);
     EXPECT_EQ((*card)["always_scope"], "bash_execute:chat:python -m http.server on 127.0.0.1, curl localhost:8123") << card->dump();
-    if (!BashTools::detectShell().empty()) {
+    if (!gaia::BashTools::detectShell().empty()) {
         EXPECT_FALSE((*card)["prompt_context"].contains("risk_note")) << "Auto would ask about it every time: " << card->dump();
     }
     EXPECT_FALSE(runTurn(*this, port_, "run-web2", "chat-web", allowed, "")) << "a second, different request asked again";

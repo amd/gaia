@@ -629,8 +629,9 @@ question then says why it stopped.
 - **Showing a page on this PC.** A web server for the chat's folder that only
   this PC can reach (`--bind 127.0.0.1`) is checked like other routine work, and
   so is a plain request to it or to a public address. A server without that
-  setting, one in a folder that holds Python files, and a request to any other
-  local or private address always ask.
+  setting, one in a folder that holds Python files, one whose port another
+  program already uses, and a request to any other local or private address
+  always ask. A name that leads to a private address counts as one.
 - **What it ran.** The activity shows one **Auto** chip listing the actions that
   ran without a question.
 

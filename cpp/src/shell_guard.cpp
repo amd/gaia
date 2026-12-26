@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <mutex>
 #include <set>
 #include <utility>
 
@@ -2149,7 +2150,12 @@ private:
         }
         for (const std::string& url : request->urls) {
             const size_t host = url.rfind("http://", 0) == 0 ? 7 : url.rfind("https://", 0) == 0 ? 8 : 0;
-            if (host == 0 || url.substr(host, url.find_first_of("/?#", host) - host).find_first_of("@{}") != std::string::npos) return false;
+            // curl writes out `{a,b}` and `[1-3]` into several addresses. `[::1]` alone is an address.
+            const size_t rest = host > 0 && url.compare(host, 5, "[::1]") == 0 ? host + 5 : host;
+            if (host == 0 || url.find_first_of("{}[]", rest) != std::string::npos ||
+                url.substr(host, url.find_first_of("/?#", host) - host).find('@') != std::string::npos) {
+                return false;
+            }
         }
         out_.requested.insert(out_.requested.end(), request->urls.begin(), request->urls.end());
         return true;
@@ -3352,6 +3358,24 @@ std::string loopbackServerPort(const std::vector<std::string>& words) {
     return !bound ? "" : port.empty() ? "8000" : port;
 }
 
+namespace {
+std::mutex ownPortsMu;
+std::set<std::string>& ownPorts() {
+    static std::set<std::string> ports;
+    return ports;
+}
+}  // namespace
+
+void noteOwnPort(int port) {
+    std::lock_guard<std::mutex> lock(ownPortsMu);
+    ownPorts().insert(std::to_string(port));
+}
+
+void forgetOwnPortsForTests() {
+    std::lock_guard<std::mutex> lock(ownPortsMu);
+    ownPorts().clear();
+}
+
 std::string loopbackPort(const std::vector<std::string>& words) {
     const auto request = plainRequest(words);
     if (!request) return "";
@@ -3382,7 +3406,8 @@ std::string loopbackPort(const std::vector<std::string>& words) {
     for (const char* name : {"LEMONADE_BASE_URL", "GAIA_BASE_URL", "GAIA_MODEL_BROKER_URL", "GAIA_HOST_CUSTODY_URL"}) {
         gaias = gaias || (getEnvVar(name) + "/").find(":" + port + "/") != std::string::npos;
     }
-    return gaias ? "" : port;
+    std::lock_guard<std::mutex> lock(ownPortsMu);
+    return gaias || ownPorts().count(port) ? "" : port;
 }
 
 bool reroutesRequests(const std::string& variable) {

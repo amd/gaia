@@ -132,6 +132,10 @@ GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::str
 GAIA_API std::string shellPrivateFetchNote(const std::string& command,
                                            const std::function<bool(const std::string& port)>& allowed = nullptr);
 
+/// The note for a request to `url` whose host's name leads to a local or private address, or can't
+/// be looked up; "" when page reads would take it. Looks the name up, for a few seconds at most.
+GAIA_API std::string shellLookupNote(const std::string& url);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when

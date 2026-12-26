@@ -97,6 +97,9 @@ std::string memoryPrompt(MemoryStore& store) {
     }
 }
 
+// The MCP servers and messaging health checks: src/gaia/mcp/ports.py.
+const std::vector<std::string> kAddOnPorts = {"8765", "8766", "8767", "8768", "8769"};
+
 }  // namespace
 
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
@@ -1098,9 +1101,19 @@ void GaiaAgent::registerTools() {
             if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
-            const std::set<std::string> serves = judgeShell(args.value("command", "")).served;
+            const std::string line = args.value("command", "");
+            for (const auto& port : kAddOnPorts) {
+                if (line.find(port) != std::string::npos) addOnPorts_.emplace(port, WebTools::localPortAnswers(port));
+            }
+            const auto quiet = [](const std::string& port) { return !WebTools::localPortAnswers(port); };
+            for (auto it = servedPorts_.begin(); it != servedPorts_.end();) it = quiet(*it) ? servedPorts_.erase(it) : std::next(it);
+            // A port another program holds is not this chat's server, whatever the command reports.
+            std::vector<std::string> starts;
+            for (const auto& port : judgeShell(line).served) {
+                if (quiet(port)) starts.push_back(port);
+            }
             json result = runShell(args);
-            if (result.is_object() && result.value("exit_code", -1) == 0) servedPorts_.insert(serves.begin(), serves.end());
+            if (result.is_object() && result.value("exit_code", -1) == 0) servedPorts_.insert(starts.begin(), starts.end());
             const std::string left = returnShellInside(*ws, session);
             if (!left.empty() && result.is_object()) {
                 result["cwd"] = session.cwd();
@@ -2305,17 +2318,32 @@ std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
     return "";
 }
 
+// A page server often takes one of these ports too, so it is GAIA's only when the chat found it in use.
+bool GaiaAgent::addOnHolds(const std::string& port) const {
+    if (std::find(kAddOnPorts.begin(), kAddOnPorts.end(), port) == kAddOnPorts.end()) return false;
+    const auto named = addOnPorts_.find(port);
+    return named != addOnPorts_.end() ? named->second : WebTools::localPortAnswers(port);
+}
+
 std::string GaiaAgent::shellApprovalNote(const std::string& command, std::string* reason) const {
     std::string unused, &word = reason ? *reason : unused;
     if (!workspace_) return "";
     const ShellJudgement judged = judgeShell(command);
-    const std::string privateFetch = shellPrivateFetchNote(
-        command, [&](const std::string& port) { return judged.served.count(port) > 0 || servedPorts_.count(port) > 0; });
+    const auto ours = [&](const std::string& port) {
+        return (servedPorts_.count(port) || judged.served.count(port)) && WebTools::localPortAnswers(port) == (servedPorts_.count(port) > 0);
+    };
+    const std::string privateFetch = shellPrivateFetchNote(command, ours);
     word = "local_address";
     if (!privateFetch.empty()) return privateFetch;
     word = "forwards_address";
     for (const auto& url : judged.requested) {
         if (const std::string forwards = forwardingNote(url); !forwards.empty()) return forwards;
+    }
+    word = "local_address";
+    const bool offline = options_.webOff || (options_.internetOff && options_.internetOff->load());
+    for (const auto& url : judged.requested) {
+        if (offline || !loopbackPort({"curl", url}).empty()) continue;
+        if (const std::string found = shellLookupNote(url); !found.empty()) return found;
     }
     word = judged.unchecked.empty() ? "" : judged.inlineCodeOnly && !options_.webOff ? "inline_code" : "unchecked";
     if (judged.unchecked.empty()) return "";
@@ -2360,7 +2388,7 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
             const bool direct = std::none_of(env.begin(), env.end(), [](const auto& set) { return reroutesRequests(set.first); });
             const auto named = [&](const std::string& port) {
                 const std::string name = "curl localhost:" + port + ",";
-                return direct && key.rfind(chat, 0) == 0 &&
+                return direct && !addOnHolds(port) && key.rfind(chat, 0) == 0 &&
                        (key.rfind(chat + name, 0) == 0 || key.find(", " + name) != std::string::npos);
             };
             const std::string privateFetch = shellPrivateFetchNote(

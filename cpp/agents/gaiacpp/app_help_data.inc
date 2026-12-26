@@ -2781,15 +2781,17 @@ constexpr SectionEntry kSections[] = {
          "- **Showing a page on this PC.** A web server for the chat's folder that only\n"
          "  this PC can reach (`--bind 127.0.0.1`) is checked like other routine work, and\n"
          "  so is a plain request to it or to a public address. A server without that\n"
-         "  setting, one in a folder that holds Python files, and a request to any other\n"
-         "  local or private address always ask.\n"
-         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
-         "  ran without a question.",
+         "  setting, one in a folder that holds Python files, one whose port another\n"
+         "  program already uses, and a request to any other local or private address\n"
+         "  always ask. A name that leads to a private address counts as one.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
-     "Auto uses the model for each action it checks, so a turn with many commands\n"
+     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+         "  ran without a question.\n"
+         "\n"
+         "Auto uses the model for each action it checks, so a turn with many commands\n"
          "takes a little longer than in Full access.",
      "",
      ""},
