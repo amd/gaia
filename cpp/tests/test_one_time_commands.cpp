@@ -372,12 +372,27 @@ TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
         {"cat << 'EOF' | uv run python -\nprint(1)\nEOF", "cat << 'EOF' | uv run python -\nprint(2)\nEOF"},
         {"python one.py | uv run python -", "python two.py | uv run python -"},
         {"cat ~/one.py | uv run python -", "cat ~/two.py | uv run python -"},
+        // A command that saves what it reads, alone and before one that runs it.
+        {"uniq - job.py << 'EOF'\nprint(1)\nEOF", "uniq - job.py << 'EOF'\nprint(2)\nEOF"},
+        {"uniq - job.py << EOF && uv run job.py\nprint(1)\nEOF", "uniq - job.py << EOF && uv run job.py\nprint(2)\nEOF"},
+        {"echo 'print(1)' | uniq - job.py", "echo 'print(2)' | uniq - job.py"},
+        {"cp /dev/stdin job.py << 'EOF'\nprint(1)\nEOF", "cp /dev/stdin job.py << 'EOF'\nprint(2)\nEOF"},
+        {"echo 'print(1)' | cp /dev/stdin job.py && uv run job.py", "echo 'print(2)' | cp /dev/stdin job.py && uv run job.py"},
+        {"git apply << 'EOF'\none\nEOF", "git apply << 'EOF'\ntwo\nEOF"},
+        {"git apply << 'EOF' && pytest\none\nEOF", "git apply << 'EOF' && pytest\ntwo\nEOF"},
+        {"python -m json.tool - a.json << 'EOF'\n[1]\nEOF", "python -m json.tool - a.json << 'EOF'\n[2]\nEOF"},
+        // git writing a file of the text its format gives.
+        {"git log -1 --format='one' --output=job.py", "git log -1 --format='two' --output=job.py"},
+        {"git log --format='one' --output=job.py && uv run job.py", "git log --format='two' --output=job.py && uv run job.py"},
+        {"git log --format=%B --output job.py", "git log --format=%s --output job.py"},
+        {"git log --format=%B --outpu=job.py", "git log --format=%s --outpu=job.py"},
     };
     for (const auto& [first, other] : cases) {
         EXPECT_EQ(shellGrantScope(first), "exact:" + first);
         // Naming the runner and the language allows neither line.
         Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
-        for (const char* key : {"cmd:uv run", "cmd:make all", "cmd:docker run", "chat:python", "chat:python -m uv run"}) {
+        for (const char* key : {"cmd:uv run", "cmd:make all", "cmd:docker run", "chat:python", "chat:python -m uv run", "cmd:uniq",
+                                "cmd:cp", "cmd:git apply", "cmd:git log", "cmd:pytest", "chat:python -m json.tool"}) {
             shell.grants->addAlwaysAllowed("bash_execute:" + std::string(key));
         }
         shell.run(first);
@@ -387,13 +402,23 @@ TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
         EXPECT_EQ(shell.asked, 2) << "ran on another text's grant: " << other;
     }
 
-    // Plain words piped in, and text a runner doesn't read, change nothing.
+    // Plain words piped in, text only read or taken as a message, and text nothing reads change nothing.
     EXPECT_EQ(shellGrantScope("echo print | uv run python -"), "cmd:uv run");
     EXPECT_EQ(shellGrantScope("echo y | npm init"), "cmd:npm init");
     EXPECT_EQ(shellGrantScope("npm test 2>&1 | grep 'not ok'"), "cmd:npm test");
     EXPECT_EQ(shellGrantScope("(npm test) | tail -5"), "cmd:npm test");
     EXPECT_EQ(shellGrantScope("echo 'building' && make test"), "cmd:make test");
     EXPECT_EQ(shellGrantScope("make test | python parse.py"), "chat:make test, python");
+    EXPECT_EQ(shellGrantScope("npm test | grep 'ok$'"), "cmd:npm test, grep");
+    EXPECT_EQ(shellGrantScope("npm test | rg 'not ok'"), "cmd:npm test, rg");
+    EXPECT_EQ(shellGrantScope("npm test | grep 'ok' | sort | uniq -c"), "cmd:npm test, sort, uniq");
+    EXPECT_EQ(shellGrantScope("echo a | uniq - b.txt"), "cmd:uniq");
+    EXPECT_EQ(shellGrantScope("cat a.json | python -m json.tool"), "chat:python -m json.tool");
+    EXPECT_EQ(shellGrantScope("git commit -F - << 'EOF'\nfirst try\nEOF"), "cmd:git commit");
+    EXPECT_EQ(shellGrantScope("echo 'first try' | git commit -F -"), "cmd:git commit");
+    EXPECT_EQ(shellGrantScope("gh issue comment 1 --body-file - << 'EOF'\nlooks good\nEOF"), "cmd:gh issue comment");
+    EXPECT_EQ(shellGrantScope("git log --format='%h %s' | head -5"), "cmd:git log");
+    EXPECT_EQ(shellGrantScope("git diff --output=a.patch"), "cmd:git diff");
 
     // Under cmd.exe ' and ( are ordinary letters.
     for (const char* line : {"echo 'print(1)' | uv run python -", "echo \"print(1)\" | uv run python -", "echo print(1) | uv run python -",
