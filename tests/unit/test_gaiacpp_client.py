@@ -1061,3 +1061,15 @@ def test_tool_listing_formats_native_metadata(monkeypatch, capsys, verbose):
     assert "\x1b" not in out
     assert ("path (string, required)" in out) == verbose
     assert ("Save [2J file" in out) == verbose
+
+
+def test_extending_the_native_agent_names_the_base_to_use():
+    from gaia.gaiacpp_client import GaiaAgent
+
+    with pytest.raises(TypeError, match=r"gaia\.agents\.base\.agent\.Agent") as e:
+
+        class MyAgent(GaiaAgent):
+            def _get_system_prompt(self):
+                return "mine"
+
+    assert "MyAgent" in str(e.value)

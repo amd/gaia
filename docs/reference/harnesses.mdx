@@ -609,6 +609,9 @@ The standalone terminal and print commands do not create these UI snapshots.
 
 The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
 `src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The older `gaiapy.agent` and `gaiapy.chat_agent` imports point to the same SDK.
+Extending `GaiaAgent` or `ChatAgent` raises an error, because the native engine
+can't run a subclass's tools or prompt. Extend `gaia.agents.base.agent.Agent`
+instead ([custom agents](/guides/custom-agent)).
 An ASGI host using `gaiapy.server:app` requires the daemon and a sidecar bearer token.
 It forwards flagship requests through the daemon and rejects other agent IDs.
 

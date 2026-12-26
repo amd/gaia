@@ -61,6 +61,27 @@ class TestRegistryLoadErrors:
         assert "No agent.py" not in caplog.text
         assert ".demo.install.lock.d" not in caplog.text
 
+    def test_a_custom_agent_extending_the_native_one_says_what_to_extend(
+        self, tmp_path
+    ):
+        agent_dir = tmp_path / "agents" / "mine"
+        agent_dir.mkdir(parents=True)
+        (agent_dir / "agent.py").write_text(textwrap.dedent("""\
+                from gaia.gaiacpp_client import GaiaAgent
+
+                class Mine(GaiaAgent):
+                    AGENT_ID = "mine"
+                    AGENT_NAME = "Mine"
+                """))
+        registry = AgentRegistry()
+        with patch(
+            "gaia.agents.registry.gaia_agents_dir", return_value=agent_dir.parent
+        ):
+            with patch.object(registry, "_discover_installed_agents"):
+                with patch.object(registry, "_discover_native_agents"):
+                    registry.discover()
+        assert "gaia.agents.base.agent.Agent" in registry.get_load_error("mine")
+
     def test_discover_continues_after_broken_agent(self, tmp_path):
         """A broken agent must not prevent other agents from loading."""
         bad_dir = tmp_path / "broken"

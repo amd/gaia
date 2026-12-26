@@ -444,6 +444,16 @@ class GaiaAgentConfig:
 class GaiaAgent:
     """Keep one gaiacpp session across process_query calls. Close it after use."""
 
+    def __init_subclass__(cls, **kwargs):
+        # gaiacpp runs its own prompt and tools, so a subclass's would silently never be used.
+        raise TypeError(
+            f"{cls.__name__} can't extend GaiaAgent (also imported as ChatAgent): GaiaAgent "
+            "drives the native gaiacpp program, which doesn't run a subclass's tools or "
+            "system prompt. Extend gaia.agents.base.agent.Agent instead and add the tool "
+            "mixins you need, or give GAIA the tools through a skill or an MCP server. "
+            "See https://amd-gaia.ai/docs/guides/custom-agent"
+        )
+
     def __init__(self, config: Optional[GaiaAgentConfig] = None, **kwargs):
         if config is not None and kwargs:
             raise TypeError("pass either config or keyword options")
