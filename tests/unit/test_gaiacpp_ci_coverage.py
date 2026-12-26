@@ -103,6 +103,65 @@ def test_a_missing_binary_is_an_error_not_a_pass(chaos, tmp_path, capsys):
     assert "no gaiacpp binary" in capsys.readouterr().err
 
 
+def _replay(chaos, failures, outcomes, replays=1, max_flaky=2):
+    """Run the replay policy with scripted replay outcomes; return (flaky, verdict, seeds replayed)."""
+    replayed = []
+
+    def rerun(seed):
+        replayed.append(seed)
+        return outcomes[seed].pop(0)
+
+    flaky, verdict = chaos.replay_failures(failures, replays, max_flaky, rerun)
+    return flaky, verdict, replayed
+
+
+def test_a_seed_that_passes_on_replay_is_flaky_not_a_failure(chaos):
+    failures = {7: ["exit code 3"]}
+    flaky, verdict, replayed = _replay(chaos, failures, {7: [[]]})
+    assert replayed == [7]
+    assert flaky == {7: ["exit code 3"]} and failures == {} and verdict == ""
+
+
+def test_a_seed_that_fails_twice_stays_a_failure(chaos):
+    failures = {7: ["exit code 3"]}
+    flaky, verdict, _ = _replay(chaos, failures, {7: [["exit code 3 again"]]})
+    assert flaky == {} and failures == {7: ["exit code 3"]} and verdict == ""
+
+
+def test_a_broken_build_is_not_replayed_seed_by_seed(chaos):
+    """With more failing seeds than the cap the job fails either way, so replays would only burn hours."""
+    failures = {s: ["hang"] for s in range(1, 6)}
+    flaky, verdict, replayed = _replay(chaos, failures, {}, max_flaky=2)
+    assert replayed == [] and flaky == {} and len(failures) == 5
+    assert verdict.startswith("FAIL 5 seeds failed")
+
+
+def test_no_replays_asked_means_no_replays_run(chaos):
+    failures = {7: ["x"]}
+    flaky, verdict, replayed = _replay(chaos, failures, {}, replays=0)
+    assert replayed == [] and flaky == {} and failures == {7: ["x"]} and verdict == ""
+
+
+def test_the_job_summary_table_holds_both_kinds_of_row(chaos, tmp_path, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    chaos._write_step_summary(
+        [1, 2, 3], {2: ["last stdout line is not JSON: 'a|b'"]}, {3: ["slow"]}
+    )
+    text = summary.read_text(encoding="utf-8")
+    assert "Seeds 1..3: 1 passed, 1 failed, 1 flaky" in text
+    assert "| 2 | FAIL | last stdout line is not JSON: 'a\\|b' | `--seed 2` |" in text
+    assert "| 3 | flaky | slow | `--seed 3` |" in text
+
+
+def test_the_unit_batch_replays_failures_before_failing():
+    job = _job("build_cpp.yml", "build-and-test")
+    step = job["steps"][_running(job, "cpp/tests/chaos/chaos_gaiacpp.py")]
+    assert (
+        "--replay-failures 1" in step["run"]
+    ), "the flaky policy must stay in the CI run"
+
+
 @pytest.mark.parametrize(
     "workflow, job_name, runs",
     [("build_cpp.yml", "build-and-test", 200), ("build_agents.yml", "build", 100)],
