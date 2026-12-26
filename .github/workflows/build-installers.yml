@@ -63,7 +63,7 @@ on:
       # exist yet. Both default to empty, which is exactly what every other
       # caller gets.
       ref:
-        description: 'Commit to build, when `tag` names a version rather than an existing tag. Empty (the default) checks out the tag, or the caller''s ref.'
+        description: 'Commit to build. If empty, use the release tag or, when no tag is set, the commit that triggered the run.'
         required: false
         type: string
         default: ''
