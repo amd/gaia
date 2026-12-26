@@ -164,6 +164,116 @@
     min-width: 0;
 }
 
+/* ── The pages (Memory, Usage, Scheduled…), which fold into one quiet row ── */
+.sb-pages-toggle {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 12px;
+    container-type: inline-size;
+    border-radius: var(--radius-lg);
+    color: var(--text-muted);
+    font-size: var(--fs-label);
+    font-weight: var(--fw-text);
+    line-height: 1.4;
+    text-align: start;
+}
+
+.sb-pages-toggle:hover {
+    background: var(--tint-hover);
+    color: var(--text-primary);
+}
+
+.sb-pages-toggle.is-active {
+    background: var(--bg-selected);
+    color: var(--text-primary);
+}
+
+/* In the icon column, so the label lines up with the pages' own. */
+.sb-pages-chevron {
+    flex: none;
+    margin-inline: 2px;
+    transition: transform var(--duration) var(--ease);
+}
+
+.sb-pages-toggle.is-folded .sb-pages-chevron {
+    transform: rotate(-90deg);
+}
+
+.sb-pages-toggle.is-folded .sb-pages-chevron:dir(rtl) {
+    transform: rotate(90deg);
+}
+
+.sb-pages-label {
+    flex: 1 0 auto;
+    max-width: calc(100% - 60px);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
+/* Beside the icons there is no room for the English in brackets. */
+.sb-pages-toggle.is-folded .i18n-gloss {
+    display: none;
+}
+
+/* In a narrow sidebar the icons that don't fit wrap out of sight, whole; the label stays. */
+.sb-pages-icons {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+    height: 16px;
+    overflow: hidden;
+    animation: fadeIn var(--duration) var(--ease);
+}
+
+.sb-pages-toggle .status-eyes,
+.sb-pages .status-eyes {
+    margin: 0;
+}
+
+/* A page at work comes first there, so its mark never wraps away. */
+@container (max-width: 200px) {
+    .sb-pages-icons .status-eyes { order: -1; }
+}
+
+.sb-pages {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows var(--duration) var(--ease), opacity var(--duration) var(--ease), visibility var(--duration);
+}
+
+.sb-pages.is-folded {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+}
+
+.sb-pages-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-block-size: 0;
+    /* Room for a focused row's outline. */
+    overflow: clip;
+    overflow-clip-margin: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sb-pages,
+    .sb-pages-chevron { transition: none; }
+    .sb-pages-icons { animation: none; }
+}
+
 .sb-search {
     display: flex;
     align-items: center;
@@ -830,6 +940,8 @@ html[dir='rtl'] .sb-row-menu-id {
 }
 
 @media (max-width: 768px) {
+    .sb-pages-toggle { min-height: 44px; }
+
     .sb {
         position: fixed;
         inset-block: 0;

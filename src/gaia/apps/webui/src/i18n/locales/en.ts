@@ -18,6 +18,7 @@ export const enMessages = {
     // Titles of chats GAIA makes itself; the stored titles are these English ones.
     'chat.title.schedule': 'Schedule: {name}',
     'chat.title.goals': 'Background goals',
+    'sidebar.pages': 'Pages',
     'sidebar.memory': 'Memory',
     'sidebar.usage': 'Usage',
     'sidebar.schedules': 'Scheduled',

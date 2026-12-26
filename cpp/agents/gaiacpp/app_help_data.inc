@@ -780,6 +780,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 Fold away the pages you rarely open",
+     "Click **Pages** in the sidebar to fold Memory, Usage, Scheduled, Connectors, Documents and Skills into one row. GAIA remembers your choice, and the row still shows the page you're on and a scheduled task that is running.\n"
+         "\n"
+         "**Good for:** more room for your chats. \302\267 Your chats",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 Local or Cloud",
      "One switch in the message box: **Local** keeps everything on this PC, **Cloud** sends chat to a provider you've connected. Each remembers its own model.\n"
          "\n"
@@ -2043,7 +2050,7 @@ constexpr SectionEntry kSections[] = {
      "settings.privacy"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats",
-     "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to search chats by title or by anything said in them.",
+     "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to search chats by title or by anything said in them. Don't use those pages often\? Click **Pages** to fold them into one row.",
      "",
      ""},
     {"agent_ui",
@@ -2074,6 +2081,21 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
      "  menu, and Delete acts at once the same way.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Your chats \342\200\272 Fold the pages away",
+     "**Pages**, under **New chat**, folds **Memory**, **Usage**, **Scheduled**,\n"
+         "**Connectors**, **Documents** and **Skills** into one row with their icons, so your\n"
+         "chats get the room. Click it again to unfold them. They start unfolded, and GAIA\n"
+         "remembers your choice.\n"
+         "\n"
+         "- Folded, the row shows the name of the page you have open.\n"
+         "- While a scheduled task runs, GAIA's eyes show beside **Scheduled**, and on the\n"
+         "  folded row too.\n"
+         "- **New chat** and search never fold.\n"
+         "- With the whole sidebar collapsed to icons (`Ctrl+B`, `\342\214\230B` on macOS), each page\n"
+         "  keeps its own icon.",
      "",
      ""},
     {"agent_ui",
