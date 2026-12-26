@@ -41,7 +41,9 @@ pytestmark = pytest.mark.integration
 #: Model, the llama.cpp slots its server has (0: as GAIA loads it), and GAIA's mode.
 ENGINES = {
     "loom": ("Qwen4-35B-A3B-Loom", 0, "full"),
-    "npu": ("gemma4-it-e4b-FLM", 0, "full"),
+    # The fake serves every -FLM model on its NPU. A catalogued Gemma ID
+    # applies the real model's RAM requirement to the machine hosting the fake.
+    "npu": ("PromptCacheFixture-FLM", 0, "full"),
     "one-slot": ("Qwen3.5-4B-GGUF", 1, "full"),  # the user's own --parallel 1
     "compact": ("Qwen3.5-4B-GGUF", 0, "balanced"),
     "full": ("Qwen3.5-4B-GGUF", 0, "full"),
