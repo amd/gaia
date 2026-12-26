@@ -10977,21 +10977,24 @@ void collectSnapshotUrls(const std::string& snapshot, std::set<std::string>& see
 
 void appendBrowserBrowseTrace(const json& entry) {
     try {
-        std::string pathStr;
-        if (const char* envPath = std::getenv("GAIA_BROWSER_TRACE_LOG")) {
-            pathStr = trimBrowseStr(envPath);
-            if (pathStr.empty() || pathStr == "0" || pathStr == "off" || pathStr == "OFF") return;
+        std::filesystem::path p;
+        std::string envPath;
+        if (gaia::readEnvVar("GAIA_BROWSER_TRACE_LOG", envPath)) {
+            const std::string pathStr = trimBrowseStr(envPath);
+            if (pathStr.empty() || pathStr == "0" || detail::lowerAscii(pathStr) == "off") return;
+            p = std::filesystem::u8path(pathStr);
         } else {
-            const char* home = std::getenv("HOME");
-            if (!home || !*home) return;
-            pathStr = (std::filesystem::path(home) / ".gaia" / "logs" / "browser-actions.jsonl").string();
+            const std::string home = paths::gaiaHome();
+            if (home.empty()) return;
+            p = std::filesystem::u8path(home) / "logs" / "browser-actions.jsonl";
         }
-        std::filesystem::path p(pathStr);
         std::error_code ec;
         std::filesystem::create_directories(p.parent_path(), ec);
         constexpr std::uintmax_t kMaxBytes = 5ULL * 1024ULL * 1024ULL;
         if (std::filesystem::exists(p, ec) && std::filesystem::file_size(p, ec) >= kMaxBytes) {
-            std::filesystem::rename(p, p.string() + ".1", ec);
+            auto previous = p;
+            previous += ".1";
+            std::filesystem::rename(p, previous, ec);
         }
         std::ofstream out(p, std::ios::app);
         if (!out.is_open()) return;

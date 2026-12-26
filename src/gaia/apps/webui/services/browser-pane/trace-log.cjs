@@ -10,21 +10,21 @@
 "use strict";
 
 const fs = require("fs");
-const os = require("os");
+const { gaiaHome } = require("../gaia-home.cjs");
 const path = require("path");
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const TRACE_ENV = "GAIA_BROWSER_TRACE_LOG";
 
-function resolveTracePath() {
-  const override = process.env[TRACE_ENV];
+function resolveTracePath(env = process.env) {
+  const override = env[TRACE_ENV];
   if (typeof override === "string") {
     const trimmed = override.trim();
     if (!trimmed || trimmed === "0" || trimmed.toLowerCase() === "off") return null;
     return trimmed;
   }
-  if (process.env.JEST_WORKER_ID) return null;
-  return path.join(os.homedir(), ".gaia", "logs", "browser-actions.jsonl");
+  if (env.JEST_WORKER_ID) return null;
+  return path.join(gaiaHome({ env }), "logs", "browser-actions.jsonl");
 }
 
 function appendBrowserTrace(entry) {
