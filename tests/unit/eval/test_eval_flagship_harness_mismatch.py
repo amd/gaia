@@ -198,7 +198,7 @@ def test_the_dispatch_harness_input_defaults_to_gaiacpp():
     on = doc.get("on") or doc.get(True)
     harness = on["workflow_dispatch"]["inputs"]["harness"]
     assert harness["default"] == "gaiacpp"
-    assert harness["options"] == ["gaiacpp", "gaiapy"]
+    assert harness["options"] == ["gaiacpp"]
 
 
 def test_the_dispatch_harness_reaches_the_scorecards_harness_pin():

@@ -14,7 +14,6 @@ from gaia.harnesses import (
     DEFAULT_HARNESS,
     HARNESSES,
     NATIVE_DEFAULT_PLATFORMS,
-    PYTHON_HARNESS,
     HarnessUnavailableError,
     default_harness,
     harness,
@@ -38,7 +37,7 @@ def test_the_tui_reads_the_same_harnesses():
     assert doc["default"] == {
         "harness": DEFAULT_HARNESS,
         "native_platforms": list(NATIVE_DEFAULT_PLATFORMS),
-        "elsewhere": PYTHON_HARNESS,
+        "elsewhere": DEFAULT_HARNESS,
     }
 
 
@@ -46,22 +45,23 @@ def test_gaiacpp_is_the_recommended_default_and_not_beta():
     assert DEFAULT_HARNESS == "gaiacpp"
     assert [h.name for h in HARNESSES if h.status == "recommended"] == ["gaiacpp"]
     assert [h.name for h in HARNESSES if h.status == "beta"] == ["gaiacode"]
-    # The Python agent stays a runnable choice.
-    assert harness("gaiapy").runnable
+    assert [h.name for h in HARNESSES if h.runnable] == ["gaiacpp"]
 
 
-@pytest.mark.parametrize("key", ["win32-x64", "linux-x64", "darwin-arm64"])
+@pytest.mark.parametrize(
+    "key", ["win32-x64", "linux-x64", "darwin-arm64", "darwin-x64"]
+)
 def test_the_default_is_gaiacpp_where_a_release_builds_it(key):
     assert default_harness(key) == "gaiacpp"
 
 
-@pytest.mark.parametrize("key", ["darwin-x64", "linux-arm64", "win32-arm64"])
-def test_the_default_is_gaiapy_where_no_gaiacpp_can_be_downloaded(key):
-    assert default_harness(key) == "gaiapy"
+@pytest.mark.parametrize("key", ["linux-arm64", "win32-arm64"])
+def test_the_default_is_gaiacpp_where_no_gaiacpp_can_be_downloaded(key):
+    assert default_harness(key) == "gaiacpp"
 
 
 @pytest.mark.real_build_origin
-def test_gaia_from_source_defaults_to_gaiapy_until_gaiacpp_is_built(
+def test_gaia_from_source_requires_gaiacpp_even_before_it_is_built(
     tmp_path, monkeypatch
 ):
     from gaia import version
@@ -74,7 +74,7 @@ def test_gaia_from_source_defaults_to_gaiapy_until_gaiacpp_is_built(
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(version, "runs_from_checkout", lambda: True)
     monkeypatch.setattr(version, "checkout_root", lambda: root)
-    assert default_harness("win32-x64") == "gaiapy"
+    assert default_harness("win32-x64") == "gaiacpp"
 
     built = root / "cpp" / "build" / "Release" / fetch.native_flagship_executable_name()
     built.parent.mkdir(parents=True)
@@ -101,14 +101,14 @@ def test_config_set_offers_only_runnable_harnesses():
 
 @pytest.mark.parametrize("name", ["gaiapy", "gaiacpp"])
 def test_a_runnable_harness_passes(name):
-    assert require_runnable(name) == name
+    assert require_runnable(name) == "gaiacpp"
 
 
 @pytest.mark.parametrize("name", ["gaiacode", "rust"])
 def test_a_harness_that_cannot_run_names_the_fix(name):
     with pytest.raises(HarnessUnavailableError) as e:
         require_runnable(name)
-    assert name in str(e.value) and "Settings" in str(e.value)
+    assert name in str(e.value) and "gaia config set" in str(e.value)
 
 
 def test_the_eval_override_runs_only_the_harness_it_names(monkeypatch):

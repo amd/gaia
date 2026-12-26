@@ -470,13 +470,15 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const detailArgs = script ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== '_script')) : args;
     // An email is approved as it will be sent, so all of it shows, uncollapsed.
     // Over the sidecar relay it arrives as the summary.
-    const exactText = typeof args._exact_text === 'string'
+    // A skill review binds consent to both sections in the native summary.
+    const skillReview = notification.tool === 'review_skill_suggestion';
+    const exactText = skillReview ? notification.summary ?? '' : typeof args._exact_text === 'string'
         ? args._exact_text
         : EXACT_SUMMARY_TOOLS.has(notification.tool ?? '') ? notification.summary ?? '' : '';
     const relayed = !hasArgs && COMMAND_SUMMARY_TOOLS.has(notification.tool ?? '')
         ? splitCommandSummary(notification.summary ?? '')
         : null;
-    const mail = exactText ? splitMailHeader(exactText) : null;
+    const mail = exactText && !skillReview ? splitMailHeader(exactText) : null;
     const isPath = notification.tool === PATH_ACCESS_TOOL;
     // Characters that don't show are shown as [U+XXXX]: the card is approved as it reads.
     const { heading, question } = permissionPromptText(notification, t, (s) => markLtr(visibleStrict(s)));

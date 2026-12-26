@@ -180,6 +180,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
+
       # Before anything touches the pool: a baseline captured on another model
       # cannot judge this one, so a mismatch here is a wiring error.
       - name: Check the baseline directory is for this model
@@ -492,6 +496,7 @@ jobs:
           }
 
           $fixture = $null
+          $providerFault = $null
           $backend = $null
           $extraArgs = @()
           # The checkout holds every scenario's expected answer, so the agent
@@ -529,6 +534,8 @@ jobs:
           }
 
           try {
+            $providerFault = & .\util\start_eval_proxy.ps1
+            if (-not $providerFault) { exit 1 }
             if ($fixture) {
               $served = $false
               foreach ($attempt in 1..6) {
@@ -774,6 +781,9 @@ jobs:
             if ($fixture -and -not $fixture.HasExited) {
               Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue
             }
+            if ($providerFault -and -not $providerFault.HasExited) {
+              Stop-Process -Id $providerFault.Id -Force -ErrorAction SilentlyContinue
+            }
           }
           if ($stoppedAt) {
             Write-Host "::error::This lane is INCOMPLETE: $stoppedAt stopped part-way and the categories after it never started. Failing so it is never read as a full run."
@@ -841,12 +851,6 @@ jobs:
             if (Test-Path $traces) { Copy-Item $traces "eval-out\$category\traces" -Recurse -Force }
             $recorded = (Get-Content -Raw "eval-out\$category\scorecard.json" | ConvertFrom-Json).config.agent_model
             Write-Host "${category}: $runDir (agent model recorded: $recorded)"
-          }
-          $lemonadeLogs = "C:\ProgramData\GaiaLemonadeServer"
-          if (Test-Path $lemonadeLogs) {
-            New-Item -ItemType Directory -Force -Path "eval-out\lemonade" | Out-Null
-            Get-ChildItem -Path $lemonadeLogs -Filter "lemonade-task-*.log" -ErrorAction SilentlyContinue |
-              ForEach-Object { Copy-Item $_.FullName "eval-out\lemonade\$($_.Name)" -Force }
           }
 
       - name: Integrity gate - did we actually measure?

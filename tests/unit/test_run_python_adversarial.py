@@ -25,7 +25,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.python_jobs import (  # noqa: E402
+from gaia_reference.python_jobs import (  # noqa: E402
     DEFAULT_PYTHON_TIMEOUT,
     MAX_PYTHON_TIMEOUT,
     resolve_python_timeout,

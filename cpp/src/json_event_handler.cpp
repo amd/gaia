@@ -151,7 +151,7 @@ struct JsonEventOutputHandler::State {
                                   (riskNote.empty() ? "" : "\n\n" + visible(riskNote, Shown::Line));
         json event = {{"type", "needs_confirmation"},
                       {"run_id", ""},
-                      {"action", visible(tool, Shown::Name)},
+                      {"action", visible(cardCall(tool, args).tool, Shown::Name)},
                       {"summary", approvalSummary(tool, args, note) + notes},
                       {"confirm_id", id}};
         // The summary cuts long text; the terminal UI shows this copy and asks for it to be read to the end.
@@ -380,7 +380,9 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     const std::string status = result.value("status", "success");
     if (status == "cancelled") {
         resetStream();  // text of a stopped answer not sent yet is dropped with it
-        emit({{"type", "final"}, {"answer", ""}});
+        json cancelled = {{"type", "final"}, {"answer", ""}};
+        if (options_.includeRunStatus) cancelled["status"] = status;
+        emit(cancelled);
         return;
     }
     flushTokens();
@@ -402,6 +404,12 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         return;
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
+    if (options_.includeRunStatus) {
+        terminal["status"] = status;
+        if (result.contains("stop_reason") && result["stop_reason"].is_string()) {
+            terminal["stop_reason"] = result["stop_reason"];
+        }
+    }
     json usage = json::object();
     if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
     if (result.contains("usage") && result["usage"].is_object()) {
@@ -587,6 +595,24 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
+            // Only the same data-only skill cards as the Agent UI's render map.
+            // Never let an arbitrary package nominate a media file to open.
+            if (currentTool_ == "run_skill_tool" && shown.is_object() && shown.value("status", "") == "success") {
+                const auto name = shown.value("skill_tool", "");
+                const bool calculator = name == "calculators/show_tip_calculator" ||
+                                        name == "calculators/show_loan_calculator";
+                const bool guide = name == "guides/show_recipe" || name == "guides/show_workout" ||
+                                   name == "guides/show_how_to" || name == "guides/show_checklist" ||
+                                   name == "guides/show_itinerary";
+                const auto& result = shown["result"];
+                if ((calculator || guide) && result.is_object() && result.contains("ok") && result["ok"] == true &&
+                    result.contains("data") && result["data"].is_object() && result["data"].contains("kind") &&
+                    result["data"]["kind"] == (calculator ? "calculator" : "guide")) {
+                    emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", result["data"]},
+                          {"render", result["data"]["kind"]}, {"preview", toolResultPreview(currentTool_, data)}});
+                    return;
+                }
+            }
             emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
                   {"preview", toolResultPreview(currentTool_, data)}});
         }
@@ -647,6 +673,14 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
         return;
     }
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
+}
+
+void JsonEventOutputHandler::printStructuredProgress(const std::string& phase, const std::string& message,
+                                                     const json& fields) {
+    if (!stdio()) return printToolProgress(phase, message);
+    json event = fields;
+    event.update(json{{"type", "status"}, {"message", message}, {"phase", phase}});
+    emit(event);
 }
 
 void JsonEventOutputHandler::printToolOutput(const std::vector<std::string>& lines) {

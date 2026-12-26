@@ -39,13 +39,13 @@ INSTALLED_GAIA = [
 ]
 
 #: The tool each harness writes a file with, and the argument naming the file.
-WRITE_TOOL = {"gaiapy": ("write_file", "file_path"), "gaiacpp": ("file_write", "path")}
+WRITE_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), ("file_write", "path"))
 #: The tool each harness withholds for ``--no-web``.
-WEB_TOOL = {"gaiapy": "search_web", "gaiacpp": "web_fetch"}
+WEB_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), "web_fetch")
 #: The tool each harness reads one web page with.
-FETCH_TOOL = {"gaiapy": "fetch_page", "gaiacpp": "web_fetch"}
+FETCH_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), "web_fetch")
 #: The tool each harness runs a shell command with.
-SHELL_TOOL = {"gaiapy": "run_shell_command", "gaiacpp": "bash_execute"}
+SHELL_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), "bash_execute")
 
 #: `gaia -p` with the Python agent importable, so the turn runs in this process.
 OWN_GAIA = [
@@ -176,7 +176,7 @@ def ask_cli(
     timeout: float = TURN_TIMEOUT_S,
     harness: Optional[str] = None,
 ) -> Turn:
-    """`gaia -p` on the world's harness: gaiapy through the service, gaiacpp itself."""
+    """`gaia -p` on the world's harness: native engine with either permission default."""
     done = world.run(
         [
             *INSTALLED_GAIA,
@@ -198,8 +198,8 @@ def ask_print(
 ) -> Turn:
     """One ``-p`` run of *world*'s agent itself, with *env* added to its environment.
 
-    gaiacpp runs as its own program; the Python agent through ``gaia -p
-    --harness gaiapy``, which runs it in the same process when it is importable.
+    The native program runs directly or through ``gaia -p
+    --harness gaiapy``, which denies gated calls by default.
     """
     if world.harness == "gaiacpp":
         binary = gaiacpp_binary()

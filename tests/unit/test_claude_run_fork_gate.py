@@ -277,6 +277,17 @@ def _fork_pr_callers() -> list[tuple[str, str, dict]]:
     ]
 
 
+def test_fork_pr_opt_in_is_boolean_and_defaults_to_off():
+    # PyYAML reads the unquoted workflow key "on" as True.
+    workflow = _load(WORKFLOW)
+    trigger = workflow.get("on") or workflow[True]
+    gate = trigger["workflow_call"]["inputs"]["allow_fork_prs"]
+    assert gate["type"] == "boolean"
+    assert gate["default"] is False
+    for _, _, job in _fork_pr_callers():
+        assert job["with"]["allow_fork_prs"] is True
+
+
 def test_fork_prs_are_allowed_only_for_read_only_jobs():
     # With write access, the action pushes a branch built from the fork's commits.
     for wf_name, name, job in _fork_pr_callers():
