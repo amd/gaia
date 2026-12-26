@@ -1082,6 +1082,18 @@ def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
         assert isinstance(m["timeout"], int), m["key"]
 
 
+def test_no_job_runs_on_the_intel_mac_image_that_dies_mid_job():
+    """actions/runner-images#15596: the machine stops, so no step limit can end it."""
+    workflows = WORKFLOWS.glob("*.yml")
+    using = [
+        f"{path.name}:{number}"
+        for path in workflows
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if "macos-26-intel" in line.split("#")[0]
+    ]
+    assert not using, f"use macos-15-intel: {using}"
+
+
 @pytest.mark.parametrize("workflow", ["build_core.yml", "build_gaiapy.yml"])
 def test_a_leg_nobody_asked_for_needs_no_intel_mac_runner(workflow):
     freeze = _jobs(workflow)["freeze"]

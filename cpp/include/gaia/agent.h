@@ -252,6 +252,7 @@ public:
             documentSources_.clear();
             callStamps_.clear();
         }
+        tokensPerByte_ = 0;
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
@@ -1107,6 +1108,8 @@ private:
         std::string hash;
         size_t drop = 0;
         std::string block;
+        // A server refusal overrides the byte estimate until the window grows.
+        int refusedWindow = 0;
     };
     std::optional<FailedPrefix> failedPrefix_;
     // A summary call failed: the next try waits until the history outgrows its budget.

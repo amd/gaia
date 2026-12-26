@@ -694,6 +694,18 @@ def _list_models(
         if provider != LOCAL:
             # The bare model name, whatever the provider's prefix is.
             m["display_name"] = m["id"].split(".", 1)[1].rsplit("/", 1)[-1]
+    if provider != LOCAL and out:
+        from gaia.llm.gateway import GatewayError, GatewayState
+
+        try:
+            availability = GatewayState.load()
+        except GatewayError as exc:
+            logger.warning("Could not read cloud model availability: %s", exc)
+        else:
+            for m in out:
+                entry = availability.unavailable(m["id"])
+                if entry and entry.get("status") == 404:
+                    m["provider_missing"] = True
     if provider == AMD:
         _rank_gateway_models(out)
     if provider == LOCAL:
@@ -1530,6 +1542,8 @@ class ProviderModelEntry(WireModel):
     price: Optional[PriceCard]
     custom: bool
     source_url: Optional[str]
+    # A provider still lists this model after returning 404. It can be retried.
+    provider_missing: bool = False
     display_name: Optional[str] = None
     state: Optional[Literal[LOADED, DOWNLOADED, NOT_DOWNLOADED]] = None
     placement: Optional[ProviderPlacement] = None
