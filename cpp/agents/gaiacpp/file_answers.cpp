@@ -105,9 +105,14 @@ void GaiaAgent::setFileCards(FileCards cards) {
         };
     }
     toolRegistry().setConfirmRoute([this](const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
-        const ToolConfirmResult answer = putFileCard(tool, args, ask);
-        if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) approvedTarget_.clear();
-        return answer;
+        try {
+            const ToolConfirmResult answer = putFileCard(tool, args, ask);
+            if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) approvedTarget_.clear();
+            return answer;
+        } catch (...) {
+            approvedTarget_.clear();
+            throw;
+        }
     });
     rebuildSystemPrompt();
 }
