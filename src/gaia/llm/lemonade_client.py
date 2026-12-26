@@ -53,6 +53,7 @@ from gaia.harness_modes import (
     COMPACT_LLAMACPP_ARGS,
     vision_original,
 )
+from gaia.home import default_gaia_home
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
@@ -374,7 +375,7 @@ def _embedded_lemonade_state_path() -> Optional[Path]:
     ``gaia.logger._home_log_file`` for the same guard).
     """
     try:
-        return Path.home() / ".gaia" / "lemonade" / "state.json"
+        return default_gaia_home() / "lemonade" / "state.json"
     except RuntimeError:
         return None
 

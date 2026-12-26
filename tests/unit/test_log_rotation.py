@@ -431,6 +431,8 @@ def test_diagnostics_bundles_rotated_logs(tmp_path, monkeypatch):
     (gaia_dir / "gaia.log.1").write_text("older\n", encoding="utf-8")
     (gaia_dir / "gaia.log.2").write_bytes(b"a" * 50 + b"TAIL")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("GAIA_HOME", str(gaia_dir))
+    monkeypatch.delenv("GAIA_LOG_FILE", raising=False)
     monkeypatch.setattr(cli, "_DIAG_MAX_LOG_BYTES", 20)
     monkeypatch.setattr(
         cli.subprocess,
