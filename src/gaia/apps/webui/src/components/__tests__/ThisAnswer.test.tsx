@@ -174,6 +174,18 @@ describe('ThisAnswer', () => {
         expect(facts.queryByText('Websites')).not.toBeInTheDocument();
     });
 
+    it('keeps gateway namespaces visible when two models share their last name', () => {
+        const answer = (name: string) => turn(summary({
+            model: { remote: true, provider: 'amd', provider_name: 'AMD', name },
+        }));
+        const { rerender } = render(<Host messages={answer('alpha/Maverick')} />);
+        expect(within(rail()).getByText('alpha/Maverick')).toBeVisible();
+
+        rerender(<Host messages={answer('beta/Maverick')} />);
+        expect(within(rail()).getByText('beta/Maverick')).toBeVisible();
+        expect(rail()).not.toHaveTextContent('alpha/Maverick');
+    });
+
     it('names the cloud provider, says passages were sent there, and shows the estimate', () => {
         render(<Host messages={turn(summary({
             model: CLOUD_MODEL,
