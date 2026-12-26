@@ -85,11 +85,11 @@ models, not an unused local chat model.
 memory left once other apps get theirs: where the model shares the PC's RAM (an
 integrated GPU, a Mac or no GPU), GAIA keeps the larger of 10 GB and a quarter
 of the RAM for the OS and other apps. That gives **Qwen4 35B A3B** on any PC
-whose GPU has ~42 GB for models (its 37.1 GB of weights and vision projector
+whose GPU has ~41 GB for models (its 37.1 GB of weights and vision projector
 plus the context cache at its smallest, 64K window — a 64 GB+ Strix Halo or a
 48 GB GPU qualifies; a 32 GB card does not), **Gemma 4 E4B** on 24 GB+ PCs and
-10 GB+ GPUs, **Qwen3.5 4B** on an 8 GB GPU, and **Qwen3.5 2B** on every PC with
-16 GB of RAM or less, CPU-only ones included. Both Qwen3.5 models read images
+8 GB+ GPUs, **Qwen3.5 4B** on a 16 GB PC and a 6 GB GPU, and **Qwen3.5 2B** on PCs
+with less than 16 GB of RAM, CPU-only ones included. Both Qwen3.5 models read images
 themselves, so those PCs don't download Gemma. A PC set up before this rule that
 already has Gemma keeps it where Gemma fits. See [Choosing models](/reference/cli#choosing-models)
 for the full table. Where Lemonade runs AMD's Loom runtime (a Strix Halo or a Radeon
@@ -109,7 +109,7 @@ choose your own; `gaia init` never overwrites it, and downloads it instead of
 Gemma. If Lemonade explicitly reports your configured vision model as not
 downloaded, image questions explain which model to download first instead of
 starting a multi-gigabyte download during image analysis. **Qwen3.8 Flash Next** is
-available on a 128 GB Strix Halo, and never picked for you: it needs ~90 GB for
+available on a 128 GB Strix Halo, and never picked for you: it needs ~89 GB for
 models (82 GB of weights and vision projector plus its context cache). Choose it
 with `gaia config set default_model user.Qwen3.8-Flash-Next-GGUF`, then run
 `gaia init` to download it. On a PC that cannot hold it, `gaia init` refuses and
@@ -161,8 +161,9 @@ EAGLE3 draft model instead of gpt-oss and failed to load, and the entry is uncha
 in 2026.42.1.
 
 Both read up to 131,072 tokens. Half of their layers attend over a 128-token
-window, so the context cache grows only with the other half: 24 KiB per token on
-the 20B (3.2 GB at 128K) and 36 KiB on the 120B (4.8 GB at 128K). The window
+window, so the context cache grows only with the other half: about 13 KiB per token on
+the 20B (1.7 GB at 128K) and 19 KiB on the 120B (2.6 GB at 128K), at the 8-bit
+cache GAIA loads them with. The window
 grows with memory exactly as Qwen3.6's does, from 65,536 up to 131,072.
 
 **Reasoning effort.** gpt-oss always reasons; it takes a low, medium or high
@@ -231,8 +232,8 @@ All three share one list, `custom_models` in `~/.gaia/config.json`.
 ### Context length follows memory
 
 Qwen4 35B A3B reads up to its native 1,048,576 tokens in GAIA.
-Only 10 of its 40 layers keep a growing KV cache, about 25 KiB per token including
-the key its sparse attention indexes, so memory sets the limit rather than the
+Only 10 of its 40 layers keep a growing KV cache, about 16 KiB per token at the
+8-bit cache GAIA loads it with, including the key its sparse attention indexes, so memory sets the limit rather than the
 model. GAIA loads it with the largest window, in 8,192-token steps, whose
 cache fits beside the weights, leaving 10% of the memory free and room for the
 embedding model, which loads on the GPU too. It never goes below 65,536 tokens.
@@ -245,9 +246,9 @@ model sends its full size again.
 
 | PC | Memory for models | Window | KV cache |
 |----|-------------------|--------|----------|
-| Strix Halo 128 GB (96 GB carve-out) | ~96 GB | 1,048,576 | 26.8 GB |
-| Strix Halo 64 GB | ~48 GB | 73,728 | 1.9 GB |
-| 48 GB GPU | 48 GB | 73,728 | 1.9 GB |
+| Strix Halo 128 GB (96 GB carve-out) | ~96 GB | 1,048,576 | 16.8 GB |
+| Strix Halo 64 GB | ~48 GB | 114,688 | 1.8 GB |
+| 48 GB GPU | 48 GB | 114,688 | 1.8 GB |
 | 32 GB GPU | 32 GB | Qwen4 not picked; Gemma at 131,072 | — |
 
 Every other chat model grows the same way, up to its own native window: Gemma 4

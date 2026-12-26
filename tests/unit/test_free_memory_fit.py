@@ -146,9 +146,9 @@ class TestWindow:
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == model_fit.MIN_CONTEXT_TOKENS
 
     def test_16gb_box_with_some_room_gets_a_smaller_window(self, machine):
-        # 10.5 GB free - 1 GB headroom - 1.35 GB embedder still to load
-        # - 7.27 GB of weights leaves ~0.9 GB of KV: 48K, not 64K.
-        machine(CPU_16, _ram(16, 10.5))
+        # 10.1 GB free - 1 GB headroom - 1.35 GB embedder still to load
+        # - 7.27 GB of weights leaves ~0.48 GB of q8_0 KV: 48K, not 64K.
+        machine(CPU_16, _ram(16, 10.1))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 49152
 
     def test_64gb_box_grows_gemma_to_its_native_window(self, machine):
@@ -327,7 +327,7 @@ class TestWindow:
         assert probes == []
 
     def test_a_reload_asked_for_in_settings_still_fits_free_memory(self, machine):
-        machine(CPU_16, _ram(16, 10.5))
+        machine(CPU_16, _ram(16, 10.1))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL, keep_resident=False) == 49152
 
     def test_a_settings_reload_sends_the_automatic_window(self, machine, client):
@@ -519,7 +519,7 @@ class TestStrixHaloUnchanged:
         assert model_id == QWEN
 
 
-# 48 GB of the 64 GB unified memory for the GPU: room for Qwen4's ~42 GB.
+# 48 GB of the 64 GB unified memory for the GPU: room for Qwen4's ~41 GB.
 MAC_64 = {
     "devices": {
         "metal": {"available": True, "name": "Apple M4 Max", "vram_gb": 48.0},
@@ -651,22 +651,22 @@ class TestFinishedSetupKeepsItsPick:
     def test_a_16gb_pc_is_pinned_to_its_small_default(self, on):
         """Agents fall back to Gemma, so a small PC's pick must be saved."""
         from gaia.config import GaiaConfig
-        from gaia.llm.lemonade_client import TINY_DEFAULT_MODEL_NAME
+        from gaia.llm.lemonade_client import SMALL_DEFAULT_MODEL_NAME
 
-        assert self._finish_setup(on(CPU_16, _ram(16, 12))) == TINY_DEFAULT_MODEL_NAME
-        assert GaiaConfig.load().default_model == TINY_DEFAULT_MODEL_NAME
+        assert self._finish_setup(on(CPU_16, _ram(16, 12))) == SMALL_DEFAULT_MODEL_NAME
+        assert GaiaConfig.load().default_model == SMALL_DEFAULT_MODEL_NAME
 
     def test_a_small_pick_is_saved_even_when_verify_fails(self, on):
         """Agents would otherwise fall back to a Gemma this PC never downloaded."""
         from gaia.config import GaiaConfig
         from gaia.installer.init_command import InitCommand
-        from gaia.llm.lemonade_client import TINY_DEFAULT_MODEL_NAME
+        from gaia.llm.lemonade_client import SMALL_DEFAULT_MODEL_NAME
 
         cmd = InitCommand(profile="gaia", yes=True)
-        assert cmd._chat_model(on(CPU_16, _ram(16, 12))) == TINY_DEFAULT_MODEL_NAME
+        assert cmd._chat_model(on(CPU_16, _ram(16, 12))) == SMALL_DEFAULT_MODEL_NAME
         cmd._chat_model_ready, cmd._setup_verified = True, False
         GaiaConfig.update(cmd._record_chat_choice)
-        assert GaiaConfig.load().default_model == TINY_DEFAULT_MODEL_NAME
+        assert GaiaConfig.load().default_model == SMALL_DEFAULT_MODEL_NAME
 
     def test_a_large_pick_is_not_saved_when_verify_fails(self, on):
         from gaia.config import GaiaConfig
@@ -694,12 +694,12 @@ class TestLoadGuard:
         with pytest.raises(lc.InsufficientMemoryError) as err:
             client._ensure_model_loaded(GEMMA)
         message = str(err.value)
-        assert "7.8 GB" in message and "6.0 GB" in message
+        assert "7.6 GB" in message and "6.0 GB" in message
         assert "Close apps" in message and lc.FREE_MEMORY_HELP_URL in message
         assert client.sent == []
 
     def test_a_smaller_window_loads_when_it_fits(self, machine, client):
-        machine(CPU_16, _ram(16, 10.5))
+        machine(CPU_16, _ram(16, 10.1))
         client._ensure_model_loaded(GEMMA)
         assert [d["ctx_size"] for d in client.sent] == [49152]
 
@@ -716,7 +716,7 @@ class TestLoadGuard:
         assert [d["ctx_size"] for d in client.sent] == [model_fit.MIN_CONTEXT_TOKENS]
 
     def test_an_explicit_64k_pin_is_refused_not_shrunk(self, machine, client):
-        machine(CPU_16, _ram(16, 8))
+        machine(CPU_16, _ram(16, 7.7))
         with pytest.raises(lc.InsufficientMemoryError, match="65,536-token"):
             client.load_model(GEMMA, ctx_size=65536, prompt=False)
         assert client.sent == []
@@ -755,9 +755,9 @@ class TestLoadGuard:
     def test_a_refusal_forgets_the_window_so_a_retry_measures_again(
         self, machine, client
     ):
-        machine(CPU_16, _ram(16, 10.5))
+        machine(CPU_16, _ram(16, 10.1))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 49152
-        machine(CPU_16, _ram(16, 8))  # a browser opened since
+        machine(CPU_16, _ram(16, 7.6))  # a browser opened since
         with pytest.raises(lc.InsufficientMemoryError, match="49,152-token"):
             client._ensure_model_loaded(GEMMA)
         client._ensure_model_loaded(GEMMA)  # the user retries
@@ -1067,7 +1067,7 @@ def test_gaia_init_verifies_the_window_this_pc_can_hold(machine, monkeypatch):
     from gaia.installer.init_command import InitCommand
 
     monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
-    machine(CPU_16, _ram(16, 10.5))
+    machine(CPU_16, _ram(16, 10.1))
     cmd = InitCommand(profile="gaia", yes=True)
     cmd.console = MagicMock()
     init_client = MagicMock()

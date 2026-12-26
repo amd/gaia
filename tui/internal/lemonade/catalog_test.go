@@ -65,7 +65,7 @@ func TestQwenFlashDoesNotFitSmallerMachines(t *testing.T) {
 	}
 }
 
-func TestLargeDefaultFitsGPUsWithAbout42GB(t *testing.T) {
+func TestLargeDefaultFitsGPUsWithAbout41GB(t *testing.T) {
 	var qwen *Recommended
 	for _, r := range RecommendedFor("local") {
 		if r.ID == "Qwen4-35B-A3B-GGUF" {

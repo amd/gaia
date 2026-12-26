@@ -115,7 +115,7 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
         if capacity is None:
             return "runs on a Ryzen AI NPU, and Lemonade reports none on this PC"
     req = find_model_requirement(model["id"])
-    kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
+    kv = kv_cache_gb(req.loaded_kv_bytes_per_token, req.min_ctx_size) if req else 0.0
     kv += runtime_extra_gb(model.get("recipe"), size_gb)
     # A downloaded model's disk is already spent.
     cap = replace(capacity, disk_free_gb=None) if model.get("downloaded") else capacity
@@ -153,7 +153,7 @@ def _tight(model: Dict[str, Any], size_gb: Optional[float], capacity) -> bool:
     if _model_ids_match(model["id"], DEFAULT_MODEL_LADDER[-1]):
         return False
     req = find_model_requirement(model["id"])
-    kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
+    kv = kv_cache_gb(req.loaded_kv_bytes_per_token, req.min_ctx_size) if req else 0.0
     kv += runtime_extra_gb(model.get("recipe"), size_gb)
     return required_memory_gb(size_gb, kv) > with_app_headroom(capacity).memory_gb
 

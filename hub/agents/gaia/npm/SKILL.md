@@ -158,14 +158,14 @@ does not install. Required before any query succeeds:
    own Lemonade when it starts it; a Lemonade you run yourself is refused below
    that version, and the `hint` says so.
 2. The machine's default chat model downloaded — run `gaia init`. It picks
-   `Qwen4-35B-A3B-GGUF` where a GPU holds it (~42 GB for models,
+   `Qwen4-35B-A3B-GGUF` where a GPU holds it (~41 GB for models,
    weights plus context cache — a 64 GB+ Strix Halo or a 48 GB GPU; needs
    Lemonade 2026.50.3+; `Qwen4-35B-A3B-Loom`, the same model on AMD's Loom
    runtime, is never picked: it is experimental and may crash mid-chat, so it
    is only the user's own choice) and
-   `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 10–24 GB GPUs, `Qwen3.5-4B-GGUF` on an
-   8 GB GPU, and `Qwen3.5-2B-GGUF` on PCs with 16 GB of RAM or less (CPU-only
-   included), and records the pick as
+   `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 8–24 GB GPUs, `Qwen3.5-4B-GGUF` on a
+   16 GB PC or a 6 GB GPU, and `Qwen3.5-2B-GGUF` on PCs with less than 16 GB of
+   RAM (CPU-only included), and records the pick as
    `default_model` in `~/.gaia/config.json`. On 128 GB-class PCs the user may
    switch to the multimodal `user.Qwen3.8-Flash-Next-GGUF` with `gaia config set
    default_model`. `model.id` below names whichever this machine uses.

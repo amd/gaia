@@ -3700,7 +3700,8 @@ def _memory_view(
     model_gb = None
     if req is not None and req.loaded_gb:
         model_gb = required_memory_gb(
-            req.loaded_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
+            req.loaded_gb,
+            kv_cache_gb(req.loaded_kv_bytes_per_token, ctx or req.min_ctx_size),
         )
     elif model_id:
         # Unknown KV cost: weights, the shared margin and Loom's own runtime.

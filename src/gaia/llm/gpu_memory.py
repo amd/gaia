@@ -517,7 +517,9 @@ def _fit(model_id: str, requirement, memory_gb: float) -> Tuple[bool, float]:
     # model_fit judges in Lemonade's GiB.
     capacity = MachineCapacity(memory_gb / GB_PER_GIB, "AMD iGPU", None)
     if model_id in OPTIONAL_CHAT_MODELS:
-        kv = kv_cache_gb(requirement.kv_bytes_per_token, requirement.min_ctx_size)
+        kv = kv_cache_gb(
+            requirement.loaded_kv_bytes_per_token, requirement.min_ctx_size
+        )
     else:
         kv = kv_cache_for(requirement, capacity)
     return (

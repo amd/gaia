@@ -164,7 +164,7 @@ def context_range(
     if req.size_gb and req.kv_bytes_per_token and req.max_ctx_size:
         top = largest_context(
             size_gb=req.size_gb,
-            kv_bytes_per_token=req.kv_bytes_per_token,
+            kv_bytes_per_token=req.loaded_kv_bytes_per_token,
             min_ctx=floor,
             max_ctx=req.max_ctx_size,
             capacity=capacity,

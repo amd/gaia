@@ -698,7 +698,7 @@ profile. The default `gaia` profile is a superset, so a bare `gaia init` covers 
 
 <Note>
 For the `gaia`, `chat`, `rag` and `all` profiles the chat model follows the
-hardware. Where Lemonade reports a GPU with enough memory for it — about 42 GB for
+hardware. Where Lemonade reports a GPU with enough memory for it — about 41 GB for
 models, its 37.1 GB of weights and vision projector plus the context cache at its
 smallest, 64K window, so a 64 GB+ Strix Halo or a 48 GB GPU, but not a 32 GB card or a
 CPU-only PC — `gaia init` also sets up `Qwen4-35B-A3B-GGUF` (a 37 GB Lemonade
@@ -708,7 +708,7 @@ the previous large default, `Qwen3.6-35B-A3B-GGUF`, moves to Qwen4 on its next r
 Qwen4 fits, and keeps Qwen3.6 where it does not. It must also fit the memory free when
 setup runs, so a PC busy with other apps keeps Gemma and says why: close them and
 re-run `gaia init`. Open apps and a full disk never push a PC below Gemma. If setup's verify step fails, no default model is recorded. It loads with the largest window the
-memory holds, up to its native 1,048,576 tokens: 1M on a 128 GB Strix Halo, about 72K on a 64 GB
+memory holds, up to its native 1,048,576 tokens: 1M on a 128 GB Strix Halo, about 112K on a 64 GB
 one or a 48 GB GPU
 (see [Context length follows memory](/guides/ai-providers#context-length-follows-memory)). Gemma is
 still downloaded, since vision and document-image extraction load it by name. Smaller
@@ -729,10 +729,10 @@ discrete GPU is judged on its own memory.
 
 | This PC | Default chat model | Memory it needs |
 |---|---|---|
-| A GPU with about 42 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~42 GB |
-| 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
-| An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
-| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
+| A GPU with about 41 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~41 GB |
+| 24–32 GB of RAM, or an 8–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8 GB |
+| 16 GB of RAM, or a 6 GB GPU | `Qwen3.5-4B-GGUF` | ~6 GB |
+| Less than 16 GB of RAM (laptops, Macs, CPU-only PCs), or a GPU under 6 GB | `Qwen3.5-2B-GGUF` | ~3.5 GB |
 
 Each needs its weights, vision projector and a 64K context cache. A model's context
 window also grows only into memory other apps can spare. The Qwen3.5 models run with
@@ -749,7 +749,7 @@ too small for Gemma (about 8 GB of RAM) gets Qwen3.5 2B instead. Switch with
 
 <Note>
 `user.Qwen3.8-Flash-Next-GGUF` (an 82 GB download, multimodal, thinking on) is
-available on a 128 GB Strix Halo and never auto-selected. It needs ~90 GB for models.
+available on a 128 GB Strix Halo and never auto-selected. It needs ~89 GB for models.
 Choose it with
 `gaia config set default_model user.Qwen3.8-Flash-Next-GGUF`, or pick it in the
 terminal UI's model picker; Lemonade downloads it on first use. `gaia init` refuses it

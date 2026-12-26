@@ -75,9 +75,9 @@ DGPU = {
 QWEN = lc.find_model_requirement(lc.LARGE_DEFAULT_MODEL_NAME)
 FLASH = lc.find_model_requirement(lc.FLASH_OPTION_MODEL_NAME)
 # Qwen4's KV cache at its 64K floor, the least it ever loads with.
-QWEN_KV = model_fit.kv_cache_gb(QWEN.kv_bytes_per_token, QWEN.min_ctx_size)
+QWEN_KV = model_fit.kv_cache_gb(QWEN.loaded_kv_bytes_per_token, QWEN.min_ctx_size)
 # Flash Next's KV cache at the 64K window it always loads with.
-FLASH_KV = model_fit.kv_cache_gb(FLASH.kv_bytes_per_token, FLASH.min_ctx_size)
+FLASH_KV = model_fit.kv_cache_gb(FLASH.loaded_kv_bytes_per_token, FLASH.min_ctx_size)
 
 
 class TestCapacity:
@@ -111,7 +111,7 @@ class TestFit:
         ).fits
 
     def test_qwen_also_fits_a_64gb_strix_halo(self):
-        # ~42 GB against a ~55.9 GB pool; Flash's 82.86 GB needs the 128 GB class.
+        # ~41 GB against a ~55.9 GB pool; Flash's 82.86 GB needs the 128 GB class.
         assert check_fit(
             QWEN.size_gb, capacity_from_system_info(STRIX_HALO_64), QWEN_KV
         ).fits
@@ -134,20 +134,22 @@ class TestFit:
 
     def test_qwen_does_not_fit_a_32gb_cpu_box(self):
         verdict = check_fit(QWEN.size_gb, capacity_from_system_info(CPU_ONLY), QWEN_KV)
-        assert not verdict.fits and "~42 GB" in verdict.reason
+        assert not verdict.fits and "~41 GB" in verdict.reason
 
     def test_qwen_kv_cache_is_its_sparse_attention_layers_at_64k(self):
         # Only 10 of 40 layers are sparse attention; the 30 Gated DeltaNet layers
         # keep a fixed-size state the shared margin covers. Each sparse layer also
-        # caches one 128-dim indexer key, raw and pooled.
+        # caches one 128-dim indexer key, raw and pooled. GAIA's q8_0 cache
+        # takes 34 bytes per 32 values for K and V; the indexer stays f16.
         kv = 2 * 256 * 2 * 2  # KV heads x dims x K+V x f16
         indexer = 128 * 2 * 2  # dims x raw+pooled x f16
-        per_token = 10 * (kv + indexer)
-        assert QWEN_KV == pytest.approx(per_token * lc.GPU_CTX_SIZE / 1e9, abs=0.05)
+        assert QWEN.kv_bytes_per_token == 10 * (kv + indexer)
+        per_token = 10 * (kv * 34 // 64 + indexer)
+        assert QWEN_KV == pytest.approx(per_token * lc.GPU_CTX_SIZE / 1e9, abs=0.01)
 
-    def test_qwen_needs_about_42gb(self):
+    def test_qwen_needs_about_41gb(self):
         need = model_fit.required_memory_gb(QWEN.size_gb, QWEN_KV)
-        assert need == pytest.approx(41.6, abs=0.05)
+        assert need == pytest.approx(41.0, abs=0.05)
 
     def test_qwen_charges_its_kv_cache(self):
         # A 40.5 GB pool holds the weights and margin (~40 GB) but not the cache.
@@ -166,12 +168,12 @@ class TestFit:
         verdict = check_fit(
             FLASH.size_gb, capacity_from_system_info(STRIX_HALO_64), FLASH_KV
         )
-        assert not verdict.fits and "~90 GB" in verdict.reason
+        assert not verdict.fits and "~89 GB" in verdict.reason
 
     def test_flash_fits_a_128gb_strix_halo_inside_its_gpu_carve_out(self):
-        # ~90 GB fits the 96 GB carve-out alone, so the OS keeps its own RAM.
+        # ~89 GB fits the 96 GB carve-out alone, so the OS keeps its own RAM.
         need = model_fit.required_memory_gb(FLASH.size_gb, FLASH_KV)
-        assert need == pytest.approx(89.6, abs=0.05) and need < 96.0
+        assert need == pytest.approx(88.9, abs=0.05) and need < 96.0
         assert check_fit(
             FLASH.size_gb, capacity_from_system_info(STRIX_HALO_128), FLASH_KV
         ).fits
@@ -180,7 +182,7 @@ class TestFit:
         # 12 of 48 layers are Qwen Sparse Attention; the rest are Gated DeltaNet.
         per_token = 12 * 2 * 256 * 2 * 2  # layers x KV heads x dims x K+V x f16
         assert FLASH.kv_bytes_per_token == per_token
-        assert FLASH_KV == pytest.approx(1.6, abs=0.05)
+        assert FLASH_KV == pytest.approx(0.86, abs=0.01)
 
     def test_flash_stays_at_its_floor_where_its_native_window_does_not_fit(self):
         # It declares its native 256K, but its 82.86 GB of weights leave a
@@ -220,7 +222,7 @@ class TestDefaultPick:
         [
             (STRIX_HALO_128, lc.LARGE_DEFAULT_MODEL_NAME),
             (STRIX_HALO_64, lc.LARGE_DEFAULT_MODEL_NAME),
-            (MAC_M4, lc.TINY_DEFAULT_MODEL_NAME),
+            (MAC_M4, lc.SMALL_DEFAULT_MODEL_NAME),
         ],
     )
     def test_recommend_reads_lemonade(self, info, expected):
@@ -273,16 +275,16 @@ class TestTiers:
         [
             (_windows_laptop(8, 0.5), lc.TINY_DEFAULT_MODEL_NAME),
             (_windows_laptop(12, 0.5), lc.TINY_DEFAULT_MODEL_NAME),
-            (_windows_laptop(16, 0.5), lc.TINY_DEFAULT_MODEL_NAME),
-            (_windows_laptop(16, 4), lc.TINY_DEFAULT_MODEL_NAME),
+            (_windows_laptop(16, 0.5), lc.SMALL_DEFAULT_MODEL_NAME),
+            (_windows_laptop(16, 4), lc.SMALL_DEFAULT_MODEL_NAME),
             (_windows_laptop(24, 1), lc.DEFAULT_MODEL_NAME),
             (_windows_laptop(32, 2), lc.DEFAULT_MODEL_NAME),
             (STRIX_HALO_64, lc.LARGE_DEFAULT_MODEL_NAME),
             (STRIX_HALO_128, lc.LARGE_DEFAULT_MODEL_NAME),
             ({"Physical Memory": "8 GB", "devices": {}}, lc.TINY_DEFAULT_MODEL_NAME),
-            ({"Physical Memory": "16 GB", "devices": {}}, lc.TINY_DEFAULT_MODEL_NAME),
+            ({"Physical Memory": "16 GB", "devices": {}}, lc.SMALL_DEFAULT_MODEL_NAME),
             (CPU_ONLY, lc.DEFAULT_MODEL_NAME),
-            (MAC_M4, lc.TINY_DEFAULT_MODEL_NAME),
+            (MAC_M4, lc.SMALL_DEFAULT_MODEL_NAME),
         ],
         ids=[
             "8GB-laptop",
@@ -312,9 +314,8 @@ class TestTiers:
         _, skipped, _ = lc.recommend_default_chat_model(_fake_lemonade(info))
         reasons = dict(skipped)
         assert "once 10 GB is kept for other apps" in reasons[lc.DEFAULT_MODEL_NAME]
-        assert (
-            "once 10 GB is kept for other apps" in reasons[lc.SMALL_DEFAULT_MODEL_NAME]
-        )
+        # The 4B's ~5.9 GB at q8_0 fits the 6 GB left once apps get theirs.
+        assert lc.SMALL_DEFAULT_MODEL_NAME not in reasons
 
     def test_a_12gb_card_with_16gb_of_ram_gets_gemma(self):
         """The model sits in the card's memory, so the RAM rule does not apply."""
@@ -328,15 +329,21 @@ class TestTiers:
         model_id, _, _ = lc.recommend_default_chat_model(_fake_lemonade(info))
         assert model_id == lc.DEFAULT_MODEL_NAME
 
-    def test_a_dgpu_too_small_for_gemma_gets_the_4b(self):
+    @pytest.mark.parametrize(
+        "vram_gb, expected",
+        [(6.0, lc.SMALL_DEFAULT_MODEL_NAME), (8.0, lc.DEFAULT_MODEL_NAME)],
+    )
+    def test_a_dgpu_too_small_for_gemma_gets_the_4b(self, vram_gb, expected):
         info = {
             "Physical Memory": "32 GB",
             "devices": {
-                "amd_gpu": [{"available": True, "integrated": False, "vram_gb": 8.0}]
+                "amd_gpu": [
+                    {"available": True, "integrated": False, "vram_gb": vram_gb}
+                ]
             },
         }
         model_id, _, _ = lc.recommend_default_chat_model(_fake_lemonade(info))
-        assert model_id == lc.SMALL_DEFAULT_MODEL_NAME
+        assert model_id == expected
 
     def test_unreadable_memory_keeps_the_old_default(self):
         model_id, skipped, cap = lc.recommend_default_chat_model(
@@ -432,10 +439,10 @@ class TestAppHeadroom:
         assert roomy.memory_gb == pytest.approx(48)
         window = lc.context_for_capacity(QWEN, cap)
         need = model_fit.required_memory_gb(QWEN.size_gb) + model_fit.kv_cache_gb(
-            QWEN.kv_bytes_per_token, window
+            QWEN.loaded_kv_bytes_per_token, window
         )
         assert need <= roomy.memory_gb
-        assert window == 73728 < QWEN.max_ctx_size
+        assert window == 114688 < QWEN.max_ctx_size
 
     def test_a_report_without_an_os_is_not_counted_twice(self):
         """Only Linux leaves the carve-out out of Physical Memory."""
@@ -443,7 +450,7 @@ class TestAppHeadroom:
         del info["OS Version"]
         assert capacity_from_system_info(info).installed_ram_gb == 16
         model_id, _, _ = lc.recommend_default_chat_model(_fake_lemonade(info))
-        assert model_id == lc.TINY_DEFAULT_MODEL_NAME
+        assert model_id == lc.SMALL_DEFAULT_MODEL_NAME
 
 
 class TestResolveDefault:
@@ -550,10 +557,10 @@ class TestMuseGlimmer:
 
     def test_needs_about_24gb_at_64k(self):
         kv = model_fit.kv_cache_gb(
-            self.GLIMMER.kv_bytes_per_token, self.GLIMMER.min_ctx_size
+            self.GLIMMER.loaded_kv_bytes_per_token, self.GLIMMER.min_ctx_size
         )
         need = model_fit.required_memory_gb(self.GLIMMER.size_gb, kv)
-        assert need == pytest.approx(24.3, abs=0.05)
+        assert need == pytest.approx(23.9, abs=0.05)
 
     @pytest.mark.parametrize(
         "info,window",
@@ -567,11 +574,12 @@ class TestMuseGlimmer:
         cap = capacity_from_system_info(info)
         assert lc.context_for_capacity(self.GLIMMER, cap) == window
 
-    def test_a_24gb_gpu_is_too_small(self):
+    def test_a_20gb_gpu_is_too_small(self):
         kv = model_fit.kv_cache_gb(
-            self.GLIMMER.kv_bytes_per_token, self.GLIMMER.min_ctx_size
+            self.GLIMMER.loaded_kv_bytes_per_token, self.GLIMMER.min_ctx_size
         )
-        verdict = check_fit(self.GLIMMER.size_gb, capacity_from_system_info(DGPU), kv)
+        info = {"devices": {"amd_dgpu": [{"available": True, "vram_gb": 20.0}]}}
+        verdict = check_fit(self.GLIMMER.size_gb, capacity_from_system_info(info), kv)
         assert not verdict.fits and "memory" in verdict.reason
 
     @pytest.mark.parametrize("info", [STRIX_HALO_128, STRIX_HALO_64, DGPU_32])
@@ -615,7 +623,9 @@ class TestMuseGlimmer:
             (STRIX_HALO_128, True),
             (STRIX_HALO_64, True),
             (DGPU_32, True),
-            (DGPU, False),
+            # ~23.9 GB at q8_0 just fits a 24 GB card.
+            (DGPU, True),
+            ({"devices": {"amd_dgpu": [{"available": True, "vram_gb": 20.0}]}}, False),
         ],
     )
     def test_offered_for_download_only_where_it_fits(self, info, offered):
@@ -719,8 +729,9 @@ class TestTuiDrift:
         for entry in doc["models"]:
             mr = lc.find_model_requirement(entry.get("register_as") or entry["id"])
             if mr is not None:
+                # The TUI charges the cache GAIA loads, not the f16 figure.
                 assert (
-                    entry.get("kv_bytes_per_token", 0) == mr.kv_bytes_per_token
+                    entry.get("kv_bytes_per_token", 0) == mr.loaded_kv_bytes_per_token
                 ), entry["id"]
                 if mr.kv_bytes_per_token:
                     assert entry["min_ctx_size"] == mr.min_ctx_size, entry["id"]
@@ -897,7 +908,7 @@ class TestRealLemonadeReports:
         assert "this PC has 8 GB (AMD iGPU)" in verdict.reason
 
     def test_windows_igpu_never_fits_flash_on_its_shared_half(self, monkeypatch):
-        # ~90 GB is more than 0.5 GB + half of 128 GB; it needs a big carve-out.
+        # ~89 GB is more than 0.5 GB + half of 128 GB; it needs a big carve-out.
         monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 0.5)
         cap = capacity_from_system_info(self._windows_igpu("128.00 GB"))
         assert not check_fit(FLASH.size_gb, cap, FLASH_KV).fits
@@ -1086,12 +1097,12 @@ class TestQwenWindowFollowsMemory:
             # 96 GB carve-out + 15.8 GB GTT: the full 1M window.
             (STRIX_HALO_128, 1048576),
             # 48 GB once 16 GB is kept for apps: 43.2 GB usable - 40 GB weights
-            # - 1.35 GB embedder leaves ~74K of KV.
-            (STRIX_HALO_64, 73728),
+            # - 1.35 GB embedder leaves ~1.9 GB, ~115K of q8_0 KV.
+            (STRIX_HALO_64, 114688),
             # 48 GB card: the same arithmetic on its own memory.
             (
                 {"devices": {"amd_dgpu": [{"available": True, "vram_gb": 48.0}]}},
-                73728,
+                114688,
             ),
             # 32 GB card: Qwen4 is not the default here; forced, it gets 64K.
             (DGPU_32, lc.GPU_CTX_SIZE),
@@ -1116,7 +1127,7 @@ class TestQwenWindowFollowsMemory:
         assert lc.context_for_capacity(gemma, cap) == lc.GPU_CTX_SIZE
 
     def test_default_pick_charges_the_window_the_load_requests(self, monkeypatch):
-        """A 48 GB card qualifies at the ~72K window it will load."""
+        """A 48 GB card qualifies at the ~115K window it will load."""
         charged = []
         real = model_fit.check_fit
 
@@ -1140,9 +1151,9 @@ class TestQwenWindowFollowsMemory:
         model_id, _, cap = lc.recommend_default_chat_model(FakeClient())
         assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
         window = lc.context_for_capacity(QWEN, cap)
-        assert window == 73728
+        assert window == 114688
         assert charged[0] == pytest.approx(
-            model_fit.kv_cache_gb(QWEN.kv_bytes_per_token, window)
+            model_fit.kv_cache_gb(QWEN.loaded_kv_bytes_per_token, window)
         )
 
 

@@ -59,7 +59,7 @@ func TestTheFloorModelIsNeverTight(t *testing.T) {
 	}
 }
 
-// On a 16 GB laptop Gemma and the 4B load but are tight; the 2B is not.
+// On a 16 GB laptop Gemma loads but is tight; the 4B and the 2B are not.
 // Mirrors tests/unit/chat/ui/test_setup_plan.py's 16 GB laptop.
 func TestTightModelsOnA16GBLaptop(t *testing.T) {
 	models := []Model{
@@ -67,7 +67,7 @@ func TestTightModelsOnA16GBLaptop(t *testing.T) {
 		{ID: "Qwen3.5-4B-GGUF", Recipe: "llamacpp"},
 		{ID: "Qwen3.5-2B-GGUF", Recipe: "llamacpp"},
 	}
-	want := map[string]bool{"Gemma-4-E4B-it-GGUF": true, "Qwen3.5-4B-GGUF": true, "Qwen3.5-2B-GGUF": false}
+	want := map[string]bool{"Gemma-4-E4B-it-GGUF": true, "Qwen3.5-4B-GGUF": false, "Qwen3.5-2B-GGUF": false}
 	for _, e := range BuildEntries("local", models, capacityOf(t, laptop16), nil, NPUVerdict{}) {
 		w, ok := want[e.Model.ID]
 		if !ok {

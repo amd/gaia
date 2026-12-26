@@ -13,6 +13,7 @@ import base64
 import contextvars
 import json
 import logging
+import math
 import os
 import platform
 import queue
@@ -73,7 +74,7 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.llm.lemonade_tls import explain_tls_failure
 from gaia.llm.local_only import guard_inference
-from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
+from gaia.llm.model_fit import MIN_CONTEXT_TOKENS, kv_cache_type_factor
 from gaia.llm.model_server_info import (
     EMBEDDER_ON_CPU_WITH_ROCM,
     embedder_avoids_rocm,
@@ -468,8 +469,8 @@ def lemonade_auth_headers(api_key: Optional[str]) -> Dict[str, str]:
 DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 
 # The default on a 64 GB+ Strix Halo, or any GPU that holds it — 37.1 GB of
-# weights and vision projector plus a ~1.7 GB KV cache at its 64K floor
-# (~42 GB), so a 48 GB GPU but not a 32 GB one, which gets Gemma. Its window then grows with memory, to its native 1M. A
+# weights and vision projector plus a ~1.0 GB q8_0 KV cache at its 64K floor
+# (~41 GB), so a 48 GB GPU but not a 32 GB one, which gets Gemma. Its window then grows with memory, to its native 1M. A
 # CPU-only PC keeps Gemma: it could fit in RAM but decodes too slowly to be the
 # default. A Lemonade built-in MoE (3B active) since Lemonade 2026.50.3, whose
 # llama.cpp (b12969+) is the first to load it. ``gaia init`` picks it only when
@@ -489,14 +490,14 @@ LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
 RETIRED_LARGE_DEFAULT_MODEL_NAME = "Qwen3.6-35B-A3B-GGUF"
 
 # The default where Gemma does not fit the memory left once other apps get
-# theirs (``model_fit.with_app_headroom``), such as a GPU with 8 GB of its own:
-# ~7 GB at a 64K window against Gemma's ~8.5 GB. Matched Gemma on GAIA's
+# theirs (``model_fit.with_app_headroom``), such as a 16 GB PC or a 6 GB GPU:
+# ~5.9 GB at a 64K window against Gemma's ~7.8 GB. Matched Gemma on GAIA's
 # flagship benchmark with thinking off. A Lemonade built-in (UD-Q4_K_XL +
 # vision projector), pulled by name.
 SMALL_DEFAULT_MODEL_NAME = "Qwen3.5-4B-GGUF"
 
-# The floor: the default on a PC with 16 GB of RAM or less, where a larger
-# model would leave other apps too little (~3.8 GB at 64K). A Lemonade
+# The floor: the default on a PC with less than 16 GB of RAM, where a larger
+# model would leave other apps too little (~3.5 GB at 64K). A Lemonade
 # built-in, pulled by name.
 TINY_DEFAULT_MODEL_NAME = "Qwen3.5-2B-GGUF"
 #: The same weights registered without the vision projector, about 1 GB lighter
@@ -1165,6 +1166,26 @@ CHAT_LLAMACPP_ARGS = (
     "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
     "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0"
 )
+
+
+def _gaia_kv_cache_factor() -> float:
+    """The KV cache GAIA's chat flags load, as a share of llama.cpp's f16 default."""
+    factors = {
+        kv_cache_type_factor(args)
+        for args in (CHAT_LLAMACPP_ARGS, COMPACT_LLAMACPP_ARGS)
+    }
+    if len(factors) != 1:
+        raise RuntimeError(
+            "CHAT_LLAMACPP_ARGS and COMPACT_LLAMACPP_ARGS load different KV cache "
+            "types, so one memory figure can't describe both; make "
+            "ModelRequirement.loaded_kv_bytes_per_token follow the mode in use."
+        )
+    return factors.pop()
+
+
+#: GAIA's chat KV cache as a share of f16: 0.53 for q8_0.
+LLAMACPP_KV_CACHE_FACTOR = _gaia_kv_cache_factor()
+
 #: Slots requests are pinned to (llama.cpp ``id_slot``). Left to LRU, a memory
 #: extraction landed on the conversation's slot and overwrote it, and the next
 #: turn re-read 28K tokens (109s). llama.cpp defers a request pinned to a slot
@@ -2058,7 +2079,8 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
 
     return required_memory_gb(
         requirement.loaded_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, ctx) + requirement.engine_extra_gb,
+        kv_cache_gb(requirement.loaded_kv_bytes_per_token, ctx)
+        + requirement.engine_extra_gb,
     )
 
 
@@ -2121,7 +2143,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
         requirement.loaded_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, window)
+        kv_cache_gb(requirement.loaded_kv_bytes_per_token, window)
         + requirement.engine_extra_gb,
         free.limit_gb,
         free.gpu_in_use_gb,
@@ -2285,7 +2307,7 @@ def fit_ctx_to_free_memory(
                 reserve += required_memory_gb(co.size_gb, co.engine_extra_gb)
         fitted = context_for_free_memory(
             size_gb=requirement.loaded_gb,
-            kv_bytes_per_token=requirement.kv_bytes_per_token,
+            kv_bytes_per_token=requirement.loaded_kv_bytes_per_token,
             ctx=ctx,
             free_gb=free.free_gb,
             reserve_gb=reserve,
@@ -2379,7 +2401,7 @@ def kv_cache_for(requirement: "ModelRequirement", capacity) -> float:
 
     return (
         kv_cache_gb(
-            requirement.kv_bytes_per_token,
+            requirement.loaded_kv_bytes_per_token,
             context_for_capacity(requirement, capacity),
         )
         + requirement.engine_extra_gb
@@ -2410,7 +2432,7 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
         capacity = with_app_headroom(capacity)
     return largest_context(
         size_gb=requirement.size_gb,
-        kv_bytes_per_token=requirement.kv_bytes_per_token,
+        kv_bytes_per_token=requirement.loaded_kv_bytes_per_token,
         min_ctx=requirement.min_ctx_size,
         max_ctx=capped(requirement.max_ctx_size, requirement.min_ctx_size),
         capacity=capacity,
@@ -2855,9 +2877,12 @@ class ModelRequirement:
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
     max_ctx_size: Optional[int] = None
-    # KV cache bytes per token of context, at llama.cpp's f16 cache. The fit
-    # check charges it at the window the model loads with.
+    # KV cache bytes per token of context, at llama.cpp's f16 cache: the
+    # architecture fact. Memory figures use ``loaded_kv_bytes_per_token``.
     kv_bytes_per_token: int = 0
+    # The part of ``kv_bytes_per_token`` llama.cpp keeps at f16 whatever cache
+    # type it is given (Qwen4's sparse-attention indexer keys).
+    kv_f16_only_bytes_per_token: int = 0
     # Sent as ``chat_template_kwargs.enable_thinking`` on every request, so the
     # mode is GAIA's choice rather than the chat template's default. None sends
     # nothing, for models whose template has no such switch.
@@ -2889,6 +2914,20 @@ class ModelRequirement:
         from gaia.llm.model_fit import runtime_extra_gb
 
         return runtime_extra_gb(self.recipe, self.size_gb or 0.0)
+
+    @property
+    def loaded_kv_bytes_per_token(self) -> int:
+        """KV cache bytes per token in the cache type GAIA loads the model with.
+
+        What every fit check charges. llama.cpp models load with GAIA's chat
+        flags (q8_0); FastFlowLM sizes its own cache, so its figure stands.
+        """
+        if runs_on_npu(self.model_id) or self.recipe not in (None, "llamacpp"):
+            return self.kv_bytes_per_token
+        scaled = self.kv_bytes_per_token - self.kv_f16_only_bytes_per_token
+        return math.ceil(
+            scaled * LLAMACPP_KV_CACHE_FACTOR + self.kv_f16_only_bytes_per_token
+        )
 
     @property
     def loaded_gb(self) -> Optional[float]:
@@ -3060,7 +3099,7 @@ MODELS = {
     # 125B MoE (6B active) + 51B n-gram embedding; needs llama.cpp's qwen4exp
     # (llama.cpp #27742, in b10825), first bundled in Lemonade v2026.39.1.
     # UD-IQ3_XXS (82 GB, three shards in one repo folder) is the largest quant
-    # whose ~90 GB need fits a 96 GB GPU carve-out, so the OS keeps all of its
+    # whose ~89 GB need fits a 96 GB GPU carve-out, so the OS keeps all of its
     # own RAM. Its MTP head is not in llama.cpp yet. Not in
     # DEFAULT_MODEL_LADDER — choose it with `gaia config set default_model`.
     "qwen3.8-flash": ModelRequirement(
@@ -3102,14 +3141,16 @@ MODELS = {
         thinking_levels=("low", "high", "xhigh"),
         # As Lemonade lists it: 24.72 + 11.52 GB of shards + 0.9 GB projector.
         size_gb=37.1,
-        # Its native 1M window, taken where memory holds the cache (26.8 GB at 1M).
+        # Its native 1M window, taken where memory holds the cache.
         max_ctx_size=1048576,
         # 10 of its 40 layers are sparse attention; the 30 Gated DeltaNet layers
         # keep a fixed-size state. Per token, llama.cpp caches on each sparse
         # layer 2 KV heads x 256 dims x K+V x f16 (2 KiB) plus one 128-dim
-        # indexer key stored raw and pooled at f16 (0.5 KiB): 25 KiB/token,
-        # 1.7 GB at 64K, 6.7 GB at 256K.
+        # indexer key stored raw and pooled at f16 (0.5 KiB): 25 KiB/token.
+        # At GAIA's q8_0 cache the KV part halves; the indexer key is counted
+        # at f16 until measured: ~15.6 KiB/token, 1.0 GB at 64K, 16.8 GB at 1M.
         kv_bytes_per_token=25600,
+        kv_f16_only_bytes_per_token=5120,
     ),
     # --- Qwen4 35B A3B on Loom: experimental, offered where Loom runs and it fits ---
     # The same model as above, compiled for Loom and pulled by name. Its bundle
@@ -4073,7 +4114,7 @@ def optional_chat_models_that_fit(
     out = []
     for model_id in OPTIONAL_CHAT_MODELS:
         mr = find_model_requirement(model_id)
-        kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
+        kv = kv_cache_gb(mr.loaded_kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
     return out + npu_chat_models_that_fit(
@@ -4116,7 +4157,7 @@ def npu_chat_models_that_fit(
         ):
             continue
         mr = find_model_requirement(model_id)
-        kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
+        kv = kv_cache_gb(mr.loaded_kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, npu, kv).fits:
             out.append(model_id)
     return out

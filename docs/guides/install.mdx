@@ -11,8 +11,8 @@ This is the page to start from if you want to **use** GAIA. GAIA runs AI agents 
 ## What you'll need
 
 - A computer running **Windows 10/11**, **macOS 14+** (Apple Silicon), or **Linux** with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, or a current Arch). Ubuntu 22.04, Debian 12 and RHEL 9 are too old for GAIA's AI engine
-- About **1 GB** of free disk space for the app. A model that runs on this PC needs more: about 2.5 GB on a PC with 16 GB of RAM or less, about 6 GB for Gemma 4 E4B, or about 44 GB on PCs that get Qwen4. A cloud model (Fireworks AI or the AMD LLM Gateway) downloads under 1 GB
-- **8 GB** of RAM or more to run a model on this PC. GAIA keeps at least 10 GB for your other apps where it can, so a PC with 16 GB or less gets Qwen3.5 2B, which needs about 4 GB; 24 GB and up gets Gemma 4 E4B (see [Choosing models](/reference/cli#choosing-models) and [Not enough free memory](/reference/troubleshooting#not-enough-free-memory))
+- About **1 GB** of free disk space for the app. A model that runs on this PC needs more: about 2.5 GB on a PC with less than 16 GB of RAM, about 4 GB on a 16 GB PC, about 6 GB for Gemma 4 E4B, or about 44 GB on PCs that get Qwen4. A cloud model (Fireworks AI or the AMD LLM Gateway) downloads under 1 GB
+- **8 GB** of RAM or more to run a model on this PC. GAIA keeps at least 10 GB for your other apps where it can, so a PC with less than 16 GB gets Qwen3.5 2B, which needs about 3.5 GB; a 16 GB PC gets Qwen3.5 4B, about 6 GB; 24 GB and up gets Gemma 4 E4B (see [Choosing models](/reference/cli#choosing-models) and [Not enough free memory](/reference/troubleshooting#not-enough-free-memory))
 - An **internet connection** for setup, which downloads GAIA's model server, the GAIA agent, and the model you pick
 
 ## Download
@@ -142,7 +142,8 @@ The app then opens on its setup screen, which asks where chat should run:
   chat model that fits this PC and the whole download size before anything
   large downloads. The pick follows the memory that is **free right now**, not
   just the memory the PC has, and it leaves room for your other apps:
-  Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
+  Qwen3.5-2B-GGUF (~2 GB) on a PC with less than 16 GB of RAM; Qwen3.5-4B-GGUF (~4 GB)
+  on a 16 GB PC; Gemma-4-E4B-it-GGUF
   (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
   64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
   runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose

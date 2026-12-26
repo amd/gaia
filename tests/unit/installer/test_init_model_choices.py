@@ -715,8 +715,8 @@ def test_an_update_does_not_keep_a_gemma_that_cannot_fit(lemonade, home, monkeyp
 
 @pytest.mark.parametrize(
     ("memory_gb", "kept"),
-    [(None, True), (8.0, False), (10.0, True)],
-    ids=["memory-unknown", "8-of-16-gb", "10-of-16-gb"],
+    [(None, True), (7.5, False), (10.0, True)],
+    ids=["memory-unknown", "7.5-of-16-gb", "10-of-16-gb"],
 )
 def test_gemma_is_kept_only_where_it_fits_or_memory_is_unknown(
     lemonade, home, monkeypatch, memory_gb, kept

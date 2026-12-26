@@ -263,11 +263,11 @@ class TestLinuxSplit:
         assert result["recommended_setting_gb"] is None
 
     def test_a_64gb_pc_at_the_default_limit_needs_more_for_qwen4(self, box):
-        """Linux lets the GPU use half the RAM by default: ~32 GB, short of ~42."""
+        """Linux lets the GPU use half the RAM by default: ~32 GB, short of ~41."""
         box.info = linux_igpu(64, 31.5)
         result = gm.describe(box.info, LOCAL)
         assert model(result, QWEN)["fits_now"] is False
-        assert model(result, QWEN)["fits_at_setting_gb"] == 45
+        assert model(result, QWEN)["fits_at_setting_gb"] == 44
         assert result["show_in_setup"] is True
         assert result["recommended_setting_gb"] == 48
 

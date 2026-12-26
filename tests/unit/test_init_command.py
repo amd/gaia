@@ -972,7 +972,7 @@ class TestSkipChatModel(unittest.TestCase):
             }
             # A 16 GB machine: its small default reads images, so no Gemma.
             self.assertEqual(
-                pulled, {"Qwen3.5-2B-GGUF", "user.embeddinggemma-300m-GGUF"}
+                pulled, {"Qwen3.5-4B-GGUF", "user.embeddinggemma-300m-GGUF"}
             )
 
     def test_skip_chat_model_downloads_only_the_embedder(self):
@@ -3671,13 +3671,13 @@ class TestHardwareChatModel(unittest.TestCase):
         from gaia.installer.init_command import check_setup_status
         from gaia.llm.lemonade_client import (
             DEFAULT_MODEL_NAME,
-            TINY_DEFAULT_MODEL_NAME,
+            SMALL_DEFAULT_MODEL_NAME,
         )
 
         client = self._client(SMALL_MACHINE)
         with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
             status = check_setup_status(profile="gaia")
-        self.assertTrue(any(TINY_DEFAULT_MODEL_NAME in r for r in status.reasons))
+        self.assertTrue(any(SMALL_DEFAULT_MODEL_NAME in r for r in status.reasons))
         # It reads images itself, so Gemma is not needed beside it.
         self.assertFalse(any(DEFAULT_MODEL_NAME in r for r in status.reasons))
 
@@ -3983,7 +3983,7 @@ class TestHardwareChatModel(unittest.TestCase):
         cfg.save()
         client = self._client(STRIX_HALO_64)
         client.list_models.return_value = {"data": []}
-        with self.assertRaisesRegex(ModelFitError, r"needs ~90 GB of memory") as ctx:
+        with self.assertRaisesRegex(ModelFitError, r"needs ~89 GB of memory") as ctx:
             resolve_init_chat_model(client, reset_corrupt=True, enforce_fit=True)
         self.assertIn("gaia config set default_model", str(ctx.exception))
         client.ensure_model_downloaded.assert_not_called()

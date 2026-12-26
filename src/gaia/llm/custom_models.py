@@ -853,7 +853,11 @@ def _inspect_npu_repo(
     # GAIA's own figure counts what the model reads from disk as well.
     known = find_model_requirement(offered) if offered else None
     size = (known.size_gb if known else None) or size
-    kv = kv_cache_gb(known.kv_bytes_per_token, known.min_ctx_size) if known else 0.0
+    kv = (
+        kv_cache_gb(known.loaded_kv_bytes_per_token, known.min_ctx_size)
+        if known
+        else 0.0
+    )
     report.update(
         {
             "model_id": build["model_id"],

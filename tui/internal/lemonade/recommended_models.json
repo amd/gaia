@@ -21,17 +21,17 @@
       "id": "Qwen4-35B-A3B-GGUF",
       "provider": "local",
       "label": "Qwen4 35B A3B",
-      "note": "default on a 64 GB+ Strix Halo or a 48 GB+ GPU (~42 GB for models); faster than Flash, with vision",
+      "note": "default on a 64 GB+ Strix Halo or a 48 GB+ GPU (~41 GB for models); faster than Flash, with vision",
       "size_gb": 37.1,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 25600
+      "kv_bytes_per_token": 16000
     },
     {
       "id": "Qwen3.8-Flash-Next-GGUF",
       "register_as": "user.Qwen3.8-Flash-Next-GGUF",
       "provider": "local",
       "label": "Qwen3.8 Flash Next",
-      "note": "optional, never a default: needs ~90 GB for models (Strix Halo 128 GB); choose it with `gaia config set default_model`",
+      "note": "optional, never a default: needs ~89 GB for models (Strix Halo 128 GB); choose it with `gaia config set default_model`",
       "size_gb": 82.86,
       "checkpoint": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ3_XXS",
       "recipe": "llamacpp",
@@ -39,35 +39,35 @@
       "vision": true,
       "reasoning": true,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 24576
+      "kv_bytes_per_token": 13056
     },
     {
       "id": "Gemma-4-E4B-it-GGUF",
       "provider": "local",
       "label": "Gemma 4 E4B",
-      "note": "default on 24-32 GB PCs and 12-24 GB GPUs (~8.5 GB for models), with vision",
+      "note": "default on 24-32 GB PCs and 8-24 GB GPUs (~8 GB for models), with vision",
       "size_gb": 5.97,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 16384
+      "kv_bytes_per_token": 8704
     },
     {
       "id": "Qwen3.5-4B-GGUF",
       "provider": "local",
       "label": "Qwen3.5 4B",
-      "note": "default on an 8 GB GPU (~7 GB for models); thinking off, with vision",
+      "note": "default on a 16 GB PC or a 6 GB GPU (~6 GB for models); thinking off, with vision",
       "size_gb": 3.58,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 32768
+      "kv_bytes_per_token": 17408
     },
     {
       "id": "Qwen3.5-2B-GGUF",
       "provider": "local",
       "floor": true,
       "label": "Qwen3.5 2B",
-      "note": "default on PCs with 16 GB of RAM or less (~4 GB for models), leaving room for other apps; fastest, with vision",
+      "note": "default on PCs with less than 16 GB of RAM (~3.5 GB for models), leaving room for other apps; fastest, with vision",
       "size_gb": 2.01,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 12288
+      "kv_bytes_per_token": 6528
     },
     {
       "id": "gemma4-it-e4b-FLM",
@@ -102,7 +102,7 @@
       "note": "optional: the default before Qwen4; smaller (~27 GB for models), with vision",
       "size_gb": 23.3,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 20480
+      "kv_bytes_per_token": 10880
     },
     {
       "id": "Muse-Glimmer-30B-GGUF",
@@ -111,7 +111,7 @@
       "note": "optional: Meta's agent model, with vision; dense, so slower than Qwen4 on Strix Halo; needs ~24 GB for models",
       "size_gb": 21.36,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 13312
+      "kv_bytes_per_token": 7072
     },
     {
       "id": "ggml-gpt-oss-20b-MXFP4-GGUF",
@@ -124,7 +124,7 @@
       "recipe": "llamacpp",
       "reasoning": true,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 24576
+      "kv_bytes_per_token": 13056
     },
     {
       "id": "gpt-oss-120b-mxfp-GGUF",
@@ -133,7 +133,7 @@
       "note": "optional: reasons before it answers, no vision; needs ~70 GB for models (Strix Halo 128 GB)",
       "size_gb": 63.4,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 36864
+      "kv_bytes_per_token": 19584
     },
     {
       "id": "Qwen3-Coder-30B-A3B-Instruct-GGUF",

@@ -36,6 +36,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Fixed
 
+- **Model memory figures match the 8-bit context cache GAIA loads with.** They
+  assumed a 16-bit cache, about twice the real size. Qwen4 now needs ~41 GB at
+  its 64K floor instead of ~42 GB, and ~57 GB at its 1M window on a 128 GB
+  Strix Halo instead of ~72 GB.
 - **`npx @amd-gaia/gaia` installs the agent GAIA starts.** It downloaded only the
   150 MB Python agent, while GAIA starts `gaiacpp` on Windows x64, Linux x64 and
   Apple-silicon macOS, so setup stopped at "gaiacpp, which is not installed on this

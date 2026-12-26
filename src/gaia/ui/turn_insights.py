@@ -869,7 +869,7 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
             from gaia.llm.model_fit import kv_cache_gb
 
             out["kv_cache_gb"] = round(
-                kv_cache_gb(requirement.kv_bytes_per_token, out["ctx_size"]), 2
+                kv_cache_gb(requirement.loaded_kv_bytes_per_token, out["ctx_size"]), 2
             )
     from gaia.llm.model_fit import ModelFitError, free_memory, read_os_memory
 
