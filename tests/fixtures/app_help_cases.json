@@ -57,7 +57,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 913
           },
           {
             "app": "GAIA terminal app",
@@ -93,7 +93,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 913
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -267,7 +267,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › 3. Chat",
             "where": [],
-            "text_bytes": 1631
+            "text_bytes": 1638
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -623,7 +623,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1072
+            "text_bytes": 1115
           },
           {
             "app": "GAIA desktop app",
@@ -655,7 +655,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
             "where": [],
-            "text_bytes": 1208
+            "text_bytes": 1388
           },
           {
             "app": "GAIA terminal app",
@@ -667,7 +667,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1307
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -693,7 +693,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1072
+            "text_bytes": 1115
           },
           {
             "app": "GAIA desktop app",

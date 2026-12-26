@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +35,36 @@ def _clean(monkeypatch):
     clear_project_map_cache()
     yield
     clear_project_map_cache()
+
+
+FOLDER_CASES = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "project_folder_cases.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
+
+
+@pytest.mark.parametrize("case", FOLDER_CASES, ids=lambda c: c["id"])
+def test_add_saves_the_folder_the_terminal_app_looks_up(case, tmp_path, monkeypatch):
+    from gaia import cli
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    for entry in case["tree"]:
+        path = home / entry
+        if entry.endswith("/"):
+            path.mkdir(parents=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+    monkeypatch.chdir(home / case["start"])
+    monkeypatch.setattr("sys.argv", ["gaia", "trust", "add"])
+    try:
+        cli.main()
+    except SystemExit as e:
+        assert not e.code
+    saved = json.loads(trust_store_path().read_text(encoding="utf-8"))
+    assert list(saved) == [folder_key(home / case["saved"])]
 
 
 @pytest.fixture

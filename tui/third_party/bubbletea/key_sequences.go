@@ -114,7 +114,8 @@ func detectBracketedPaste(input []byte) (hasBp bool, width int, msg Msg) {
 	for len(paste) > 0 {
 		r, w := utf8.DecodeRune(paste)
 		// GAIA patch: a valid replacement character is part of the pasted text.
-		if r != utf8.RuneError || w > 1 {
+		// The Windows console puts a NUL (its Ctrl key) inside each CRLF.
+		if r != 0 && (r != utf8.RuneError || w > 1) {
 			k.Runes = append(k.Runes, r)
 		}
 		paste = paste[w:]

@@ -173,14 +173,44 @@ func TestTheOfferAppearsOnceAndOnlyWhenAsked(t *testing.T) {
 		t.Error("no offer unless the CLI says so")
 	}
 	offer := discordStatusMsg{status: gaiadiscord.Status{ShouldOfferSetup: true}, offer: true}
+	for turn := 0; turn < 2; turn++ {
+		held, retry := m.handleDiscordStatus(offer)
+		if hasStatus(held.(ChatModel)) || retry == nil {
+			t.Fatalf("after %d questions the offer must wait, not show or be dropped", turn)
+		}
+		updated, _ = m.sendQuery("hi")
+		m = updated.(ChatModel)
+	}
+	m.streaming = false
 	updated, _ = m.handleDiscordStatus(offer)
 	after := updated.(ChatModel)
-	if !strings.Contains(lastStatus(t, after), "/discord setup") {
-		t.Error("the offer must name /discord setup")
+	text := lastStatus(t, after)
+	if !strings.Contains(text, "/discord setup") || !strings.Contains(text, "/discord never") {
+		t.Errorf("the offer must name how to set it up and how to stop it: %q", text)
+	}
+	if len([]rune(text)) > 78 || strings.Contains(text, "\n") {
+		t.Errorf("the offer must be one line: %q", text)
 	}
 	before := len(after.messages)
 	again, _ := after.handleDiscordStatus(offer)
 	if len(again.(ChatModel).messages) != before {
 		t.Error("the offer must not repeat in one session")
+	}
+}
+
+// The offer waits for the second question, so it must notice that the person
+// has dealt with Discord meanwhile.
+func TestNoOfferAfterADiscordCommand(t *testing.T) {
+	for _, command := range []string{"never", "setup", "skip", ""} {
+		m := slackModel(t)
+		updated, _ := m.handleDiscordCommand(strings.TrimSpace("/discord " + command))
+		m = updated.(ChatModel)
+		m.turnsAsked, m.question = 2, nil
+		offer := discordStatusMsg{status: gaiadiscord.Status{ShouldOfferSetup: true}, offer: true}
+		before := len(m.messages)
+		after, retry := m.handleDiscordStatus(offer)
+		if len(after.(ChatModel).messages) != before || retry != nil {
+			t.Errorf("/discord %s: the tip still shows", command)
+		}
 	}
 }

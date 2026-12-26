@@ -369,6 +369,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				Provenance:   turnProvenance(work, m.turnPlace()),
 				FinishedAt:   m.now(),
 				CostUSD:      m.turnCostUSD(usage.InputTokens, usage.CachedTokens, usage.Tokens),
+				Startup:      m.startup.inFlight && m.startup.confirmed,
 			})
 			if duration > 0 {
 				m.markFinish()

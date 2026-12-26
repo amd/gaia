@@ -566,7 +566,7 @@ Try one: Tab to select, Enter to run
 Ask a question, or type /help for what else this can do.
 ────────────────────────────────────────────────────────────────────────────────
 ┃ Ask anything... (Enter to send, Ctrl+C to quit)
-  ● agent gaia v0.2.0 connected                                     Ctrl+C quit
+  ● agent gaia connected                ⏵⏵ accept edits (shift+tab) · Ctrl+C quit
 ```
 
 The first screen suggests up to four things to try, one per skill the agent
@@ -819,6 +819,7 @@ the clipboard directly.
 | `/full-access off` | Turn full access off for this session |
 | `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
 | `/full-access never` | Stop it coming back on future launches |
+| `/trust` | Trust the project you started GAIA in: files are saved without asking, now and next time, and GAIA can use its instructions and skills. The same as `gaia trust add` |
 | `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: allow eligible edits in the folder you started GAIA in |
 | `/workspace off` | Turn it off for this session |
 | `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
@@ -936,8 +937,12 @@ out once it is up.
 
 ### When the agent asks first
 
-Before the agent runs a shell command or Python, or writes a file, it asks. The
-prompt shows the command once, labelled by what it does:
+In `accept edits`, GAIA can save ordinary files in your starting folder without
+asking. It still asks about shell commands, Python and protected files. Switch to
+`ask` with `Shift+Tab` to review each write. See [Permission modes](#permission-modes)
+for when a session starts in `ask`.
+
+The prompt shows the command once, labelled by what it does:
 
 ```
  RUNS CODE  Run this command?
@@ -1029,12 +1034,26 @@ giving up on something you never saw.
 
 #### Permission modes
 
-`Shift+Tab` cycles the mode, and the status bar always shows which one is on:
+A new session starts in `accept edits`, so GAIA saves the files you ask for
+without a question and still asks before commands and anything risky. It starts in
+`ask` instead when:
+
+- the `ask_mode` setting is on (`gaia config set ask_mode true`)
+- you started it in your home folder or a drive root
+- the folder is a code project you haven't trusted. Type `/trust` to trust it: the
+  session switches to `accept edits` right away, later ones start in it, and GAIA
+  can use the project's own instructions and skills. `gaia trust forget` undoes it
+- GAIA can't read `project_trust.json`, where your answers about folders are saved. A
+  note names the file: fix it, or delete it to forget every answer
+- GAIA runs through the background service, which has no `accept edits`
+
+`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you
+pick stays for the session, also when the agent restarts:
 
 | Mode | What asks first |
 |---|---|
-| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |
+| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
 | `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See [Workspace mode](#workspace-mode) |
 | `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
 

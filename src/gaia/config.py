@@ -311,7 +311,7 @@ class GaiaConfig:
             asks. Off by default, so new chats start in Auto, where GAIA
             decides which gated calls need asking (``gaia.ui.auto_mode``);
             ``full_access`` wins when both are set. The terminal UI has no
-            Auto yet and starts in ask either way.
+            Auto yet: it starts in accept edits, or in ask when this is on.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.

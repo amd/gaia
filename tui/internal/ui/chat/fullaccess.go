@@ -170,6 +170,7 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: "Could not read the saved full-access setting: " + savedConfig.Err.Error(),
+			Startup: true,
 		})
 	} else if savedConfig.Enabled {
 		reason = "Full access is ON for every session (full_access in your GAIA config)"
@@ -178,6 +179,7 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 	m.messages = append(m.messages, Message{
 		Role:    RoleStatus,
 		Content: "[!] " + reason + ": " + m.agentName + " runs tools without asking.\n    " + undo,
+		Startup: true,
 	})
 	return m
 }
@@ -213,6 +215,6 @@ func (m ChatModel) setFullAccessDefault(enabled bool) (tea.Model, tea.Cmd) {
 // WithNotice appends one status line before the first frame, for a launch that
 // has something to say about how it was started.
 func (m ChatModel) WithNotice(text string) ChatModel {
-	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text})
+	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text, Startup: true})
 	return m
 }
