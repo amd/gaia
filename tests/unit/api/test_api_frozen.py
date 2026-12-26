@@ -13,9 +13,15 @@ import pytest
 from gaia.api.flagship import FROZEN_API_UNAVAILABLE, api_unavailable_reason
 
 
-@pytest.fixture
-def frozen(monkeypatch):
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
+@pytest.fixture(params=["frozen", "wheel"])
+def installed(request, monkeypatch, tmp_path):
+    from gaia import version
+
+    if request.param == "frozen":
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+    else:
+        module = tmp_path / "site-packages" / "gaia" / "version.py"
+        monkeypatch.setattr(version, "__file__", str(module))
 
 
 @pytest.fixture
@@ -44,9 +50,7 @@ def _assert_one_honest_message(text: str) -> None:
     assert "pip install" not in text
 
 
-def test_reason_only_for_a_frozen_build_without_the_agent(monkeypatch, no_flagship):
-    assert api_unavailable_reason() is None
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
+def test_installed_build_without_the_agent_explains_the_remedy(installed, no_flagship):
     assert api_unavailable_reason() == FROZEN_API_UNAVAILABLE
     _assert_one_honest_message(FROZEN_API_UNAVAILABLE)
 
@@ -65,7 +69,7 @@ def test_old_binary_is_rejected_before_api_startup(packaged, monkeypatch, tmp_pa
     assert "--api-request" in reason
 
 
-def test_unverified_agent_is_never_probed(frozen, monkeypatch):
+def test_unverified_agent_is_never_probed(installed, monkeypatch):
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import IntegrityError
 
@@ -81,7 +85,7 @@ def test_unverified_agent_is_never_probed(frozen, monkeypatch):
     assert "checksum mismatch" in reason
 
 
-def test_a_frozen_build_needs_no_python_agent(frozen, monkeypatch, tmp_path):
+def test_an_installed_build_needs_no_python_agent(installed, monkeypatch, tmp_path):
     from gaia.api.agent_registry import AgentRegistry
     from gaia.api.native_agent import NativeApiAgent
 
@@ -100,8 +104,9 @@ def test_a_frozen_build_needs_no_python_agent(frozen, monkeypatch, tmp_path):
     agent.close()
 
 
+@pytest.mark.parametrize("no_lemonade_check", [False, True])
 def test_start_refuses_before_touching_lemonade_or_binding(
-    frozen, no_flagship, monkeypatch, capsys
+    installed, no_flagship, no_lemonade_check, monkeypatch, capsys
 ):
     import uvicorn
 
@@ -112,7 +117,7 @@ def test_start_refuses_before_touching_lemonade_or_binding(
     monkeypatch.setattr(cli, "initialize_lemonade_for_agent", init)
     monkeypatch.setattr(uvicorn, "run", run)
     with pytest.raises(SystemExit) as exc:
-        cli.handle_api_command(_start_args())
+        cli.handle_api_command(_start_args(no_lemonade_check=no_lemonade_check))
     assert exc.value.code == 1
     init.assert_not_called()
     run.assert_not_called()
@@ -132,7 +137,7 @@ def test_source_install_without_the_agent_still_starts(no_flagship, monkeypatch)
     run.assert_called_once()
 
 
-def test_start_server_refuses_too(frozen, no_flagship, monkeypatch):
+def test_start_server_refuses_too(installed, no_flagship, monkeypatch):
     import uvicorn
 
     from gaia.api import app
@@ -144,7 +149,7 @@ def test_start_server_refuses_too(frozen, no_flagship, monkeypatch):
     run.assert_not_called()
 
 
-def test_a_request_gets_the_same_message_not_a_spliced_one(frozen, no_flagship):
+def test_a_request_gets_the_same_message_not_a_spliced_one(installed, no_flagship):
     from gaia.api.agent_registry import AgentRegistry
 
     with pytest.raises(ValueError) as exc:
