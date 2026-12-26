@@ -1405,6 +1405,20 @@ for (const locale of ['ar', 'en']) {
                 // The closed sidebar drawer waits off screen at phone width; judge the chips.
                 const problems = (await audit(page)).filter((p) => p.includes('try-chip') || p.includes('scrolls sideways'));
                 expect(problems).toEqual([]);
+                if (width >= 1200 && tasks) {
+                    const labels = await chips.allTextContents();
+                    const from = (await chips.first().boundingBox())!;
+                    const to = (await chips.last().boundingBox())!;
+                    await page.mouse.move(from.x + 20, from.y + 20);
+                    await page.mouse.down();
+                    await page.mouse.move(to.x + 20, to.y + 20, { steps: 8 });
+                    await page.mouse.up();
+                    await expect(chips).toHaveText([labels[1], labels[2], labels[0]]);
+                    const input = page.locator('.composer-input');
+                    await expect(input).toHaveValue('');
+                    await chips.last().click();
+                    await expect(input).not.toHaveValue('');
+                }
             });
         }
     }
@@ -9771,7 +9785,10 @@ for (const [state, label] of [['on', 'composer.memoryOn'], ['off', 'composer.mem
                 const chip = page.locator('.composer-status .composer-chip-memory');
                 const words = chip.locator('.composer-chip-label');
                 await expect(words).toBeVisible();
-                expect(stripIsolates((await words.textContent())!)).toContain(stripIsolates(translateBare(locale, label)));
+                const visible = state === 'unknown' ? translateBare(locale, label)
+                    : `${translateBare(locale, 'sidebar.memory')} · ${translateBare(locale, state === 'on' ? 'env.on' : 'env.off')}`;
+                expect(stripIsolates((await words.textContent())!)).toContain(stripIsolates(visible));
+                expect(stripIsolates((await chip.getAttribute('aria-label'))!)).toContain(stripIsolates(translateBare(locale, label)));
                 expect(await words.evaluate((e) => e.scrollWidth - e.clientWidth), 'the words are cut').toBeLessThanOrEqual(1);
                 await shot(page, `new-chat-memory-${state}-${width}-${locale}`);
                 // The closed sidebar waits off a phone's screen, so check the box itself there.
@@ -14371,9 +14388,13 @@ for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440
             } }));
             await withAgentPrograms(p, { current: 'gaiacpp' });
         }, theme);
-        const detail = page.locator('main .composer-chip-agent .composer-chip-detail');
-        await expect(detail).toContainText({ en: 'Features: Full', de: 'Funktionen: ', ar: 'الميزات: ' }[locale]);
+        const agent = page.locator('main .composer-chip-agent');
+        await expect(agent.locator('.composer-chip-detail')).toHaveCount(0);
+        await agent.click();
+        const detail = page.locator('.agent-menu .popover-item-title').filter({ hasText: { en: 'Features: Full', de: 'Funktionen:', ar: 'الميزات:' }[locale] });
+        await expect(detail).toBeVisible();
         expect(await detail.evaluate(uncut), 'how much runs is cut').toBe(true);
+        await page.keyboard.press('Escape');
         expect(await composerOverlaps(page)).toEqual([]);
         await shot(page, `agent-chip-features-${locale}-${theme}-${width}`);
         if (width < 500) await page.getByRole('button', { name: 'Open sidebar' }).click();

@@ -12,6 +12,7 @@ import { useModelStore } from '../../../stores/modelStore';
 import { useBrowserPaneStore } from '../../../stores/browserPaneStore';
 import type { Message, TurnSummary } from '../../../types';
 import { resetPanelState, SID, stubPanelApi, stubWindowWidth } from './testUtils';
+import { useSlideDraftStore } from '../../../stores/slideDraftStore';
 
 vi.mock('../../../services/api');
 
@@ -97,6 +98,22 @@ describe('SessionPanel', () => {
         fireEvent.click(screen.getByRole('button', { name: /Show session panel/ }));
         expect(panel()).toHaveClass('is-docked');
         expect(window.localStorage.getItem('gaia.sessionPanel.open')).toBe('1');
+    });
+
+    it('indexes a long live deck and lets the user jump to a slide by title', () => {
+        const markdown = ['Plan', 'Build', 'Test', 'Release', 'Measure'].map((name) => `## ${name}\n- Notes\n`).join('\n');
+        useSlideDraftStore.getState().update(SID, { status: 'writing', markdown });
+        try {
+            render(<Panel />);
+            const option = screen.getByRole('option', { name: /Release/ }) as HTMLOptionElement;
+            const slide = screen.getByText('Release').closest('.sd-slide')!;
+            const jump = vi.fn();
+            Object.defineProperty(slide, 'scrollIntoView', { value: jump });
+            fireEvent.change(screen.getByRole('combobox', { name: 'Slide preview' }), { target: { value: option.value } });
+            expect(jump).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }));
+        } finally {
+            useSlideDraftStore.setState({ drafts: {} });
+        }
     });
 
     it("opens on its own when a reply makes the chat's first file, and not while the browser pane is open", () => {

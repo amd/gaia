@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, BookOpen, FileAudio, FileText, FileVideo, Loader2, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
 import { useT } from '../i18n/useT';
@@ -23,8 +23,14 @@ import type { Attachment } from '../types';
 import './Composer.css';
 
 function attachmentIcon(attachment: Attachment) {
-    if (!attachment.isMedia) return FileText;
-    return isVideoFile(attachment.name) ? FileVideo : FileAudio;
+    if (attachment.isMedia) return isVideoFile(attachment.name) ? FileVideo : FileAudio;
+    const name = attachment.name;
+    if (/\.(pptx?|odp|key)$/i.test(name)) return Presentation;
+    if (/\.(xlsx?|ods|csv|tsv)$/i.test(name)) return FileSpreadsheet;
+    if (/\.html?$/i.test(name)) return Globe;
+    if (/\.(zip|tar|gz|7z)$/i.test(name)) return FileArchive;
+    if (/\.(py|tsx?|jsx?|cpp|rs|go|css|sql|sh|json|yaml|yml)$/i.test(name)) return FileCode;
+    return FileText;
 }
 
 interface ComposerProps {
@@ -87,6 +93,11 @@ export function Composer({
     useSmoothGrow(boxRef, centredIn ? 0.5 : 1, centredIn);
     const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
+    const [dropReady, setDropReady] = useState(false);
+    const [expandedBatch, setExpandedBatch] = useState<string[]>([]);
+    const batchSize = attachments.attachments.length;
+    const batchOpen = batchSize <= 4 || attachments.attachments.some((a) => expandedBatch.includes(a.id)) || attachments.uploading ||
+        attachments.attachments.some((file) => !!file.error);
     const hasContent = value.trim().length > 0 || attachments.hasUploaded;
     // What is sent: the text plus a link for each attached file.
     const sentLength = attachments.compose(value.trim()).length;
@@ -250,8 +261,9 @@ export function Composer({
         if (!e.dataTransfer?.files?.length) return;
         e.preventDefault();
         e.stopPropagation();
+        if (disabled || starting) return;
         attachments.addFiles(Array.from(e.dataTransfer.files));
-    }, [attachments]);
+    }, [attachments, disabled, starting]);
 
     const attach: AddItem = {
         key: 'files', Icon: Paperclip, label: t('composer.attach'), note: t('composer.attachNote'), leaves: true,
@@ -270,12 +282,26 @@ export function Composer({
         <div className="composer-stack">
         <div
             ref={boxRef}
-            className={`composer${disabled ? ' composer-disabled' : ''}`}
-            onDrop={handleDrop}
+            className={`composer${disabled ? ' composer-disabled' : ''}${dropReady ? ' is-drop-ready' : ''}`}
+            onDragEnter={(e) => {
+                if (!disabled && !starting && e.dataTransfer?.types?.includes('Files')) setDropReady(true);
+            }}
+            onDragLeave={(e) => {
+                if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropReady(false);
+            }}
+            onDrop={(e) => { setDropReady(false); handleDrop(e); }}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
             <ElementChips />
-            {attachments.attachments.length > 0 && (
+            {batchSize > 4 && !attachments.uploading && !refused.length && (
+                <button type="button" className="composer-batch" aria-expanded={batchOpen}
+                    onClick={() => setExpandedBatch(batchOpen ? [] : attachments.attachments.map((a) => a.id))}>
+                    <Paperclip size={14} aria-hidden="true" />
+                    {t.plural('chg.files', batchSize)}
+                    <span dir="auto">{middleTruncate(attachments.attachments[0].name)}</span>
+                </button>
+            )}
+            {batchSize > 0 && batchOpen && (
                 <ul className="composer-attachments" aria-label={t('composer.attached')}>
                     {attachments.attachments.map((a) => {
                         const Icon = attachmentIcon(a);

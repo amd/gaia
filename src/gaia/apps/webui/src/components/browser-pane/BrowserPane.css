@@ -100,8 +100,20 @@
 .bp-tab:hover { background: var(--bg-hover); }
 
 .bp-tab.is-active {
-    background: var(--bg-active);
+    background: var(--bg-card);
+    box-shadow: inset 0 -2px var(--accent), inset 0 0 0 1px var(--border-light);
     color: var(--text-primary);
+}
+
+/* Animate only the chrome. WebContentsView remains at the measured bounds. */
+@media (prefers-reduced-motion: no-preference) {
+    .bp-toolbar { animation: reveal-tools 190ms ease-out; }
+    .bp-tab { transition: background-color 130ms ease, box-shadow 130ms ease; }
+}
+
+@keyframes reveal-tools {
+    from { opacity: .3; translate: 0 -6px; }
+    to { opacity: 1; translate: 0 0; }
 }
 
 .bp-tab-title {

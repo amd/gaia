@@ -858,6 +858,11 @@ textarea:focus-visible {
 
 /* Warning amber sits next to brass in hue, so a warning always carries its
  * icon as well as its words. Drawn here so the markup stays as it is. */
+.server-in-use { flex: 1 1 240px; min-width: 0; }
+.server-in-use summary { cursor: pointer; text-decoration: underline; }
+.server-in-use details:not([open]) { display: inline-block; margin-inline-start: 10px; }
+.server-in-use p { overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+
 .app-notice.is-warning {
     background: var(--accent-yellow-dim);
 }

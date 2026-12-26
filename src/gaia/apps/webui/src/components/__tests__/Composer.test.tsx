@@ -35,6 +35,32 @@ beforeEach(() => {
     URL.revokeObjectURL = vi.fn();
 });
 
+describe('Composer file shelf', () => {
+    it('does not accept a file drop when the composer is unavailable', () => {
+        const { container } = render(<Harness disabledReason="Starting" />);
+        fireEvent.drop(container.querySelector('.composer')!, { dataTransfer: { files: [new File(['x'], 'a.txt')] } });
+        expect(mockedApi.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('keeps a batch compact and lets the user check every file before sending', async () => {
+        mockedApi.uploadFile.mockImplementation(async (file) => ({
+            filename: file.name, original_name: file.name, url: '/api/files/uploads/' + file.name,
+            size: 1, content_type: 'text/plain', is_image: false,
+        }));
+        render(<Harness />);
+        const files = Array.from({ length: 6 }, (_, i) => new File(['x'], `report-${i}.txt`, { type: 'text/plain' }));
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files } });
+        const batch = await screen.findByRole('button', { name: /6 files/ });
+        expect(batch).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(batch);
+        expect(screen.getByText('report-5.txt')).toBeVisible();
+        fireEvent.click(screen.getByText('report-0.txt', { selector: '.composer-attachment-name' }).closest('li')!.querySelector('button')!);
+        expect(screen.getByText('report-5.txt')).toBeVisible();
+        fireEvent.click(batch);
+        expect(screen.queryByText('report-5.txt')).toBeNull();
+    });
+});
+
 describe('Composer with an Arabic-named file', () => {
     it('reads the name left to right so the extension stays last', async () => {
         const name = 'ملاحظات الاجتماع.txt';

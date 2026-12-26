@@ -3239,6 +3239,7 @@ const messages: Messages = {
     'damaged.done.kept': 'الملف التالف محفوظ هنا:',
     'damaged.done.open': 'فتح GAIA',
     'app.loading': 'جارٍ التحميل',
+    'setup.upgrading.inUse': 'تستخدم جلسة GAIA أخرى الخادم المحلي. أعد محاولة التحديث بعد انتهاء تلك الجلسة.',
     'setup.upgrading.retry': 'حاول مرة أخرى',
     'setup.unknown.failed': 'تعذّر التحقق مما إذا كان GAIA مُعدًّا: {error}',
     'setup.unknown.modelUnread': 'تعذّر على GAIA معرفة النموذج الذي يستخدمه ({error})',

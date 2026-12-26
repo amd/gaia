@@ -65,9 +65,24 @@
 }
 
 .settings-nav-item.is-active {
-    background: var(--bg-active);
+    background: var(--bg-card);
+    box-shadow: 0 1px 2px #180f041c, 0 4px 9px -5px #180f0426;
     color: var(--text-primary);
     font-weight: var(--fw-title);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .settings-dialog { animation: settings-open 190ms cubic-bezier(.18,.78,.28,1); }
+    .settings-nav-item { transition: background-color 140ms ease, box-shadow 140ms ease; }
+    .settings-nav-item.is-active .settings-nav-icon { animation: settings-seat 220ms ease-out; }
+}
+
+@keyframes settings-open {
+    from { opacity: .3; translate: 0 9px; }
+    to { opacity: 1; translate: 0 0; }
+}
+@keyframes settings-seat {
+    45% { rotate: -8deg; scale: 1.1; }
 }
 
 .settings-nav-group {

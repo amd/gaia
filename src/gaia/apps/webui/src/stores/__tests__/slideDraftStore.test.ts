@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it } from 'vitest';
-import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED, useSlideDraftStore } from '../slideDraftStore';
+import { followSlideEvent, settleSlideDraft, useSlideDraftStore } from '../slideDraftStore';
 import type { StreamEvent } from '../../types';
 
 const TOOL = 'slide-decks/build_deck_from_markdown';
@@ -14,8 +14,16 @@ const build = () => send({ type: 'tool_args', tool: TOOL, args: { markdown: MD }
 describe('slideDraftStore', () => {
     beforeEach(() => useSlideDraftStore.setState({ drafts: {} }));
 
-    it('is switched off for now', () => {
-        expect(SLIDE_PREVIEW_ENABLED).toBe(false);
+    it('bounds retained decks and discards finished previews before a live draft', () => {
+        build();
+        for (let i = 0; i < 100; i++) {
+            useSlideDraftStore.getState().update(`deck-${i}`, { status: 'done', markdown: MD });
+        }
+        const { drafts } = useSlideDraftStore.getState();
+        expect(Object.keys(drafts)).toHaveLength(8);
+        expect(drafts.s1.markdown).toBe(MD);
+        expect(drafts['deck-99'].markdown).toBe(MD);
+        expect(drafts['deck-0']).toBeUndefined();
     });
 
     it('finishes on the in-process result: tool, success and path at the top level', () => {

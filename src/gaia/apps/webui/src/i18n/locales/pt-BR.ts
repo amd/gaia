@@ -3193,6 +3193,7 @@ const messages: Messages = {
     'damaged.done.kept': 'O arquivo danificado está guardado aqui:',
     'damaged.done.open': 'Abrir o GAIA',
     'app.loading': 'Carregando',
+    'setup.upgrading.inUse': 'Outra sessão do GAIA está usando o servidor local. Tente atualizar quando essa sessão terminar.',
     'setup.upgrading.retry': 'Tentar novamente',
     'setup.unknown.failed': 'Não foi possível verificar se o GAIA está configurado: {error}',
     'setup.unknown.modelUnread': 'O GAIA não conseguiu ler qual modelo ele usa ({error})',

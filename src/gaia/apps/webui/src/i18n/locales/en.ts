@@ -3241,6 +3241,7 @@ export const enMessages = {
     'damaged.done.kept': 'The damaged file is kept here:',
     'damaged.done.open': 'Open GAIA',
     'app.loading': 'Loading',
+    'setup.upgrading.inUse': 'Another GAIA session is using the local server. Try the update again when that session ends.',
     'setup.upgrading.retry': 'Try again',
     'setup.unknown.failed': 'Could not check whether GAIA is set up: {error}',
     'setup.unknown.modelUnread': 'GAIA could not read which model it uses ({error})',

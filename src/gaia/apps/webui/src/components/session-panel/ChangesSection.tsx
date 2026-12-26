@@ -259,6 +259,11 @@ function note(file: ChatFileChange): string | undefined {
 
 /** Every file the chat changed, from before its first turn to after its last. */
 function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onClose: () => void }) {
+    const t = useT();
+    const [filter, setFilter] = useState('');
+    const bodyRef = useRef<HTMLDivElement>(null);
+    const query = filter.trim().toLowerCase();
+    const files = changes.files.filter((file) => visibleName(file.path).toLowerCase().includes(query));
     useEscapeToClose(true, onClose);
     const dialogRef = useRef<HTMLDivElement>(null);
     useFocusTrap(dialogRef, true);
@@ -271,8 +276,18 @@ function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onCl
                         <X size={18} />
                     </button>
                 </div>
-                <div className="modal-body changes-review-body">
-                    {changes.files.map((file) => (
+                {(changes.files.length > 1 || filter) && (
+                    <label className="changes-filter">
+                        <input type="search" value={filter} placeholder={t('docs.filterPlaceholder')}
+                            aria-label={t('docs.filterPlaceholder')} onChange={(e) => {
+                                if (bodyRef.current) bodyRef.current.scrollTop = 0;
+                                setFilter(e.target.value);
+                            }} />
+                        <span role="status">{files.length} / {changes.files.length}</span>
+                    </label>
+                )}
+                <div className="modal-body changes-review-body" ref={bodyRef}>
+                    {files.map((file) => (
                         <section key={file.path} className="changes-review-file">
                             <DiffCard
                                 data={{
@@ -422,7 +437,10 @@ function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
                         <span>{kind === 'commit' ? 'Details' : 'Description'}</span>
                         <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={7} disabled={running} />
                     </label>
-                    <div className="sp-meta">{plural(files.length, 'file')}: {files.join(', ')}</div>
+                    <details className="sp-meta git-files" open={files.length <= 5}>
+                        <summary>{plural(files.length, 'file')}</summary>
+                        <ul>{files.map((file) => <li key={file}><bdi>{visibleName(file)}</bdi></li>)}</ul>
+                    </details>
                     {kind === 'commit' && repo.ignored.length > 0 && (
                         <div className="sp-meta">
                             Left out, because git ignores {repo.ignored.length === 1 ? 'it' : 'them'}: {repo.ignored.join(', ')}

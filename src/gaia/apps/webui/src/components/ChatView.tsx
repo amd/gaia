@@ -87,7 +87,7 @@ import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants'
 import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
-import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
+import { followSlideEvent, settleSlideDraft } from '../stores/slideDraftStore';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
@@ -958,7 +958,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (!(event.type === 'status' && event.phase === 'waiting')) accepted();
                 followDocumentEvent(sessionId, event, reattach);
                 // A draft event is only the preview's; nothing else draws it.
-                if (SLIDE_PREVIEW_ENABLED ? followSlideEvent(sessionId, event) : event.type === 'draft') return;
+                if (followSlideEvent(sessionId, event)) return;
                 // The queue is this chat's, so it stays current even after the view moved on.
                 if (event.type === 'followup_taken' && event.text) {
                     const takenText = event.text;
