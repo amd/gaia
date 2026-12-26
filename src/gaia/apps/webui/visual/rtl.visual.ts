@@ -7490,7 +7490,7 @@ for (const locale of ['ar', 'en']) {
 for (const locale of ['en', 'de', 'ar']) {
     for (const width of locale === 'en' ? [1280, 390] : [390]) {
         const size = width === 390 ? '-390' : '';
-        const openAt = async (page: Page, before: (p: Page) => Promise<unknown>) => {
+        const openAt = async (page: Page, before: BeforeOpen) => {
             if (width === 390) await page.setViewportSize({ width, height: 844 });
             await open(page, '', locale, before, 'dark');
             if (width === 390) await page.getByRole('button', { name: /Open sidebar|Seitenleiste öffnen|فتح الشريط الجانبي/ }).click();
