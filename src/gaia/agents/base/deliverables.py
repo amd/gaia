@@ -1857,9 +1857,9 @@ _RATE_QUOTE = re.compile(
 )
 
 
+_RATE_LIST_START = r"[ \t]*(?:\r?\n[ \t]*(?:[-*•][ \t]+)?)?(?:[([][ \t]*)?\Z"
 _RATE_LABEL = re.compile(
-    r"\brates?\b(?:[ \t]+(?:of|are|is)\b)?[ \t]*(?::[ \t]*)?"
-    r"(?:\r?\n[ \t]*(?:[-*•][ \t]+)?)?(?:[([][ \t]*)?\Z",
+    r"\brates?\b(?:[ \t]+(?:of|are|is)\b)?(?:[ \t]*:)?" + _RATE_LIST_START,
     re.I,
 )
 _RATE_INTRO = re.compile(
@@ -1885,7 +1885,7 @@ def _has_rate_label(prefix: str) -> bool:
     if _RATE_LABEL.search(prefix):
         return True
     heading, colon, gap = prefix.rpartition(":")
-    if not colon or not _NEXT_RATE_LINE.fullmatch(gap):
+    if not colon or not re.fullmatch(_RATE_LIST_START, gap):
         return False
     # Don't carry "find rates" over to a separate "Invoice totals:" heading.
     title = re.split(r"[.!?;:\r\n]", heading)[-1]
