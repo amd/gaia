@@ -48,6 +48,7 @@ from gaia.daemon.sidecars.spec import (
 )
 from gaia.llm.surface_hints import APP_RESTART_HINT
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -148,6 +149,7 @@ def _list_agents(inst: DaemonInstance):
             f"{inst.base_url}/daemon/v1/agents",
             headers={"Authorization": f"Bearer {inst.token}"},
             timeout=_STOP_TIMEOUT,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         raise SidecarError(
@@ -230,6 +232,7 @@ def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
             headers={"Authorization": f"Bearer {inst.token}"},
             json=payload,
             timeout=_ENSURE_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise SidecarError(
@@ -281,6 +284,7 @@ def stop_sidecar(agent_id: str, switch_to: Optional[str] = None) -> None:
             headers={"Authorization": f"Bearer {inst.token}"},
             json={"switch_to": switch_to} if switch_to else None,
             timeout=_STOP_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise SidecarError(

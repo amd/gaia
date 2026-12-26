@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from gaia.mcp.servers import tui_mcp
+from tests.fixtures.fake_proxy import FakeProxy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TUI_DIR = REPO_ROOT / "tui"
@@ -111,7 +112,20 @@ def control_engine():
 
 
 @pytest.fixture
-def live_tui(tui_binary, control_engine, tmp_path, monkeypatch):
+def unused_proxy(monkeypatch):
+    """Proxy settings on both sides; nothing here may use them for this PC."""
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with FakeProxy() as proxy:
+        for name, url in proxy.env.items():
+            monkeypatch.setenv(name, url)
+        yield proxy
+        local = ("127.0.0.1", "localhost", "[::1]")
+        assert not [line for line in proxy.asked if any(h in line for h in local)]
+
+
+@pytest.fixture
+def live_tui(tui_binary, control_engine, tmp_path, monkeypatch, unused_proxy):
     """Start the real TUI under a pty and wait until it is discoverable."""
     import fcntl
     import pty

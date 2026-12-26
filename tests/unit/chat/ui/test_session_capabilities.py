@@ -416,7 +416,7 @@ def test_proxy_asks_the_sessions_tools_route():
     class _Session:
         headers = {}
 
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, proxies=None):
             calls.append(url)
             return _Resp()
 

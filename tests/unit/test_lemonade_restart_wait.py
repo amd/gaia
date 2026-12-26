@@ -116,7 +116,7 @@ class World:
 
     # -- boundaries --------------------------------------------------------
 
-    def post(self, url, json=None, headers=None, timeout=None):
+    def post(self, url, json=None, headers=None, timeout=None, proxies=None):
         if url.startswith(DAEMON.base_url):
             self.daemon_posts.append(
                 {"url": url, "json": json, "headers": headers, "timeout": timeout}
@@ -690,7 +690,7 @@ class TestRandomizedRestartTiming:
         world.listening = {OLD_PORT}
         calls = []
 
-        def busy_then_ok(url, json=None, headers=None, timeout=None):
+        def busy_then_ok(url, json=None, headers=None, timeout=None, proxies=None):
             calls.append(url)
             if len(calls) < 3:
                 return _Http(503, {"error": "busy"})

@@ -27,6 +27,7 @@ import requests
 
 from gaia.audio.lemonade_service import LemonadeAudioService
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 # Settings reads this module's constants; numpy takes over half a second to load.
 if TYPE_CHECKING:
@@ -385,6 +386,7 @@ class LemonadeTTSClient(LemonadeAudioService):
                 json=body,
                 headers=self._headers(),
                 timeout=self.timeout,
+                proxies=proxies_for(self.speech_url),
             )
         except requests.ConnectionError as e:
             raise self._unreachable(e) from e

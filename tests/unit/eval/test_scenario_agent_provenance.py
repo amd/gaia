@@ -235,7 +235,7 @@ def test_read_back_parses_the_agent_type_from_the_session_endpoint(monkeypatch):
         def json(self):
             return {"id": "sess-1", "agent_type": "gaia"}
 
-    def fake_get(url, timeout=None, headers=None):
+    def fake_get(url, timeout=None, headers=None, proxies=None):
         calls["url"] = url
         calls["headers"] = headers
         return _Resp()
@@ -253,7 +253,9 @@ def test_read_back_raises_on_an_http_error(monkeypatch):
         def raise_for_status(self):
             raise requests.HTTPError("404 Not Found")
 
-    monkeypatch.setattr("requests.get", lambda url, timeout=None, headers=None: _Resp())
+    monkeypatch.setattr(
+        "requests.get", lambda url, timeout=None, headers=None, proxies=None: _Resp()
+    )
     with pytest.raises(requests.HTTPError):
         _read_session_agent_type("http://x", "missing")
 

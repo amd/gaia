@@ -127,7 +127,7 @@ def test_ensure_agent_discards_sidecar_token(monkeypatch):
         def json(self):
             return {"agent_id": "email", "token": "SIDECAR-SECRET", "pid": 99}
 
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, proxies=None):
         captured["url"] = url
         captured["headers"] = headers
         captured["json"] = json
@@ -220,7 +220,9 @@ def _stub_stream_post(monkeypatch, captured, frames=None):
                 yield f"data: {frame}"
                 yield ""
 
-    def _fake_post(url, headers=None, json=None, stream=None, timeout=None):
+    def _fake_post(
+        url, headers=None, json=None, stream=None, timeout=None, proxies=None
+    ):
         captured["json"] = json
         return _Resp()
 

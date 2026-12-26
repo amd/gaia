@@ -43,6 +43,7 @@ from gaia.daemon.errors import DaemonError
 from gaia.daemon.relay_headers import REQUEST_DROP, RESPONSE_DROP
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 from gaia.utils.background_tasks import spawn_background
 
@@ -235,6 +236,7 @@ def authenticated_agent_router(authorize) -> APIRouter:
         client = httpx.AsyncClient(
             timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
             verify=await client_ssl_context(),
+            mounts=direct_mounts(),
         )
         try:
             upstream = await client.send(

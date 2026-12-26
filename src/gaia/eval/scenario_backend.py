@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 import requests
 
+from gaia.this_pc import proxies_for
 from gaia.ui.api_token import auth_headers
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ class ScenarioBackend:
             params=params or None,
             headers=auth_headers(),
             timeout=REQUEST_TIMEOUT_S,
+            proxies=proxies_for(self.backend_url),
         )
         resp.raise_for_status()
         return resp.json()
@@ -272,6 +274,7 @@ class ScenarioBackend:
                     json={"session_id": session_id},
                     headers=auth_headers(),
                     timeout=REQUEST_TIMEOUT_S,
+                    proxies=proxies_for(self.backend_url),
                 )
                 if resp.status_code not in (200, 404):  # 404: it just finished
                     resp.raise_for_status()

@@ -445,7 +445,9 @@ def test_delegated_provider_roundtrip_against_real_app(custody_client, monkeypat
 
     client, secret_a, secret_b = custody_client
 
-    def _via_testclient(method, url, headers=None, timeout=None, **kwargs):
+    def _via_testclient(
+        method, url, headers=None, timeout=None, trust_env=None, **kwargs
+    ):
         path = url.split("http://custody", 1)[1]
         return client.request(method, path, headers=headers, **kwargs)
 

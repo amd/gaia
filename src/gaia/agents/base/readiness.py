@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, List, Optional, Tuple
 
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.version import parse_version as _parse_version
 
 logger = get_logger(__name__)
@@ -339,6 +340,7 @@ def probe_backend_health(
         resp = requests.get(
             f"{probe_base}/health",
             timeout=(PROBE_CONNECT_TIMEOUT, PROBE_READ_TIMEOUT),
+            proxies=proxies_for(probe_base),
         )
     except requests.exceptions.RequestException:
         return False, probe_base, None, []
@@ -393,6 +395,7 @@ def probe_model_present(probe_base: str, model_id: str) -> bool:
                 resolve_lemonade_api_key(base_url=probe_base)
             ),
             timeout=(PROBE_CONNECT_TIMEOUT, PROBE_READ_TIMEOUT),
+            proxies=proxies_for(probe_base),
         )
         resp.raise_for_status()
         body = resp.json()
@@ -541,6 +544,7 @@ def pull_model(probe_base: str, model_id: str) -> None:
             params={"show_all": "true"},
             headers=headers,
             timeout=(PROBE_CONNECT_TIMEOUT, PROBE_READ_TIMEOUT),
+            proxies=proxies_for(probe_base),
         )
         listing.raise_for_status()
         registered = registered_model_ids(listing.json())
@@ -551,6 +555,7 @@ def pull_model(probe_base: str, model_id: str) -> None:
         json=payload,
         headers=headers,
         timeout=PULL_TIMEOUT,
+        proxies=proxies_for(probe_base),
     )
     resp.raise_for_status()
 

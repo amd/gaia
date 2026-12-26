@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 import psutil
 
 from gaia.ports import AGENT_UI_PORT
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 
@@ -930,7 +931,9 @@ class TunnelManager:
                 continue
             try:
                 async with httpx.AsyncClient(
-                    timeout=3.0, verify=await client_ssl_context()
+                    timeout=3.0,
+                    verify=await client_ssl_context(),
+                    mounts=direct_mounts(),
                 ) as client:
                     resp = await client.get(f"http://{api}/api/tunnels")
                     if resp.status_code == 200:

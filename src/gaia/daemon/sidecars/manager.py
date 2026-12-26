@@ -65,6 +65,7 @@ from gaia.daemon.sidecars.errors import (
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
 from gaia.harnesses import HarnessUnavailableError, require_runnable
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -539,7 +540,7 @@ class AgentSidecarManager:
         """Single seam for the readiness/version probes (monkeypatched in tests)."""
         import requests
 
-        return requests.get(url, timeout=timeout)
+        return requests.get(url, timeout=timeout, proxies=proxies_for(url))
 
     def check_responsive(self, timeout: float = _READINESS_TIMEOUT) -> None:
         """Raise unless the sidecar answers ``/health`` right now.

@@ -160,7 +160,7 @@ def _route_through_daemon(lab, monkeypatch):
     def attach(*args, **kwargs):
         return SimpleNamespace(host="testserver", port=80, token=TOKEN)
 
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, proxies=None):
         response = http.post(
             url.split("testserver:80", 1)[1], json=json, headers=headers
         )
@@ -307,7 +307,9 @@ class TestStartFailuresAreActionable:
 
     def test_a_daemon_answer_without_an_address_is_an_error(self, lab, monkeypatch):
         monkeypatch.setattr(
-            lemonade_service, "_post_start", lambda payload, timeout: {"pid": 1}
+            lemonade_service,
+            "_post_start",
+            lambda payload, timeout, proxies=None: {"pid": 1},
         )
         lab.stop()
 
@@ -430,7 +432,7 @@ class TestADeadOwnServerIsNeverSwappedForAnother:
             monkeypatch.setattr(embedded_mod, "pid_exists", lambda pid: True)
             return lab.owner.ensure().to_dict()
 
-        def post(url, json=None, headers=None, timeout=None):
+        def post(url, json=None, headers=None, timeout=None, proxies=None):
             sent.append(url)
             answer = {"choices": [{"message": {"content": "hi"}}]}
             return SimpleNamespace(status_code=200, json=lambda: answer)

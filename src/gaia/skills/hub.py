@@ -48,6 +48,7 @@ from gaia.skills.errors import SkillError, SkillNotFoundError, SkillValidationEr
 from gaia.skills.naming import artifact_path, validated_artifact_filename
 from gaia.skills.versions import resolve as resolve_version_spec
 from gaia.skills.versions import validate_spec as validate_version_spec
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -572,6 +573,7 @@ def upload_publish(url: str, request: PublishRequest, token: str) -> dict[str, A
             files=files,
             headers={"Authorization": f"Bearer {token}"},
             timeout=PUBLISH_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except Exception as exc:  # noqa: BLE001 - requests.RequestException and friends
         raise SkillHubError(

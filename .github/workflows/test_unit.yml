@@ -865,6 +865,7 @@ jobs:
             tests/integration/test_governed_review_flow.py \
             tests/integration/test_governed_workflow_binding.py \
             tests/integration/test_lemonade_embedded_lifecycle.py \
+            tests/integration/test_local_servers_behind_a_proxy.py \
             tests/integration/test_memory_api_integration.py \
             tests/integration/test_memory_eval.py \
             tests/integration/test_memory_integration.py \

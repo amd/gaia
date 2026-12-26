@@ -46,6 +46,7 @@ from gaia.llm.surface_hints import (
     surface_wording,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
@@ -200,6 +201,7 @@ def _lemonade(
             },
             timeout=timeout,
             allow_redirects=False,
+            proxies=proxies_for(base),
         )
     except requests.RequestException as e:
         from gaia.llm.lemonade_launcher import gaia_runs_lemonade

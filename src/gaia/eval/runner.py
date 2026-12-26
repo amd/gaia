@@ -55,6 +55,7 @@ from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
 from gaia.eval.scorecard import NOT_RUN, SKIPPED_STATUSES
 from gaia.llm.local_only import assert_provider_permitted, cloud_blocked
 from gaia.ports import AGENT_UI_PORT
+from gaia.this_pc import proxies_for, urlopen
 from gaia.ui.api_token import UITokenError, auth_headers, read_token, token_path
 from gaia.utils.process_tree import kill_tree as _kill_tree
 
@@ -223,7 +224,9 @@ def _read_session_agent_type(backend_url: str, session_id: str, timeout: float =
     is worth nothing.
     """
     url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
-    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response = requests.get(
+        url, timeout=timeout, headers=auth_headers(), proxies=proxies_for(url)
+    )
     response.raise_for_status()
     return response.json().get("agent_type")
 
@@ -496,7 +499,9 @@ def _read_session_model(backend_url: str, session_id: str, timeout: float = 15.0
     one the session was created with. Raises on any transport or parse failure.
     """
     url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
-    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response = requests.get(
+        url, timeout=timeout, headers=auth_headers(), proxies=proxies_for(url)
+    )
     response.raise_for_status()
     return response.json().get("effective_model")
 
@@ -568,7 +573,9 @@ def _read_session_run_status(backend_url: str, session_id: str, timeout: float =
     any transport or parse failure.
     """
     url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
-    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response = requests.get(
+        url, timeout=timeout, headers=auth_headers(), proxies=proxies_for(url)
+    )
     response.raise_for_status()
     return response.json().get("last_run_status")
 
@@ -1859,7 +1866,7 @@ def preflight_check(backend_url, scenarios=None):
 
     # Check Agent UI health
     try:
-        with urllib.request.urlopen(f"{backend_url}/api/health", timeout=5) as r:
+        with urlopen(f"{backend_url}/api/health", timeout=5) as r:
             if r.status != 200:
                 errors.append(f"Agent UI returned HTTP {r.status}")
     except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
@@ -1978,7 +1985,7 @@ def _apply_mailbox_fixture(backend_url: str, scenario_data: dict) -> Optional[st
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urlopen(req, timeout=10) as r:
             body = json.loads(r.read().decode("utf-8"))
     except UITokenError as e:
         return str(e)
@@ -2090,7 +2097,7 @@ def _probe_eval_mailbox(backend_url: str) -> Optional[str]:
     url = f"{backend_url}/api/connectors/eval-mailbox"
     try:
         req = urllib.request.Request(url, headers=auth_headers())
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             if r.status != 200:
                 return (
                     f"Eval mailbox probe returned unexpected HTTP {r.status} from {url}"
@@ -2177,7 +2184,7 @@ def _reset_memory(backend_url: str, scenario_data: dict) -> Optional[str]:
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urlopen(req, timeout=30) as r:
             body = json.loads(r.read().decode("utf-8"))
     except UITokenError as e:
         return f"could not clear memory before the scenario: {e}"
@@ -2222,7 +2229,7 @@ def _probe_memory_enabled(backend_url: str) -> Optional[str]:
     )
     try:
         req = urllib.request.Request(url, headers=auth_headers())
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             settings = json.loads(r.read().decode("utf-8"))
     except UITokenError as e:
         return str(e)
@@ -2273,7 +2280,7 @@ def _probe_memory_admin(backend_url: str) -> Optional[str]:
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             if r.status == 200:
                 return None
             return (
@@ -2402,7 +2409,7 @@ def _set_scripted_user(backend_url: str, commands: list) -> Optional[str]:
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             if r.status == 200:
                 return None
             return f"Scripted-user setup returned HTTP {r.status} from {backend_url}"
@@ -2454,7 +2461,10 @@ def _apply_provider_fault(scenario_data: dict) -> Optional[str]:
         )
     try:
         response = requests.post(
-            f"{url}/__provider_fault__/arm", json=value, timeout=10
+            f"{url}/__provider_fault__/arm",
+            json=value,
+            timeout=10,
+            proxies=proxies_for(url),
         )
         response.raise_for_status()
         armed = response.json().get("armed") is True
@@ -2482,7 +2492,9 @@ def _clear_provider_fault(scenario_data: dict) -> Optional[str]:
             f"{PROVIDER_FAULT_URL_ENV} is not set, so the armed fault cannot be cleared"
         )
     try:
-        response = requests.post(f"{url}/__provider_fault__/disarm", timeout=10)
+        response = requests.post(
+            f"{url}/__provider_fault__/disarm", timeout=10, proxies=proxies_for(url)
+        )
         response.raise_for_status()
     except requests.RequestException as e:
         return f"could not disarm the provider fault proxy at {url} ({e})"
@@ -3447,7 +3459,7 @@ def backend_harness(backend_url: str) -> str:
         req = urllib.request.Request(
             f"{backend_url}/api/settings", headers=auth_headers()
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             value = json.loads(r.read().decode("utf-8")).get("flagship_agent")
     except (UITokenError, urllib.error.URLError, OSError, ValueError) as e:
         logger.warning(

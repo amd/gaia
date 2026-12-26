@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -295,6 +296,7 @@ def _publish_r2(wheel: Path, manifest: Path, hub_url: Optional[str]) -> TargetRe
                 headers={"Authorization": f"Bearer {token}"},
                 files=files,
                 timeout=_PUBLISH_TIMEOUT,
+                proxies=proxies_for(url),
             )
     except requests.RequestException as exc:
         raise PublisherError(

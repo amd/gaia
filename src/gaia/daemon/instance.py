@@ -27,6 +27,7 @@ from typing import Optional, Tuple
 from gaia.daemon import paths
 from gaia.daemon.constants import DAEMON_API_VERSION, HOST, SERVICE_ID
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -259,6 +260,7 @@ def probe_state(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=timeout,
+            proxies=proxies_for(url),
         )
     except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectTimeout):
         # Nothing listening on loopback refuses at once; a slow accept is load.

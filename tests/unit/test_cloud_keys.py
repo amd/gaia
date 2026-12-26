@@ -42,7 +42,14 @@ class FakeLemonade:
         self.redirects_allowed: list = []
 
     def __call__(
-        self, method, url, json=None, headers=None, timeout=None, allow_redirects=True
+        self,
+        method,
+        url,
+        json=None,
+        headers=None,
+        timeout=None,
+        allow_redirects=True,
+        proxies=None,
     ):
         self.redirects_allowed.append(allow_redirects)
 

@@ -57,6 +57,7 @@ from gaia import home as home_mod
 from gaia.env import child_env
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
+from gaia.this_pc import urlopen
 from gaia.utils.archive import ArchiveError, safe_extract
 from gaia.utils.file_lock import replace_retrying
 from gaia.utils.process_tree import taskkill_exe
@@ -276,9 +277,7 @@ def answers_liveness(host: str, port: int, timeout: float = 1.0) -> bool:
         True when the route returns lemond's ``{"status": "ok"}``.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout
-        ) as response:
+        with urlopen(f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8")) == {"status": "ok"}
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -1101,7 +1100,7 @@ class EmbeddedLemonade:
         log.info("Downloading %s", url)
         request = urllib.request.Request(url, headers={"User-Agent": "GAIA/1.0"})
         try:
-            with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
+            with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
                 total = int(response.headers.get("content-length", 0))
                 done = 0
                 with open(dest, "wb") as handle:
@@ -1406,7 +1405,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -2589,7 +2588,7 @@ class EmbeddedLemonade:
             request.add_header("Content-Type", "application/json")
         what = name or "its models"
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
             if name and getattr(e, "code", None) == 404:
@@ -2680,7 +2679,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=30) as response:
                 info = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise EmbeddedLemonadeError(

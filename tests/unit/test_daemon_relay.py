@@ -103,7 +103,7 @@ def test_relay_uses_configured_read_timeout(monkeypatch):
             pass
 
     class _Client:
-        def __init__(self, *, timeout, verify):
+        def __init__(self, *, timeout, verify, mounts=None):
             observed["timeout"] = timeout
 
         def build_request(self, *_args, **_kwargs):
@@ -1362,10 +1362,10 @@ class _WindowUpstream:
                 pass
 
         class _Client:
-            def __init__(self, *, timeout, verify):
+            def __init__(self, *, timeout, verify, mounts=None):
                 pass
 
-            async def get(self, url, headers=None):
+            async def get(self, url, headers=None, proxies=None):
                 upstream.version_asked += 1
                 assert url.endswith("/v1/gaia/version")
                 assert headers == {"Authorization": f"Bearer {_SIDECAR_TOKEN}"}

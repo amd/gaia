@@ -552,10 +552,10 @@ class _FakeClient:
 
     sent = []
 
-    def __init__(self, timeout, headers, verify):
+    def __init__(self, timeout, headers, verify, mounts=None):
         pass
 
-    def post(self, url, json):
+    def post(self, url, json, proxies=None):
         _FakeClient.sent.append((url, json))
         return _Resp({"tokens": list(range(len(json["content"].split())))})
 

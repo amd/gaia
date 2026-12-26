@@ -61,7 +61,7 @@ def test_hub_fetches_name_this_core_version(monkeypatch):
         def raise_for_status(self):
             pass
 
-    def fake_get(url, timeout, headers):
+    def fake_get(url, timeout, headers, proxies=None):
         sent.update(headers)
         return _Resp()
 

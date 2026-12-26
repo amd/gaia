@@ -38,11 +38,11 @@ class _Session:
     def _make(self):
         return self._resp if self._resp is not None else _Resp(self._payload)
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, proxies=None):
         self.posts.append((url, json))
         return self._make()
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, proxies=None):
         self.gets.append((url, params))
         return self._make()
 
@@ -394,7 +394,7 @@ class _TimeoutRecordingSession(_Session):
         self.post_timeouts = []
         self._post_raises = post_raises
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, proxies=None):
         self.post_timeouts.append(timeout)
         if self._post_raises is not None:
             raise self._post_raises

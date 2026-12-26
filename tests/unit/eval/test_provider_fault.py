@@ -599,7 +599,7 @@ def test_read_back_parses_last_run_status_from_the_session_endpoint(monkeypatch)
         def json(self):
             return {"id": "sess-1", "last_run_status": "failed"}
 
-    def fake_get(url, timeout=None, headers=None):
+    def fake_get(url, timeout=None, headers=None, proxies=None):
         calls["url"] = url
         calls["headers"] = headers
         return _Resp()

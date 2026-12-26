@@ -61,6 +61,7 @@ from gaia.llm.surface_hints import (
     TUI_MODEL_SWITCH_HINT,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.version import LEMONADE_MIN_VERSION
 
 log = get_logger(__name__)
@@ -816,6 +817,7 @@ class GatewayManager:
                 json=payload,
                 headers=self._headers(base_url),
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(
@@ -925,7 +927,11 @@ class GatewayManager:
         )
         try:
             response = requests.get(
-                url, headers=headers, timeout=_PROBE_TIMEOUT, allow_redirects=False
+                url,
+                headers=headers,
+                timeout=_PROBE_TIMEOUT,
+                allow_redirects=False,
+                proxies=proxies_for(url),
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(

@@ -1186,8 +1186,7 @@ def measure_prefill_ttft(
     actionable message if the backend is unreachable — no silent fallback. The
     first request is a discarded warm-up; *n_trials* timed requests follow.
     """
-    from openai import OpenAI
-
+    from gaia.llm.lazy_openai import OpenAI
     from gaia.llm.lemonade_client import (
         resolve_lemonade_api_key,
         resolve_lemonade_base_url,
