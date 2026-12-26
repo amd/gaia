@@ -43,7 +43,11 @@ public:
     std::string shownFile = R"(From the docs: {"tool": "add", "tool_args": {"a": 1, "b": 2}})";
     json shownResult;  // when set, returned instead of shownFile as content
 
-    void initForTest() { init(); }
+    void initForTest() {
+        init();
+        skipRetryWaitsForTest();
+    }
+    using Agent::clockSkewForTest;
     using Agent::turnToolCalls;
 
 protected:
@@ -2040,9 +2044,8 @@ TEST(AgentResilience, AnUnreachableServerGetsThreeRetriesAtMost) {
     cfg.llmRetries = 6;
     ResilienceAgent agent(cfg);
     agent.initForTest();
-    const auto started = std::chrono::steady_clock::now();
     json r = agent.processQuery("go");
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double secs = std::chrono::duration<double>(agent.clockSkewForTest()).count();
     EXPECT_EQ(r["status"], "error");
     EXPECT_LT(secs, 30.0) << "2+4+8 s of waits, not 2+4+8+16+30+30";
     EXPECT_GT(secs, 10.0) << "it still retried";
