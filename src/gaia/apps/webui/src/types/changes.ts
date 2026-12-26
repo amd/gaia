@@ -53,6 +53,8 @@ export interface UndoResult {
     restored: string[];
     removed: string[];
     kept_folders: string[];
+    /** Saved versions the undo did not put back. */
+    kept_copies?: string[];
     untracked: UntrackedWork[];
     incomplete: boolean;
 }

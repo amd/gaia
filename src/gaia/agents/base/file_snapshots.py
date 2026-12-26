@@ -35,7 +35,7 @@ import stat
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
@@ -848,6 +848,54 @@ class _Step:
         )
 
 
+def _reviewed_blobs(entry: Dict[str, Any]) -> List[str]:
+    """Saved versions someone else left while the turn ran, latest first."""
+    if "turn_start" not in entry:
+        return []
+    blobs = [entry.get("before_blob"), *reversed(entry.get("earlier_blobs") or [])]
+    return [b for b in blobs if b]
+
+
+def _keep_others(others: List[tuple], turn: _Turn) -> List[str]:
+    """Save each version this undo does not put back; return the copies.
+
+    *others* is (target, source file, SHA-256 being put back). The copies stay
+    with *turn*'s snapshots, so the same limits delete them.
+    """
+    folder = turn.dir / "kept"
+    shutil.rmtree(folder, ignore_errors=True)  # from an undo that failed
+    kept, seen = [], set()
+    for path, source, restored_sha in others:
+        target = Path(path)
+        try:
+            sha = _sha256_file(source)
+            if sha == restored_sha or (path, sha) in seen:
+                continue
+            seen.add((path, sha))
+            folder.mkdir(exist_ok=True)
+            copy, n = folder / target.name, 1
+            while copy.exists():
+                n += 1
+                copy = folder / f"{target.stem} ({n}){target.suffix}"
+            shutil.copyfile(source, copy)
+        except OSError as e:
+            raise SnapshotError(
+                f"Could not save the other version of {target} ({e}). "
+                "Nothing was restored."
+            ) from e
+        kept.append(str(copy))
+    return kept
+
+
+def _overwritten(
+    path: str, changed: Optional[str], putting_back: Dict[str, Any]
+) -> List[tuple]:
+    """The file on disk, when it changed after GAIA's last edit."""
+    if not changed or not Path(path).is_file():
+        return []
+    return [(path, Path(path), putting_back["before_sha256"])]
+
+
 def _check_copies(steps: List[_Step]) -> None:
     """Every saved copy must be intact before any file is touched."""
     for step in steps:
@@ -990,9 +1038,13 @@ def restore_turn(
 
     requested = set(original_paths)
     entries = []
+    others = []
     for entry in m["files"]:
+        original = _original(entry)
+        blobs = _reviewed_blobs(entry)
+        if original is not None and original["before_blob"]:
+            blobs.append(original["before_blob"])
         if entry["path"] in requested:
-            original = _original(entry)
             if original is None:
                 raise SnapshotError(
                     "No separate original for this file. Nothing was restored."
@@ -1001,16 +1053,24 @@ def restore_turn(
             entry = original
         if _change_kind(entry) != "unchanged":
             entries.append(entry)
+            others += [
+                (entry["path"], turn.dir / "blobs" / b, entry["before_sha256"])
+                for b in blobs
+            ]
     if requested:
         raise SnapshotError(
             "A selected file is not in this turn. Nothing was restored."
         )
     steps = [_Step.before(turn, e) for e in entries]
     _check_copies(steps)
+    changed = [_current_matches_after(e) for e in entries]
     if not force:
         _raise_conflicts(
-            [(e["path"], _current_matches_after(e)) for e in entries], "this turn"
+            [(e["path"], why) for e, why in zip(entries, changed)], "this turn"
         )
+    for entry, why in zip(entries, changed):
+        others += _overwritten(entry["path"], why, entry)
+    kept_copies = _keep_others(others, turn)
     kept_dirs = _apply(steps, turn.dir / "rollback")
 
     m["restored_at"] = _now_iso()
@@ -1020,6 +1080,7 @@ def restore_turn(
         "restored": [e["path"] for e in entries if e["existed"]],
         "removed": [e["path"] for e in entries if not e["existed"]],
         "kept_folders": sorted(set(kept_dirs)),
+        "kept_copies": kept_copies,
         "untracked": _may_have_written(m),
         "incomplete": bool(_may_have_written(m)),
     }
@@ -1054,16 +1115,44 @@ class _Span:
     last_turn: _Turn
     last: Dict[str, Any]
     message_ids: List[int]
+    #: The file before the chat, when a re-read moved ``first`` past it.
+    start_turn: Optional[_Turn] = None
+    start: Optional[Dict[str, Any]] = None
+    #: Saved versions someone else left along the way.
+    reviewed: List[Path] = field(default_factory=list)
 
     @property
     def change(self) -> str:
-        existed, after = self.first["existed"], self.last.get("after_exists")
+        change = self._change_from(self.first)
+        if change == "unchanged" and self.original is not None:
+            return self._change_from(self.original)
+        return change
+
+    @property
+    def original(self) -> Optional[Dict[str, Any]]:
+        """The file before the chat, if that is not what Undo keeps by default."""
+        start = self.start
+        if start is None or (
+            start["existed"] == self.first["existed"]
+            and start["before_sha256"] == self.first["before_sha256"]
+        ):
+            return None
+        return start
+
+    def _change_from(self, first: Dict[str, Any]) -> str:
+        existed, after = first["existed"], self.last.get("after_exists")
         if existed and after:
-            same = self.first["before_sha256"] == self.last["after_sha256"]
+            same = first["before_sha256"] == self.last["after_sha256"]
             return "unchanged" if same else "edited"
         if existed:
             return "deleted"
         return "created" if after else "unchanged"
+
+    def step(self, original: bool) -> tuple:
+        """The entry this undo goes back to, and how."""
+        if original:
+            return self.start, _Step.before(self.start_turn, self.start)
+        return self.first, _Step.before(self.first_turn, self.first)
 
 
 def _spans(turns: List[_Turn], include_unchanged: bool = False) -> List[_Span]:
@@ -1075,8 +1164,17 @@ def _spans(turns: List[_Turn], include_unchanged: bool = False) -> List[_Span]:
             span = spans.get(key)
             # A re-read can establish a new user-owned version mid-turn.
             # Neither the chat diff nor Undo all may cross that boundary.
-            if span is None or _original(entry) is not None:
+            original = _original(entry)
+            if span is None or original is not None:
+                before = span
                 span = spans[key] = _Span(turn, entry, turn, entry, [])
+                if before is not None:
+                    span.start_turn = before.start_turn or before.first_turn
+                    span.start = before.start or before.first
+                    span.reviewed = before.reviewed
+                elif original is not None:
+                    span.start_turn, span.start = turn, original
+            span.reviewed += [turn.dir / "blobs" / b for b in _reviewed_blobs(entry)]
             span.last_turn, span.last = turn, entry
             if message_id is not None and message_id not in span.message_ids:
                 span.message_ids.append(message_id)
@@ -1138,6 +1236,8 @@ def _span_diff(span: _Span) -> Dict[str, Any]:
         "message_ids": span.message_ids,
         "changed_since": _current_matches_after(last),
     }
+    if span.original is not None:
+        item["turn_start"] = "restore" if span.original["existed"] else "remove"
     uncopied = last.get("after_exists") and not last.get("after_blob")
     if uncopied or max(item["before_size"], item["after_size"]) > MAX_DIFF_BYTES:
         item["too_large"] = True
@@ -1190,9 +1290,16 @@ def session_changes(session_id: str, root: Optional[Path] = None) -> Dict[str, A
 
 
 def restore_session(
-    session_id: str, force: bool = False, root: Optional[Path] = None
+    session_id: str,
+    force: bool = False,
+    root: Optional[Path] = None,
+    *,
+    original_paths: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Put every file the chat changed back as it was before its first turn.
+
+    A version someone else left mid-turn stays, as in :func:`restore_turn`,
+    except for *original_paths*. Whichever is passed over is saved.
 
     All or nothing, like :func:`restore_turn`: copies are checked, then a file
     changed outside GAIA since the chat last touched it is a conflict unless
@@ -1212,13 +1319,30 @@ def restore_session(
             + "."
         )
     spans = _spans(turns)
-    steps = [_Step.before(span.first_turn, span.first) for span in spans]
+    requested = set(original_paths)
+    if requested - {s.first["path"] for s in spans if s.original is not None}:
+        raise SnapshotError(
+            "No separate original for a selected file. Nothing was restored."
+        )
+    targets, steps, others = [], [], []
+    for span in spans:
+        entry, step = span.step(span.first["path"] in requested)
+        targets.append(entry)
+        steps.append(step)
+        sources = list(span.reviewed)
+        if span.original is not None and span.original["before_blob"]:
+            sources.append(span.start_turn.dir / "blobs" / span.original["before_blob"])
+        others += [(entry["path"], s, entry["before_sha256"]) for s in sources]
     _check_copies(steps)
+    changed = [_current_matches_after(s.last) for s in spans]
     if not force:
         _raise_conflicts(
-            [(s.first["path"], _current_matches_after(s.last)) for s in spans],
+            [(e["path"], why) for e, why in zip(targets, changed)],
             "this chat last changed them",
         )
+    for entry, why in zip(targets, changed):
+        others += _overwritten(entry["path"], why, entry)
+    kept_copies = _keep_others(others, turns[-1])
     session_dir = turns[0].dir.parent
     # A file made and then deleted within the chat leaves only its folders.
     leftover = [
@@ -1236,9 +1360,10 @@ def restore_session(
     untracked = [u for t in turns for u in _may_have_written(t.manifest)]
     return {
         "turn_ids": [t.manifest["turn_id"] for t in turns],
-        "restored": [s.first["path"] for s in spans if s.first["existed"]],
-        "removed": [s.first["path"] for s in spans if not s.first["existed"]],
+        "restored": [e["path"] for e in targets if e["existed"]],
+        "removed": [e["path"] for e in targets if not e["existed"]],
         "kept_folders": sorted(set(kept_dirs)),
+        "kept_copies": kept_copies,
         "untracked": untracked,
         "incomplete": bool(untracked),
     }

@@ -94,7 +94,8 @@ describe('TurnChanges', () => {
         const undo = vi.spyOn(api, 'undoTurn')
             .mockRejectedValueOnce(new api.ApiError('x', 409, 'Later edit', 'conflict'))
             .mockResolvedValueOnce({
-                turn_id: 't1', restored: ['a.txt'], removed: ['b.txt'], kept_folders: [], untracked: [], incomplete: false,
+                turn_id: 't1', restored: ['a.txt'], removed: ['b.txt'], kept_folders: [],
+                kept_copies: ['/home/me/.gaia/snapshots/s1/t1/kept/b.txt'], untracked: [], incomplete: false,
             });
         render(<TurnChanges sessionId="s1" messageId={7} />);
         fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
@@ -107,6 +108,7 @@ describe('TurnChanges', () => {
         fireEvent.click(await screen.findByRole('button', { name: /Undo anyway/ }));
         expect(undo).toHaveBeenLastCalledWith('s1', 't1', true, ['b.txt']);
         expect(await screen.findByRole('status')).toHaveTextContent('restored 1 file');
+        expect(screen.getByRole('status')).toHaveTextContent('saved in /home/me/.gaia/snapshots/s1/t1/kept for as long as');
     });
 
     it('on a conflict names the problem and offers to undo anyway', async () => {

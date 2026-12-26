@@ -565,6 +565,9 @@ void TurnRecorder::reviewedBase(json& entry, const std::string& hash, const std:
         auto& first = entry["turn_start"];
         for (const auto* field : {"existed", "before_blob", "before_sha256", "before_size", "mode", "created_dirs"})
             first[field] = entry.value(field, json(nullptr));
+    } else if (entry["before_blob"].is_string()) {
+        // Undo saves the versions it does not put back.
+        entry["earlier_blobs"].push_back(entry["before_blob"]);
     }
     if (hash.empty()) {
         std::error_code ec;
@@ -661,8 +664,6 @@ std::string TurnRecorder::write(const std::string& path, const std::string& tool
         std::error_code ec;
         if (prior["after_blob"].is_string())
             fs::remove(blobs / prior["after_blob"].get<std::string>(), ec);
-        if (reviewed && prior["before_blob"].is_string() && prior["before_blob"] != (*it)["turn_start"]["before_blob"])
-            fs::remove(blobs / prior["before_blob"].get<std::string>(), ec);
     }
     return error;
 }

@@ -1138,12 +1138,18 @@ Deleting a chat deletes its copies.
     deleted files get their old bytes, created files are removed, and folders
     the turn created are removed when empty.
 
-    **Request:** `{"force": false}`
+    **Request:** `{"force": false, "original_paths": []}`
+
+    A file with `turn_start` in the list of turns also changed while the turn
+    ran, and GAIA read it again. It goes back to that later version, unless its
+    path is in `original_paths`: then the original is restored, or a file the
+    turn created is removed. `kept_copies` in the response lists the saved
+    versions that were not put back, including any `force` replaced.
 
     It is all or nothing. Every file is checked first; a write that fails
     part-way puts back the files already restored. Returns **409** without
     changing anything when a file changed after the turn (`detail.conflicts`
-    names each one; send `"force": true` to overwrite those changes), when the
+    names each one; send `"force": true` to undo anyway), when the
     turn was already undone, when a saved copy is damaged, when the turn never
     finished, or while a turn is running in the chat. **404** means the copies
     are gone, usually removed by the retention limit.
@@ -1171,13 +1177,20 @@ Deleting a chat deletes its copies.
     listed. `additions` and `deletions` are null for a binary or too-large file,
     which `totals.uncounted` counts. `changed_since` says why the file on disk no
     longer matches what the chat left (`"changed after this turn"`), or is null.
+    `turn_start` is `restore` or `remove` when the file also changed mid-turn, so
+    Undo all can go back to the original instead; the diff then starts from the
+    version GAIA read again.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/changes/undo">
     Undo all: put every file the chat changed back as it was before its first
     turn, then mark every turn undone.
 
-    **Request:** `{"force": false}`
+    **Request:** `{"force": false, "original_paths": []}`
+
+    `original_paths` and `kept_copies` work as for one turn. A file with
+    `turn_start` goes back to the version GAIA last read again unless it is
+    listed.
 
     All or nothing, like undoing one turn: saved copies are checked, a file
     changed since the chat last touched it is a **409** with

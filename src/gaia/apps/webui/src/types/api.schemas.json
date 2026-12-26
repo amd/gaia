@@ -2138,6 +2138,21 @@
         "title": "Truncated",
         "type": "boolean"
       },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
+      },
       "unified": {
         "title": "Unified",
         "type": "string"
@@ -19990,26 +20005,6 @@
     "title": "TurnSummaryResponse",
     "type": "object"
   },
-  "TurnUndoRequest": {
-    "properties": {
-      "force": {
-        "default": false,
-        "description": "Undo even files changed after the turn, losing those changes.",
-        "title": "Force",
-        "type": "boolean"
-      },
-      "original_paths": {
-        "description": "For these recorded files only, restore the start of the turn instead of the re-read version.",
-        "items": {
-          "type": "string"
-        },
-        "title": "Original Paths",
-        "type": "array"
-      }
-    },
-    "title": "TurnUndoRequest",
-    "type": "object"
-  },
   "UndoAllResult": {
     "additionalProperties": true,
     "description": "What undoing every turn of the chat put back, removed, and could not account for.",
@@ -20017,6 +20012,13 @@
       "incomplete": {
         "title": "Incomplete",
         "type": "boolean"
+      },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
       },
       "kept_folders": {
         "items": {
@@ -20059,6 +20061,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -20069,9 +20072,17 @@
     "properties": {
       "force": {
         "default": false,
-        "description": "Undo even files changed after the turn, losing those changes.",
+        "description": "Undo even files changed after the turn. Those versions are saved.",
         "title": "Force",
         "type": "boolean"
+      },
+      "original_paths": {
+        "description": "For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Original Paths",
+        "type": "array"
       }
     },
     "title": "UndoRequest",
@@ -20084,6 +20095,13 @@
       "incomplete": {
         "title": "Incomplete",
         "type": "boolean"
+      },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
       },
       "kept_folders": {
         "items": {
@@ -20123,6 +20141,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],

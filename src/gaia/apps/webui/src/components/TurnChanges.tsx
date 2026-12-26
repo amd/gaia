@@ -7,11 +7,12 @@ import * as api from '../services/api';
 import { useTurnChanges } from '../hooks/useTurnChanges';
 import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { keptCopiesNote } from '../utils/keptCopies';
 import { announceUndo } from '../utils/undoEvents';
 import { describeUntracked, groupUntracked, untrackedWarning } from '../utils/untrackedWork';
-import { visibleName } from './CalendarApproval';
 import { ChangesReview } from './ChangesReview';
 import { QuietNote } from './QuietNote';
+import { UndoVersions } from './UndoVersions';
 import './TurnChanges.css';
 
 const sayCount = (say: Say, base: PluralKey, n: number) => say(pluralKey(base, n), { n });
@@ -48,7 +49,7 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
                     ? say('turnChanges.undone', { list: parts.join(say('untracked.sep')) })
                     : say('turnChanges.undoneNothing');
                 if (result.kept_folders.length) text += ` ${sayCount(say, 'turnChanges.keptFolders', result.kept_folders.length)}`;
-                return text;
+                return text + keptCopiesNote(result.kept_copies, say);
             }));
             setPhase('done');
             announceUndo(sessionId);
@@ -100,26 +101,7 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
                             {phase === 'confirm' && (
                                 <span className="turn-changes-confirm" role="group" aria-label={t('turnChanges.confirmLabel')}>
                                     {choices.length ? (
-                                        <span className="turn-changes-versions">
-                                            {t('turnChanges.versions')}
-                                            {choices.map(({ path, turn_start }) => (
-                                                <label key={path}>
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={originals.includes(path)}
-                                                        onChange={(event) => {
-                                                            const checked = event.currentTarget.checked;
-                                                            setOriginals((prev) => checked
-                                                                ? [...prev, path] : prev.filter((p) => p !== path));
-                                                        }}
-                                                    />
-                                                    <span>
-                                                        {turn_start === 'remove' ? t('turnChanges.removeNew') : t('turnChanges.restoreOriginal')}
-                                                        <bdi dir="ltr">{visibleName(path)}</bdi>
-                                                    </span>
-                                                </label>
-                                            ))}
-                                        </span>
+                                        <UndoVersions files={choices} text={t('turnChanges.versions')} originals={originals} onChange={setOriginals} />
                                     ) : t.plural('turnChanges.confirm', count)}
                                     <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('turnChanges.confirmUndo')}</button>
                                     <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('turnChanges.cancel')}</button>
