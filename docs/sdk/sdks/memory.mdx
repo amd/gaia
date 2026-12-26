@@ -517,14 +517,15 @@ Known limits, all on the side of keeping a row rather than erasing it:
 def reconcile_memory(self, max_pairs: int = 20) -> Dict:
 ```
 
-Background reconciliation of high-similarity knowledge pairs. Privileged `system`, `profile`, and `permission` rows are excluded before model classification; normal confidence bookkeeping during recall is unchanged. Detects and resolves contradictory, reinforcing, or weakening facts that were never co-retrieved during extraction. Called on startup after decay, before consolidation.
+On startup, after decay and before consolidation, reconciliation checks for conflicting facts and restatements that extraction missed. It excludes privileged `system`, `profile`, and `permission` rows before model classification. Recall still updates confidence as usual.
 
 **Returns:** `{"pairs_checked": int, "reinforced": int, "contradicted": int, "weakened": int, "neutral": int}`
 
 **Process:**
-1. For each context, compute pairwise embedding similarity among active items
-2. Flag pairs with cosine similarity > 0.85
-3. For each flagged pair, a single LLM call classifies the relationship:
+1. Read the 200 most recently updated eligible memories with embeddings. Ordinary comparisons use each row's five nearest results at cosine similarity 0.85 or higher.
+2. Check likely value changes at cosine similarity 0.70 or higher. The two facts or preferences must be non-sensitive and share a context, entity tag and topic. “My standup is at 9:05 am” and “Update: my standup is now at 10:15 am” qualify. The comparison ignores a leading “Update:” or “Correction:”, filler words and “now”. It treats a time with am/pm or a hyphenated identifier as one final value. Arbitrary multi-word changes still use ordinary similarity.
+3. When the window fills, full-text search also checks up to 20 hits for explicit revision labels and up to eight hits per topic. This can find older versions even when both predate the window. Only matching value changes qualify from that search.
+4. Skip previously checked pairs. The model classifies each remaining pair within the budget.
 
 | Relationship | Action |
 |---|---|
@@ -533,7 +534,7 @@ Background reconciliation of high-similarity knowledge pairs. Privileged `system
 | **weaken** | Reduce confidence of the older item by 0.1 |
 | **neutral** | No action (similar words, different topics) |
 
-Rate-limited to `max_pairs` classifications per startup (~20s on local LLM). Highest-similarity pairs processed first.
+Each pass makes at most `max_pairs` classification calls. Each topic gets priority for the closest match to its newest eligible statement. Other pairs follow in order of similarity.
 
 ### Lifecycle Hooks
 

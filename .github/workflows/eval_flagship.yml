@@ -518,6 +518,8 @@ jobs:
       # The local model the expectations were measured on. Changing it means
       # measuring and committing new expectations for it first.
       TASK_MODEL: Qwen4-35B-A3B-GGUF
+      # Not the model the review jobs run: the pinned eval CLI predates Opus 5.6 and
+      # would judge with a 200K window and 32K output. Move both in one change.
       TASK_JUDGE_MODEL: claude-opus-5-5
       TASKS_OUT: eval-out\tasks
     steps:
