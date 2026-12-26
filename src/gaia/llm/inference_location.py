@@ -86,12 +86,11 @@ class InferenceLocation:
 
     @property
     def model_name(self) -> str:
-        """The model as a person reads it: no routing prefix, no account path."""
-        prefix = f"{self.provider}."
-        name = (
-            self.model[len(prefix) :] if self.model.startswith(prefix) else self.model
-        )
-        return name.rstrip("/").rsplit("/", 1)[-1] or self.model
+        """Keep cloud model namespaces while hiding Fireworks account and local paths."""
+        name = self.model.removeprefix(f"{self.provider}.").rstrip("/")
+        if not self.remote or self.provider == "fireworks":
+            name = name.rsplit("/", 1)[-1]
+        return name or self.model
 
     def placement(self) -> str:
         """Where the model runs and what leaves the machine, after its name.
