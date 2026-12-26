@@ -211,14 +211,17 @@ The integration test job runs on AMD STX hardware with a real Lemonade Server an
 
 ### Chaos test
 
-`cpp/tests/chaos/chaos_gaiacpp.py` runs the built `gaiacpp` binary against a local model server that misbehaves on purpose: HTTP errors, dropped connections, truncated and non-JSON bodies, malformed and oversized tool calls, unknown tools and slow replies, in a different seeded order each run. Whatever it is sent, the binary must exit in time with code 0 or 1, end its output with a JSON record, report success only with an answer, use no more than 128 MB of memory, and write nothing outside its working folder. A batch of 100 runs or more also fails when the median run passes 30 MB, so a rise on ordinary runs is caught as well as a runaway. Each batch prints its median and highest peak with the seed that reproduces it; CI's 200 seeds sit at 9 to 15 MB at the median and under 90 MB at worst.
+`cpp/tests/chaos/chaos_gaiacpp.py` runs the built `gaiacpp` binary against a local model server that misbehaves on purpose: HTTP errors, dropped connections, truncated and non-JSON bodies, malformed and oversized tool calls, unknown tools, slow replies, and streams that stop, break or arrive a few bytes at a time, in a different seeded order each run. Whatever it is sent, the binary must exit in time with code 0 or 1, end its output with a JSON record, report success only with an answer (never one that was cut off partway), use no more than 128 MB of memory, and write nothing outside its working folder. A batch of 100 runs or more also fails when the median run passes 30 MB, so a rise on ordinary runs is caught as well as a runaway. Each batch prints its median and highest peak with the seed that reproduces it; CI's 200 seeds sit at 9 to 15 MB at the median and under 90 MB at worst.
+
+Before the seeded runs, nine fixed scripts check what one awkward reply must lead to. For example, a reply that stops halfway is asked for again, a server that refuses the retries too is waited for, a tool call whose numbers arrive as text still runs, and a refused key is not retried. Add a script to `SCENARIOS` when a model server surprises GAIA in the field.
 
 ```bash
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --seed 137   # replay one failing run
+python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --scenario always-cut
 ```
 
-CI runs 200 seeds on Ubuntu and Windows in Build & Test, and 100 on each release binary (`build_agents.yml`: Windows, Linux, macOS) before it is packaged. A failure prints the seed that reproduces it.
+CI runs the fixed scripts and 200 seeds on Ubuntu and Windows in Build & Test, and 100 on each release binary (`build_agents.yml`: Windows, Linux, macOS) before it is packaged. A failure prints the seed that reproduces it.
 
 ---
 
