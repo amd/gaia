@@ -36,10 +36,15 @@ def _read_notes(doc) -> dict:
     from docx.oxml.ns import qn  # pylint: disable=import-outside-toplevel
 
     notes = {}
+    references = [qn("w:footnoteReference"), qn("w:endnoteReference")]
     for kind in ("footnote", "endnote"):
         for rel in doc.part.rels.values():
             if not rel.is_external and rel.reltype.endswith(f"/{kind}s"):
                 root = parse_xml(rel.target_part.blob)
+                # Word has no notes in notes, but a crafted file can have notes
+                # that refer to each other without end.
+                for ref in list(root.iter(*references)):
+                    ref.getparent().remove(ref)
                 by_id = {note.get(qn("w:id")): note for note in root}
                 notes[qn(f"w:{kind}Reference")] = (kind.capitalize(), by_id)
     return notes
@@ -169,10 +174,13 @@ def extract_docx_text(docx_path: str) -> str:
     def _emit_note(ref, parts):
         label, by_id = notes[ref.tag]
         note_parts = []
-        for block in by_id.get(ref.get(w_id), ()):
+        # Each note has one reference, so it is read once, whatever the file says.
+        for block in by_id.pop(ref.get(w_id), ()):
             _emit(block, note_parts)
-        if note_parts:
-            parts.append(f"{label}: " + "\n".join(note_parts))
+        # On one line, so that it stays apart from the text and in its table row.
+        text = " ".join(" ".join(note_parts).split())
+        if text:
+            parts.append(f"{label}: {text}")
 
     def _iter_children(elem, wanted):
         # Yield direct ``wanted`` children, transparently descending

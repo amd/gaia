@@ -483,6 +483,36 @@ class TestDocxRichContent:
             "Rent | 900 Footnote: Paid monthly."
         )
 
+    def test_note_with_two_paragraphs_stays_in_its_row(self, rag, tmp_path):
+        """A note is one line, so it can't be taken for body text or split a row."""
+        doc = Document()
+        second = "</w:t></w:r></w:p><w:p><w:r><w:t>Second."
+        _add_notes(doc, "footnote", f"First.{second}")
+        cells = doc.add_table(rows=1, cols=3).rows[0].cells
+        for cell, text in zip(cells, ("Rent", "900", "Due")):
+            cell.text = text
+        cells[1].paragraphs[0]._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "long_note.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == (
+            "Rent | 900 Footnote: First. Second. | Due"
+        )
+
+    def test_crafted_notes_are_read_once(self, rag, tmp_path):
+        """Notes that refer to notes, or are referred to often, stay bounded."""
+        doc = Document()
+        ref = '</w:t></w:r><w:r><w:footnoteReference w:id="{}"/></w:r><w:r><w:t>'
+        chain = [f"Note {i}.{ref.format(i + 1)}" for i in range(1, 2000)]
+        _add_notes(doc, "footnote", *chain, f"Last.{ref.format(1)}")
+        para = doc.add_paragraph("Body")
+        for _ in range(3):
+            para._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "crafted_notes.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "Body\nFootnote: Note 1."
+
     def test_deleted_note_is_not_read(self, rag, tmp_path):
         """Track Changes keeps the reference of a deleted footnote."""
         doc = Document()
