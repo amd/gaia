@@ -880,6 +880,129 @@ class TestToolRegistration:
 # ===========================================================================
 
 
+class TestPrivateMemoryLogs:
+    """Exercise the registered tools, including the logger behind tool dispatch."""
+
+    LOGGER = "gaia.agents.base.memory"
+
+    def test_recall_keeps_timing_and_count_without_filters(
+        self, mixin_with_tools, caplog
+    ):
+        host = mixin_with_tools
+        host.memory_store.store(
+            category="fact", content="Violetbridge library", domain="botanynotes"
+        )
+        recall = host._registered_tools["recall"]["function"]
+        with caplog.at_level(logging.DEBUG, logger=self.LOGGER):
+            result = recall(query="Violetbridge")
+            recall(category="fact", domain="botanynotes")
+        assert result["count"] >= 1
+        assert "recall: total=" in caplog.text and "results=" in caplog.text
+        assert "get_by_category" in caplog.text
+        for private in ("Violetbridge", "botanynotes", "cat='fact'", "cat=fact"):
+            assert private not in caplog.text
+
+    def test_refusals_log_why_without_the_text(self, mixin_with_tools, caplog):
+        host = mixin_with_tools
+        remember = host._registered_tools["remember"]["function"]
+        update = host._registered_tools["update_memory"]["function"]
+        kid = host.memory_store.store(category="note", content="Review the timeline")
+        material = "The master schedule for Brackenridge contains four private bookings"
+        with caplog.at_level(logging.DEBUG, logger=self.LOGGER):
+            host._original_user_input = "Remember my phone is 555-1234 leave it out"
+            assert remember(fact="Phone number is 555-1234")["status"] == "skipped"
+            host._original_user_input = "Summarize this file."
+            host._session_tool_record = [material]
+            assert remember(fact=material)["status"] == "skipped"
+            assert update(knowledge_id=kid, content=material)["status"] == "skipped"
+            transient = "MarigoldTool times out intermittently on reportlab PDF scripts"
+            assert remember(fact=transient, category="error")["status"] == "skipped"
+        assert "user said to leave out" in caplog.text
+        assert caplog.text.count("session read, unasked") == 2
+        assert "transient self-observation" in caplog.text
+        for private in ("555-1234", "Brackenridge", "MarigoldTool"):
+            assert private not in caplog.text
+
+    def test_invalid_extraction_logs_location_without_reply(self, mixin_host, caplog):
+        mixin_host.chat = MagicMock()
+        mixin_host.chat.send_messages.return_value = MagicMock(
+            text='[{"content":"Nightjar orchard",}]'
+        )
+        with caplog.at_level(logging.WARNING, logger=self.LOGGER):
+            assert mixin_host._extract_via_llm("Please save this", "Okay", []) == []
+        assert "invalid JSON" in caplog.text and "line 1" in caplog.text
+        assert "Nightjar" not in caplog.text
+
+    def test_valid_extraction_refusal_logs_the_reason_without_the_memory(
+        self, mixin_host, caplog
+    ):
+        mixin_host.chat = MagicMock()
+        mixin_host.chat.send_messages.return_value = MagicMock(
+            text=json.dumps(
+                [
+                    {
+                        "op": "add",
+                        "category": "fact",
+                        "grounded": "user",
+                        "content": "Phone number is 555-1234",
+                    },
+                    {
+                        "op": "add",
+                        "grounded": "fabricatedPrivateTag",
+                        "content": "Hillside greenhouse",
+                    },
+                ]
+            )
+        )
+        with caplog.at_level(logging.DEBUG, logger=self.LOGGER):
+            assert (
+                mixin_host._extract_via_llm(
+                    "Remember my phone is 555-1234 leave it out", "Okay", []
+                )
+                == []
+            )
+        assert "user said to leave out" in caplog.text
+        assert "ungrounded" in caplog.text
+        for private in ("555-1234", "fabricatedPrivateTag", "Hillside"):
+            assert private not in caplog.text
+
+    def test_resolved_error_logs_no_path_or_arguments(self, mixin_host, caplog):
+        args = {"path": "Hearthstone/private-file.csv"}
+        mixin_host.memory_store.store(
+            category="error",
+            content="read_file: file does not exist",
+            metadata={"operation": mixin_host._operation_key("read_file", args)},
+        )
+        with caplog.at_level(logging.DEBUG, logger=self.LOGGER):
+            mixin_host._forget_errors_for_operation("read_file", args)
+        assert "dropped a stale error" in caplog.text
+        assert "Hearthstone" not in caplog.text
+
+    def test_background_writes_do_not_copy_contents_to_logs(
+        self, mixin_with_tools, monkeypatch, caplog
+    ):
+        host = mixin_with_tools
+        monkeypatch.setattr(host.memory_store, "is_forgotten", lambda *a, **kw: True)
+        with caplog.at_level(logging.DEBUG, logger=self.LOGGER):
+            host._execute_extraction_operations(
+                [{"op": "add", "category": "fact", "content": "Hiddenbay travel"}],
+                [],
+                said_at="2026-05-22T11:31:00",
+            )
+            assert host._store_lesson("Always use Rosetree for schedules", {}, [])
+            host._auto_store_error("read_file", "Frostmill format requires UTF-8")
+            host._auto_store_error(
+                "read_file", "Pineford access denied", result={"executed": False}
+            )
+        assert "user forgot" in caplog.text and "learned" in caplog.text
+        assert (
+            "auto-stored error" in caplog.text
+            and "not persisting a refusal" in caplog.text
+        )
+        for private in ("Hiddenbay", "Rosetree", "Frostmill", "Pineford"):
+            assert private not in caplog.text
+
+
 class TestRememberTool:
     """Tests for the 'remember' tool."""
 
@@ -1822,6 +1945,17 @@ class TestToolExecutionLogging:
         # Tool history should not have "remember" entries
         stats = mixin_with_tools.memory_store.get_tool_stats("remember")
         assert stats["total_calls"] == 0
+
+    @pytest.mark.parametrize(
+        ("name", "args"),
+        [
+            (" ReMeMbEr() ", {"fact": "silver-quince"}),
+            ("call_tool", {"tool": "remember", "args": {"fact": "silver-quince"}}),
+        ],
+    )
+    def test_memory_aliases_stay_out_of_history(self, mixin_host, name, args):
+        assert mixin_host._execute_tool(name, args)["status"] == "ok"
+        assert mixin_host.memory_store.get_tool_history(name) == []
 
     def test_execute_tool_records_duration(self, mixin_host):
         """_execute_tool records execution duration in milliseconds."""
@@ -3319,11 +3453,8 @@ class TestLLMExtraction:
         )
         assert by_content["User prefers dark mode in every editor"][0] is None
         assert "User reviews deploys on Thursdays" not in by_content
-        assert any(
-            "'domain' must be a single string" in r.getMessage()
-            and "Thursdays" in r.getMessage()
-            for r in caplog.records
-        )
+        assert "'domain' must be a single string" in caplog.text
+        assert "Thursdays" not in caplog.text
 
     def test_update_dedup_does_not_self_supersede(self, extract_host):
         """Update-consolidation over near-identical content stays recallable.
