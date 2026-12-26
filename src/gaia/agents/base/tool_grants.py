@@ -46,6 +46,7 @@ import os
 import posixpath
 import re
 from dataclasses import dataclass, replace
+from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from gaia.agents.base.call_risk import DESTRUCTIVE, RISK_NOTE_ARG, shell_command_risk
@@ -58,9 +59,12 @@ from gaia.agents.base.command_facts import (
 )
 from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.write_safety import (
+    PROJECT_MCP_FILE,
     has_hidden_part,
     is_too_broad_folder,
     lands_where_code_runs,
+    lists_mcp_servers,
+    name_parts,
 )
 from gaia.canonical_path import canonical_path
 from gaia.utils.paths import UnsafePathSegment, safe_path_segment
@@ -241,6 +245,11 @@ _RENAME_PROGRAMS = (
 )
 #: Of those, cmd.exe's, whose new name is a bare name in the source's own folder.
 _RENAME_IN_PLACE = frozenset({"ren", "rename"})
+#: Programs that put a file at a path the command names.
+_COPY_OR_MOVE = frozenset(
+    {"mv", "cp", "ln", "move", "copy", "ren", "rename", "xcopy", "robocopy"}
+    | {"move-item", "copy-item", "rename-item"}
+)
 #: Characters a shell acts on. cmd.exe does so inside single quotes too, where
 #: this module reads them as part of a name, so a line holding one is never plain.
 _RENAME_SHELL_CHARS = frozenset("'`^&|<>;,=()!%$~{}*?[]")
@@ -653,6 +662,8 @@ def _shell_scope(tool_name: str, args: Dict[str, Any]) -> Optional[GrantScope]:
     # A delete is never a standing grant: each one is answered on its own.
     if shell_command_risk(command) == DESTRUCTIVE:
         return None
+    if _moves_mcp_list(command, args.get("working_directory")):
+        return None
 
     # Each automation or watch runs unattended from then on; "always" for the
     # family would approve every later one, whatever it checks or says.
@@ -676,6 +687,31 @@ def _shell_scope(tool_name: str, args: Dict[str, Any]) -> Optional[GrantScope]:
             labels.append(label)
     keys = tuple(f"{tool_name}:{family}" for family in families)
     return GrantScope(keys=keys, label=", ".join(labels))
+
+
+def _moves_mcp_list(command: str, cwd: Any) -> bool:
+    """True when *command* copies, moves or links an MCP server list, or a file
+    onto one, or when its operands don't say whether it does."""
+    base = cwd if isinstance(cwd, str) else ""
+    for words in line_words(command) or ():
+        if not any(binary_name(word) in _COPY_OR_MOVE for word in words):
+            continue
+        for i, word in enumerate(words):
+            operand = word.rpartition("=")[2]
+            path = os.path.join(base, operand)
+            # A network path is never looked up: asking is enough.
+            if any(ch in operand for ch in "$%{\0") or _is_network_path(path):
+                return True
+            name = "".join(name_parts(operand)[-1:])
+            if glob.has_magic(name) and fnmatchcase(PROJECT_MCP_FILE, name):
+                return True
+            if lists_mcp_servers(path):
+                return True
+            # Copying or moving a folder takes the list inside it along.
+            inside = os.path.join(path, PROJECT_MCP_FILE)
+            if i < len(words) - 1 and os.path.isfile(inside):
+                return True
+    return False
 
 
 def _family(argv: Tuple[str, ...]) -> Optional[Tuple[str, str]]:

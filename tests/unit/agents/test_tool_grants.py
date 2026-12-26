@@ -254,22 +254,52 @@ class TestPathGrants:
         listed = scope("mcp_servers.json")
         assert listed.key == f"write_file:{folder}/mcp_servers.json"
 
-    def test_a_folder_grant_leaves_out_a_rename_to_that_list(self, tmp_path):
+    def test_a_rename_to_the_mcp_server_list_offers_no_always(self, tmp_path):
         (tmp_path / "a.json").write_text("{}")
         program = "move" if os.name == "nt" else "mv"
 
-        def key(name):
-            scope = grant_scope(
+        def scope(name):
+            return grant_scope(
                 "run_shell_command",
                 {
                     "command": f"{program} a.json {name}",
                     "working_directory": str(tmp_path),
                 },
             )
-            return scope.key if scope else ""
 
-        assert key("b.json").startswith("file_change:")
-        assert not key("mcp_servers.json").startswith("file_change:")
+        assert scope("b.json").key.startswith("file_change:")
+        assert scope("mcp_servers.json") is None
+
+    @pytest.mark.parametrize("program", ["mv", "cp", "move", "copy", "ren", "git mv"])
+    @pytest.mark.parametrize(
+        "operands",
+        [
+            "a.json mcp_servers.json",
+            "a.json sub/MCP_Servers.json",
+            "mcp_servers.json b.json",
+            "other/*.json .",
+            "a.json $NAME",
+            "kit .",
+        ],
+    )
+    def test_a_copy_or_move_of_the_mcp_server_list_offers_no_always(
+        self, tmp_path, program, operands
+    ):
+        (tmp_path / "kit").mkdir()
+        (tmp_path / "kit" / "mcp_servers.json").write_text("{}")
+        args = {
+            "command": f"{program} {operands}",
+            "working_directory": str(tmp_path),
+        }
+        assert grant_scope("run_shell_command", args) is None
+
+    @pytest.mark.parametrize("program", ["mv", "cp"])
+    def test_other_copies_and_moves_still_offer_always(self, tmp_path, program):
+        args = {
+            "command": f"{program} notes.txt docs/mcp_servers.md",
+            "working_directory": str(tmp_path),
+        }
+        assert grant_scope("run_shell_command", args) is not None
 
     def test_a_relative_path_uses_the_resolved_parent_for_the_same_folder_grant(self):
         one = grant_scope(

@@ -24,7 +24,12 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.tool_grants import PATH_TOOLS
 from gaia.agents.base.tools import tool
-from gaia.agents.base.write_safety import name_parts, run_by_grant, runs_on_its_own
+from gaia.agents.base.write_safety import (
+    lists_mcp_servers,
+    name_parts,
+    run_by_grant,
+    runs_on_its_own,
+)
 from gaia.agents.tools import browser_use_tools
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.browser import session as session_store
@@ -665,6 +670,37 @@ def test_a_link_to_or_from_the_mcp_server_list_asks(workspace, exists):
     for name in ("mcp_servers.json", "config/servers.json", "alias.json"):
         assert not edit_is_inside(str(workspace / name), roots), name
     assert edit_is_inside(str(workspace / "config" / "other.json"), roots)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_link_from_a_folder_beside_it_counts(workspace, exists):
+    for folder in ("app", "config"):
+        (workspace / folder).mkdir()
+    linked = workspace / "config" / "servers.json"
+    if exists:
+        linked.write_text("{}")
+    try:
+        (workspace / "app" / "mcp_servers.json").symlink_to(linked)
+    except OSError:
+        pytest.skip("this PC does not allow symbolic links")
+    assert not edit_is_inside(str(linked), (str(workspace),))
+    assert edit_is_inside(str(workspace / "config" / "a.json"), (str(workspace),))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mcp_servers.json.",
+        "mcp_servers.json ",
+        "MCP_SERVERS.JSON. .",
+        "mcp_servers.json::$DATA",
+    ],
+)
+def test_windows_spellings_of_the_mcp_server_list_ask(workspace, name):
+    path = f"{workspace}/{name}"
+    assert lists_mcp_servers(path)
+    assert runs_on_its_own(path)
+    assert not edit_is_inside(path, (str(workspace),))
 
 
 def test_the_agent_ui_asks_for_the_mcp_server_list(workspace):

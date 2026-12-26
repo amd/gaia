@@ -16,7 +16,7 @@ import os
 import re
 import shutil
 from functools import lru_cache
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional
 
 
 def is_too_broad_folder(folder: str) -> bool:
@@ -92,27 +92,46 @@ def name_parts(path: str) -> List[str]:
 PROJECT_MCP_FILE = "mcp_servers.json"
 
 
+def _lists_near(path: str) -> Iterator[str]:
+    """Where a server list may be that links to *path*: each folder above it, and
+    the folders directly inside those, up to the home folder or drive root."""
+    folder = os.path.dirname(path)
+    look_inside = True
+    while True:
+        yield os.path.join(folder, PROJECT_MCP_FILE)
+        look_inside = look_inside and not is_too_broad_folder(folder)
+        if look_inside:
+            try:
+                with os.scandir(folder) as it:
+                    inside = [e.path for e in it if e.is_dir(follow_symlinks=False)]
+            except OSError:
+                inside = []  # not made yet, or not readable
+            for name in inside:
+                yield os.path.join(name, PROJECT_MCP_FILE)
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return
+        folder = parent
+
+
 def lists_mcp_servers(path: str) -> bool:
-    """True when *path* is a folder's own MCP server list, or the file that the
-    list in a folder above it links to."""
+    """True when *path* is a folder's own MCP server list, or the file that a
+    list near it (:func:`_lists_near`) links to."""
     if name_parts(path)[-1:] == [PROJECT_MCP_FILE]:
         return True
     real = os.path.realpath(path)
-    folder = os.path.dirname(real)
-    while True:
-        listed = os.path.join(folder, PROJECT_MCP_FILE)
+    for listed in _lists_near(real):
+        if not os.path.lexists(listed):
+            continue
         try:
             if os.path.samefile(listed, real):
                 return True
         except OSError:
             # A link may name a file that does not exist yet.
             target = os.path.normcase(os.path.realpath(listed))
-            if os.path.islink(listed) and target == os.path.normcase(real):
+            if target == os.path.normcase(real):
                 return True
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            return False
-        folder = parent
+    return False
 
 
 #: Why the startup files that are not a shell's run, by name.
