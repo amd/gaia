@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include "task_checks.h"
-#include <gaia/gh_policy.h>
 #include <gaia/security.h>
 #include "text_util.h"
 
@@ -893,17 +892,6 @@ bool reviewOnly(const std::string& request) {
         else if (!std::regex_search(clause, feedback) && !std::regex_match(clause, order)) return false;
     }
     return review;
-}
-
-bool reviewInspection(const std::string& command, bool posix, const std::string& folder) {
-    if (isReadOnlyShellCommand(command, posix, folder)) return true;
-    if (classifyGhCommand(command, posix).access == GhAccess::Read) return true;
-    // A plain git diff can be inspected without applying it. This check
-    // never grants approval. Shell permissions and workspace checks follow.
-    static const std::regex inspect(
-        R"(^git (?:--no-pager )?(?:diff|status|show|log)(?: +(?:--(?:stat|name-only|name-status|oneline|short|cached|staged|no-color|no-ext-diff)?|)"
-        R"([a-zA-Z0-9_./][a-zA-Z0-9_./~-]*)){0,32}$)");
-    return command.size() <= 2048 && std::regex_match(command, inspect);
 }
 
 namespace {

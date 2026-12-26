@@ -55,13 +55,12 @@ bool commentedPythonStatements(const std::string& request, const std::string& co
 std::optional<std::string> cliRetryHint(const std::string& command, int exitCode, const std::string& request,
                                         bool canCheckGitHub = false);
 
-// A request for feedback on code does not by itself authorize a patch.
+// A request for feedback on code: shapes the guidance only. What may run is the normal gates' decision.
 bool reviewOnly(const std::string& request);
 std::optional<std::string> approvalReview(const std::string& request, const std::string& answer);
 bool explanationOnly(const std::string& request);
 // A claim about one source file does not require opening unrelated workspace documents.
 bool feedbackOnNamedSource(const std::string& request);
-bool reviewInspection(const std::string& command, bool posix, const std::string& folder);
 
 // Guidance after reading a CLI whose parser accepts an argument list.
 bool testingPythonCli(const std::string& request, const std::string& path, const std::string& content);

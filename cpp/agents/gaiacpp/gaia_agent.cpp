@@ -1559,23 +1559,6 @@ void GaiaAgent::registerTools() {
         }
         // Refused before any card, in every mode: no approval lifts these.
         const bool writesFile = tool.name == "file_write" || tool.name == "file_edit" || tool.name == "download_file";
-        const bool mayWrite = writesFile || isShellTool(tool.name);
-        const bool explaining = mayWrite && task_checks::explanationOnly(turnRequest());
-        if (explaining || (mayWrite && task_checks::reviewOnly(turnRequest()))) {
-            const bool inspection = !writesFile && args.is_object() && args.contains("command") &&
-                args["command"].is_string() &&
-                task_checks::reviewInspection(
-                    tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>(),
-                    !BashTools::detectShell().empty(), shellFolderNow());
-            if (!inspection) {
-                return json{{"status", "error"}, {"executed", false},
-                            {"error", explaining
-                                          ? "Explanation only. Leave the project unchanged. Read the source and "
-                                            "trace the case without creating files or executing the code."
-                                          : "Review only. Leave the project unchanged. Read the original and report "
-                                            "the findings without applying the proposed change."}};
-            }
-        }
         if (writesFile && args.is_object() && args.contains("path") &&
             args["path"].is_string()) {
             const std::string blocked = protectedWriteReason(args["path"].get<std::string>());

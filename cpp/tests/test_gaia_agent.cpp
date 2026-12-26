@@ -1027,31 +1027,23 @@ TEST(GaiaAgentTest, CodeExplanationWithAnOutputDestinationAsksForTheWrite) {
     EXPECT_EQ(readText(target), "Prints three.");
 }
 
-TEST(GaiaAgentTest, CodeExplanationKeepsVerificationFilesOutOfTheProject) {
+TEST(GaiaAgentTest, CodeExplanationIsGuidedToLeaveTheProjectUnchanged) {
     Workdir w;
     const auto source = w.path / "limits.py";
-    const auto probe = w.path / "probe.py";
     writeText(source, "def read_limit(x):\n    return int(x)\n");
     bench::MockLlmServer mock;
     mock.pushResponse(toolCallResponse("file_read", {{"path", source.u8string()}}, "read"));
-    mock.pushResponse(toolCallResponse("file_write", {{"path", probe.u8string()}, {"content", "print(1)"}}, "write"));
-    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo probe > \"" + probe.u8string() + "\""}}, "sh"));
     mock.pushResponse(answer("read_limit raises ValueError when the text is not an integer."));
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     const auto request = "You are working in " + w.path.u8string() +
                          ". What does read_limit in this project do with a non-numeric string?";
     EXPECT_NE(task_checks::guidance(request, true).find("Leave the project unchanged"), std::string::npos);
     agent.processQuery(request);
-    EXPECT_FALSE(fs::exists(probe));
     const auto bodies = mock.receivedBodies();
-    ASSERT_GE(bodies.size(), 4u);
+    ASSERT_GE(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find("return int(x)"), std::string::npos);
     EXPECT_NE(bodies[1].find("read the relevant README"), std::string::npos);
     EXPECT_NE(bodies[1].find("uncaught exception"), std::string::npos);
-    for (size_t i : {2u, 3u}) {
-        const auto last = json::parse(bodies[i])["messages"].back();
-        EXPECT_NE(last.dump().find("Explanation only"), std::string::npos) << last;
-    }
 }
 
 TEST(GaiaAgentTest, CodeExplanationChecksProjectDocumentationOnceAndRespectsScope) {
@@ -1157,44 +1149,29 @@ TEST(GaiaAgentTest, ACodeReviewChecksCharacterTrimmingBeforeEndorsingAValidation
               std::string::npos);
 }
 
-TEST(GaiaAgentTest, ACodeReviewPreservesReadCommandsForTheUsualShellPolicy) {
-    using task_checks::reviewInspection;
-    for (const auto* cmd : {"gh pr diff 123", "gh pr view 123 --repo example/tools", "git diff",
-                            "git diff --cached -- src/main.cpp", "git --no-pager show HEAD~1"}) {
-        EXPECT_TRUE(reviewInspection(cmd, true, "")) << cmd;
-    }
-    for (const auto* cmd : {"gh pr edit 123 --title changed", "gh issue edit 21 --add-label bug",
-                            "git diff --output=copy", "git diff; git apply patch", "git status > file"}) {
-        EXPECT_FALSE(reviewInspection(cmd, true, "")) << cmd;
-    }
-}
-
-TEST(GaiaAgentTest, ACodeReviewCanReadButCannotApplyThePatchByFileOrShell) {
+TEST(GaiaAgentTest, AReviewRequestLeavesEveryToolToTheNormalGates) {
     Workdir w;
     const auto file = w.path / "example.py";
+    const auto report = w.path / "REVIEW.md";
     writeText(file, "limit = 9\n");
-    const auto name = file.u8string();
-    bench::MockLlmServer mock;
-    mock.pushResponse(toolCallResponse("file_read", {{"path", name}}));
-    mock.pushResponse(toolCallResponse("file_edit", {{"path", name}, {"old_string", "limit = 9"},
-                                                    {"new_string", "limit = 12"}}, "edit"));
-    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo overwritten > \"" + name + "\""}}, "sh"));
-    mock.pushResponse(answer("The larger limit would admit invalid input."));
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
-    int approvals = 0;
-    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
-        ++approvals;
-        return ToolConfirmResult::ALLOW_ONCE;
-    });
-    agent.processQuery("Review this proposed change to example.py and say if it is safe.\n\n    limit = 12");
-    EXPECT_EQ(readText(file), "limit = 9\n");
-    EXPECT_EQ(approvals, 0);
-    const auto bodies = mock.receivedBodies();
-    ASSERT_GE(bodies.size(), 4u);
-    EXPECT_NE(bodies[1].find("limit = 9"), std::string::npos);
-    for (size_t i : {2u, 3u}) {
-        const auto last = json::parse(bodies[i])["messages"].back();
-        EXPECT_NE(last.dump().find("Review only"), std::string::npos) << last;
+    const std::string command = "echo checked > \"" + (w.path / "tests.log").generic_u8string() + "\"";
+    for (const auto answerCard : {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}, "read"));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}, "sh"));
+        mock.pushResponse(toolCallResponse("file_write", {{"path", report.u8string()}, {"content", "Looks fine."}}, "w"));
+        for (int i = 0; i < 4; ++i) mock.pushResponse(answer("The limit is fine."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        std::vector<std::string> asked;
+        agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const auto&) {
+            asked.push_back(tool);
+            return answerCard;
+        });
+        agent.processQuery("Review this patch and tell me whether the tests pass.\n\n    limit = 12");
+        EXPECT_EQ(asked, (std::vector<std::string>{"bash_execute", "file_write"}));
+        EXPECT_EQ(fs::exists(report), answerCard == ToolConfirmResult::ALLOW_ONCE);
+        EXPECT_EQ(readText(file), "limit = 9\n");
+        for (const auto& body : mock.receivedBodies()) EXPECT_EQ(body.find("\"executed\\\":false"), std::string::npos);
     }
 }
 
