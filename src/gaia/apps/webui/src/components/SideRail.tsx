@@ -15,6 +15,7 @@ import {
     Globe,
 } from 'lucide-react';
 import * as api from '../services/api';
+import { displayModelName, useModelNames } from '../stores/modelStore';
 import { log } from '../utils/logger';
 import { safeUrlTransform } from '../utils/markdown';
 import type { Message, TurnSummary } from '../types';
@@ -296,6 +297,7 @@ export function turnHasDetails(summary: TurnSummary): boolean {
 /** Where the turn's data went. Only what happened gets a row: no cost for a model on this PC, no sites when none were contacted. */
 function ThisTurnSection({ summary, stopped, alone }: { summary: TurnSummary; stopped: boolean; alone: boolean }) {
     const t = useT();
+    useModelNames();
     const { model } = summary;
     const sites = summary.sites ?? [];
     const usedDocs = (summary.documents ?? []).length > 0;
@@ -316,7 +318,11 @@ function ThisTurnSection({ summary, stopped, alone }: { summary: TurnSummary; st
                                 <><Cloud size={12} aria-hidden="true" />{t('rail.cloudModel', { name: model.provider_name })}</>
                             )}
                         </span>
-                        {model.name && <span className="side-rail-meta" title={model.name} dir="ltr">{model.name}</span>}
+                        {model.name && (
+                            <span className="side-rail-meta" title={model.name} dir="ltr">
+                                {model.name.includes('/') ? model.name : displayModelName(model.name)}
+                            </span>
+                        )}
                     </dd>
                 </>
             )}
