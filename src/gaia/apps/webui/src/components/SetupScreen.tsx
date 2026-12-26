@@ -13,11 +13,11 @@ import './settings/CloudSpending.css';
 import { ModelsStep, ReadySummary } from './SetupSteps';
 import { StartCards } from './StartCards';
 import { useGatewayNetwork } from '../hooks/useGatewayNetwork';
-import { useT } from '../i18n/useT';
+import { tEn, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
 import { DownloadContents } from './setup/DownloadContents';
-import { ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
+import { GatewayKeyRetry, gatewayKeyStatus, ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
 import { formatFitGb, formatMemorySize, formatSize, ltrIn, totalMemory } from './setup/format';
@@ -289,7 +289,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-    const { network: gateway, providers, recheck: recheckGateway } = useGatewayNetwork();
+    const { network: gateway, providers, recheck: recheckGateway, keyReadFailed } = useGatewayNetwork();
     const providerFor = (id: ProviderId) => providers.find((p) => p.id === id);
     // Local only is on: no cloud provider can be picked, so the cloud card says why instead.
     const cloudRows = providers.filter((p) => p.remote && p.id !== 'amd');
@@ -605,13 +605,14 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }, [stepTo, running, viewing]);
 
     // The plan screen's ways to run GAIA; this PC is the one recommended. The gateway shows only on AMD's network.
-    const [where, setWhere] = useState<'local' | 'gateway' | 'cloud'>('local');
+    const [pickedWhere, setWhere] = useState<'local' | 'gateway' | 'cloud'>('local');
 
     // Chat already runs in the cloud: carry on there rather than recommend a local download.
     const inUseCloud = useModelStore((s) => (s.active?.remote && s.active.provider !== 'local' ? s.active.provider : null));
     const inUseModel = useModelStore((s) => (s.active?.remote ? s.active.model : null));
     // The gateway has its own card where it is known to answer, or is already in use; elsewhere setup leaves it out (Settings has it).
     const gatewayCard = !providerFor('amd')?.blocked && (gateway?.reachable === true || inUseCloud === 'amd');
+    const where = pickedWhere === 'gateway' && !gatewayCard ? 'local' : pickedWhere;
 
     /** The gateway's screen for 'amd', else the cloud list opened on *provider*. */
     const toCloud = useCallback((provider: ProviderId) => {
@@ -1016,10 +1017,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         checkNotes.push(`Found your Lemonade${lemonadeFound.version ? ` ${lemonadeFound.version}` : ''} at ${lemonadeFound.url}`);
         checkNotes.push(lemonadeChoice === 'external' ? 'You chose your own Lemonade'
             : lemonadeChoice === 'gaia' ? "You chose GAIA's own Lemonade"
-                : 'Waiting for you to choose which Lemonade GAIA uses');
+                : lemonadeFound.status === 'too_old' ? tEn('setup.offer.tooOld')
+                    : 'Waiting for you to choose which Lemonade GAIA uses');
     }
     // Until the user picks a server, GAIA has none of its own to report on.
-    if (plan && !(lemonadeFound && !lemonadeChoice)) {
+    if (plan && !choosingServer) {
         checkNotes.push(plan.lemonade.reachable
             ? `Model server answering at ${plan.lemonade.url ?? 'its address'}`
             : 'No model server answering yet');
@@ -1068,7 +1070,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const runGoing = viewing != null && running;
     const amdInfo = providerFor('amd');
     const gatewayKeyNote: MessageKey = serverHasProvider(usersServer, amdInfo) ? 'setup.plan.gatewayWhy.serverHas'
-        : amdInfo?.key_source ? 'setup.plan.gatewayWhy.saved' : 'setup.plan.gatewayWhy.needsKey';
+        : gatewayKeyStatus(amdInfo) ?? 'setup.plan.gatewayWhy.needsKey';
     const agentLine = cppProgram ? (
         <p className="setup-agent-line">
             {t.compose((say) => say('setup.plan.agent', { name: say('setup.agent.gaiacpp') }))}
@@ -1196,6 +1198,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 <ExistingLemonadeOffer
                                     onNothingToOffer={lemonadeNothing}
                                     canInstallOwn={!plan.lemonade.reachable && !serverRun}
+                                    runningVersion={plan.lemonade.reachable ? plan.system?.lemonade_version : null}
                                     onFound={setLemonadeFound}
                                     onChosen={chooseFoundServer}
                                 />
@@ -1263,7 +1266,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         </p>
                                         <div className="setup-card-lines">
                                             <p>{t('setup.plan.gatewayWhy.short')}</p>
-                                            <p>{t(gatewayKeyNote)}</p>
+                                            {keyReadFailed ? <GatewayKeyRetry onRetry={recheckGateway} /> : <p>{t(gatewayKeyNote)}</p>}
                                         </div>
                                         <details className="setup-card-more">
                                             <summary><ChevronRight size={14} className="setup-card-chevron" aria-hidden="true" />{t('setup.plan.more')}</summary>
@@ -1408,6 +1411,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             usersServer={usersServer}
                             inUse={inUseCloud ? { provider: inUseCloud, model: inUseModel } : null}
                             gatewayReachable={gateway?.reachable ?? null}
+                            keyReadFailed={keyReadFailed}
                             connected={connected}
                             onConnected={onConnected}
                             onChoose={(id) => { setChoice(id); saveChoice(id); }}

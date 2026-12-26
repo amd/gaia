@@ -197,7 +197,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Not sure\? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.\n"
          "\n"
-         "With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
+         "With a cloud or gateway card picked, **Continue** opens its connect screen. Enter a key or leave the field blank to use a saved key. Press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
      "",
      ""},
     {"agent_ui",
@@ -311,8 +311,13 @@ constexpr SectionEntry kSections[] = {
          "GAIA checks the PC by itself: processor, GPU, NPU, memory, disk, its model\n"
          "server and the backends this PC supports. **Check this PC** shows what it\n"
          "found, with links to the models folder and GAIA's data and logs, and opens\n"
-         "each check and the full details on request. If a model server (Lemonade)\n"
-         "already runs on the PC, it asks which one GAIA should use: **Install\n"
+         "each check and the full details on request. **Software** identifies the GAIA\n"
+         "build. **All details** lists the model server (Lemonade) separately.\n"
+         "If your server is too old, GAIA uses its own and leaves yours unchanged.\n"
+         "Setup shows the two versions when available. Models may already be on disk\n"
+         "even when your server is too old.\n"
+         "\n"
+         "If a compatible server already runs on the PC, setup offers **Install\n"
          "GAIA's own**, recommended because it is the version GAIA is tested with\n"
          "and keeps its own copy of each model, or **Use the one I have**, which\n"
          "keeps one copy of each model. **Continue** saves that choice and opens\n"
@@ -331,8 +336,10 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Connect a cloud model \342\200\272 The connect screens, in full",
-     "**Connect the AMD LLM Gateway** asks only for your gateway key, with a link to\n"
-         "how to get one. **Connect a cloud provider** lists the providers GAIA can set up:\n"
+     "**Connect the AMD LLM Gateway** tells you when GAIA finds a saved key.\n"
+         "Leave the field blank and press **Test and connect** to check it, or enter\n"
+         "a different key. The screen also links to instructions for getting a key.\n"
+         "**Connect a cloud provider** lists the providers GAIA can set up:\n"
          "Fireworks AI, any provider you already added, Venice, and **Another\n"
          "OpenAI-compatible API**, which takes a name, the API address and the key (the\n"
          "key header waits under **Key header**). The gateway appears only on AMD's network\n"

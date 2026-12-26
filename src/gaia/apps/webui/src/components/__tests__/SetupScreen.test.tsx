@@ -163,6 +163,7 @@ describe('SetupScreen: checking this PC', () => {
         const enabled = () => screen.queryAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled).map((b) => b.textContent?.trim());
         expect(enabled()).toEqual(['Logs and report']);
         expect(railStep('Check this PC')).toHaveAttribute('aria-current', 'step');
+        expect(railStep('Check this PC')).toHaveClass('is-shown', 'is-current');
         answer(HARDWARE);
         expect(await screen.findByRole('region', { name: 'What setup found' })).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
@@ -820,6 +821,9 @@ describe('SetupScreen: the rail', () => {
         const language = screen.getByRole('combobox', { name: 'Language' });
         fireEvent.change(language, { target: { value: 'ar' } });
         expect(document.documentElement.dir).toBe('rtl');
+        const current = screen.getByRole('navigation', { name: /خطوات الإعداد.*Setup steps/ }).querySelector('[aria-current="step"]');
+        expect(current).toHaveClass('is-shown', 'is-current');
+        expect(current).toHaveTextContent('فحص هذا الجهاز');
         // Changing language changes words only: setup is not read, or restarted, again.
         await new Promise((r) => setTimeout(r, 50));
         expect([mockedApi.getSetupStatus.mock.calls.length, mockedApi.getSetupPlan.mock.calls.length]).toEqual(reads);
@@ -1982,6 +1986,61 @@ describe('SetupScreen: cloud', () => {
         );
     });
 
+    it('explains the saved gateway key and tests it without putting it in the form', async () => {
+        providers([{ ...GATEWAY_UP, key_source: 'stored', key_hint: 'x4y5', registered: false }]);
+        connects('amd');
+        await open();
+        await toGateway();
+        const field = screen.getByLabelText('AMD LLM Gateway API key');
+        expect(field).toHaveAccessibleDescription('GAIA found a saved gateway key. Leave this field blank to test it.');
+        expect(field).toHaveValue('');
+        expect(document.body).not.toHaveTextContent('x4y5');
+        expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Test and connect' }));
+        await screen.findByText('Connected to AMD LLM Gateway · using m1');
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith(
+            'amd', { api_key: undefined }, expect.any(Function), expect.any(Function), expect.any(AbortSignal),
+        );
+        expect(mockedApi.listProviderModels).toHaveBeenCalledWith('amd', expect.any(AbortSignal));
+        expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1');
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+    });
+
+    it('allows a replacement after a saved gateway key fails the test', async () => {
+        providers([{ ...GATEWAY_UP, key_source: 'stored' }]);
+        connects('amd');
+        mockedApi.connectProviderWaitingForOs.mockRejectedValueOnce(new Error('Gateway rejected this key.'));
+        await open();
+        await toGateway();
+        fireEvent.click(screen.getByRole('button', { name: 'Test and connect' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Gateway rejected this key.');
+        expect(mockedApi.listProviderModels).not.toHaveBeenCalled();
+        expect(mockedApi.selectModel).not.toHaveBeenCalled();
+        fireEvent.change(screen.getByLabelText('AMD LLM Gateway API key'), { target: { value: 'replacement' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Test and connect' }));
+        await screen.findByText('Connected to AMD LLM Gateway · using m1');
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenLastCalledWith(
+            'amd', { api_key: 'replacement' }, expect.any(Function), expect.any(Function), expect.any(AbortSignal),
+        );
+    });
+
+    it('recognizes a gateway key already handed to GAIA’s Lemonade', async () => {
+        providers([{ ...GATEWAY_UP, registered: true, models_discovered: true, key_source: 'lemonade' }]);
+        await open();
+        await toGateway();
+        expect(screen.getByLabelText('AMD LLM Gateway API key')).toHaveAccessibleDescription(
+            'A gateway key is available. Leave this field blank to test it.',
+        );
+    });
+
+    it('keeps the environment hint distinct from an OS-saved gateway key', async () => {
+        providers([{ ...GATEWAY_UP, key_source: 'environment', key_hint: '1234' }]);
+        await open();
+        await toGateway();
+        expect(screen.getByText(/key in your environment \(ends …1234\)/)).toBeVisible();
+        expect(screen.queryByText(/saved gateway key|gateway key is available/)).toBeNull();
+    });
+
     it("on the user's own Lemonade that has the gateway, connects with no key", async () => {
         USERS_SERVER();
         providers([{ ...GATEWAY_UP, registered: true, models_discovered: true, key_source: 'lemonade' }]);
@@ -2287,10 +2346,37 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         expect(await screen.findByRole('radio', { name: /^Use the one I have/ })).toBeInTheDocument();
     });
 
-    it('says plainly that a too-old server is left alone and GAIA installs its own, with nothing to do', async () => {
+    it('keeps the GAIA build, the running model server and the older server distinct', async () => {
+        mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
+        mockedApi.getSetupPlan.mockResolvedValue(plan([{ ...QWEN, downloaded: true }, EMBED], {
+            lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13306/api/v1', reachable: true },
+            system: {
+                gaia_build: { kind: 'source', version: '0.28.3', commit: 'e3e1ac70', rc: null },
+                gaia_version: '0.28.3', agent_version: null, gaia_home: null, lemonade_version: '2026.50.3',
+                devices: [], os: null, processor: null, physical_memory: null,
+            },
+        }));
+        await offer({ ...FOUND, status: 'too_old', version: '11.8.1', minimum: '2026.50.0' });
+        expect(await screen.findByText('Some of your models are already on this PC.')).toBeVisible();
+        const software = screen.getByText('Software').closest('.found-row');
+        expect(software).toHaveTextContent('GAIA 0.28.3 (e3e1ac70)');
+        expect(software).toHaveTextContent('Custom build from source');
+        expect(software).not.toHaveTextContent('Lemonade');
+        expect(await screen.findByText(/GAIA's own Lemonade/)).toHaveTextContent("GAIA's own Lemonade 2026.50.3");
+        expect(screen.getByText(/Your Lemonade Server/)).toHaveTextContent('Your Lemonade Server 11.8.1 · http://localhost:13305/api/v1');
+        fireEvent.click(screen.getByRole('button', { name: 'Logs and report' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Checks log' }));
+        const log = document.querySelector('.setup-log-pre');
+        expect(log).toHaveTextContent('Found your Lemonade 11.8.1');
+        expect(log).toHaveTextContent('Model server answering at http://127.0.0.1:13306');
+        expect(log).not.toHaveTextContent('Waiting for you to choose');
+    });
+
+    it('leaves the older server alone when the running version is unknown', async () => {
         const message = 'The Lemonade Server at http://localhost:8000/api/v1 is v9.0.0; GAIA needs v10.0.0 or newer. Upgrade it from https://lemonade-server.ai.';
         await offer({ ...FOUND, status: 'too_old', version: '9.0.0', message });
-        expect(await screen.findByText(/older than GAIA needs, so GAIA installs its own\. Yours stays as it is\./)).toBeInTheDocument();
+        expect(await screen.findByText(/GAIA uses its own model server because yours is too old/)).toBeInTheDocument();
+        expect(screen.queryByText(/GAIA's own Lemonade/)).toBeNull();
         // The backend's English sentence, with its upgrade instruction, never reaches the screen.
         expect(screen.queryByText(/Upgrade it/)).not.toBeInTheDocument();
         expect(screen.queryByRole('radio', { name: /^Use the one I have/ })).not.toBeInTheDocument();
@@ -2394,6 +2480,84 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
     const inUse = () => useModelStore.setState({ active: { provider: 'amd', model: 'amd.m1', label: 'm1', remote: true, is_default: false } as never });
     const gatewayCard = () => screen.queryByRole('radio', { name: 'Use the AMD LLM Gateway' });
 
+    describe('while waiting for permission to read the gateway key', () => {
+        const tick = () => act(() => vi.advanceTimersByTimeAsync(api.CONNECT_RETRY_MS));
+        const retry = () => screen.getByRole('button', { name: 'Check the AMD gateway again' });
+        beforeEach(async () => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            mockedApi.listProviders.mockResolvedValue(gateway(true, { key_state: 'waiting_for_os_permission' }));
+            await act(async () => { renderSetup(); });
+            clickContinue();
+            expect(screen.getByText('Waiting for the OS to allow reading the saved key.')).toBeVisible();
+        });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('keeps checking until the OS allows the read, without submitting the key', async () => {
+            await tick();
+            mockedApi.listProviders.mockResolvedValue(gateway(true, { key_source: 'stored' }));
+            await tick();
+            expect(screen.getByText('GAIA found a saved gateway key.')).toBeVisible();
+            expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
+        });
+
+        it('does not select the gateway when retrying from its card', async () => {
+            mockedApi.listProviders.mockRejectedValueOnce(new Error('Read failed'));
+            await tick();
+            mockedApi.listProviders.mockResolvedValue(gateway(true, { key_source: 'stored' }));
+            await act(async () => { fireEvent.click(retry()); });
+            expect(gatewayCard()).not.toBeChecked();
+            expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
+        });
+
+        it('keeps the selected gateway visible on refresh failure and lets the user check again', async () => {
+            fireEvent.click(gatewayCard()!);
+            mockedApi.listProviders.mockRejectedValueOnce(new Error('Read failed'));
+            await tick();
+            expect(gatewayCard()).toBeChecked();
+            expect(screen.getByText("GAIA couldn't check for a saved gateway key.")).toBeVisible();
+            await tick();
+            expect(mockedApi.listProviders).toHaveBeenCalledTimes(2);
+            mockedApi.listProviders.mockResolvedValue(gateway(true, { key_source: 'stored' }));
+            await act(async () => { fireEvent.click(retry()); });
+            expect(screen.getByText('GAIA found a saved gateway key.')).toBeVisible();
+            expect(gatewayCard()).toBeChecked();
+            await tick();
+            expect(mockedApi.listProviders).toHaveBeenCalledTimes(3);
+            expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
+        });
+
+        it('rechecks from the form without submitting or losing an entered key', async () => {
+            fireEvent.click(gatewayCard()!);
+            clickContinue();
+            const field = screen.getByLabelText('AMD LLM Gateway API key');
+            fireEvent.change(field, { target: { value: 'replacement' } });
+            mockedApi.listProviders.mockRejectedValueOnce(new Error('Read failed'));
+            await tick();
+            expect(field).toHaveAccessibleDescription(/couldn't check for a saved gateway key/);
+            mockedApi.listProviders.mockResolvedValue(gateway(true, { key_source: 'stored' }));
+            await act(async () => { fireEvent.click(retry()); });
+            expect(field).toHaveAccessibleDescription(/GAIA found a saved gateway key/);
+            expect(field).toHaveValue('replacement');
+            expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
+        });
+
+        it('cannot continue to a hidden gateway after a refresh confirms it is unreachable', async () => {
+            fireEvent.click(gatewayCard()!);
+            mockedApi.listProviders.mockResolvedValue(gateway(false));
+            await tick();
+            expect(gatewayCard()).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+            expect(screen.getByRole('button', { name: 'Customize' })).toBeVisible();
+            expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        });
+
+        it('stops checking when setup unmounts', async () => {
+            cleanup();
+            await tick();
+            expect(mockedApi.listProviders).toHaveBeenCalledTimes(1);
+        });
+    });
+
     /** The checks hand over to the gateway's screen when chat already runs on it. */
     const toGatewayScreen = () => waitFor(() => {
         if (screen.queryByRole('heading', { name: 'Connect the AMD LLM Gateway' })) return;
@@ -2459,7 +2623,8 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
 
     it.each([
         [{}, 'Needs your gateway key.'],
-        [{ key_source: 'stored' }, 'Uses your saved key.'],
+        [{ key_source: 'stored' }, 'GAIA found a saved gateway key.'],
+        [{ key_state: 'store_locked' }, "The OS key store is locked, so GAIA can't read your saved key."],
     ])('says on the gateway card what it needs (%o)', async (extra, line) => {
         mockedApi.listProviders.mockResolvedValue(gateway(true, extra));
         await open();
