@@ -6520,8 +6520,7 @@ TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhere
     mock.pushResponse(answer("Image reading is off."));
 
     GaiaAgent::Options o = optionsFor(w);
-    o.vision = false;
-    o.visionOff = true;
+    o.visionOff = true;  // The explicit switch overrides the default capability.
     AgentConfig cfg = cfgFor(mock);
     cfg.modelId = "Qwen3-30B-A3B-GGUF";
     cfg.nativeToolCalls = NativeToolCalls::Always;
@@ -9016,7 +9015,10 @@ TEST(GaiaAgentTest, SystemPromptSteersFileOperationsToFileToolsOverShell) {
         GaiaAgent::Options o = optionsFor(w);
         o.documentsOff = true;
         GaiaAgent agent(cfgFor(mock), o);
+        EXPECT_EQ(agent.documents(), nullptr);
+        EXPECT_FALSE(agent.toolRegistry().hasTool("query_documents"));
         const std::string prompt = agent.systemPrompt();
+        EXPECT_EQ(prompt.find("query_documents"), std::string::npos) << prompt;
         EXPECT_NE(prompt.find("file_read and file_search"), std::string::npos) << prompt;
         EXPECT_NE(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
         EXPECT_EQ(prompt.find("file_read, file_search and the document tools"), std::string::npos) << prompt;

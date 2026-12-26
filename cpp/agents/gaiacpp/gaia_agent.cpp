@@ -117,7 +117,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
         automations_->setChatSession(options_.sessionId);
     }
-    if (options_.documents) {
+    // An explicit off switch takes precedence over the default capabilities,
+    // even for callers that only set documentsOff or visionOff.
+    if (options_.documents && !options_.documentsOff) {
         EmbedFunction embed;
         if (!options_.embeddingModel.empty()) {
             embedClient_ = std::make_unique<LemonadeClient>();
@@ -1286,7 +1288,7 @@ void GaiaAgent::registerTools() {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     });
     if (code_) registerCodeTools(ws);
-    if (options_.vision) registerVisionTool(ws);
+    if (options_.vision && !options_.visionOff) registerVisionTool(ws);
     {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
