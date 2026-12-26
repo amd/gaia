@@ -109,6 +109,7 @@ describe('ConnectorsSection groups', () => {
         expect(group('Tools and services').querySelector('.settings-disclosure-count')).toHaveTextContent('1');
         fireEvent.click(within(connected).getByRole('button', { name: /^Git\b(?!Hub)/ }));
         fireEvent.click(within(connected).getByRole('button', { name: 'Disconnect' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
 
         // Focus is read in the commit that moves the tile, not a task later.
         let focusedAtMove: Element | null = null;
