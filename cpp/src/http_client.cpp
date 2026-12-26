@@ -711,22 +711,24 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
         cli.set_max_timeout(static_cast<time_t>(limits.totalTimeoutSec) * 1000 + 50);
     }
     std::string received;
+    bool replyBegan = false;
     bool late = false;
     bool over = false;
     httplib::Result result = cli.Post(t.path, hdrs, body, contentType, [&](const char* data, std::size_t n) {
+        replyBegan = true;
         late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
         over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
         if (late || over) return false;
         received.append(data, n);
         return true;
     });
-    if (late) {
-        throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
+    // Either timer may notice first, so what arrived decides what is said, not which one did.
+    if (limits.totalTimeoutSec > 0 && !result && replyBegan && !over && std::chrono::steady_clock::now() >= deadline) {
+        throw HttpError("POST " + t.url + " failed: the reply had started but was not finished " +
                             std::to_string(limits.totalTimeoutSec) +
-                            "s after the request was sent, so it was given up on (the server "
-                            "kept sending without finishing). Check that the service at this "
-                            "URL is working, then try again.",
-                        t.url);
+                            "s after the request was sent, so it was given up on. Try again; if it keeps "
+                            "happening, check the service at this URL.",
+                        t.url, 0, "", false, "", TransportFailure::Timeout);
     }
     if (over) {
         throw HttpError("POST " + t.url + " stopped: the reply is larger than the " +
