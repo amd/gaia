@@ -549,12 +549,6 @@ class FailedRedemption(BaseModel):
     address: str        # the device's home-network IPv4 address
     reason: Literal["expired", "used", "wrong", "closed", "rate_limited"]
 
-class AwayRouteStatus(BaseModel):
-    kind: Literal["tailnet"]
-    on: bool
-    origin: Optional[str] = None      # while on
-    error_code: Optional[str] = None  # e.g. no_tailscale_address
-
 class DeviceAccessStatus(BaseModel):
     listening: bool
     waiting_for_home: bool = False  # left on, waiting for a home network
@@ -566,11 +560,10 @@ class DeviceAccessStatus(BaseModel):
     idle_expiry_days: int
     pending_expiry_minutes: int
     failed_redemptions: List[FailedRedemption]  # the last 20
-    routes: List[AwayRouteStatus]
     routes: List[AwayRouteStatus]  # each away route: today, tailnet
 
 class AwayRouteStatus(BaseModel):
-    kind: Literal["tailnet", "relay"]
+    kind: Literal["tailnet"]
     on: bool
     wanted: bool = False  # turned on by the PC; with on false, waiting for Tailscale
     origin: Optional[str] = None
@@ -2297,8 +2290,6 @@ one else's:
     failed redemptions with their `reason`: `expired` (the code timed out),
     `used` (it was already redeemed, or the window closed after the first
     pairing), `wrong` (it matches no open window), `closed` (no window is
-    open) or `rate_limited`. The PC or an allowed device; a device gets
-    `error_detail` as a fixed message that names no PC path.
     open) or `rate_limited`. The PC or an allowed device; a device sees
     `error_detail` as a pointer to the PC, never its PC-side text. `routes` lists each away route (a way
     off the home network) with whether it is on. The one route is `tailnet`
@@ -2333,22 +2324,17 @@ one else's:
   </Accordion>
 
   <Accordion title="POST /api/devices/routes/{kind}">
-    Turn an away route on (`tailnet`), and keep it on after a restart. Returns
-    the status. **409** with `code` `listener_off` while the listener is off,
-    or `no_tailscale_address` when Tailscale isn't up on the PC; **404** for a
-    kind GAIA doesn't have. PC-only.
-    Also let paired devices reach the PC over an away route (`tailnet`), and
-    keep it on after a restart (waiting, `wanted` without `on`, until
-    Tailscale starts): `DeviceAccessStatus` out. **409** with `code`
-    `listener_off` while the listener is off, or `no_tailscale_address` when
-    Tailscale isn't running on the PC. Pairing still happens on the home
-    network only. PC-only.
+    Let paired devices reach the PC over an away route (`tailnet`), and keep it
+    on after a restart (waiting, `wanted` without `on`, until Tailscale
+    starts). Returns the status. **409** with `code` `listener_off` while the
+    listener is off, or `no_tailscale_address` when Tailscale isn't running on
+    the PC; **422** for a kind GAIA doesn't have. Pairing still happens on the
+    home network only. PC-only.
   </Accordion>
 
   <Accordion title="DELETE /api/devices/routes/{kind}">
-    Turn an away route off, and keep it off. Returns the status. PC-only.
-    Turn the away route off, also while it is waiting for Tailscale, and keep
-    it off after a restart. PC-only.
+    Turn an away route off, also while it is waiting for Tailscale, and keep it
+    off after a restart. Returns the status. PC-only.
   </Accordion>
 
   <Accordion title="POST /api/devices/pairing">
