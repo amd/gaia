@@ -323,6 +323,98 @@ def test_changed_fact_reaches_classifier_before_closer_restatements(stores, run)
     assert store.get_item(ids[old])["superseded_by"] == ids[new]
 
 
+@pytest.mark.parametrize("run", [_run_agent, _run_router])
+@pytest.mark.parametrize("history", [0, 1500])
+@pytest.mark.parametrize(
+    "old,new,cosine,old_position,new_position",
+    [
+        (
+            "My team standup is at 9:35 am.",
+            "Update: my team standup is at 10:20 am.",
+            0.8203,
+            0.15,
+            0.75,
+        ),
+        (
+            "The default model I test with is Juniper-9B.",
+            "Update: the default model I test with is Yarrow-8B.",
+            0.7356,
+            0.27,
+            0.84,
+        ),
+    ],
+)
+def test_explicit_revision_reaches_both_paths_even_after_newer_chats(
+    stores, run, history, old, new, cosine, old_position, new_position
+):
+    store = stores("revision")
+    ids = _seed(store, [(old, OLD, 0), (new, NEW, 1)])
+    _set_similarity(store, ids[new], cosine)
+    if history:
+        # The benchmark backdates both versions into an existing history.
+        with store._lock, store._conn:
+            store._conn.executemany(
+                "INSERT INTO knowledge (id, category, content, created_at, updated_at, "
+                "embedding) VALUES (?, 'note', ?, ?, ?, ?)",
+                [
+                    (str(i), f"Note {i}", f"{i:05d}", f"{i:05d}", bytes(4 * DIM))
+                    for i in range(history)
+                ],
+            )
+            # Newer notes can match both the revision label and all topic
+            # words. They must not consume the bounded fact search.
+            store._conn.execute(
+                "UPDATE knowledge SET content=? WHERE category='note'",
+                (f"Updated notes about {old}",),
+            )
+            # An unrelated recent note has the same vector as the revision.
+            # Pulling historical hits into the regular neighbour search would
+            # send this spurious second pair to the classifier.
+            store._conn.execute(
+                "UPDATE knowledge SET embedding = (SELECT embedding FROM knowledge "
+                "WHERE id=?) WHERE id=?",
+                (ids[new], str(history - 1)),
+            )
+            store._conn.execute(
+                "INSERT INTO knowledge_fts (rowid, content, category) "
+                "SELECT rowid, content, category FROM knowledge WHERE category='note'"
+            )
+            for text, position in [(old, old_position), (new, new_position)]:
+                stamp = f"{int(position * history):05d}"
+                store._conn.execute(
+                    "UPDATE knowledge SET created_at=?, updated_at=? WHERE id=?",
+                    (stamp, stamp, ids[text]),
+                )
+        recent = store.get_items_for_reconciliation(limit=RECONCILE_CANDIDATE_LIMIT)
+        assert not set(ids.values()).intersection(row["id"] for row in recent)
+
+    def classify(prompt):
+        assert old in prompt and new in prompt
+        return '{"relationship": "contradict"}'
+
+    result = run(store, classify, max_pairs=2)[0]
+    assert result["contradicted"] == result["pairs_checked"] == 1
+    assert store.get_item(ids[old])["superseded_by"] == ids[new]
+
+
+def test_latest_statement_beats_two_closer_stale_values(stores):
+    store = stores("timeline")
+    latest = "My standup is at 10:15"
+    ids = _seed(
+        store,
+        [
+            ("My standup is at 8:30", "2024-01-01", 0),
+            ("My standup is at 9:05", OLD, 0),
+            (latest, NEW, 1),
+        ],
+    )
+    _set_similarity(store, ids[latest], 0.75)
+    classify = MagicMock(return_value='{"relationship": "neutral"}')
+    reconcile_memories(store, classify, max_pairs=1)
+    classify.assert_called_once()
+    assert latest in classify.call_args.args[0]
+
+
 def test_a_repeated_template_cannot_crowd_out_another_change(stores):
     store = stores("templates")
     old, new = "My standup is at 9:05", "My standup is at 10:15"
@@ -351,6 +443,13 @@ def test_a_repeated_template_cannot_crowd_out_another_change(stores):
         ("My standup is at 9:05", "Your standup is at 9:05", 0.83, 0),
         ("My standup is at 9:05", "My standup starts at 9:05", 0.83, 0),
         ("Sam likes coffee", "Pat likes coffee", 0.83, 0),
+        ("I deploy to amber-east.", "Correction: I deploy to dune-west.", 0.76, 1),
+        ("My shift starts at 9:30 pm.", "Update: my shift starts at 8:45 pm.", 0.79, 1),
+        ("My shift is at 8:00 am.", "Update: my shift is at 8:00 pm.", 0.78, 1),
+        ("The CPU uses build-32.", "Update: the GPU uses build-64.", 0.81, 0),
+        ("Project A uses leaf-2.", "Update: project B uses leaf-4.", 0.83, 0),
+        ("My team uses Juniper-9B.", "Update: my team uses Juniper-9B.", 0.78, 0),
+        ("I live in Denver.", "The update: I live in Seattle.", 0.83, 0),
     ],
 )
 def test_only_plausible_value_changes_get_the_lower_threshold(
@@ -383,6 +482,23 @@ def test_changed_value_never_expands_to_other_scopes(stores, other):
     classify = MagicMock()
     assert reconcile_memories(store, classify)["pairs_checked"] == 0
     classify.assert_not_called()
+
+
+def test_historical_lookup_limits_hits_and_excludes_unrelated_or_private_rows(stores):
+    store = stores("bounded")
+    for n in range(12):
+        kid = store.store(category="fact", content=f"Update: Project {n} uses Kit-4")
+        store.store_embedding(kid, _embedding_to_blob(_axis(0)))
+    assert len(store.get_reconciliation_matches(limit=3)) == 3
+    assert len(store.get_reconciliation_matches(("project", "uses"), limit=4)) == 4
+
+    for n, options in enumerate([{"sensitive": True}, {"category": "note"}]):
+        kid = store.store(
+            content=f"Update: my record is {n}",
+            **{"category": "fact", **options},
+        )
+        store.store_embedding(kid, _embedding_to_blob(_axis(0)))
+    assert not store.get_reconciliation_matches(("record",), limit=8)
 
 
 def test_startup_reads_only_the_recent_window_without_sorting_the_store(stores):

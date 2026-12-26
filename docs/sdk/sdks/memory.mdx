@@ -522,9 +522,9 @@ On startup, after decay and before consolidation, reconciliation checks for conf
 **Returns:** `{"pairs_checked": int, "reinforced": int, "contradicted": int, "weakened": int, "neutral": int}`
 
 **Process:**
-1. Read the 200 most recently updated eligible memories with embeddings.
-2. Check likely value changes first. Two non-sensitive facts or preferences in the same context with the same entity tag can qualify at cosine similarity 0.70 when their wording matches apart from the final value, filler words and “now”. For example, “my standup is at 9:05” and “my standup is now at 10:15” can reach the model even when closer matches exist.
-3. Also consider ordinary matches among each row's five nearest search results at cosine similarity 0.85 or higher.
+1. Read the 200 most recently updated eligible memories with embeddings. Ordinary comparisons use each row's five nearest results at cosine similarity 0.85 or higher.
+2. Check likely value changes at cosine similarity 0.70 or higher. The two facts or preferences must be non-sensitive and share a context, entity tag and topic. “My standup is at 9:05 am” and “Update: my standup is now at 10:15 am” qualify. The comparison ignores a leading “Update:” or “Correction:”, filler words and “now”. It treats a time with am/pm or a hyphenated identifier as one final value. Arbitrary multi-word changes still use ordinary similarity.
+3. When the window fills, full-text search also checks up to 20 hits for explicit revision labels and up to eight hits per topic. This can find older versions even when both predate the window. Only matching value changes qualify from that search.
 4. Skip previously checked pairs. The model classifies each remaining pair within the budget.
 
 | Relationship | Action |
@@ -534,7 +534,7 @@ On startup, after decay and before consolidation, reconciliation checks for conf
 | **weaken** | Reduce confidence of the older item by 0.1 |
 | **neutral** | No action (similar words, different topics) |
 
-Each pass makes at most `max_pairs` classification calls. The closest possible update for each topic goes first. Other pairs follow in order of similarity.
+Each pass makes at most `max_pairs` classification calls. Each topic gets priority for the closest match to its newest eligible statement. Other pairs follow in order of similarity.
 
 ### Lifecycle Hooks
 

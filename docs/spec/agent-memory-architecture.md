@@ -807,7 +807,7 @@ The Mem0-style extraction only sees the current conversation + top-10 existing i
 
 On startup, after confidence decay and before consolidation, run a reconciliation pass over `EXTRACTABLE_CATEGORIES` only. Trusted system, profile, and permission rows are excluded before model classification; recall confidence bookkeeping is unchanged:
 
-1. **Find candidates** in the 200 most recently updated active rows with embeddings. Consider each row's five nearest search results at cosine similarity 0.85 or higher. Also look for non-sensitive facts or preferences in the same context with the same entity tag whose wording differs only in the final value after removing filler words and “now”. These pairs qualify at 0.70 even outside the nearest results.
+1. **Find candidates** in the 200 most recently updated active rows with embeddings. Consider each row's five nearest results at cosine similarity 0.85 or higher. Non-sensitive facts or preferences in the same context with the same entity tag qualify at 0.70 if they differ only in their final value after removing “Update:” or “Correction:” at the start, filler words and “now”. Times with am/pm and hyphenated identifiers each count as one value. For a full window, the full-text index also supplies up to 20 revision-label hits and eight hits per topic. Older matches participate only in scoped value comparisons.
 2. **Classify each pair** with a single model call.
 
 ```
@@ -825,7 +825,7 @@ Item B (stored {date_b}): {content_b}
 | **weaken** | Reduce confidence of the older item by 0.1 (it may be partially outdated) |
 | **neutral** | No action (similar words but different topics) |
 
-3. **Limit startup work** to 20 model calls. Skip pairs already recorded in `metadata.reconciled_with` before applying the budget. Check the most similar potential update for each topic first, then rank remaining pairs by similarity.
+3. **Limit startup work** to 20 model calls. Skip pairs already recorded in `metadata.reconciled_with` before applying the budget. First check the closest match to the newest eligible statement for each topic. Use creation time because recording a verdict changes the update time. Rank remaining pairs by similarity.
 
 ### Why This Matters
 

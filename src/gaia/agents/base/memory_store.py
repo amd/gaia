@@ -307,6 +307,8 @@ DEDUP_OVERLAP_THRESHOLD: float = 0.8
 #: same words in either are one memory.
 INTERCHANGEABLE_CATEGORIES: frozenset = frozenset({"fact", "preference"})
 
+RECONCILE_LABELS = ("update", "correction")
+
 #: Share of the *larger* word set two memories must share to be the same
 #: memory, so "prefers dark roast coffee" is not "prefers dark mode".
 FORGOTTEN_OVERLAP_THRESHOLD: float = 0.7
@@ -4065,6 +4067,38 @@ class MemoryStore:
                     exc,
                 )
         return {"backfilled": backfilled, "total_without": total_without}
+
+    def get_reconciliation_matches(
+        self, words: Tuple[str, ...] = (), *, limit: int
+    ) -> List[Dict]:
+        """Read bounded FTS hits for an explicit revision or its topic words.
+
+        Limit the posting list before fetching blobs. The caller still checks
+        the exact wording, entity, context and cosine before classification.
+        """
+        if words:
+            query = _sanitize_fts5_query(" ".join(words))
+            if not query:
+                return []
+        else:
+            query = " OR ".join(f'^"{label}"' for label in RECONCILE_LABELS)
+        categories = sorted(INTERCHANGEABLE_CATEGORIES)
+        # Filter before LIMIT too. A burst of notes headed "Updated" can
+        # otherwise exhaust every hit for "Update" in the stemmed index.
+        types = " OR ".join(f'"{category}"' for category in categories)
+        match = f"content : ({query}) AND category : ({types})"
+        placeholders = ", ".join("?" for _ in categories)
+        sql = f"""
+            SELECT {self._KNOWLEDGE_COLS_WITH_EMBEDDING} FROM knowledge
+            WHERE rowid IN (
+                SELECT rowid FROM knowledge_fts
+                WHERE knowledge_fts MATCH ? ORDER BY rowid DESC LIMIT ?
+            ) AND superseded_by IS NULL AND embedding IS NOT NULL
+            AND sensitive = 0 AND category IN ({placeholders})
+        """
+        with self._locked():
+            rows = self._conn.execute(sql, (match, limit, *categories))
+            return [self._row_to_knowledge_dict_with_embedding(row) for row in rows]
 
     def get_items_for_reconciliation(
         self, context: str | None = None, limit: int = 100
