@@ -165,6 +165,8 @@ func (m ChatModel) statusHints() []hint {
 		} else {
 			hints = append(hints, hint{text: "answer above", rank: rankInterrupt})
 		}
+	} else if m.trustAsk != "" {
+		hints = append(hints, hint{text: "answer above", rank: rankInterrupt})
 	} else if m.warming && !m.warmHidden {
 		// Esc does not cancel here — it shows the chat; see warmup.go.
 		hints = append(hints,
@@ -274,7 +276,7 @@ func (m ChatModel) hintBudget() int {
 		AgentName:        m.agentLabel(),
 		Connected:        m.connected,
 		Streaming:        m.streaming,
-		AwaitingDecision: m.confirmation != nil && m.confirmation.Pending(),
+		AwaitingDecision: m.trustAsk != "" || (m.confirmation != nil && m.confirmation.Pending()),
 	}, m.width)
 }
 

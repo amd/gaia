@@ -273,6 +273,9 @@ type ChatModel struct {
 	// not to the composer.
 	question *components.QuestionModel
 
+	// trustAsk is the project the start-up trust question is about, or "".
+	trustAsk string
+
 	// questionViewLine/questionViewLines/questionViewWidth locate m.question's
 	// rendered block within the viewport's CONTENT (not the screen) — the
 	// content-line it starts on, how many lines it spans, and how wide it
@@ -1451,6 +1454,10 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// other key passes through untouched so scrolling and typing still work.
 	if msg.Type == tea.KeyEsc && (m.memoryView != nil || m.memoryLoading) {
 		return m.dismissMemoryView(), nil
+	}
+
+	if m.trustAsk != "" && m.confirmation == nil && msg.Type != tea.KeyCtrlC {
+		return m.handleTrustKey(msg)
 	}
 
 	// Shift+Tab cycles the permission mode from anywhere a question or the
@@ -2852,6 +2859,11 @@ func (m *ChatModel) updateViewport() {
 	// user's seat: 442s of `● GAIA streaming` and no visible prompt,
 	// indistinguishable from a hang, ended only by Esc.
 
+	if m.trustAsk != "" {
+		sb.WriteString(components.TrustQuestion(m.trustAsk, m.cardWidth()))
+		sb.WriteString("\n")
+	}
+
 	if m.question != nil {
 		// Recorded before writing it: questionRowAt (questionmouse.go) needs
 		// exactly where this block starts within the content, and that
@@ -3288,7 +3300,7 @@ func (m *ChatModel) liveRegionView() string {
 // awaitingUser reports whether the turn is blocked on a confirmation or a
 // question the user has not answered yet.
 func (m ChatModel) awaitingUser() bool {
-	return (m.confirmation != nil && m.confirmation.Pending()) || m.question != nil
+	return (m.confirmation != nil && m.confirmation.Pending()) || m.question != nil || m.trustAsk != ""
 }
 
 // anyCompleted reports whether anything in the log has actually finished — the
@@ -3868,7 +3880,7 @@ func (m ChatModel) renderStatusBar() string {
 		AgentName:        m.agentLabel(),
 		Connected:        m.connected,
 		Streaming:        m.streaming,
-		AwaitingDecision: m.confirmation != nil && m.confirmation.Pending(),
+		AwaitingDecision: m.trustAsk != "" || (m.confirmation != nil && m.confirmation.Pending()),
 		Preparing:        m.warming || m.startup.inFlight,
 	}
 	barState.Hint = fitHints(m.statusHints(), m.hintBudget())

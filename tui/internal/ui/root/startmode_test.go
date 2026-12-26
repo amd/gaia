@@ -211,11 +211,10 @@ func TestAnUntrustedProjectStartsInAsk(t *testing.T) {
 				t.Helper()
 				m := launched(t, fresh(false), catalog.FlagshipID)
 				wantMode(t, m, want)
-				said := false
-				for _, msg := range m.chat.Messages() {
-					said = said || strings.Contains(msg.Content, "type /trust")
+				if asked := asksTrust(m); asked != (decision == "" && tc.Asks) {
+					t.Errorf("%q: asks about the project: %v", decision, asked)
 				}
-				if said != (want == onAsk) {
+				if said := says(m, "type /trust"); said != (decision == "declined") {
 					t.Errorf("%q: names /trust: %v, in %s", decision, said, want)
 				}
 			}
@@ -232,7 +231,13 @@ func TestAnUntrustedProjectStartsInAsk(t *testing.T) {
 			if err := os.Remove(filepath.Join(home, "project_trust.json")); err != nil {
 				t.Fatal(err)
 			}
-			wantMode(t, typeTrust(t, launched(t, fresh(false), catalog.FlagshipID)), onAcceptEdits)
+			m := launched(t, fresh(false), catalog.FlagshipID)
+			if tc.Asks {
+				m = tapKey(m, "y")
+			} else {
+				m = typeTrust(t, m)
+			}
+			wantMode(t, m, onAcceptEdits)
 			for key := range savedTrust(t, home) {
 				if real, _ := filepath.EvalSymlinks(saved); !strings.EqualFold(key, real) {
 					t.Errorf("/trust saved %q, `gaia trust add` saves %q", key, real)
@@ -242,10 +247,118 @@ func TestAnUntrustedProjectStartsInAsk(t *testing.T) {
 	}
 }
 
+func tapKey(m FlagshipModel, key string) FlagshipModel {
+	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	switch key {
+	case "esc":
+		msg = tea.KeyMsg{Type: tea.KeyEsc}
+	case "enter":
+		msg = tea.KeyMsg{Type: tea.KeyEnter}
+	}
+	updated, _ := m.chat.Update(msg)
+	c := updated.(chat.ChatModel)
+	m.chat = &c
+	return m
+}
+
+func screenAt(m FlagshipModel, width int) string {
+	updated, _ := m.chat.Update(tea.WindowSizeMsg{Width: width, Height: 32})
+	return ansi.Strip(updated.(chat.ChatModel).View())
+}
+
+func asksTrust(m FlagshipModel) bool {
+	return strings.Contains(screenAt(m, 110), "Trust this project?")
+}
+
+// guided is a project with instructions of its own and no saved answer.
+func guided(t *testing.T, config string) (home, project string) {
+	t.Helper()
+	home, project = startHome(t, config)
+	writeFile(t, filepath.Join(project, "AGENTS.md"), "x")
+	return home, project
+}
+
+func TestTheTrustQuestionTakesOneKey(t *testing.T) {
+	for _, tc := range []struct {
+		key, saved, mode, next string
+		asksAgain              bool
+	}{
+		{"y", "trusted", onAcceptEdits, onAcceptEdits, false},
+		{"Y", "trusted", onAcceptEdits, onAcceptEdits, false},
+		{"n", "declined", onAsk, onAsk, false},
+		{"esc", "", onAsk, onAsk, true},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			home, _ := guided(t, "")
+			m := tapKey(launched(t, fresh(false), catalog.FlagshipID), tc.key)
+			if asksTrust(m) {
+				t.Error("the question is still up")
+			}
+			wantMode(t, m, tc.mode)
+			got := ""
+			for _, answer := range savedTrust(t, home) {
+				got = answer["decision"]
+			}
+			if got != tc.saved {
+				t.Errorf("saved %q, want %q", got, tc.saved)
+			}
+			next := launched(t, fresh(false), catalog.FlagshipID)
+			wantMode(t, next, tc.next)
+			if asksTrust(next) != tc.asksAgain {
+				t.Errorf("the next session asks again: %v", !tc.asksAgain)
+			}
+		})
+	}
+}
+
+// A message typed before the question was read must not answer it.
+func TestOtherKeysDoNotAnswerTheTrustQuestion(t *testing.T) {
+	home, _ := guided(t, "")
+	m := launched(t, fresh(false), catalog.FlagshipID)
+	for _, key := range []string{"h", "i", "enter", "a", "1", "/"} {
+		m = tapKey(m, key)
+	}
+	updated, _ := m.chat.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y"), Paste: true})
+	c := updated.(chat.ChatModel)
+	m.chat = &c
+	m = pressShiftTab(m)
+	wantMode(t, m, onAsk)
+	if !asksTrust(m) || len(savedTrust(t, home)) != 0 {
+		t.Error("something other than y, n or Esc answered")
+	}
+}
+
+func TestNoTrustQuestionWhereTheModeIsAlreadyChosen(t *testing.T) {
+	for name, config := range map[string]string{"ask_mode": `{"ask_mode": true}`, "full access": ""} {
+		guided(t, config)
+		if asksTrust(launched(t, fresh(name == "full access"), catalog.FlagshipID)) {
+			t.Errorf("%s: asks anyway", name)
+		}
+	}
+}
+
+func TestTheTrustQuestionFitsNarrowWindows(t *testing.T) {
+	guided(t, "")
+	m := launched(t, fresh(false), catalog.FlagshipID)
+	for _, width := range []int{40, 80, 110} {
+		screen := screenAt(m, width)
+		for _, want := range []string{"Trust this project?", "y yes", "n no", "esc not now", "waiting for your"} {
+			if !strings.Contains(screen, want) {
+				t.Errorf("%d columns: no %q in\n%s", width, want, screen)
+			}
+		}
+		for _, line := range strings.Split(screen, "\n") {
+			if ansi.StringWidth(line) > width {
+				t.Errorf("%d columns: %q is too wide", width, line)
+			}
+		}
+	}
+}
+
 // A start-up note must not take the welcome screen, and its suggestions, away.
 func TestStartupNotesKeepTheWelcome(t *testing.T) {
-	_, project := startHome(t, "")
-	writeFile(t, filepath.Join(project, "package.json"), "{}")
+	home, project := startHome(t, "")
+	trustAnswer(t, home, project, "declined")
 	for _, width := range []int{80, 110} {
 		m := fresh(false)
 		m.launchNotice = "Something about this launch."
@@ -369,9 +482,13 @@ func TestTrustIsRefused(t *testing.T) {
 		"in an agent's own shell": func(string) { t.Setenv("GAIA_AGENT_CHILD", "1") },
 	} {
 		home, project := startHome(t, "")
-		writeFile(t, filepath.Join(project, "package.json"), "{}")
+		writeFile(t, filepath.Join(project, "AGENTS.md"), "x")
 		set(home)
-		m := typeTrust(t, launched(t, fresh(false), catalog.FlagshipID))
+		m := launched(t, fresh(false), catalog.FlagshipID)
+		if asksTrust(m) {
+			m = tapKey(m, "y")
+		}
+		m = typeTrust(t, m)
 		wantMode(t, m, onAsk)
 		if saved := savedTrust(t, home); len(saved) != 0 {
 			t.Errorf("%s: saved %v", name, saved)

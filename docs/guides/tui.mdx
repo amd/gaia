@@ -1035,9 +1035,11 @@ without a question and still asks before commands and anything risky. It starts 
 
 - the `ask_mode` setting is on (`gaia config set ask_mode true`)
 - you started it in your home folder or a drive root
-- the folder is a code project you haven't trusted. Type `/trust` to trust it: the
-  session switches to `accept edits` right away, later ones start in it, and GAIA
-  can use the project's own instructions and skills. `gaia trust forget` undoes it
+- the project has its own instructions for AI agents (`CLAUDE.md`, `AGENTS.md` or a
+  `.claude` folder) and you haven't trusted it. GAIA asks once, when you start it
+  there: `y` switches to `accept edits` and lets GAIA use the project's instructions
+  and skills, `n` keeps `ask`, and `Esc` keeps `ask` this time and asks again next
+  time. `/trust` changes a no, and `gaia trust forget` forgets your answer
 - GAIA can't read `project_trust.json`, where your answers about folders are saved. A
   note names the file: fix it, or delete it to forget every answer
 - GAIA runs through the background service, which has no `accept edits`

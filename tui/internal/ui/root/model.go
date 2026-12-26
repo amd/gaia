@@ -779,12 +779,16 @@ func startMode(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
 	if err != nil || agent.ID != catalog.FlagshipID {
 		return c
 	}
-	acceptEdits, note := preflight.ReadStartMode(folder)
-	if acceptEdits {
+	start := preflight.ReadStartMode(folder)
+	switch {
+	case start.AcceptEdits:
 		return c.StartInAcceptEdits()
-	}
-	if note != "" && c.CanStartInAcceptEdits() {
-		return c.WithNotice(note)
+	case !c.CanStartInAcceptEdits():
+		return c
+	case start.AskTrust != "":
+		return c.AskingTrust(start.AskTrust)
+	case start.Note != "":
+		return c.WithNotice(start.Note)
 	}
 	return c
 }

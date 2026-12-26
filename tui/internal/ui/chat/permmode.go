@@ -5,6 +5,7 @@ package chat
 
 import (
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -229,15 +230,23 @@ func (m ChatModel) CanStartInAcceptEdits() bool {
 // trustProject is /trust: it remembers that the person trusts this project and
 // gives the session the mode a trusted project starts in, without a restart.
 func (m ChatModel) trustProject() (tea.Model, tea.Cmd) {
+	return m.saveTrust(true)
+}
+
+func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 	folder, err := os.Getwd()
 	if err != nil {
 		return m.statusNote("Could not tell which folder this session runs in: " + err.Error()), nil
 	}
-	project, err := preflight.TrustProject(folder)
+	project, err := preflight.SaveProjectTrust(folder, trusted)
 	if err != nil {
-		return m.statusNote("Could not trust this project: " + err.Error()), nil
+		return m.statusNote("Could not save your answer about this project: " + err.Error()), nil
 	}
-	if acceptEdits, _ := preflight.ReadStartMode(folder); acceptEdits {
+	if !trusted {
+		return m.statusNote("Saving files asks first here, and GAIA won't load this project's instructions or skills. " +
+			"To change that, type /trust."), nil
+	}
+	if preflight.ReadStartMode(folder).AcceptEdits {
 		m = m.StartInAcceptEdits()
 	}
 	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
@@ -252,11 +261,33 @@ func (m ChatModel) trustProject() (tea.Model, tea.Cmd) {
 	return m.statusNote(note + " gaia trust forget undoes it."), nil
 }
 
+// AskingTrust puts the question about project up before the first message. The
+// session asks before saving until it is answered.
+func (m ChatModel) AskingTrust(project string) ChatModel {
+	m.trustAsk = project
+	return m
+}
+
+// handleTrustKey answers the start-up trust question. Only its own keys do
+// anything, so a message typed too early can't end in an Enter that trusts.
+func (m ChatModel) handleTrustKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	answer := strings.ToLower(msg.String())
+	if msg.Paste || (answer != "y" && answer != "n" && answer != "esc") {
+		return m, nil
+	}
+	m.trustAsk = ""
+	if answer == "esc" {
+		return m.statusNote("Saving files asks first in this session. To trust this project, type /trust."), nil
+	}
+	return m.saveTrust(answer == "y")
+}
+
 // WithModeOf carries the mode of the chat this one replaces, so restarting the
 // agent never changes it. sameSession also carries that full access was
 // confirmed; another chat explains it again.
 func (m ChatModel) WithModeOf(old ChatModel, sameSession bool) ChatModel {
 	m.fullAccessUnlocked = m.fullAccessUnlocked || (sameSession && old.fullAccessUnlocked)
+	m.trustAsk = old.trustAsk
 	switch old.permissionMode() {
 	case modeAcceptEdits:
 		return m.StartInAcceptEdits()

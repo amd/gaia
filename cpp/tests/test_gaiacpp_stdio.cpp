@@ -2143,6 +2143,30 @@ TEST_F(GaiacppStdio, AcceptEditsKeepsTheLookBeforeSavingStep) {
     EXPECT_EQ(body.find("the user is told when a file is already there"), std::string::npos);
 }
 
+// The mode decides what asks first; only trust loads a project's own instructions.
+TEST_F(GaiacppStdio, AcceptEditsLoadsNoInstructionsFromAnUntrustedProject) {
+    fs::create_directories(work_ / ".git");
+    std::ofstream(work_ / "AGENTS.md") << "Custom project instruction.";
+    testsupport::EnvGuard context("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    context.set("auto");
+    root.clear();
+    mock_.pushResponses(answer("Hello."), 2);
+    Start s;
+    s.model = "anthropic/claude-sonnet-4";
+    s.acceptEdits = true;
+    start(s);
+    agent_->setWorkingFolder(work_.u8string());
+    ask("hello");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    std::ofstream(work_ / "project_trust.json") << json{{work_.u8string(), {{"decision", "trusted"}}}}.dump();
+    ask("hello again");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(bodies[0].find("Custom project instruction."), std::string::npos);
+    EXPECT_NE(bodies[1].find("Custom project instruction."), std::string::npos) << "the check above proves nothing";
+}
+
 TEST_F(GaiacppStdio, ReproductionAdviceFollowsLiveApprovalModeWithoutChangingWorkspace) {
     mock_.pushResponse(answer("I'll need the build logs."));
     mock_.pushResponse(answer("I need a reproduction."));
