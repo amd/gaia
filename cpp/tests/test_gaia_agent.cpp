@@ -10750,6 +10750,45 @@ TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryTool
     EXPECT_EQ(onTools.count("update_memory"), 0u);
 }
 
+TEST(GaiaAgentTest, ForgetEverythingOffersOnlyTheUndoAvailableInThisChat) {
+    testsupport::EnvGuard project("GAIA_PROJECT_CONTEXT"), learning("GAIA_NO_LEARNED_SKILLS"),
+        discovery("GAIA_DYNAMIC_TOOLS"), fast("GAIA_FAST");
+    fast.set("0");
+    project.set("off");
+    learning.clear();
+    for (const std::string mode : {"listed", "on-demand", "hidden", "withheld", "no-dispatch", "no-search"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        discovery.set(mode == "listed" || mode == "hidden" ? "0" : "1");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("forget_everything", json::object()));
+        mock.pushResponse(answer("Done."));
+        auto o = optionsFor(w);
+        o.skills = true;
+        o.learning = true;
+        auto cfg = cfgFor(mock);
+        cfg.featureTier = "full";
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, o);
+        agent.setAppSurface("agent_ui");
+        auto& tools = agent.toolRegistry();
+        ASSERT_TRUE(tools.isEnabled("undo_skill_changes"));
+        if (mode == "hidden") ASSERT_TRUE(tools.setListed("undo_skill_changes", false));
+        if (mode == "withheld") tools.withholdTools({"undo_skill_changes"});
+        if (mode == "no-dispatch") tools.withholdTools({"call_tool"});
+        if (mode == "no-search") tools.withholdTools({"search_tools"});
+        agent.processQuery("forget everything you know about me");
+
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        ASSERT_NE(bodies[1].find("Erased everything GAIA remembered"), std::string::npos);
+        EXPECT_EQ(tools.isListed("undo_skill_changes"), mode == "listed");
+        const bool reachable = mode == "listed" || mode == "on-demand";
+        EXPECT_EQ(bodies[1].find("To undo learned changes to a skill") != std::string::npos, reachable);
+        EXPECT_EQ(bodies[1].find("gaia skill deltas"), std::string::npos);
+    }
+}
+
 // A compact model is offered the forget tools: without them "forget everything you know about me"
 // runs nothing and the model claims memory was cleared while every fact stays on disk (#10933).
 TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
@@ -10774,6 +10813,7 @@ TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
     cfg.nativeToolCalls = NativeToolCalls::Always;
     ASSERT_TRUE(cfg.compactFeatures()) << "Gemma 4 E4B is a compact model";
     GaiaAgent agent(cfg, o);
+    agent.setAppSurface("agent_ui");
 
     const json r = agent.processQuery("forget everything you know about me");
     EXPECT_EQ(r["status"], "success") << r.dump();
@@ -10792,6 +10832,12 @@ TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
     }
     EXPECT_NE(bodies[1].find("Erased everything GAIA remembered"), std::string::npos)
         << "the tool result reached the model: " << bodies[1];
+
+    EXPECT_NE(bodies[1].find("Lessons learned for skills are kept"), std::string::npos);
+    EXPECT_NE(bodies[1].find("Chats in the sidebar"), std::string::npos);
+    EXPECT_EQ(bodies[1].find("gaia skill deltas"), std::string::npos);
+    EXPECT_EQ(bodies[1].find("To undo learned changes"), std::string::npos)
+        << "this agent has learning disabled";
 
     MemoryStore store(db.u8string());
     EXPECT_EQ(store.count(), 0u) << "forget_everything emptied the store, sensitive rows included";
@@ -11614,7 +11660,24 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
     missingSkillOpts.webTools = true;
     missingSkillOpts.skills = true;
     GaiaAgent missingSkillAgent(cfgFor(mock), missingSkillOpts);
-    EXPECT_THROW(missingSkillAgent.processQuery("/research RISC-V"), std::runtime_error);
+    const auto errorFor = [](GaiaAgent& agent) -> std::string {
+        try {
+            agent.processQuery("/research RISC-V");
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        ADD_FAILURE() << "Research ran without the required skill";
+        return {};
+    };
+    EXPECT_NE(errorFor(missingSkillAgent).find("gaia skill install"), std::string::npos);
+    missingSkillAgent.setAppSurface("agent_ui");
+    const auto missing = errorFor(missingSkillAgent);
+    EXPECT_NE(missing.find("Settings > Abilities > Skills"), std::string::npos);
+    EXPECT_EQ(missing.find("gaia skill install"), std::string::npos);
+    noSkillsAgent.setAppSurface("agent_ui");
+    const auto disabled = errorFor(noSkillsAgent);
+    EXPECT_NE(disabled.find("regular chat"), std::string::npos);
+    EXPECT_EQ(disabled.find("--no-skills"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, SlashSkillCommandActivatesClaudePluginSkillAndRespectsWithheldTools) {

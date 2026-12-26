@@ -228,6 +228,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
             skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
+            skills_->setAppGuidance(useAppGuidance());
             setSkillLoader(skills_.get());
         }
         loadSkillSet();
@@ -3268,11 +3269,19 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 " tool. Start a regular GAIA chat to research a topic.");
         }
         if (!skills_ || !options_.skills) {
+            if (appSurface_ == "agent_ui") {
+                throw std::runtime_error("Research needs skills, which are off for this chat. "
+                                         "You can still ask about the topic in regular chat.");
+            }
             throw std::runtime_error(
                 "Research needs the research-report skill, and skills are off for this run (--no-skills).");
         }
         skills_->refresh();
         if (!skills_->isLoaded("research-report") && !skills_->loadSkill("research-report")) {
+            if (appSurface_ == "agent_ui") {
+                throw std::runtime_error("Research couldn't load the research-report skill. "
+                                         "Check Settings > Abilities > Skills or ask about the topic in regular chat.");
+            }
             throw std::runtime_error(
                 "Research needs the research-report skill, and it could not be loaded. "
                 "Install it with `gaia skill install research-report`.");
@@ -3298,6 +3307,16 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // The desktop has no gaia command. Give the model the remedy this chat actually offers.
+    if (appSurface_ == "agent_ui" && name == "forget_everything" && result.is_object() &&
+        result.value("status", "") == "cleared") {
+        std::string message = "Erased everything GAIA remembered about you and your chats, past conversations "
+                              "included. Lessons learned for skills are kept. ";
+        if (canReachTool("undo_skill_changes")) {
+            message += "To undo learned changes to a skill, ask in chat and name the skill. ";
+        }
+        result["message"] = message + "Chats in the sidebar, including this one, stay until you delete them there.";
+    }
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && (!result.contains("cancelled") || result["cancelled"] == false) &&
         (!result.contains("executed") || result["executed"] == true) &&
@@ -10486,14 +10505,19 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     return announcedStepNote(reviewedPart(answer), seen);
 }
 
+bool GaiaAgent::canReachTool(const std::string& name) const {
+    if (!featureAvailable(name)) return false;
+    if (tools().isListed(name)) return true;
+    // Dynamic discovery can still reach a held-back tool. An explicitly
+    // hidden tool or an unavailable dispatcher must not prompt advice.
+    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
+           featureAvailable("search_tools") && tools().isListed("search_tools") &&
+           std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
+}
+
 bool GaiaAgent::canCheckGitHub() const {
     if (options_.webOff || !options_.webTools || (options_.internetOff && options_.internetOff->load())) return false;
-    const auto listed = [this](const char* name) { return featureAvailable(name) && tools().isListed(name); };
-    if (!listed("bash_execute") || !featureAvailable("check_cli_setup")) return false;
-    if (tools().isListed("check_cli_setup")) return true;
-    // On-demand tools remain callable through the registry's dispatcher.
-    return listed("call_tool") && listed("search_tools") &&
-           std::find(heldBackTools_.begin(), heldBackTools_.end(), "check_cli_setup") != heldBackTools_.end();
+    return featureAvailable("bash_execute") && tools().isListed("bash_execute") && canReachTool("check_cli_setup");
 }
 
 bool GaiaAgent::suggestTestRun() const {

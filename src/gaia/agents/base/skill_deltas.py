@@ -124,6 +124,10 @@ def sanitized(text: str) -> str:
 class DeltaRefused(ValueError):
     """A proposed delta was refused at write time. Never stored, never staged."""
 
+    def __init__(self, reason: str, *, cli_hint: str = ""):
+        self.reason = reason
+        super().__init__(f"{reason} {cli_hint}" if cli_hint else reason)
+
 
 @dataclass(frozen=True)
 class SkillDelta:
@@ -469,8 +473,8 @@ def validate_delta(
     if not isinstance(delta.payload, dict):
         raise DeltaRefused(
             f"delta payload is {type(delta.payload).__name__}, not an object. "
-            "Only a hand-edited or corrupted row reaches this; inspect it with "
-            "`gaia skill deltas <name> --json` and revert it."
+            "GAIA can't apply this damaged change. The original skill is unchanged.",
+            cli_hint="Inspect it with `gaia skill deltas <name> --json` and revert it.",
         )
 
     payload_size = sum(len(str(v)) for v in delta.payload.values())
@@ -545,7 +549,8 @@ def validate_delta(
             f"than the authored version, over the {MAX_OVERLAY_TOKENS}-token "
             "ceiling that keeps learning from becoming a permanent prompt tax. "
             "Retire an existing learned change, or replace a section instead of "
-            "adding to one (`gaia skill deltas <name>` lists what is stored)."
+            "adding to one.",
+            cli_hint="`gaia skill deltas <name>` lists what is stored.",
         )
 
 

@@ -122,13 +122,17 @@ def test_parse_status_defaults_the_stage_when_not_ready():
 
 
 def test_parse_status_unreadable_json_is_an_error():
-    with pytest.raises(sr.SetupError, match="unreadable JSON"):
+    with pytest.raises(sr.SetupError, match="unreadable JSON") as exc:
         sr.parse_status("{not json")
+    assert "Try again" in str(exc.value)
+    assert "gaia init" not in str(exc.value)
 
 
 def test_parse_status_no_json_names_the_last_line():
-    with pytest.raises(sr.SetupError, match="Traceback here"):
+    with pytest.raises(sr.SetupError, match="Traceback here") as exc:
         sr.parse_status("hello\nTraceback here\n\n")
+    assert "Try again" in str(exc.value)
+    assert "gaia init" not in str(exc.value)
 
 
 # ── check ──────────────────────────────────────────────────────────────────

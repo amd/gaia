@@ -520,7 +520,7 @@ class SkillManager:
         """Return the metadata-only skill for ``name`` (level 1)."""
         skills = self.discover()
         if name not in skills:
-            raise SkillNotFoundError(self._not_found_message(name))
+            raise self._not_found_error(name)
         return skills[name]
 
     def resolve_path(self, name: str) -> Path:
@@ -528,7 +528,7 @@ class SkillManager:
         skill = self.get(name)
         directory = skill.directory
         if directory is None:  # pragma: no cover - discovery always sets a path
-            raise SkillNotFoundError(self._not_found_message(name))
+            raise self._not_found_error(name)
         return directory
 
     def load(self, name: str) -> Skill:
@@ -652,13 +652,17 @@ class SkillManager:
     # Internals
     # ------------------------------------------------------------------
 
-    def _not_found_message(self, name: str) -> str:
+    def _not_found_error(self, name: str) -> SkillNotFoundError:
         folder = self.withheld_project_folder()
         if folder is not None and name in self.withheld_project_skills(folder):
-            return (
+            return SkillNotFoundError(
                 f"Skill {name!r} is in {folder / '.claude' / 'skills'}, but GAIA "
                 f"does not load skills from {folder}: the user has not trusted "
-                f"that folder. Tell the user; {untrusted_project_remedy(folder)}"
+                f"that folder. Tell the user; {untrusted_project_remedy(folder)}",
+                app_message=(
+                    f"GAIA can't load {name!r} because the project folder {folder} "
+                    "is untrusted. Choose a skill from a trusted source."
+                ),
             )
         known = sorted(self.discover())
         roots = ", ".join(str(r.path) for r in self.roots)
@@ -668,12 +672,18 @@ class SkillManager:
             f"Create one with 'gaia skill create {name}', import an existing folder "
             f"with 'gaia skill import <path>', or run 'gaia skill list'. See {DOCS_URL}"
         )
+        app_message = (
+            f"GAIA couldn't find a skill named {name!r}. Check the skill name."
+        )
         if self._errors:
             message += (
                 f" Note: {len(self._errors)} skill folder(s) failed to parse — run "
                 "'gaia skill list' to see them."
             )
-        return message
+            count = len(self._errors)
+            folders = "folder" if count == 1 else "folders"
+            app_message += f" GAIA couldn't read {count} skill {folders}."
+        return SkillNotFoundError(message, app_message=app_message)
 
 
 _DEFAULT_MANAGER: Optional[SkillManager] = None

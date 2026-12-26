@@ -1633,8 +1633,8 @@ def _validated_vector_query(
         raise RuntimeError(
             f"Query vector has {query.shape[1]} dimensions but the {index_label} "
             f"vector index has {index.d} — the index was built with a different "
-            "embedding model. Rebuild it (restart the agent, or re-run "
-            "`gaia memory` onboarding) so both sides use one embedder."
+            "embedding model. Restart GAIA to rebuild the index with the "
+            "current embedding model."
         )
     return query
 
@@ -4835,7 +4835,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             # System context exists but no personal memories yet: nudge the LLM.
             result = head + (
                 "\nNo personal memories stored yet."
-                " Run `gaia memory bootstrap` to introduce yourself to GAIA.\n"
+                " The user can introduce themselves in this chat.\n"
             )
         else:
             result = (
@@ -7009,6 +7009,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
             return
 
+        from gaia.agents.base.surfaces import in_app
         from gaia.agents.base.tools import tool
 
         mixin = self  # Capture for closures
@@ -7759,17 +7760,20 @@ class MemoryMixin(ProceduralMemoryMixin):
                 mixin._seen_erase_count = mixin._memory_store.erase_count()
                 mixin._rebuild_vector_index()
                 mixin._refresh_stable_memory_prompt()
+            message = (
+                "Erased everything GAIA remembered about you and your chats, "
+                "past conversations included. Lessons learned for skills are kept. "
+            )
+            if not in_app(mixin):
+                message += (
+                    "To clear them, run `gaia skill deltas <skill> --reset` "
+                    "in a terminal. "
+                )
             return {
                 "status": "cleared",
                 **cleared,
-                "message": (
-                    "Erased everything GAIA remembered about you and your "
-                    "chats, past conversations included. Lessons it learned for "
-                    "doing tasks with its skills are kept. To clear them, run "
-                    "`gaia skill deltas <skill> --reset` in a terminal. Chats "
-                    "listed in the sidebar, this one included, stay until you "
-                    "delete them there."
-                ),
+                "message": message
+                + "Chats in the sidebar, including this one, stay until you delete them there.",
             }
 
         @tool

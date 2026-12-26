@@ -74,53 +74,43 @@ RULES = {
 
 #: ``{file: {rule: (count, issue)}}`` for text that breaks a rule today.
 KNOWN: dict[str, dict[str, tuple[int, str]]] = {
-    "hub/agents/gaia/python/gaiapy/entry.py": {
-        "pip": (2, "amd/gaia#7338"),
-        "terminal command": (1, "amd/gaia#7338"),
-    },
     "hub/agents/gaia/python/gaiapy/tool_bundles.py": {
         "removed feature": (1, "amd/gaia#7339"),
-    },
-    "src/gaia/agents/base/bootstrap.py": {
-        "terminal command": (2, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/base/memory.py": {
-        "terminal command": (7, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/base/readiness.py": {
-        "terminal command": (3, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/base/skill_deltas.py": {
-        "terminal command": (2, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/registry.py": {
-        "terminal command": (1, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/tools/document_text.py": {
-        "pip": (2, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/tools/email_tools.py": {
-        "terminal command": (7, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/tools/rag_tools.py": {
-        "terminal command": (1, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/tools/skill_learning_tools.py": {
-        "terminal command": (3, "amd/gaia#7338"),
-    },
-    "src/gaia/agents/tools/skill_library_tools.py": {
-        "terminal command": (2, "amd/gaia#7338"),
-    },
-    "src/gaia/ui/setup_runner.py": {
-        "terminal command": (3, "amd/gaia#7338"),
     },
     "tui/internal/catalog/hub.go": {
         "removed feature": (2, "amd/gaia#7339"),
     },
 }
 
-#: Matches that are not text for a user, each with why. Counted like KNOWN.
+#: Matches that cannot reach an app user, each with why. Counted like KNOWN.
+#: Keep CLI advice counted too: an extra match must fail even in these files.
 NOT_USER_TEXT: dict[str, dict[str, tuple[int, str]]] = {
+    "hub/agents/gaia/python/gaiapy/entry.py": {
+        "pip": (1, "_upgrade_hint excludes the HTTP sidecar and bundled apps"),
+    },
+    "src/gaia/agents/base/bootstrap.py": {
+        "terminal command": (2, "interactive gaia memory bootstrap only"),
+    },
+    "src/gaia/agents/base/memory.py": {
+        "terminal command": (
+            5,
+            "three _note_memory_write_failure logs, one CLI onboarding error, "
+            "one forget_everything hint guarded by in_app",
+        ),
+    },
+    "src/gaia/agents/base/readiness.py": {
+        "terminal command": (
+            2,
+            "HTTP /init hints replaced by _missing_local_model_text and "
+            "_app_readiness_hint before chat displays them",
+        ),
+    },
+    "src/gaia/agents/base/skill_deltas.py": {
+        "terminal command": (
+            2,
+            "DeltaRefused keeps CLI instructions out of its reason",
+        ),
+    },
     "src/gaia/agents/base/console.py": {
         "pip": (1, "printed by a pip install that lacks rich, never by an app"),
     },
@@ -139,14 +129,41 @@ NOT_USER_TEXT: dict[str, dict[str, tuple[int, str]]] = {
             "only for a caller outside both apps, already in a terminal",
         ),
     },
+    "src/gaia/agents/tools/email_tools.py": {
+        "terminal command": (
+            7,
+            "non-app branches only, covered by agents/tools/test_connect_card.py",
+        ),
+    },
     "src/gaia/agents/tools/package_installs.py": {
         "pip": (1, "tells the agent to use the project's own environment"),
+    },
+    "src/gaia/agents/tools/rag_tools.py": {
+        "terminal command": (
+            1,
+            "_embedding_next_step returns the app setup hint first",
+        ),
+    },
+    "src/gaia/agents/tools/skill_learning_tools.py": {
+        "terminal command": (
+            3,
+            "deletion, activation and undo hints outside apps only",
+        ),
+    },
+    "src/gaia/agents/tools/skill_library_tools.py": {
+        "terminal command": (2, "import and promotion commands outside apps only"),
     },
     "src/gaia/ui/routers/chat.py": {
         "terminal command": (1, "returned only to the eval harness"),
     },
     "src/gaia/ui/security.py": {
         "terminal command": (1, "returned only to the eval harness"),
+    },
+    "src/gaia/ui/setup_runner.py": {
+        "terminal command": (
+            1,
+            "run_command records the invoked command, not an instruction",
+        ),
     },
 }
 

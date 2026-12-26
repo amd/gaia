@@ -97,6 +97,17 @@ SOURCE_LOCAL = "local"
 UNVERSIONED = "unversioned"
 
 
+def _invalid_lock(message: str) -> SkillValidationError:
+    """Keep file diagnostics for the CLI without inviting an app user to delete provenance."""
+    return SkillValidationError(
+        message,
+        app_message=(
+            "GAIA couldn't read the skill installation record. Keep the files "
+            "intact and report the problem before trying again."
+        ),
+    )
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -152,13 +163,13 @@ class LockEntry:
     @classmethod
     def from_dict(cls, data: Any, *, where: str) -> "LockEntry":
         if not isinstance(data, dict):
-            raise SkillValidationError(
+            raise _invalid_lock(
                 f"{where}: every entry of 'skills' must be a JSON object."
             )
         name = str(data.get("name") or "")
         version = str(data.get("version") or "")
         if not name or not version:
-            raise SkillValidationError(
+            raise _invalid_lock(
                 f"{where}: a lock entry is missing 'name' and/or 'version'. Delete "
                 f"{LOCK_FILENAME} and reinstall to rebuild it."
             )
@@ -200,15 +211,15 @@ class SkillLock:
             data = json.loads(_read_shared(path))
         except FileNotFoundError:
             return cls(entries={}, path=path)
-        except (OSError, json.JSONDecodeError) as exc:
-            raise SkillValidationError(
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _invalid_lock(
                 f"Skill lock {path} is not readable JSON: {exc}. Fix the file, or "
                 "delete it and re-run 'gaia skill install' for each skill you want "
                 "tracked — GAIA will not silently discard the provenance of skills "
                 "that are still installed."
             ) from exc
         if not isinstance(data, dict):
-            raise SkillValidationError(
+            raise _invalid_lock(
                 f"Skill lock {path} must contain a JSON object with a 'skills' map."
             )
 
@@ -217,12 +228,16 @@ class SkillLock:
             raise SkillValidationError(
                 f"Skill lock {path} is schema v{version}; this GAIA build reads "
                 f"v{LOCK_SCHEMA_VERSION}. Upgrade GAIA, or delete the lock and "
-                "reinstall your skills."
+                "reinstall your skills.",
+                app_message=(
+                    "This version of GAIA cannot read the skill installation "
+                    "record. Check for a GAIA update and keep the files intact."
+                ),
             )
 
         raw_skills = data.get("skills") or {}
         if not isinstance(raw_skills, dict):
-            raise SkillValidationError(
+            raise _invalid_lock(
                 f"Skill lock {path}: 'skills' must be an object keyed by skill name."
             )
         entries = {

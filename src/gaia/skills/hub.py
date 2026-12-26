@@ -175,7 +175,11 @@ def search_skills(
         raise SkillHubError(
             f"Could not reach the Agent Hub catalog and no offline copy is "
             f"available: {exc} Check your network, or set GAIA_HUB_URL if you are "
-            "pointing at a private hub."
+            "pointing at a private hub.",
+            app_message=(
+                "GAIA couldn't reach the Hub catalog and has no offline copy. "
+                "Check your connection and try again."
+            ),
         ) from exc
 
     entries = skill_entries(index.agents)
@@ -308,10 +312,20 @@ class RemoteSkill:
         chosen = resolve_version_spec(available, spec)
         if chosen is None:
             wanted = spec or "*"
+            published = ", ".join(available) or "(none)"
+            remedy = (
+                f"Choose a published version ({published})."
+                if available
+                else "No versions have been published."
+            )
             raise SkillNotFoundError(
                 f"No published version of skill '{self.name}' satisfies {wanted!r}. "
-                f"Published: {', '.join(available) or '(none)'}. Loosen the pin, "
-                f"e.g. 'gaia skill install {self.name}' for the latest. See {_DOCS}"
+                f"Published: {published}. Loosen the pin, "
+                f"e.g. 'gaia skill install {self.name}' for the latest. See {_DOCS}",
+                app_message=(
+                    f"The Hub has no version of {self.name!r} matching {wanted!r}. "
+                    f"{remedy}"
+                ),
             )
         return chosen
 
@@ -374,7 +388,11 @@ def fetch_skill_manifest(
         raise SkillNotFoundError(
             f"Could not fetch the hub manifest for skill '{name}' from {url}: {exc}. "
             f"Check the name with 'gaia skill search {name}', confirm the hub is "
-            "reachable, or set GAIA_HUB_URL if you are pointing at a private hub."
+            "reachable, or set GAIA_HUB_URL if you are pointing at a private hub.",
+            app_message=(
+                f"GAIA couldn't get details for {name!r} from the Hub. "
+                "Check the skill name and your connection, then try again."
+            ),
         ) from exc
 
     try:
@@ -433,7 +451,12 @@ def fetch_skill_doc(
             f"Could not fetch SKILL.md for '{name}' {version} from {url}: {exc}. The "
             "version's manifest is missing from the hub, or the hub is unreachable. "
             f"Retry, or pin another version with 'gaia skill install {name}@<version>' "
-            f"('gaia skill search {name}' shows the latest)."
+            f"('gaia skill search {name}' shows the latest).",
+            app_message=(
+                f"GAIA couldn't download the instructions for {name!r} {version} "
+                "from the Hub. Check your connection and try again, or choose "
+                "another published version."
+            ),
         ) from exc
     text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
     if not text.strip():

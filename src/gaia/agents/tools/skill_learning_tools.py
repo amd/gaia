@@ -8,8 +8,8 @@ overlay** in agent memory; the authored ``SKILL.md`` on disk is never touched.
 
 A correction **applies immediately** — an agent that has to ask permission to
 act on what it just learned is not adaptive. What replaces the permission
-prompt is transparency: every write says what changed and prints the exact
-command that undoes it, and nothing is ever deleted.
+prompt is transparency: every write says what changed, and a terminal caller
+also gets the exact command that undoes it. Nothing is deleted.
 
 Four limits, each closing a way this could go wrong:
 
@@ -23,7 +23,7 @@ Four limits, each closing a way this could go wrong:
   ``validate_delta`` refuses anything else — which is what stops a web page, an
   email, or an issue body from writing itself into the agent's standing
   instructions.
-* **Undoable, and said out loud.** The write is announced on the console and
+* **Undoable, and said out loud.** The tool announces the write. The CLI also
   names ``gaia skill deltas <skill> --revert <id>``. Reverting archives the row
   rather than deleting it, and ``--reset`` returns the skill to as-shipped.
 * **Bounded.** A lesson that would make the resolved skill materially larger
@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict
+
+from gaia.agents.base.surfaces import in_app
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +120,7 @@ class SkillLearningToolsMixin:
                 reason: One sentence on what was wrong, shown to the user.
 
             Returns:
-                What changed and the command that undoes it.
+                What changed and, in the CLI, how to undo it.
             """
             from dataclasses import replace as _replace
 
@@ -169,7 +171,13 @@ class SkillLearningToolsMixin:
             # under the switch, so a row written now would change nothing and
             # say it had.
             switch = getattr(agent, "learned_skills_enabled", None)
+            app = in_app(agent)
             if callable(switch) and not switch():
+                if app:
+                    return _failure(
+                        "Learning is off for this chat. GAIA did not save the "
+                        "correction. Follow it for this chat only."
+                    )
                 return _failure(
                     "Learned skill changes are switched off for this session "
                     "(--no-learned-skills or GAIA_NO_LEARNED_SKILLS), so "
@@ -182,6 +190,11 @@ class SkillLearningToolsMixin:
             # stays a human action, so refuse it here rather than let the model
             # quietly strip the rules that constrain it.
             if not corrected_text.strip():
+                if app:
+                    return _failure(
+                        "An empty correction would delete the section, which "
+                        "this chat can't do. Ask for replacement text."
+                    )
                 return _failure(
                     "corrected_text is empty, which would delete the "
                     f"{section!r} section rather than correct it. Pass the "
@@ -289,7 +302,7 @@ class SkillLearningToolsMixin:
             try:
                 validate_delta(base_body, candidate, existing=survivors)
             except DeltaRefused as exc:
-                return _failure(str(exc))
+                return _failure(exc.reason if app else str(exc))
 
             delta_id = store.put_delta(
                 base_name=skill,
@@ -313,9 +326,14 @@ class SkillLearningToolsMixin:
                 )
             except DeltaRefused as exc:
                 _retire(store, delta_id, skill, scope)
-                return _failure(str(exc))
+                return _failure(exc.reason if app else str(exc))
             if activated is None:
                 _retire(store, delta_id, skill, scope)
+                if app:
+                    return _failure(
+                        "GAIA couldn't activate the correction. The skill hasn't "
+                        "changed. Ask the user to repeat the correction."
+                    )
                 return _failure(
                     f"stored {delta_id} but could not activate it, so nothing "
                     f"changed. `gaia skill deltas {skill} --archived` and "
@@ -340,17 +358,19 @@ class SkillLearningToolsMixin:
                 base_body,
                 survivors + [_replace(candidate, id=delta_id, status=STATUS_ACTIVE)],
             )
-            undo = f"gaia skill deltas {sanitized(skill)} --revert {delta_id}"
-            # Undo before the reason: downstream summaries truncate, and the
-            # command is the half the user cannot reconstruct themselves. Every
-            # interpolated value here but delta_id is model- or skill-authored,
-            # so all of them go through sanitized().
+            # The console and tool payload both reach the app. Keep the command
+            # out of both, including the structured field the model can quote.
             notice = (
                 f"Learned: section {sanitized(section)!r} of the "
                 f"{sanitized(skill)!r} skill is corrected on this machine (the "
-                f"shipped file is unchanged). Undo, which takes effect when GAIA "
-                f"next starts: {undo}"
-            ) + (f". Why: {sanitized(reason)[:200]}" if reason.strip() else "")
+                "shipped file is unchanged)."
+            )
+            undo = None
+            if not app:
+                undo = f"gaia skill deltas {sanitized(skill)} --revert {delta_id}"
+                notice += f" Undo, which takes effect when GAIA next starts: {undo}"
+            if reason.strip():
+                notice += (". " if undo else " ") + f"Why: {sanitized(reason)[:200]}"
 
             # Three surfaces, because none is reliable alone: the console
             # (a status line in the TUI and Agent UI, a panel in the CLI, and a
@@ -381,7 +401,7 @@ class SkillLearningToolsMixin:
                 "superseded": [d.id for d in supersedes],
                 "token_delta_vs_authored": resolved.token_delta,
                 "learned_changes_on_this_skill": len(resolved.applied),
-                "undo_command": undo,
+                **({"undo_command": undo} if undo else {}),
                 "message": notice,
             }
 
