@@ -104,6 +104,7 @@ from gaia.agents.base.tool_outcome import (
 from gaia.agents.base.verification import check_was_executed
 from gaia.chat.sdk import AgentSDK, LLMCallCancelled
 from gaia.credential_shapes import TOKEN_SHAPES, redact_credentials
+from gaia.home import gaia_home
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
@@ -129,7 +130,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Path to the user-level memory settings file.
-_MEMORY_SETTINGS_PATH = Path.home() / ".gaia" / "memory_settings.json"
+_MEMORY_SETTINGS_PATH = gaia_home() / "memory_settings.json"
 
 
 def _load_memory_settings() -> Dict:

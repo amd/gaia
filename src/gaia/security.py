@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from gaia.canonical_path import UncheckablePathError, canonical_path
-from gaia.home import chat_data_dirs
+from gaia.home import chat_data_dirs, default_gaia_home
 from gaia.utils.sizes import format_size
 from gaia.utils.terminal import stdin_is_interactive
 
@@ -216,7 +216,7 @@ def _secret_directories() -> Set[str]:
         and key files, ``~/.aws/credentials`` is the key itself, and neither has
         a name the extension/name denylists would catch.
     """
-    from gaia.home import default_gaia_home, devices_dir
+    from gaia.home import devices_dir
 
     home = Path.home()
     candidates = [
@@ -321,7 +321,7 @@ def _gaia_state_dirs() -> Set[str]:
         Set of normalized directory paths (``~/.gaia`` plus any relocation
         set via ``GAIA_CONFIG_DIR`` or ``GAIA_HOME``).
     """
-    candidates = [Path.home() / ".gaia"]
+    candidates = [default_gaia_home()]
     for env_var in ("GAIA_CONFIG_DIR", "GAIA_HOME"):
         override = os.environ.get(env_var)
         if override:

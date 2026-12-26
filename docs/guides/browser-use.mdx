@@ -213,8 +213,8 @@ credential store (Windows caps entries near 1280 characters), so GAIA keeps the
 key in the keyring and the ciphertext in a file:
 
 ```
-~/.gaia/browser/sessions/<hash>.enc    AES-GCM, mode 0600
-~/.gaia/browser/sessions/<hash>.json   origin + date only, no secrets
+<GAIA home>/browser/sessions/<hash>.enc    AES-GCM, mode 0600
+<GAIA home>/browser/sessions/<hash>.json   origin + date only, no secrets
 ```
 
 Each blob is bound to its origin, so a session file moved to another site's slot

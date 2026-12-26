@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from gaia.env import child_env
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.tool_cancellation import ToolCancelled, current_cancel_event
 from gaia.utils.archive import ArchiveError, safe_extract
@@ -39,7 +40,7 @@ log = get_logger(__name__)
 DOCS_URL = "https://amd-gaia.ai/docs/guides/transcription"
 
 #: Where the models live once fetched.
-MODEL_DIR = Path.home() / ".gaia" / "models" / "diarization"
+MODEL_DIR = gaia_home() / "models" / "diarization"
 
 _SEGMENTATION_ARCHIVE = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/"

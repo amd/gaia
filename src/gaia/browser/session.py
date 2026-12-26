@@ -13,8 +13,8 @@ Windows.
 So the split is **key in the keyring, ciphertext on disk**:
 
     keyring:  gaia.connections / browser-session-key   (32-byte AES key)
-    disk:     ~/.gaia/browser/sessions/<sha256(origin)>.enc   0600, AES-GCM
-              ~/.gaia/browser/sessions/<sha256(origin)>.json  0600, metadata
+    disk:     <gaia_home>/browser/sessions/<sha256(origin)>.enc   0600, AES-GCM
+              <gaia_home>/browser/sessions/<sha256(origin)>.json  0600, metadata
 
 The metadata file holds no secrets, so what is stored can be listed without
 decrypting anything (:func:`listing`).
@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from gaia.browser.errors import SessionStoreError
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.utils.file_lock import replace_retrying
 
@@ -53,12 +54,12 @@ _HOSTNAME_RE = re.compile(
 
 
 def _sessions_path() -> Path:
-    """``~/.gaia/browser/sessions``, without creating it."""
-    return Path.home() / ".gaia" / "browser" / "sessions"
+    """``<gaia_home>/browser/sessions``, without creating it."""
+    return gaia_home() / "browser" / "sessions"
 
 
 def sessions_dir() -> Path:
-    """``~/.gaia/browser/sessions``, created 0700 on first use."""
+    """``<gaia_home>/browser/sessions``, created 0700 on first use."""
     d = _sessions_path()
     d.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":

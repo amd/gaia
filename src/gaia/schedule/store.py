@@ -34,10 +34,11 @@ except ModuleNotFoundError:  # pragma: no cover - exercised only on 3.10
 
 import tomli_w
 
+from gaia.home import gaia_home
 from gaia.schedule.lock import store_lock
 from gaia.utils.file_lock import read_bytes_retrying, replace_retrying
 
-DEFAULT_STORE_PATH = Path(os.path.expanduser("~/.gaia/schedules.toml"))
+DEFAULT_STORE_PATH = gaia_home() / "schedules.toml"
 
 
 #: States of a one-time schedule. Only ``pending`` ever fires.

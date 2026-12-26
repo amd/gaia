@@ -191,8 +191,8 @@ In the coding app:
 
 For a TUI preview, use a separate terminal, candidate binary and explicit candidate
 agent, with its own `GAIA_TUI_HOME` and `GAIA_MEMORY_DB`. For WebUI, use a separate
-backend, database and browser profile. `GAIA_HOME` alone does not relocate every
-state path; inspect the candidate's configuration. Different ports alone do not
+backend, database and browser profile. `GAIA_HOME` alone does not relocate
+connected accounts or the TUI's folder; inspect the candidate's configuration. Different ports alone do not
 isolate cookies. Do not replay real sends, deletions or production writes to reproduce
 an error. Keep test data synthetic unless you have separately approved its use.
 

@@ -25,6 +25,7 @@ def install(tmp_path, monkeypatch):
         d.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("GAIA_HOME", str(gaia_dir))
+    monkeypatch.delenv("GAIA_LOG_FILE", raising=False)
     monkeypatch.setenv("GAIA_DAEMON_HOME", str(daemon_dir))
     monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
 
