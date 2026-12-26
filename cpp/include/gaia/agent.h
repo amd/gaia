@@ -650,6 +650,9 @@ protected:
     /// Unattended, only send work back for checking when a task file may have changed.
     virtual bool turnMayHaveChangedFiles() const;
 
+    /// Whether a review changed files after the answer it was checking.
+    virtual bool changedFilesSince(size_t firstCall) const;
+
     /// A refused test or build calls for a read-back instead of another run.
     virtual bool verificationRefused() const { return false; }
 
@@ -722,6 +725,7 @@ protected:
 
     /// Plain notes, reminders and unsuccessful writes need no coding checklist.
     static bool needsFileCheck(const ToolCallRecord& call);
+    static bool needsFileCheckForPath(const std::string& path);
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}

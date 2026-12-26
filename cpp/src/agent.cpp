@@ -3176,7 +3176,11 @@ bool Agent::needsFileCheck(const ToolCallRecord& c) {
         "remove_automation", "update_plan"};
     if (kPlain.count(c.name)) return false;
     if (c.name != "file_write" && c.name != "file_edit") return true;
-    const std::filesystem::path path = std::filesystem::u8path(pathArgument(c.args));
+    return needsFileCheckForPath(pathArgument(c.args));
+}
+
+bool Agent::needsFileCheckForPath(const std::string& file) {
+    const std::filesystem::path path = std::filesystem::u8path(file);
     // Build and dependency lists end in .txt too.
     const std::string name = detail::lowerAscii(path.filename().u8string());
     if (name == "cmakelists.txt" || name.rfind("requirements", 0) == 0 || name.rfind("constraints", 0) == 0) {
@@ -3188,6 +3192,14 @@ bool Agent::needsFileCheck(const ToolCallRecord& c) {
 
 bool Agent::turnMayHaveChangedFiles() const {
     return std::any_of(turnToolCalls_.begin(), turnToolCalls_.end(), needsFileCheck);
+}
+
+bool Agent::changedFilesSince(size_t firstCall) const {
+    for (size_t i = firstCall; i < turnToolCalls_.size(); ++i) {
+        const auto& c = turnToolCalls_[i];
+        if (c.executed && c.succeeded && (c.name == "file_write" || c.name == "file_edit")) return true;
+    }
+    return false;
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
@@ -5607,6 +5619,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     auto keepCheckedAnswer = [&] {
         // A review tool can move or delete an output the earlier answer correctly reported.
         finalAnswer = withUnresolved(answerBeforeCheck, turnToolCalls_.size() > callsBeforeCheck);
+        if (checked("changedFilesSince", [&] { return changedFilesSince(callsBeforeCheck); })) {
+            incomplete = true;
+            stoppedShort = true;
+            finalAnswer += "\n\n[The final check changed files after this answer and stopped before "
+                           "the changes could be verified.]";
+        }
         Message reply;
         reply.role = MessageRole::ASSISTANT;
         reply.content = finalAnswer;
