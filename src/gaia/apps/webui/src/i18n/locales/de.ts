@@ -1986,6 +1986,8 @@ const messages: Messages = {
     'prompt.always.command': '{command} ausführen',
     'prompt.always.exactCommand': 'genau diesen Befehl ausführen',
     'prompt.always.commands': '{command}-Befehle ausführen',
+    'prompt.always.code': '{language}-Code ausführen',
+    'prompt.always.codeReach': 'Damit kann GAIA jede Datei lesen und ändern, auf die du Zugriff hast, nicht nur die Ordner dieses Chats.',
     'prompt.files.title.one': '{n} neue Datei speichern?',
     'prompt.files.title.other': '{n} neue Dateien speichern?',
     'prompt.files.titleOne': '{name} speichern?',

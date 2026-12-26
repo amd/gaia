@@ -944,7 +944,7 @@ public:
             hide("its quoting can't be read");
             return;
         }
-        if (lexer.processSubstitution) out_.compound = true;
+        if (lexer.processSubstitution) out_.compound = out_.unlisted = true;
         depth_ = depth;
         size_t i = 0;
         list(tokens, i, st, false);
@@ -961,6 +961,7 @@ private:
         out_.opaqueAt = current_;
     }
     void hide(const std::string& why) {
+        out_.unlisted = true;
         if (out_.hidden.empty()) out_.hidden = why;
         opaque(why);
     }
@@ -2755,11 +2756,13 @@ private:
             } else if (keyword == "case" || keyword == "function") {
                 opaque(keyword == "case" ? "it branches on a value worked out while the command runs"
                                          : "it defines a shell function");
+                out_.unlisted = true;
                 out_.compound = true;
                 while (i < t.size() && t[i].kind != Token::Op) ++i;
                 return;
             } else if (isOp(t, i + 1, "(") && isOp(t, i + 2, ")")) {
                 opaque("it defines a shell function");
+                out_.unlisted = true;
                 out_.compound = true;
                 i += 3;
                 return;
@@ -2792,7 +2795,41 @@ private:
             }
             words.push_back(w);
         }
+        record(assigns, words, redirs, targets);
         simple(assigns, words, redirs, targets, st, pipedIn);
+    }
+
+    // Add this command to what the line runs.
+    void record(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
+                const std::vector<const Token*>& redirs, const std::vector<Word>& targets) {
+        ShellPart part;
+        const auto text = [&](const Word& w) {
+            std::string out;
+            for (const Part& p : w.parts) {
+                // `$?` is a number; anything else worked out here could be any word.
+                if (p.kind == Part::Sub || (p.kind == Part::Unknown && p.text != "?")) out_.unlisted = true;
+                out += (p.kind == Part::Lit ? "" : "$") + p.text;
+            }
+            return out;
+        };
+        for (const auto& [name, value] : assigns) {
+            text(value);
+            if (steers(name)) out_.unlisted = true;
+            part.redirects = true;
+        }
+        for (const Word& w : words) {
+            part.words.push_back(text(w));
+            part.text += (part.text.empty() ? "" : " ") + written(w);
+            part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
+        }
+        for (size_t r = 0; r < redirs.size(); ++r) {
+            const std::string to = text(targets[r]);
+            const std::string& body = redirs[r]->heredoc;
+            if (redirs[r]->bodyExpands && (body.find('`') != std::string::npos || body.find("$(") != std::string::npos)) out_.unlisted = true;
+            const bool stream = redirs[r]->text == ">&" && to.find_first_not_of("0123456789-") == std::string::npos;
+            part.redirects = part.redirects || (!redirs[r]->hasBody && to != "/dev/null" && !stream);
+        }
+        out_.commands.push_back(std::move(part));
     }
 
     void forLoop(const std::vector<Token>& t, size_t& i, State& st) {

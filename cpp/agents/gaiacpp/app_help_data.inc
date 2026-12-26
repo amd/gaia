@@ -2657,10 +2657,20 @@ constexpr SectionEntry kSections[] = {
          "- sharing context with a coding app in developer mode.\n"
          "\n"
          "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
-         "for the programs it names (*Always allow running mkdir, cp commands*). For code\n"
-         "of several lines the button reads *Always allow running this exact command in\n"
-         "this chat*: it covers the command shown on the card, word for word, and nothing else.\n"
-         "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
+         "for the programs it names (*Always allow running mkdir, cp commands*).\n"
+         "\n"
+         "For a script or inline code, the button names the language (*Always allow running\n"
+         "Python code in this chat*), so the next script runs without a question even though\n"
+         "it is a different one. That lets GAIA read and change any file you can, not only\n"
+         "this chat's folders, and the card says so. It lasts for this chat only: **Keep for\n"
+         "every chat** isn't offered. It covers only that language: a line that also deletes\n"
+         "something, prints a password or key, or runs a program GAIA can't name still asks,\n"
+         "and a module such as `python -m pip install` has its own answer.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
+     "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",
      "",
      ""},

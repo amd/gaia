@@ -2173,6 +2173,8 @@ const messages: Messages = {
     'prompt.always.command': 'executar {command}',
     'prompt.always.exactCommand': 'executar exatamente este comando',
     'prompt.always.commands': 'executar comandos {command}',
+    'prompt.always.code': 'executar código {language}',
+    'prompt.always.codeReach': 'Isso permite que o GAIA leia e altere qualquer arquivo a que você tenha acesso, não só as pastas desta conversa.',
     'prompt.files.title.one': 'Salvar {n} arquivo novo?',
     'prompt.files.title.other': 'Salvar {n} arquivos novos?',
     'prompt.files.titleOne': 'Salvar {name}?',

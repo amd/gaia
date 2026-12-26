@@ -43,7 +43,12 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd
 /// or read filter (| head) only where isReadOnlyShellCommand() would run that
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
+/// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m http.server".
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
+
+/// shellCommandScope() for a call that may be granted, or "" for one approved a single time only
+/// (approvedOneTimeOnly()).
+GAIA_API std::string shellGrantScope(const std::string& command, bool posixShell = true);
 
 /// Whether a yes to `command` covers that one run only (`gh auth token`, `git push`), so no "always".
 GAIA_API bool approvedOneTimeOnly(const std::string& command, bool posixShell = true);
@@ -209,6 +214,9 @@ public:
 
     /// Check whether toolName has been permanently allowed.
     bool isAlwaysAllowed(const std::string& toolName) const;
+
+    /// Whether the answers kept cover `key`: the key itself, or every program a shell key names.
+    bool covers(const std::string& key) const;
 
     /// Add toolName to the always-allowed set and persist to disk.
     void addAlwaysAllowed(const std::string& toolName);

@@ -2215,6 +2215,8 @@ const messages: Messages = {
     'prompt.always.command': 'تشغيل {command}',
     'prompt.always.exactCommand': 'تشغيل هذا الأمر بعينه',
     'prompt.always.commands': 'تشغيل أوامر {command}',
+    'prompt.always.code': 'تشغيل تعليمات {language} البرمجية',
+    'prompt.always.codeReach': 'يتيح هذا لـ GAIA قراءة أي ملف يمكنك الوصول إليه وتغييره، وليس مجلدات هذه المحادثة فقط.',
     'prompt.files.title.one': 'هل تريد حفظ ملف جديد ({n})؟',
     'prompt.files.title.other': 'هل تريد حفظ ملفات جديدة ({n})؟',
     'prompt.files.titleOne': 'هل تريد حفظ {name}؟',

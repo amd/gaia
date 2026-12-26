@@ -42,7 +42,20 @@ struct ShellWrites {
     bool complete = true;
 };
 
+/// One command of a line, as written.
+struct ShellPart {
+    std::vector<std::string> words;  // quotes removed; a variable reads as $NAME
+    std::string text;                // less its redirections and settings
+    bool expands = false;            // the shell fills in a variable
+    bool redirects = false;          // reads or writes a file by redirection, or sets a variable
+};
+
 struct ShellJudgement {
+    /// Every command on the line, those inside a subshell included.
+    std::vector<ShellPart> commands;
+    /// `commands` can't be taken as all the line runs: words from a substitution, a function, a changed PATH.
+    bool unlisted = false;
+
     /// A place outside the folders, as the command wrote it. "" = none found.
     std::string outsideWord;
     /// Where that leads, for asking the user: for a wildcard, the folder it is read from.

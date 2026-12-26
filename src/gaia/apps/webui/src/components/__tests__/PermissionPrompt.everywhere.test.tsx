@@ -110,3 +110,37 @@ describe('PermissionPrompt: always allow in every chat', () => {
         expect(document.activeElement).toBe(screen.getByRole('alertdialog'));
     });
 });
+
+describe('PermissionPrompt: always allow code', () => {
+    const code = (scope: string) => request({ toolArgs: { command: 'python x.py' }, alwaysScope: scope });
+
+    it('names the language, says how far it reaches, and is never kept for every chat', async () => {
+        localStorage.setItem('gaia_always_everywhere', '1');
+        useNotificationStore.getState().addNotification(request());
+        const first = render(<PermissionPrompt sessionId="chat-1" />);
+        fireEvent.click(box());
+        first.unmount();
+        useNotificationStore.setState({ notifications: [] });
+
+        useNotificationStore.getState().addNotification(code('bash_execute:chat:python'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-code-reach')).toHaveTextContent("read and change any file you can");
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Always allow running Python code in this chat' }));
+        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
+    });
+
+    it('names every program on the line', () => {
+        useNotificationStore.getState().addNotification(code('bash_execute:chat:mkdir, python'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-always')).toHaveTextContent('Always allow running mkdir, python commands in this chat');
+        expect(screen.getByTestId('perm-code-reach')).toBeInTheDocument();
+    });
+
+    it('says nothing about reach for an ordinary command', () => {
+        useNotificationStore.getState().addNotification(code('bash_execute:cmd:mkdir'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-code-reach')).not.toBeInTheDocument();
+        expect(box()).toBeInTheDocument();
+    });
+});

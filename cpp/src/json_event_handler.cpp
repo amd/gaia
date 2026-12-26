@@ -143,17 +143,8 @@ struct JsonEventOutputHandler::State {
     // Send the card for the open approval `id` and wait for its answer.
     ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args,
                             const std::string& riskNote, Agent* agent, const std::function<bool()>& stop) {
-        // "Always" is offered only where the grant is narrower than the tool; a chained line gets
-        // it only as the programs it names, as gaiacpp --stdio does.
-        const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
-        const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
-        const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
-                             judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-        // A note's grant could not cover what a later call carries, so "always" isn't offered.
         const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
-        const std::string key = offered                                   ? *offered
-                                : info && !chained && riskNote.empty()    ? grantKeyOf(*info, args)
-                                                                          : "";
+        const std::string key = offered ? *offered : alwaysOffer(agent ? agent->tools().findTool(tool) : nullptr, args, riskNote);
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +

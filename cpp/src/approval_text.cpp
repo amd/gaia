@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -267,6 +268,13 @@ std::string grantLabel(const std::string& key) {
         const std::string shell = tool;
         if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
+        static const std::map<std::string, std::string> languages = {{"python", "Python"}, {"node", "JavaScript"},
+            {"perl", "Perl"}, {"ruby", "Ruby"}, {"php", "PHP"}, {"rscript", "R"}};
+        if (scope.rfind("chat:", 0) == 0) {
+            const auto language = languages.find(scope.substr(5));
+            return "Run " + (language != languages.end() ? language->second + " code" : visible(scope.substr(5), Shown::Name) + " commands") +
+                   ", which can read and change any file you can";
+        }
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }

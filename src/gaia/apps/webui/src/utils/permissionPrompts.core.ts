@@ -134,6 +134,16 @@ const READING_SCOPE = 'reading files in ';
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
+/** Programs that run any code they are given, allowed for this chat only. */
+const BASH_CHAT_SCOPE = 'bash_execute:chat:';
+const CODE_LANGUAGES: Record<string, string> = {
+  python: 'Python', node: 'JavaScript', perl: 'Perl', ruby: 'Ruby', php: 'PHP', rscript: 'R',
+};
+
+/** A shell grant that ends with the chat. */
+export function chatOnlyCommand(scope: string | undefined): boolean {
+  return !!scope?.startsWith(BASH_CHAT_SCOPE);
+}
 
 /**
  * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
@@ -149,6 +159,12 @@ export function alwaysCommandScopeRef(
   }
   if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
     const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
+    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+  }
+  if (alwaysScope && chatOnlyCommand(alwaysScope)) {
+    const command = alwaysScope.slice(BASH_CHAT_SCOPE.length);
+    const language = CODE_LANGUAGES[command];
+    if (language) return ref('prompt.always.code', { language });
     if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
   }
   return null;

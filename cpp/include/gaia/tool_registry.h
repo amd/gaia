@@ -60,6 +60,9 @@ GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 /// Whether a prompt for this call may offer "always allow".
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
 
+/// The grant a card's "always" records, or "" when it offers none.
+GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
+
 class TurnRecorder;
 
 class GAIA_API ToolRegistry {

@@ -636,8 +636,8 @@ async def _confirm_relayed_tool(
         raise HTTPException(
             status_code=409,
             detail=(
-                "This answer opens a folder outside the chat's own, so it can be "
-                "allowed for this chat but not kept for every chat."
+                "This answer reaches more than one kind of file or command, so it "
+                "can be allowed for this chat but not kept for every chat."
             ),
         )
     undo_id = None

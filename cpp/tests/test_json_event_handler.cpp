@@ -1348,6 +1348,9 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(toolRisk("take_screenshot"), "read");
     EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
     EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
+    EXPECT_EQ(grantLabel("bash_execute:chat:python"), "Run Python code, which can read and change any file you can");
+    EXPECT_EQ(grantLabel("bash_execute:chat:mkdir, python"),
+              "Run mkdir, python commands, which can read and change any file you can");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
 }
 
