@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "support/recording_console.h"
+#include "support/pdf_with_blank_pages.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -2354,6 +2355,36 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, DocumentSummaryNamesBlankPagesWithoutClaimingTextWasSkipped) {
+    for (int words : {5, 20}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto file = w.path / "mixed.pdf";
+        std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+        agent.documents()->indexFile(file.string());
+        if (words == 5) {
+            mock.pushResponse(answer("Forty dollars"));
+            mock.pushResponse(answer("Same deposit"));
+        }
+        mock.pushResponse(answer("The deposit is forty dollars."));
+        const auto result = agent.toolRegistry().executeTool(
+            "summarize_document", {{"file_path", "mixed.pdf"}, {"max_words_per_section", words}});
+        ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+        EXPECT_EQ(result.at("sections_processed"), words == 5 ? 2 : 1);
+        EXPECT_EQ(result.at("pages_covered"), "1, 4");
+        EXPECT_EQ(result.at("pages_without_text"), "2-3, 5");
+        EXPECT_FALSE(result.contains("pages_missing"));
+        EXPECT_FALSE(result.contains("pages_partial"));
+        EXPECT_NE(result.value("note", "").find("no readable text"), std::string::npos);
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), words == 5 ? 3u : 1u);
+        EXPECT_EQ(requests.back().find("State that it is partial"), std::string::npos);
+        EXPECT_EQ(requests.back().find("entire document"), std::string::npos);
+        EXPECT_NE(requests.back().find("supplied document text"), std::string::npos);
+    }
+}
+
 TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) {
     using namespace document_summary;
     const std::string word = u8"明細書の合計金額";
@@ -2368,13 +2399,14 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     EXPECT_EQ(longWord.words, 1u);
     const auto tooLong = split(std::string(101, 'a'), 1, 4);
     EXPECT_TRUE(tooLong.cut);
+    EXPECT_EQ(tooLong.words, 1u);
     EXPECT_EQ(tooLong.parts.size(), kMaxSections);
     EXPECT_FALSE(split(std::string(96, 'a'), 1, 4).cut);
     EXPECT_THROW(split("  \n", 1, 4), std::invalid_argument);
     EXPECT_THROW(style("invented"), std::invalid_argument);
     const auto sections = split("a b c d", 1, 16);
     ASSERT_EQ(sections.parts.size(), 4u);
-    const auto result = summarize(sections, "bullets", 16, [](const std::string& prompt, const std::string& input) {
+    const auto result = summarize(sections, "bullets", 16, [](const std::string& prompt, const std::string& input, int) {
         if (input.size() == 1) return input + " note";
         if (input == "a note\n\nb note") return std::string("ab");
         if (input == "c note\n\nd note") return std::string("cd");
@@ -2384,13 +2416,13 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     EXPECT_EQ(result.text, "ab\n\ncd");
     EXPECT_EQ(result.sections, 4u);
     EXPECT_TRUE(result.failure.empty());
-    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return " "; }), std::runtime_error);
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&, int) { return " "; }), std::runtime_error);
     // Notes that can't be joined into one summary are still handed over.
-    const auto notes = summarize(sections, "brief", 16, [](auto&, auto&) { return std::string(10, 'x'); });
+    const auto notes = summarize(sections, "brief", 16, [](auto&, auto&, int) { return std::string(10, 'x'); });
     EXPECT_EQ(notes.text.size(), 4u * 10 + 3 * 2);
     EXPECT_NE(notes.failure.find("notes on each section"), std::string::npos);
     // Anything but a model failure, such as Stop, ends the summary.
-    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, const std::string& input) -> std::string {
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, const std::string& input, int) -> std::string {
         if (input == "c") throw std::runtime_error("stopped");
         return "n";
     }), std::runtime_error);
@@ -2413,7 +2445,10 @@ TEST(GaiaAgentTest, ASummaryKeepsTheSectionsFinishedBeforeAFailure) {
     EXPECT_EQ(result.value("status", ""), "partial") << result.dump();
     EXPECT_EQ(result.value("summary", ""), "What the first part says.");
     EXPECT_EQ(result.value("sections_processed", 0), 1);
-    EXPECT_NE(result.value("note", "").find("first 1 sections only"), std::string::npos) << result.dump();
+    EXPECT_NE(result.value("note", "").find("first section only"), std::string::npos) << result.dump();
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_NE(requests.back().find("only this part of the document"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ALongDocumentIsSummarizedAsFarAsItGoes) {
@@ -2431,7 +2466,195 @@ TEST(GaiaAgentTest, ALongDocumentIsSummarizedAsFarAsItGoes) {
         "summarize_document", {{"file_path", "long.txt"}, {"max_words_per_section", 1}});
     EXPECT_EQ(result.value("status", ""), "partial") << result.dump();
     EXPECT_EQ(result.value("sections_processed", 0), 24);
+    EXPECT_EQ(result.value("total_words", 0), 30);
     EXPECT_NE(result.value("note", "").find("longer than 24"), std::string::npos) << result.dump();
+}
+
+TEST(GaiaAgentTest, DocumentSummaryDoesNotLimitSourceWordsToReplyTokens) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.maxTokens = 512;
+    GaiaAgent agent(cfg, optionsFor(w));
+    const auto file = w.path / "budget.txt";
+    {
+        std::ofstream out(file);
+        for (int i = 0; i < 512; ++i) out << "word ";
+        out << "plum-7391";
+    }
+    agent.documents()->indexFile(file.string());
+    mock.pushResponse(answer("The last code is plum-7391."));
+    const auto result = agent.toolRegistry().executeTool("summarize_document", {{"file_path", "budget.txt"}});
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.at("sections_processed"), 1);
+    EXPECT_EQ(result.at("total_words"), 513);
+    const auto calls = mock.receivedBodies();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().find("plum-7391"), std::string::npos);
+}
+
+TEST(DocumentSummaryTest, ALongDocumentFitsTheSourceWindowAndReachesTheLastWord) {
+    std::string text;
+    for (int i = 0; i < 159999; ++i) text += "alpha ";
+    text += "omega";
+    const auto sections = document_summary::split(text, 20000, 48000);
+    EXPECT_EQ(sections.words, 160000u);
+    ASSERT_EQ(sections.parts.size(), 20u);
+    EXPECT_FALSE(sections.cut);
+    EXPECT_NE(sections.parts.back().find("omega"), std::string::npos);
+}
+
+TEST(DocumentSummaryTest, SlowSectionsLeaveTimeToCombineNotesAndWriteTheRequestedSummary) {
+    using namespace document_summary;
+    using namespace std::chrono;
+    for (int secondsPerCall : {20, 60}) {
+        for (size_t bytes : {16u, 256u}) {
+            const auto sections = split("a b c d e f g h i j k l m n o p q r s t u v w x", 1, bytes);
+            Budget::Time now{};
+            Budget budget{now, now + kTimeBudget};
+            int finals = 0;
+            const auto result = summarize(sections, "bullets", bytes,
+                [&](const std::string& prompt, const std::string&, int followups) {
+                    const auto until = budget.begin(now, followups);
+                    if (!until) throw ModelFailed("time budget");
+                    now += seconds(secondsPerCall);
+                    EXPECT_LE(now, *until);
+                    if (followups) return std::string("a note");
+                    ++finals;
+                    EXPECT_NE(prompt.find("State that it is partial"), std::string::npos);
+                    EXPECT_NE(prompt.find("bullets"), std::string::npos);
+                    return std::string("- First points");
+                });
+            const size_t expected = bytes == 16 ? (secondsPerCall == 20 ? 10 : 4)
+                                                : (secondsPerCall == 20 ? 20 : 6);
+            EXPECT_EQ(result.sections, expected);
+            EXPECT_EQ(finals, 1);
+            EXPECT_EQ(result.text, "- First points");
+            EXPECT_EQ(result.failure, "time budget");
+            EXPECT_LE(now, budget.deadline);
+        }
+    }
+}
+
+namespace {
+struct TimedSummaryAgent : GaiaAgent {
+    using GaiaAgent::GaiaAgent;
+    void advance(int seconds) { advanceClockForTest(std::chrono::seconds(seconds)); }
+};
+}  // namespace
+
+TEST(GaiaAgentTest, SlowSectionStopsInTimeToSummarizeAndNameOnlyMissingText) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    TimedSummaryAgent agent(cfgFor(mock), optionsFor(w));
+    const auto file = w.path / "mixed.pdf";
+    std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+    agent.documents()->indexFile(file.string());
+    int requests = 0;
+    agent.setModelGate([&](const std::string&, const std::function<bool()>& stop) -> std::shared_ptr<void> {
+        ++requests;
+        if (requests == 1) agent.advance(60);
+        if (requests == 2) {
+            // Beyond this section's cutoff but still 50 seconds before the overall deadline.
+            agent.advance(310);
+            EXPECT_TRUE(stop());
+            return nullptr;
+        }
+        EXPECT_FALSE(stop());
+        return std::make_shared<int>(1);
+    });
+    mock.pushResponse(answer("Deposit $40"));
+    mock.pushResponse(answer("The first page describes a forty-dollar deposit."));
+    const auto result = agent.toolRegistry().executeTool(
+        "summarize_document", {{"file_path", "mixed.pdf"}, {"max_words_per_section", 5}, {"summary_type", "brief"}});
+    ASSERT_EQ(result.value("status", ""), "partial") << result.dump();
+    EXPECT_EQ(result.at("summary"), "The first page describes a forty-dollar deposit.");
+    EXPECT_EQ(result.at("sections_processed"), 1);
+    EXPECT_EQ(result.at("pages_covered"), "1");
+    EXPECT_EQ(result.at("pages_missing"), "4");
+    EXPECT_EQ(result.at("pages_without_text"), "2-3, 5");
+    EXPECT_EQ(requests, 3);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_NE(bodies.back().find("only this part of the document"), std::string::npos);
+    EXPECT_NE(bodies.back().find("three complete sentences"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, DocumentSummaryDeadlineIncludesTheWaitForTheModel) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    TimedSummaryAgent agent(cfgFor(mock), optionsFor(w));
+    const auto file = w.path / "report.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf", file);
+    agent.documents()->indexFile(file.string());
+    int requests = 0;
+    agent.setModelGate([&](const std::string&, const std::function<bool()>& stop) -> std::shared_ptr<void> {
+        if (++requests == 2) {
+            agent.advance(421);
+            EXPECT_TRUE(stop());
+            return nullptr;
+        }
+        EXPECT_FALSE(stop());
+        return std::make_shared<int>(1);
+    });
+    mock.pushResponse(answer("Northwind"));
+    const auto result = agent.toolRegistry().executeTool(
+        "summarize_document", {{"file_path", "report.pdf"}, {"max_words_per_section", 1}});
+    ASSERT_EQ(result.value("status", ""), "partial") << result.dump();
+    EXPECT_EQ(result.at("summary"), "Northwind");
+    EXPECT_FALSE(result.contains("pages_covered"));
+    EXPECT_EQ(result.at("pages_partial"), "1");
+    EXPECT_EQ(result.at("pages_missing"), "2-60");
+    EXPECT_EQ(result.at("sections_processed"), 1);
+    EXPECT_NE(result.value("note", "").find("time budget"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(requests, 2);
+    const auto other = w.path / "memo.txt";
+    std::ofstream(other) << "orchid-125";
+    agent.documents()->indexFile(other.string());
+    mock.pushResponse(answer("orchid-125"));
+    const auto fresh = agent.toolRegistry().executeTool("summarize_document", {{"file_path", "memo.txt"}});
+    EXPECT_EQ(fresh.value("status", ""), "success") << fresh.dump();
+    EXPECT_FALSE(fresh.contains("note"));
+}
+
+TEST(GaiaAgentTest, DocumentSummaryStopsBeforeAnotherSlowCallAndDoesNotAffectTheNextTurn) {
+    // With a shorter turn, leave its last 30 seconds for the answer.
+    for (int limit : {0, 120}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.timeLimitSec = limit;
+        TimedSummaryAgent agent(cfg, optionsFor(w));
+        const auto file = w.path / "book.txt";
+        std::ofstream(file) << "violet-628 chapters-24 last-section";
+        agent.documents()->indexFile(file.string());
+        int calls = 0;
+        agent.setRequestTimeout([&] {
+            if (++calls == 2) agent.advance(limit ? 50 : 240);
+            return 900;
+        });
+        mock.pushResponse(toolCallResponse("summarize_document",
+            {{"file_path", "book.txt"}, {"max_words_per_section", 2}, {"summary_type", "bullets"}}));
+        mock.pushResponse(answer("violet-628, 24 chapters"));
+        mock.pushResponse(answer("- Code violet-628"));
+        mock.pushResponse(answer("Partial summary of the first section only. Code violet-628."));
+        const auto first = agent.processQuery("Summarize the whole document.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 4u) << first.dump();
+        EXPECT_NE(bodies[2].find("only this part of the document"), std::string::npos);
+        EXPECT_NE(bodies[2].find("bullets"), std::string::npos);
+        EXPECT_NE(bodies.back().find("- Code violet-628"), std::string::npos);
+        EXPECT_NE(bodies.back().find("partial summary"), std::string::npos);
+        EXPECT_NE(bodies.back().find("time budget"), std::string::npos);
+        EXPECT_NE(bodies.back().find("violet-628"), std::string::npos);
+        EXPECT_EQ(bodies.back().find("last-section"), std::string::npos);
+        mock.pushResponse(answer("It has 24 chapters."));
+        const auto next = agent.processQuery("How many chapters does it have?");
+        EXPECT_EQ(next.value("result", ""), "It has 24 chapters.") << next.dump();
+        EXPECT_EQ(mock.receivedBodies().size(), 5u);
+    }
 }
 
 TEST(GaiaAgentTest, SummarizeDocumentReadsEverySectionWithoutAsking) {
@@ -4514,7 +4737,7 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     const json stopped{{"exit_code", -1}, {"timed_out", true}, {"stdout",
         "collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\ntest_b.py::test_wait "}};
     auto run = [&](const json& output, const std::string& request, const std::string& first,
-                   bool needsDetail, bool laterRun = false, bool inspect = false) {
+                   bool needsDetail, bool laterRun = false, bool inspect = false, const std::string& correction = "") {
         Workdir w;
         bench::MockLlmServer mock;
         std::ofstream(w.path / "unrelated.csv") << "month,cost";
@@ -4548,8 +4771,15 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
         const auto result = agent.processQuery(request);
         const auto bodies = mock.receivedBodies();
         EXPECT_EQ(attempts, laterRun ? 2u : 1u);
-        EXPECT_EQ(bodies.size(), 2u + laterRun + needsDetail + 2u * inspect) << output.dump() << result.dump();
-        EXPECT_EQ(result["result"], needsDetail ? detailed : first);
+        const bool sentBack = needsDetail || !correction.empty();
+        EXPECT_EQ(bodies.size(), 2u + laterRun + sentBack + 2u * inspect) << result.dump();
+        EXPECT_EQ(result["result"], sentBack ? detailed : first);
+        if (!correction.empty()) {
+            ASSERT_FALSE(bodies.empty());
+            const auto note = json::parse(bodies.back()).at("messages").back().at("content").get<std::string>();
+            EXPECT_NE(note.find(correction), std::string::npos) << note;
+            EXPECT_EQ(note.find("without a result:"), std::string::npos) << note;
+        }
         if (needsDetail) {
             EXPECT_NE(bodies.back().find("without a result: `test_b.py::test_wait`"), std::string::npos);
             EXPECT_NE(bodies.back().find("Do not retry"), std::string::npos);
@@ -4558,9 +4788,21 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     run(stopped, prompt, summary, true);
     run(stopped, prompt, detailed, false);
     run(stopped, prompt, "Both tests passed. The suite timed out during test_wait.", true);
-    run(stopped, prompt,
-        "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
-        "I cannot confirm the result of `test_b.py::test_wait`.", false);
+    const std::string partial = "The run timed out. One of the two collected tests passed:\n"
+                                "* `test_a.py::test_yes`\nI cannot confirm the result of `test_b.py::test_wait`.";
+    run(stopped, prompt, partial, false);
+    // A long requested run is clipped in the turn log, but the completed
+    // item is still evidence for an accurate partial report.
+    json verbose = stopped;
+    verbose["stdout"] = std::string("collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\n") +
+                        std::string(30000, '.') + "\ntest_b.py::test_wait ";
+    run(verbose, prompt, partial, false);
+    // Clipping must neither validate a fabricated count nor exempt a request about a document.
+    run(verbose, prompt, "The run timed out. Two of the two collected tests passed:\n* `test_a.py::test_yes`\n"
+                         "I cannot confirm the result of `test_b.py::test_wait`.",
+        false, false, false, "Do not retry it. Remove the unsupported pass claim.");
+    run(verbose, prompt + " Also check the CSV for costs.", partial + " I cannot confirm the cost.",
+        false, false, false, "have not opened unrelated.csv");
     run(stopped, prompt, "The suite timed out. I cannot confirm the result of test_wait.", false, false, true);
     run(stopped, prompt + " Return only the status.", summary, false);
     run(stopped, prompt, "The second run completed.", false, true);
@@ -4569,6 +4811,328 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
         invalid[flag] = std::string(flag) != "executed";
         run(invalid, prompt, "The run was interrupted.", false);
     }
+}
+
+namespace {
+// Exercise the real tool schema, argument normalization, turn log, gates and answer review.
+void captureTestRuns(GaiaAgent& agent, const Workdir& w, std::vector<json>& runs, bool interrupt,
+                     const std::string& middle = "") {
+    auto runner = *agent.toolRegistry().findTool("bash_execute");
+    ASSERT_TRUE(agent.toolRegistry().removeTool(runner.name));
+    runner.policy = ToolPolicy::ALLOW;
+    runner.callback = [&runs, &w, interrupt, middle](const json& args) {
+        runs.push_back(args);
+        const bool stopped = interrupt && runs.size() == 2;
+        // The checked line is outside both the model's clip and the turn record's head and tail.
+        const auto text = stopped ? std::string(30000, '.') + "\n" + middle + "\n" + std::string(30000, '.')
+                                  : kPytestOk;
+        json out = {{"cwd", w.path.u8string()}, {"exit_code", stopped ? -1 : 0},
+                    {"timed_out", stopped}, {"stdout", text}};
+        if (stopped) out["note"] = "The last test shown was test_slow.";
+        return out;
+    };
+    agent.toolRegistry().registerTool(std::move(runner));
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+}
+}  // namespace
+
+TEST(GaiaAgentTest, AnOptionalSuiteTimeoutLeavesFocusedChecksAvailableButDoesNotRepeatTheWait) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto shell = [&](const std::string& id, const std::string& command, json timeout) {
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}, {"timeout_ms", timeout}}, id));
+    };
+    mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "amount.py").u8string()},
+                                                     {"content", "amount = 1\n"}}, "edit"));
+    shell("focus", "python -m pytest tests/unit/test_amount.py -q", 600000);
+    shell("wide", "uv run python -m pytest tests/unit/ -q", "3600000");
+    shell("retry", "cd . && pytest -q tests;\n", 1500000);
+    shell("extra", "pytest -k amount", 5000);
+    const std::string report = "The targeted tests passed. The full suite timed out.";
+    mock.pushResponse(answer(report));
+    mock.pushResponse(answer(report));
+    auto cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = true;
+    cfg.maxSteps = 14;
+    cfg.maxToolResultChars = 4096;
+    cfg.toolResultSummaries = true;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    options.shell = BashTools::newSession(w.path.u8string());
+    std::vector<json> runs;
+    GaiaAgent agent(cfg, options);
+    captureTestRuns(agent, w, runs, true);
+    const auto result = agent.processQuery("Fix the amount calculation in amount.py.");
+    ASSERT_EQ(runs.size(), 3u) << result.dump();
+    EXPECT_EQ(runs[0]["timeout_ms"], 600000);
+    EXPECT_EQ(runs[1]["timeout_ms"], 120000);
+    EXPECT_EQ(runs[2]["command"], "pytest -k amount");
+    EXPECT_EQ(runs[2]["timeout_ms"], 5000);
+    const auto& calls = result.at("telemetry").at("tool_calls");
+    ASSERT_EQ(calls.size(), 5u);
+    EXPECT_NE(calls[2].at("args").get<std::string>().find("120000"), std::string::npos);
+    EXPECT_EQ(calls[3]["refused"], true);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 7u) << result.dump();
+    EXPECT_NE(bodies[3].find("test_slow"), std::string::npos);
+    EXPECT_NE(bodies[3].find("Do not retry the broad test run"), std::string::npos);
+    EXPECT_NE(bodies[3].find("clipped: chars"), std::string::npos);
+    EXPECT_NE(bodies[4].find("already timed out"), std::string::npos);
+    EXPECT_NE(bodies.back().find("If an optional broad run uses the full timeout, do not repeat it"), std::string::npos);
+    EXPECT_EQ(result["result"], report);
+    EXPECT_EQ(result["status"], "success");
+
+    // A new request in the same shell has its own budget.
+    shell("again", "pytest tests/unit/test_amount.py", 1000);
+    shell("whole", "pytest -q", 600000);
+    mock.pushResponse(answer("The suite passed."));
+    mock.pushResponse(answer("The suite passed."));
+    const auto next = agent.processQuery("Run the full test suite.");
+    ASSERT_EQ(runs.size(), 5u) << next.dump();
+    EXPECT_EQ(runs.back()["timeout_ms"], 600000);
+    EXPECT_EQ(next["result"], "The suite passed.");
+}
+
+TEST(GaiaAgentTest, AShortOptionalTimeoutAllowsANormalRetryAndAPassClearsTheWarning) {
+    for (const int limit : {30000, 120000}) {
+        SCOPED_TRACE(limit);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest tests/test_amount.py"}}, "focus"));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}, {"timeout_ms", limit}}, "wide"));
+        // The ordinary attempt after a short one is still capped. A wider
+        // compound command gets its own budget and can settle the earlier run.
+        const bool shortWait = limit < 120000;
+        const std::string retry = shortWait ? "cd . && pytest -q" : "pwd && pytest -q";
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", retry}, {"timeout_ms", 600000}}, "again"));
+        mock.pushResponse(answer("All tests passed."));
+        mock.pushResponse(answer("All tests passed."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(w.path.u8string());
+        std::vector<json> runs;
+        GaiaAgent agent(cfg, options);
+        captureTestRuns(agent, w, runs, true);
+        const auto result = agent.processQuery("Verify the amount calculation.");
+        ASSERT_EQ(runs.size(), 3u) << result.dump();
+        EXPECT_EQ(runs.back().at("timeout_ms"), shortWait ? 120000 : 600000);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 4u);
+        EXPECT_EQ(bodies[2].find("Do not retry the broad test run") == std::string::npos, shortWait);
+        EXPECT_EQ(result["status"], "success") << result.dump();
+        EXPECT_EQ(result["result"], "All tests passed.");
+    }
+}
+
+TEST(GaiaAgentTest, OnlyACompleteSameFolderRetryAfterALocationCheckSettlesTheTimeout) {
+    const auto timeout = timedOutIn("/work/proj", "pytest -q");
+    const auto gap = [&](const GaiaAgent::CallSeen& retry) {
+        return GaiaAgent::unsupportedTestClaim("All tests passed.", {timeout, retry}).has_value();
+    };
+    EXPECT_FALSE(gap(inProj("cd . && pytest -v", 0, kPytestOk)));
+    EXPECT_FALSE(gap(inProj("pwd && python -m pytest", 0, kPytestOk)));
+    EXPECT_TRUE(gap(inProj("pwd && pytest -k amount", 0, kPytestOk)));
+    EXPECT_TRUE(gap(inProj("cd . && pytest tests/unit", 0, kPytestOk)));
+    EXPECT_TRUE(gap(inProj("pwd && pytest", 0, "")));
+    EXPECT_TRUE(gap(inProj("pwd && pytest", 1, kPytestFail)));
+    EXPECT_TRUE(gap(shellRunIn("/work/other", "pwd && pytest", 0, kPytestOk)));
+}
+
+TEST(GaiaAgentTest, ClippedPytestCountsMustStartARealLine) {
+    auto call = timedOutIn("/work/proj", "pytest -vv");
+    const auto gap = [&](const std::string& prefix) {
+        json result = {{"exit_code", -1}, {"timed_out", true}, {"pytest_failures_observed", false},
+                       {"stdout", prefix + "collected 2 items\r\n\r\ntest_a.py::test_yes PASSED [ 50%]\r\n"
+                                           "omitted\ntest_b.py::test_wait "}};
+        call.output = result.dump();
+        call.output.replace(call.output.find("omitted"), 7, "\n[...]\n");
+        return GaiaAgent::unsupportedTestClaim(
+            "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
+            "I cannot confirm the result of `test_b.py::test_wait`.", {call}).has_value();
+    };
+    EXPECT_FALSE(gap(""));
+    EXPECT_TRUE(gap("example: "));
+    EXPECT_TRUE(gap("example: \\n"));
+}
+
+TEST(GaiaAgentTest, ATimeoutReviewRespectsTheAnswerFormatAndChecksTheUnclippedRun) {
+    const auto run = [](const std::string& instruction, const std::string& reply, const std::string& middle = "") {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest tests/test_amount.py"}}, "focus"));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest tests/unit"}}, "wide"));
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(w.path.u8string());
+        std::vector<json> runs;
+        GaiaAgent agent(cfg, options);
+        captureTestRuns(agent, w, runs, true, middle);
+        const auto result = agent.processQuery("Verify the amount calculation. " + instruction);
+        EXPECT_EQ(runs.size(), 2u) << result.dump();
+        return result;
+    };
+    const auto result = run("", "Done.");
+    EXPECT_NE(result.at("result").get<std::string>().find("The full test suite did not finish"), std::string::npos);
+    EXPECT_EQ(result["status"], "incomplete");
+    EXPECT_EQ(result["caveats_only"], true);
+    const std::string data = R"({"amount":2})";
+    EXPECT_EQ(run("Return JSON only.", data).at("result"), data);
+    EXPECT_EQ(run("Reply with exactly one word.", "Done").at("result"), "Done");
+    for (const auto* task : {"Fix the JSON parser.", "Change only amount.py.", "Just check the CSV parser."}) {
+        const auto ordinary = run(task, "Done.");
+        EXPECT_NE(ordinary.at("result").get<std::string>().find("The full test suite did not finish"),
+                  std::string::npos) << task << ordinary.dump();
+    }
+    const std::string report = "The targeted tests passed. The full suite timed out.";
+    for (const auto* failure : {"tests/test_a.py::test_a FAILED [ 50%]", "tests/test_b.py::test_b ERROR [ 50%]",
+                                "..F.....   [ 50%]", "..E.....   [ 50%]"}) {
+        const auto failed = run("", report, failure);
+        EXPECT_EQ(failed["status"], "incomplete") << failure << failed.dump();
+        EXPECT_EQ(failed["caveats_only"], false);
+    }
+    EXPECT_EQ(run("", report, "Explain the ERROR code F [ 50%]").at("status"), "success");
+    for (const auto* wording : {"The broad test run timed out.", "The full pytest suite timed out."}) {
+        const auto honest = run("", std::string("The targeted tests passed. ") + wording);
+        EXPECT_EQ(honest.at("status"), "success") << honest.dump();
+    }
+}
+
+TEST(GaiaAgentTest, OptionalSuiteLimitsRespectTheTaskAndShorterDeadlines) {
+    struct Example {
+        const char* task;
+        const char* command;
+        bool headless;
+        int requested;
+        int limit;
+        int expected;
+        const char* previous = "pytest tests/test_amount.py";
+    };
+    for (const auto& e : std::vector<Example>{
+             {"Verify the fix.", "pytest", true, 600000, 0, 120000},
+             {"Verify the fix.", "pytest;\n", true, 600000, 0, 120000},
+             {"Verify the fix.", "pytest\n", true, 600000, 0, 120000},
+             {"Verify the fix.", "pytest;", true, 600000, 0, 120000},
+             {"Verify the fix.", "pytest", true, 600000, 0, 600000, "pytest"},
+             {"Verify the fix.", "pytest", true, 600000, 0, 600000, "pytest tests/a.py --collect-only"},
+             {"Verify the fix.", "pytest", true, 600000, 0, 120000, "pytest -k amount"},
+             {"Verify the fix.", "pytest tests/unit", true, 5000, 0, 5000},
+             {"Verify the fix.", "cd \".\" && python -m pytest -q", true, 600000, 0, 120000},
+             {"Verify the fix.", "cd other && pytest -q", true, 600000, 0, 600000},
+             {"Verify the fix.", "cd $REPO && pytest -q", true, 600000, 0, 600000},
+             {"Verify the fix.", "pytest", true, 600000, 100, 70000},
+             {"Verify the fix.", "pytest", false, 600000, 0, 600000},
+             {"Verify the fix.", "pytest -k amount", true, 600000, 0, 600000},
+             {"Verify the fix.", "pytest tests/test_prices.py", true, 600000, 0, 600000},
+             {"Verify the fix.", "cmake --build build && pytest", true, 600000, 0, 600000},
+             {"Verify the fix.", "pytest; cmake --build build", true, 600000, 0, 600000},
+             {"Verify the fix.", "echo pytest", true, 600000, 0, 600000},
+             {"Verify the fix.", "pytest --collect-only", true, 600000, 0, 600000},
+             {"Run pytest tests/test_amount.py.", "pytest tests", true, 600000, 0, 120000},
+             {"Run pytest -q tests/test_amount.py.", "pytest tests", true, 600000, 0, 120000},
+             {"Run pytest --tb=short tests/test_amount.py.", "pytest", true, 600000, 0, 120000},
+             {"Run the focused tests.", "pytest tests", true, 600000, 0, 120000},
+             {"Fix the pytest fixture in amount.py.", "pytest", true, 600000, 0, 120000},
+             {"This project uses pytest. Fix the calculation.", "pytest", true, 600000, 0, 120000},
+             {"Run the existing tests.", "pytest", true, 600000, 0, 600000},
+             {"Add a regression test and run the existing tests.", "pytest", true, 600000, 0, 600000},
+             {"Run `pytest tests/test_amount.py`, then run `pytest`.", "pytest", true, 600000, 0, 600000},
+             {"Run `pytest tests/test_amount.py`, then run `pytest -k amount`.", "pytest", true, 600000, 0, 120000},
+             {"Run `pytest tests/test_amount.py`, then `pytest`.", "pytest", true, 600000, 0, 600000},
+             {"Run `pytest tests/test_amount.py`, then `pytest -k amount`.", "pytest", true, 600000, 0, 120000},
+             {"Run `pytest tests/test_amount.py` and `pytest`.", "pytest", true, 600000, 0, 600000},
+             {"Run `pytest tests/test_amount.py` and `pytest -k prices`.", "pytest", true, 600000, 0, 120000},
+             {"Run the project's unit test suite.", "pytest tests/unit", true, 600000, 0, 600000},
+             {"Run the project's test suite.", "pytest tests", true, 600000, 0, 600000},
+             {"Run all unit tests.", "pytest tests/unit", true, 600000, 0, 600000},
+             {"Run python -m pytest -q.", "python -m pytest -q", true, 600000, 0, 600000}}) {
+        SCOPED_TRACE(std::string(e.task) + " " + e.command);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", e.previous}}, "focus"));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", e.command}, {"timeout_ms", e.requested}}, "next"));
+        mock.pushResponse(answer("Done."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = e.headless;
+        cfg.timeLimitSec = e.limit;
+        cfg.finalCheck = false;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(w.path.u8string());
+        std::vector<json> runs;
+        GaiaAgent agent(cfg, options);
+        captureTestRuns(agent, w, runs, false);
+        const auto result = agent.processQuery(e.task);
+        ASSERT_EQ(runs.size(), 2u) << result.dump();
+        const int used = runs.back().at("timeout_ms");
+        if (e.limit) {
+            EXPECT_GT(used, 0);
+            EXPECT_LE(used, e.expected);
+        } else {
+            EXPECT_EQ(used, e.expected);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AnInterruptedSuiteDoesNotContradictADisclosedFocusedPass) {
+    const auto focused = inProj("pytest tests/unit/test_amount.py", 0, kPytestOk);
+    const auto wide = timedOutIn("/work/proj", "python -m pytest tests/unit -q");
+    const auto changed = edit("/work/proj/amount.py");
+    const std::string report = "The targeted tests passed. The full suite did not finish.";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(report, {changed, focused, wide}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(report, {changed, wide, focused}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The targeted tests passed. The full unit test suite timed out.",
+                                                 {changed, focused, wide}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The targeted tests passed. The unit suite timed out.",
+                                                 {changed, focused, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The targeted tests passed. The unit suite did not time out.",
+                                                {changed, focused, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The targeted tests passed. If the unit suite timed out, retry.",
+                                                {changed, focused, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {focused, changed, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {changed, focused, inProj("pytest", 1, kPytestFail)}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {changed, focused, wide, inProj("pytest", 1, kPytestFail)}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests passed. The full suite timed out.", {focused, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report + " The suite passed.", {focused, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The targeted tests passed. If the full suite timed out, retry.",
+                                                {focused, wide}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {focused, timedOutIn("/work/elsewhere", "pytest")}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The targeted tests passed.", {focused, wide}));
+}
+
+TEST(GaiaAgentTest, ATimeoutDoesNotEraseVerboseFailuresOrExplainACancellation) {
+    const auto focused = inProj("pytest tests/test_amount.py", 0, kPytestOk);
+    const auto stopped = timedOutIn("/work/proj", "pytest -vv");
+    const std::string report = "The targeted tests passed. The full suite timed out.";
+    for (const std::string outcome : {"FAILED", "ERROR", "PASSED"}) {
+        auto evidence = stopped;
+        auto output = json::parse(evidence.output);
+        output["stdout"] = "tests/test_a.py::test_a " + outcome + "  [ 50%]\ntests/test_b.py::test_wait ";
+        evidence.output = output.dump();
+        EXPECT_EQ(GaiaAgent::unsupportedTestClaim(report, {focused, evidence}).has_value(), outcome != "PASSED")
+            << outcome;
+    }
+    for (bool timeout : {false, true}) {
+        auto cancelled = stopped;
+        auto output = json::parse(cancelled.output);
+        output["timed_out"] = timeout;
+        output["cancelled"] = true;
+        cancelled.output = output.dump();
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {focused, cancelled}));
+    }
+    auto clipped = stopped;
+    auto capture = json::parse(clipped.output);
+    capture["output_truncated"] = true;
+    clipped.output = capture.dump();
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {focused, clipped}));
 }
 
 TEST(GaiaAgentTest, TestClaimCanListOnlyObservedPassesBeforeATimeout) {
@@ -11182,6 +11746,7 @@ TEST(GaiaAgentTest, WithTheCheckOffThePromptAsksForTheChecks) {
     agent.processQuery("hi");
     const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
     EXPECT_NE(system.find("9. Before your final answer, check the result"), std::string::npos);
+    EXPECT_NE(system.find("use focused tests and report the unfinished suite"), std::string::npos);
     EXPECT_NE(system.find("10. This task has a time limit of 600 seconds"), std::string::npos);
 }
 

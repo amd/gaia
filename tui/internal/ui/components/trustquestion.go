@@ -14,8 +14,8 @@ import (
 const ToolServersNote = "GAIA clients that read project settings can start its tool servers."
 
 // ProjectGuidanceNote avoids promising that the current model will receive
-// the project's instructions; a skill can be opened on any model.
-const ProjectGuidanceNote = "GAIA can use this project's skills and instructions. Local models skip the instructions by default."
+// the project's guidance when project_context is auto or off.
+const ProjectGuidanceNote = "GAIA can use this project's skills. Your model and settings determine which instructions load. Local models skip instructions by default."
 
 // TrustQuestion asks, once per project, whether the agent may use what the
 // project brings and save its files without asking.

@@ -411,6 +411,11 @@ struct Start {
 
 class GaiacppStdio : public ::testing::Test {
 protected:
+    struct TestAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::turnToolCalls;
+    };
+
     fs::path work_;
     testsupport::EnvGuard configGuard_{"GAIA_CONFIG_FILE"};
     bench::MockLlmServer mock_;
@@ -420,7 +425,7 @@ protected:
     std::istream in_{&inBuf_};
     std::ostream out_{&outBuf_};
     std::ostream log_{&logBuf_};
-    std::unique_ptr<GaiaAgent> agent_;
+    std::unique_ptr<TestAgent> agent_;
     std::unique_ptr<StdioServer> server_;
     std::thread thread_;
     std::promise<void> returned_;
@@ -456,7 +461,7 @@ protected:
         o.memoryPath = (work_ / "memory.db").string();
         o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
-        agent_ = std::make_unique<GaiaAgent>(c, o);
+        agent_ = std::make_unique<TestAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
         StdioOptions so;
         so.fullAccess = s.fullAccess;
@@ -1255,7 +1260,13 @@ TEST_F(GaiacppStdio, QuestionTimeoutCannotChooseDefault) {
     ask("choose");
     ASSERT_TRUE(waitFor("needs_input").is_object());
     EXPECT_NE(waitFor("tool_result").dump().find("__NO_RESPONSE__"), std::string::npos);
-    EXPECT_TRUE(waitTerminal(1).is_object());
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls.front().name, "request_user_input");
+    EXPECT_GE(calls.front().approvalWaitSeconds, 0.09);
+    EXPECT_LE(calls.front().approvalWaitSeconds, calls.front().wallSeconds);
 }
 
 TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {

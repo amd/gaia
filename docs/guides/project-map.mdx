@@ -83,6 +83,11 @@ prompt by default. To review each edit, press `Shift+Tab` until the status bar s
 or run `gaia config set ask_mode true` for future sessions. The model and
 `project_context` still determine which instructions load.
 
+The terminal only saves an answer when the project selected by
+`GAIA_PROJECT_ROOT` matches the project containing your starting folder.
+If the two differ, the terminal stays in `ask`. Restart in the selected
+project or unset `GAIA_PROJECT_ROOT` and restart in your working folder.
+
 The native engine requires a saved approval even with `project_context=full`
 or Full access. A missing, declined or forgotten decision keeps project
 instructions and skills out of the chat. Fast mode, withholding `file_read` or

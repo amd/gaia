@@ -490,6 +490,7 @@ json StdioServer::askQuestion(const json& args, const json& card, std::chrono::m
     lock.unlock();
     agent_.releaseNpu();
     write(card);
+    const auto asked = std::chrono::steady_clock::now();
     lock.lock();
     const auto deadline = std::chrono::steady_clock::now() + wait;
     // Host cancellation and EOF notify directly. Also observe the agent's own time budget.
@@ -498,6 +499,7 @@ json StdioServer::askQuestion(const json& args, const json& card, std::chrono::m
         if (now >= deadline) break;
         questionCv_.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(100)));
     }
+    agent_.recordQuestionWait(asked);
     questionId_.clear();
     auto answer = std::move(reply_);
     reply_.reset();

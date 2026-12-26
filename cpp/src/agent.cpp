@@ -27,6 +27,7 @@
 #include "sha256.h"
 #include "text_util.h"
 #include "think_tags.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1325,10 +1326,17 @@ void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
-                                std::optional<bool> thinkingOverride) {
+                                std::optional<bool> thinkingOverride,
+                                std::optional<std::chrono::steady_clock::time_point> deadline) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
     lastToolSchemaBytes_ = 0;
+    // The tool's own deadline also covers waiting for a model and loading it.
+    struct ClearCutoff {
+        std::atomic<std::chrono::steady_clock::rep>& at;
+        ~ClearCutoff() { at = 0; }
+    } clearCutoff{callCutoff_};
+    if (deadline) callCutoff_ = deadline->time_since_epoch().count();
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -1338,6 +1346,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             console_->printWarning("Another agent is using the NPU; waiting for its turn to finish.");
             while (!lock->acquire(200)) {
                 if (cancelRequested()) throw std::runtime_error("Cancelled while waiting for the NPU");
+                if (pastCallCutoff()) throw TimeLimitReached("no time left to wait for the NPU");
             }
         }
         npuTurnLock_ = std::move(lock);
@@ -1353,7 +1362,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Held through the load and the reply: another chat on another model waits until it ends.
     std::shared_ptr<void> modelHold;
     if (modelGate_) {
-        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested(); });
+        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested() || pastCallCutoff(); });
         if (!modelHold) throw std::runtime_error("Cancelled while waiting for the model");
     }
 
@@ -1482,18 +1491,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
     // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
-    struct ClearCutoff {
-        std::atomic<std::chrono::steady_clock::rep>& at;
-        ~ClearCutoff() { at = 0; }
-    } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
                                                                          : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
-        const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
+        if (!deadline || cutoff < *deadline) deadline = cutoff;
+    }
+    if (deadline) {
+        const double left = std::chrono::duration<double>(*deadline - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
-        callCutoff_ = cutoff.time_since_epoch().count();
+        callCutoff_ = deadline->time_since_epoch().count();
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
@@ -3000,8 +3008,12 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     const auto clip = [&] {
         return clippedOutput(full, maxChars, id) + document_sources::trailer(files);
     };
+    // Keep the shell's timeout and next step verbatim even after a noisy test run.
+    const bool timeout = toolResult.contains("timed_out") && toolResult["timed_out"] == true &&
+                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") &&
+                                                     toolArgs["name"] == "bash_execute"));
     if (!cfg.toolResultSummaries || trs::keepsExactText(name) || toolFailure(toolResult) ||
-        trs::isRefusal(toolResult)) return clip();
+        trs::isRefusal(toolResult) || timeout) return clip();
     // Sized from the window the model is loaded with, so the summary call fits it.
     const bool hosted = runsOnHostedProvider(cfg);
     const int window = turnWindow(cfg, hosted);
@@ -3510,8 +3522,9 @@ json withinTimeLimit(const std::string& tool, const json& args,
     };
     json out = args;
     if (shell) {
-        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(120000));
-        if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(detail::kShellTimeoutMs));
+        if (given && (*given > 0 ? *given : detail::kShellTimeoutMs) > leftSec * 1000)
+            out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
         if (given && *given > leftSec) out["timeout"] = static_cast<long long>(leftSec);
@@ -3521,6 +3534,11 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }  // namespace
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
+    return askModelPlain(messages, systemPrompt, std::nullopt);
+}
+
+std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
+                                 std::optional<std::chrono::steady_clock::time_point> deadline) {
     // Internal replies (for example a document's listening script) are tool inputs.
     // Streaming them would expose private document text as the user's chat answer.
     auto cfg = config();
@@ -3530,7 +3548,7 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // space for the source material instead of resending the tool catalog.
     if (messages.size() == 1 && messages.front().role == MessageRole::USER)
         cfg.nativeToolCalls = NativeToolCalls::Never;
-    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false);
+    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false, deadline);
     if (result.finishReason == "length") throw std::runtime_error("The model response was cut short.");
     return std::move(result.content);
 }
@@ -3601,6 +3619,14 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
+        if (!deepArgs && recordedName == "bash_execute") {
+            auto& target = unwrapped ? limited["arguments"] : limited;
+            if (target.contains("timeout_ms") && target["timeout_ms"].is_number_integer() &&
+                target["timeout_ms"] > detail::kShellTimeoutMs && target.contains("command") &&
+                target["command"].is_string() && optionalSuite(target["command"].get_ref<const std::string&>())) {
+                target["timeout_ms"] = detail::kShellTimeoutMs;
+            }
+        }
         const auto run = [&] {
             // Start the clock once any host runner (e.g. working-folder lock wait) hands off to the tool.
             const auto started = std::chrono::steady_clock::now();
@@ -5652,9 +5678,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "[Check before finishing] Check this turn's work once now, before you finish. "
             "1) Re-read the task and list every requirement, limit and expected output it states: names, "
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
-            "program, any checker or test the task names, and the project's whole existing test suite: every "
-            "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
-            "parts you changed or tests you wrote; confirm every output file the task names exists where it "
+            "program and any checker or test the task names. When practical, run the project's whole existing test suite "
+            "across every package of a workspace or monorepo (cargo test --workspace, not -p one package). "
+            "If an optional broad run uses the full timeout, do not repeat it. Use any current focused results, check missing "
+            "cases for the change and, if the answer format permits, say the full suite did not finish. "
+            "Confirm every output file the task names exists where it "
             "says; time the commands "
             "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
             "each finish within a few seconds, never by doing less of the "
@@ -5683,7 +5711,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
             "missing. Test files you added only to check your work: remove them unless the task asks for "
             "tests, and any you keep must build on their "
-            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
+            "own. Last, after any commit, rename or deletion, build and verify the affected tests on "
             "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
             "not only that it checks out. This check is GAIA's, not the user's request: never describe it, "
             "list its steps or quote it in the answer.";
