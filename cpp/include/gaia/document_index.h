@@ -94,6 +94,12 @@ public:
     uint64_t exportRevision(const std::string& file) const;
     std::string exportText(const std::string& file, uint64_t revision) const;
 
+    /// Pages covered by a prefix of exportText ending at its last non-space byte.
+    struct PageCoverage {
+        std::string covered, partial, missing, withoutText;
+    };
+    PageCoverage pageCoverage(const std::string& file, uint64_t revision, size_t bytes) const;
+
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
 
@@ -199,7 +205,12 @@ private:
     ChunkingConfig chunking_;
     bool retainText_;
     uint64_t nextRevision_ = 0;
-    std::map<std::string, std::pair<uint64_t, std::string>> extracts_;
+    struct Extract {
+        uint64_t revision;
+        std::string text;
+        std::vector<std::pair<int, size_t>> pageEnds;
+    };
+    std::map<std::string, Extract> extracts_;
 
     mutable std::mutex mutex_;
     std::vector<DocumentChunk> chunks_;

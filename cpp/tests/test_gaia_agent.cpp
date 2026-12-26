@@ -2354,6 +2354,23 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
+TEST(DocumentSummaryTest, AScannedPageMakesBothDirectAndCombinedSummariesPartial) {
+    for (size_t words : {1u, 3u}) {
+        auto sections = document_summary::split("one two", words, 256);
+        sections.hasUnreadablePages = true;
+        int finalCalls = 0;
+        const auto result = document_summary::summarize(
+            sections, "brief", 256, [&](const std::string& prompt, const std::string&) {
+                EXPECT_EQ(prompt.find("entire document"), std::string::npos);
+                if (prompt.find("State that it is partial") != std::string::npos) ++finalCalls;
+                return std::string("Readable text");
+            });
+        EXPECT_EQ(finalCalls, 1);
+        EXPECT_EQ(result.sections, sections.parts.size());
+        EXPECT_TRUE(result.failure.empty());
+    }
+}
+
 TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) {
     using namespace document_summary;
     const std::string word = u8"明細書の合計金額";
@@ -2368,6 +2385,7 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     EXPECT_EQ(longWord.words, 1u);
     const auto tooLong = split(std::string(101, 'a'), 1, 4);
     EXPECT_TRUE(tooLong.cut);
+    EXPECT_EQ(tooLong.words, 1u);
     EXPECT_EQ(tooLong.parts.size(), kMaxSections);
     EXPECT_FALSE(split(std::string(96, 'a'), 1, 4).cut);
     EXPECT_THROW(split("  \n", 1, 4), std::invalid_argument);
@@ -2413,7 +2431,10 @@ TEST(GaiaAgentTest, ASummaryKeepsTheSectionsFinishedBeforeAFailure) {
     EXPECT_EQ(result.value("status", ""), "partial") << result.dump();
     EXPECT_EQ(result.value("summary", ""), "What the first part says.");
     EXPECT_EQ(result.value("sections_processed", 0), 1);
-    EXPECT_NE(result.value("note", "").find("first 1 sections only"), std::string::npos) << result.dump();
+    EXPECT_NE(result.value("note", "").find("first section only"), std::string::npos) << result.dump();
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_NE(requests.back().find("only this part of the document"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ALongDocumentIsSummarizedAsFarAsItGoes) {
@@ -2431,7 +2452,115 @@ TEST(GaiaAgentTest, ALongDocumentIsSummarizedAsFarAsItGoes) {
         "summarize_document", {{"file_path", "long.txt"}, {"max_words_per_section", 1}});
     EXPECT_EQ(result.value("status", ""), "partial") << result.dump();
     EXPECT_EQ(result.value("sections_processed", 0), 24);
+    EXPECT_EQ(result.value("total_words", 0), 30);
     EXPECT_NE(result.value("note", "").find("longer than 24"), std::string::npos) << result.dump();
+}
+
+TEST(GaiaAgentTest, DocumentSummarySizesSectionsToTheReplyBudget) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.maxTokens = 512;
+    GaiaAgent agent(cfg, optionsFor(w));
+    const auto file = w.path / "budget.txt";
+    {
+        std::ofstream out(file);
+        for (int i = 0; i < 512; ++i) out << "word ";
+        out << "plum-7391";
+    }
+    agent.documents()->indexFile(file.string());
+    mock.pushResponse(answer("opening"));
+    mock.pushResponse(answer("plum-7391"));
+    mock.pushResponse(answer("The last code is plum-7391."));
+    const auto result = agent.toolRegistry().executeTool("summarize_document", {{"file_path", "budget.txt"}});
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.at("sections_processed"), 2);
+    EXPECT_EQ(result.at("total_words"), 513);
+    const auto calls = mock.receivedBodies();
+    ASSERT_EQ(calls.size(), 3u);
+    EXPECT_EQ(calls.front().find("plum-7391"), std::string::npos);
+    EXPECT_NE(calls[1].find("plum-7391"), std::string::npos);
+    EXPECT_NE(calls.back().find("opening"), std::string::npos);
+    EXPECT_NE(calls.back().find("plum-7391"), std::string::npos);
+}
+
+namespace {
+struct TimedSummaryAgent : GaiaAgent {
+    using GaiaAgent::GaiaAgent;
+    void advance(int seconds) { advanceClockForTest(std::chrono::seconds(seconds)); }
+};
+}  // namespace
+
+TEST(GaiaAgentTest, DocumentSummaryDeadlineIncludesTheWaitForTheModel) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    TimedSummaryAgent agent(cfgFor(mock), optionsFor(w));
+    const auto file = w.path / "report.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf", file);
+    agent.documents()->indexFile(file.string());
+    int requests = 0;
+    agent.setModelGate([&](const std::string&, const std::function<bool()>& stop) -> std::shared_ptr<void> {
+        if (++requests == 2) {
+            agent.advance(421);
+            EXPECT_TRUE(stop());
+            return nullptr;
+        }
+        EXPECT_FALSE(stop());
+        return std::make_shared<int>(1);
+    });
+    mock.pushResponse(answer("Northwind"));
+    const auto result = agent.toolRegistry().executeTool(
+        "summarize_document", {{"file_path", "report.pdf"}, {"max_words_per_section", 1}});
+    ASSERT_EQ(result.value("status", ""), "partial") << result.dump();
+    EXPECT_EQ(result.at("summary"), "Northwind");
+    EXPECT_FALSE(result.contains("pages_covered"));
+    EXPECT_EQ(result.at("pages_partial"), "1");
+    EXPECT_EQ(result.at("pages_missing"), "2-60");
+    EXPECT_EQ(result.at("sections_processed"), 1);
+    EXPECT_NE(result.value("note", "").find("time budget"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(requests, 2);
+    const auto other = w.path / "memo.txt";
+    std::ofstream(other) << "orchid-125";
+    agent.documents()->indexFile(other.string());
+    mock.pushResponse(answer("orchid-125"));
+    const auto fresh = agent.toolRegistry().executeTool("summarize_document", {{"file_path", "memo.txt"}});
+    EXPECT_EQ(fresh.value("status", ""), "success") << fresh.dump();
+    EXPECT_FALSE(fresh.contains("note"));
+}
+
+TEST(GaiaAgentTest, DocumentSummaryStopsBeforeAnotherSlowCallAndDoesNotAffectTheNextTurn) {
+    // With a shorter turn, leave its last 30 seconds for the answer.
+    for (int limit : {0, 120}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.timeLimitSec = limit;
+        TimedSummaryAgent agent(cfg, optionsFor(w));
+        const auto file = w.path / "book.txt";
+        std::ofstream(file) << "violet-628 chapters-24 last-section";
+        agent.documents()->indexFile(file.string());
+        int calls = 0;
+        agent.setRequestTimeout([&] {
+            if (++calls == 2) agent.advance(limit ? 50 : 240);
+            return 900;
+        });
+        mock.pushResponse(toolCallResponse("summarize_document", {{"file_path", "book.txt"}, {"max_words_per_section", 2}}));
+        mock.pushResponse(answer("violet-628, 24 chapters"));
+        mock.pushResponse(answer("Partial summary of the first section only. Code violet-628."));
+        const auto first = agent.processQuery("Summarize the whole document.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u) << first.dump();
+        EXPECT_NE(bodies.back().find("partial summary"), std::string::npos);
+        EXPECT_NE(bodies.back().find("time budget"), std::string::npos);
+        EXPECT_NE(bodies.back().find("violet-628"), std::string::npos);
+        EXPECT_EQ(bodies.back().find("last-section"), std::string::npos);
+        mock.pushResponse(answer("It has 24 chapters."));
+        const auto next = agent.processQuery("How many chapters does it have?");
+        EXPECT_EQ(next.value("result", ""), "It has 24 chapters.") << next.dump();
+        EXPECT_EQ(mock.receivedBodies().size(), 4u);
+    }
 }
 
 TEST(GaiaAgentTest, SummarizeDocumentReadsEverySectionWithoutAsking) {

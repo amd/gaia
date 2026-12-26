@@ -1291,10 +1291,17 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
-                                std::optional<bool> thinkingOverride) {
+                                std::optional<bool> thinkingOverride,
+                                std::optional<std::chrono::steady_clock::time_point> deadline) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
     lastToolSchemaBytes_ = 0;
+    // The tool's own deadline also covers waiting for a model and loading it.
+    struct ClearCutoff {
+        std::atomic<std::chrono::steady_clock::rep>& at;
+        ~ClearCutoff() { at = 0; }
+    } clearCutoff{callCutoff_};
+    if (deadline) callCutoff_ = deadline->time_since_epoch().count();
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -1304,6 +1311,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             console_->printWarning("Another agent is using the NPU; waiting for its turn to finish.");
             while (!lock->acquire(200)) {
                 if (cancelRequested()) throw std::runtime_error("Cancelled while waiting for the NPU");
+                if (pastCallCutoff()) throw TimeLimitReached("no time left to wait for the NPU");
             }
         }
         npuTurnLock_ = std::move(lock);
@@ -1319,7 +1327,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Held through the load and the reply: another chat on another model waits until it ends.
     std::shared_ptr<void> modelHold;
     if (modelGate_) {
-        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested(); });
+        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested() || pastCallCutoff(); });
         if (!modelHold) throw std::runtime_error("Cancelled while waiting for the model");
     }
 
@@ -1432,18 +1440,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
     // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
-    struct ClearCutoff {
-        std::atomic<std::chrono::steady_clock::rep>& at;
-        ~ClearCutoff() { at = 0; }
-    } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
                                                                          : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
-        const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
+        if (!deadline || cutoff < *deadline) deadline = cutoff;
+    }
+    if (deadline) {
+        const double left = std::chrono::duration<double>(*deadline - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
-        callCutoff_ = cutoff.time_since_epoch().count();
+        callCutoff_ = deadline->time_since_epoch().count();
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
@@ -3412,6 +3419,11 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }  // namespace
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
+    return askModelPlain(messages, systemPrompt, std::nullopt);
+}
+
+std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
+                                 std::optional<std::chrono::steady_clock::time_point> deadline) {
     // Internal replies (for example a document's listening script) are tool inputs.
     // Streaming them would expose private document text as the user's chat answer.
     auto cfg = config();
@@ -3421,7 +3433,7 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // space for the source material instead of resending the tool catalog.
     if (messages.size() == 1 && messages.front().role == MessageRole::USER)
         cfg.nativeToolCalls = NativeToolCalls::Never;
-    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false);
+    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false, deadline);
     if (result.finishReason == "length") throw std::runtime_error("The model response was cut short.");
     return std::move(result.content);
 }

@@ -872,7 +872,7 @@ TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
 
     TempDir d;
     const std::string mixed = d.write("mixed.pdf", pdf);
-    DocumentIndex idx;
+    DocumentIndex idx({}, "", {}, true);
     ToolRegistry registry;
     idx.registerTools(registry);
     const json indexed = registry.executeTool("index_document", {{"path", mixed}});
@@ -884,10 +884,25 @@ TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
     EXPECT_EQ(found["pages_without_text"].begin().value(), "2-3, 5");
     const json listed = registry.executeTool("list_indexed_documents", json::object());
     EXPECT_EQ(listed["documents"][0].value("pages_without_text", ""), "2-3, 5") << listed.dump();
+    const auto revision = idx.exportRevision(mixed);
+    const auto extracted = idx.exportText(mixed, revision);
+    const auto first = extracted.find("dollars");
+    ASSERT_NE(first, std::string::npos);
+    const auto midPage = idx.pageCoverage(mixed, revision, first);
+    EXPECT_EQ(midPage.covered, "");
+    EXPECT_EQ(midPage.partial, "1");
+    EXPECT_EQ(midPage.missing, "4");
+    EXPECT_EQ(midPage.withoutText, "2-3, 5");
+    const auto onePage = idx.pageCoverage(mixed, revision, first + std::string("dollars").size());
+    EXPECT_EQ(onePage.covered, "1");
+    EXPECT_EQ(onePage.partial, "");
+    EXPECT_EQ(onePage.missing, "4");
+    EXPECT_EQ(idx.pageCoverage(mixed, revision, extracted.size()).covered, "1, 4");
     // Once the file has text throughout, nothing is left over from the earlier version.
     d.write("mixed.pdf", "");
     fs::copy_file(kNorthwind, fs::u8path(mixed), fs::copy_options::overwrite_existing);
     EXPECT_FALSE(registry.executeTool("index_document", {{"path", mixed}}).contains("note"));
+    EXPECT_THROW(idx.pageCoverage(mixed, revision, extracted.size()), std::invalid_argument);
 }
 
 #ifndef _WIN32
