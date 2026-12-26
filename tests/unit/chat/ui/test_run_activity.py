@@ -126,7 +126,9 @@ def test_a_private_memory_write_keeps_its_text_out_of_the_ask(run):
         tool="remember",
         args={"content": "my PIN is 4821", "sensitive": True},
     )
-    assert "4821" not in json.dumps(run.activity.snapshot(waiting=True))
+    snapshot = run.activity.snapshot(waiting=True)
+    del snapshot["elapsed_ms"]  # a duration may hold the same digits
+    assert "4821" not in json.dumps(snapshot)
 
 
 def test_the_endpoint_reports_every_running_chat():
