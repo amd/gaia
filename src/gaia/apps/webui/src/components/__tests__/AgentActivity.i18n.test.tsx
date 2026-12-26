@@ -112,6 +112,29 @@ it('renders a failed skill reload in Arabic in the timeline', () => {
 });
 
 describe('tool rows', () => {
+    it('translates the document search card and its full title in Arabic', () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        const step = tool(1, 'query_documents', { narration: 'Searching your documents: meeting notes' });
+        const { container } = render(<AgentActivity steps={[step]} isActive={false} keepOpen />);
+        const card = container.querySelector<HTMLButtonElement>('.flow-tool-header')!;
+        expect(card).toHaveTextContent('استعلم في المستندات');
+        expect(card).toHaveTextContent('meeting notes');
+        expect(card.title).toContain('الاستعلام في المستندات');
+        expect(card.title).toContain('meeting notes');
+    });
+
+    it.each(['query_documents', 'search_indexed_chunks'] as const)('translates the shared document search wording for %s', (name) => {
+        const narration = 'Searching your documents';
+        const step = tool(1, name, { narration });
+        const running = { ...step, active: true, success: undefined, result: undefined };
+        expect(toolRowText(running)).toBe('Searching your documents');
+        expect(toolRowText(step)).toBe('Searched your documents');
+        expect(toolRowText(running, ar)).toBe(ar(`tool.${name}.active`));
+        expect(toolRowText(step, ar)).toBe(ar(`tool.${name}.done`));
+        const detailed = toolRowText({ ...step, narration: `${narration}: meeting notes` }, ar);
+        expect(plain(detailed)).toBe(`${plain(ar(`tool.${name}.done`))}: meeting notes`);
+    });
+
     it.each([
         ['edit_image', 'Edited image', 'Editing image', 'عدّل صورة'],
         ['upscale_image', 'Upscaled image', 'Upscaling image', 'رفع دقة صورة'],
@@ -124,8 +147,8 @@ describe('tool rows', () => {
 
     it('says a failed call failed, in one bracket', () => {
         const failed = tool(1, 'query_documents', { success: false, result: 'timeout' });
-        expect(toolRowText(failed)).toBe('Querying documents failed');
-        expect(plain(toolRowText(failed, ar))).toBe('تعذّر: الاستعلام في المستندات (Querying documents failed)');
+        expect(toolRowText(failed)).toBe('Searching your documents failed');
+        expect(plain(toolRowText(failed, ar))).toBe('تعذّر: الاستعلام في المستندات (Searching your documents failed)');
     });
 
     it('labels a tool it has no entry for by its name', () => {

@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason, splitToolAction } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -184,6 +184,20 @@ describe('localizeLiveStatus', () => {
 
     it('recognises the lines the UI itself writes', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
+    });
+
+    it.each(['ar', 'de', 'es-419', 'pt-BR'])('translates document searches without a tool ID in %s', (locale) => {
+        const t = translator(locale);
+        expect(localizeNarration(t, 'Searching your documents')).toBe(t('tool.query_documents.active'));
+        const custom = 'Searching your documents for last week’s meeting';
+        expect(localizeNarration(t, custom)).toBe(custom);
+    });
+
+    it.each(['active', 'done'] as const)('splits the Arabic exact-text search label (%s) from its detail', (tense) => {
+        const t = translator('ar');
+        const label = t(`tool.search_indexed_chunks.${tense}`);
+        const detail = 'quarterly budget and forecast for the next fiscal year';
+        expect(splitToolAction(t, `${label}: ${detail}`)).toEqual([label, detail]);
     });
 
     it('localizes browser_wait_for_login narration with detail in Arabic', () => {
