@@ -93,6 +93,10 @@ labelled vision accepts an image. Environment:
                                    prompt cache keeps (default: with the prompt
                                    cache on, the --parallel the model was loaded
                                    with; else none reported)
+    FAKE_LEMONADE_SHARED_WINDOW   1: a llama.cpp model's slots share its window, as
+                                   with --kv-unified: each slot answers one request
+                                   at a time, and running requests that together
+                                   outgrow the window all fail
     FAKE_LEMONADE_LOG_OPTIONS     1: keep the model, load and thinking options from
                                    /load and /chat/completions for contract tests
     FAKE_LEMONADE_PARALLEL        number of independent requests each loaded model
@@ -121,9 +125,10 @@ import tempfile
 import threading
 import time
 import zlib
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 ANSWER = "Hello from the fake model server. The install works."
@@ -764,6 +769,41 @@ class PromptCache:
 _prompt_caches: Dict[str, PromptCache] = {}
 
 
+class SharedWindow:
+    """One window for all of a model's slots, as llama.cpp's --kv-unified has."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._running: Dict[int, int] = {}  # slot -> tokens
+        self._failed: set = set()
+
+    @staticmethod
+    def tokens(body: Dict[str, Any]) -> int:
+        """One token for each digit and for every four other characters."""
+        text = json.dumps([body.get("messages"), body.get("tools")])
+        digits = sum(c.isdigit() for c in text)
+        return digits + (len(text) - digits) // 4
+
+    @contextmanager
+    def hold(self, slot: int, tokens: int, window: int) -> Iterator[Callable[[], bool]]:
+        """Run in *slot* once it is free; yields whether the window overflowed."""
+        with self._changed:
+            self._changed.wait_for(lambda: slot not in self._running)
+            self._running[slot] = tokens
+            if sum(self._running.values()) > window:
+                self._failed.update(self._running)
+        try:
+            yield lambda: slot in self._failed
+        finally:
+            with self._changed:
+                del self._running[slot]
+                self._failed.discard(slot)
+                self._changed.notify_all()
+
+
+_shared_window = SharedWindow()
+
+
 #: The llama.cpp flags each model was last loaded with, prompt cache on.
 _loaded_args: Dict[str, str] = {}
 
@@ -842,6 +882,8 @@ class Handler(BaseHTTPRequestHandler):
     _request_body: Optional[Dict[str, Any]] = None
     #: (cached, total) words of the chat request being answered.
     _prompt_words: Optional[Tuple[int, int]] = None
+    #: Its tokens and the window, when the model's slots share one.
+    _prompt_tokens: Optional[Tuple[int, int]] = None
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003 - stdlib name
         sys.stderr.write("[fake-lemonade] " + fmt % args + "\n")
@@ -921,6 +963,11 @@ class Handler(BaseHTTPRequestHandler):
                         "tools": bool(body and body.get("tools")),
                     }
                     if self._prompt_words
+                    else {}
+                ),
+                **(
+                    {"tokens": self._prompt_tokens[0], "window": self._prompt_tokens[1]}
+                    if self._prompt_tokens
                     else {}
                 ),
                 **(
@@ -1274,7 +1321,23 @@ class Handler(BaseHTTPRequestHandler):
         if "error" in scripted:
             self._refuse(400, scripted["error"], body)
             return
-        time.sleep(scripted.get("delay", 0))
+        window = _loaded.get(_catalog_id(model), 0)
+        if (
+            os.environ.get("FAKE_LEMONADE_SHARED_WINDOW") == "1"
+            and _slots(model) > 1
+            and window
+        ):
+            usage["prompt_tokens"] = _shared_window.tokens(body)
+            self._prompt_tokens = (usage["prompt_tokens"], window)
+            slot = body.get("id_slot")
+            slot = slot if isinstance(slot, int) else _slots(model) - 1
+            with _shared_window.hold(slot, usage["prompt_tokens"], window) as overflow:
+                time.sleep(scripted.get("delay", 0))
+                if overflow():
+                    self._refuse(500, "Context size has been exceeded.", body)
+                    return
+        else:
+            time.sleep(scripted.get("delay", 0))
         answer = scripted.get("content", answer)
         reasoning = scripted.get("reasoning", "")
         thought = {"reasoning_content": reasoning} if reasoning else {}
@@ -1292,9 +1355,10 @@ class Handler(BaseHTTPRequestHandler):
         )
         if self._prompt_words:
             cached, total = self._prompt_words
+            if os.environ.get("FAKE_LEMONADE_SHARED_WINDOW") != "1":
+                usage["prompt_tokens"] = total
             usage.update(
-                prompt_tokens=total,
-                total_tokens=total + usage["completion_tokens"],
+                total_tokens=usage["prompt_tokens"] + usage["completion_tokens"],
                 prompt_tokens_details={"cached_tokens": cached},
             )
         if calls:

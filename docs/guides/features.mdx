@@ -134,6 +134,9 @@ One slot holds your chat. The other is for GAIA's own short questions to the
 model, such as the chat's title or Auto mode's check of an action, so your next
 message still starts quickly: the model reads only what is new.
 
+Both slots share the window. When a chat nearly fills it, a question that would not
+fit beside the reply waits until the reply ends, for up to 2 minutes.
+
 If you saved your own llama.cpp arguments for a model with `--parallel 1`, there is
 no second slot. GAIA then names the chat from your first message instead of asking
 the model, and lists the stages of a longer job up front only for a chat's first

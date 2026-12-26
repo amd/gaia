@@ -1758,7 +1758,7 @@ double randomFraction() {
 
 // Transient: the request may succeed unchanged if sent again.
 bool isTransientLlmFailure(const std::exception& e) {
-    if (dynamic_cast<const UnreadableLlmReply*>(&e)) return true;
+    if (dynamic_cast<const UnreadableLlmReply*>(&e) || dynamic_cast<const WindowBusy*>(&e)) return true;
     if (const auto* he = dynamic_cast<const HttpError*>(&e)) {
         const int s = he->status();
         if (he->certificateRejected()) return false;

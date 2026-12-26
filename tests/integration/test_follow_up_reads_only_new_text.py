@@ -98,6 +98,7 @@ def world(request, tmp_path_factory):
             models=[model, EMBEDDER],
             FAKE_LEMONADE_PROMPT_CACHE="1",
             FAKE_LEMONADE_SLOTS=str(slots),
+            FAKE_LEMONADE_SHARED_WINDOW="1",
             FAKE_LEMONADE_NPU="1",
         )
         made.start_backend()
@@ -190,3 +191,34 @@ def test_a_permission_check_leaves_the_chat_in_memory(world):
     assert len(chat) == 3, story  # the calls, the answer, the next message
     assert min(r["words"] for r in chat) > 10 * NEW_WORDS, story
     assert max(r["words_read"] for r in chat[1:]) < NEW_WORDS, story
+
+
+@pytest.mark.parametrize("world", ["compact", "full"], indirect=True)
+def test_a_side_request_never_makes_a_full_chat_fail(world):
+    """The title is still being written when a message that nearly fills the
+    window arrives: together they would outgrow it, and both would fail."""
+    world.play(
+        [
+            {"when": _TITLE_PROMPT, "then": TITLE, "delay": 4},
+            {"when": "Reply with only the word", "then": "walrus"},
+        ]
+    )
+    session = ui_session(world)
+    _quiet(world)
+    since = len(world.requests())
+    assert ask_ui(world, MESSAGES[0], session=session).answer.strip() == "walrus"
+    first = [r for r in world.requests()[since:] if r.get("tokens") and r["tools"]][-1]
+    # The fake counts a digit as one token.
+    filler = "7" * (first["window"] - first["tokens"] - 300)
+    began = time.time()
+    turn = ask_ui(world, f"{MESSAGES[1]}. Ignore this: {filler}", session=session)
+    _quiet(world)
+
+    asked = [r for r in world.requests()[since:] if r.get("tokens")]
+    story = [(r["opening"][:30], r["tokens"], r["window"], r["status"]) for r in asked]
+    titles = [r for r in asked if r["opening"].startswith(_TITLE_PROMPT)]
+    assert titles and titles[0]["t"] > began, f"no title was in the way: {story}"
+    full = max(r["tokens"] for r in asked if r["tools"])
+    assert full <= first["window"] < full + titles[0]["tokens"], story
+    assert turn.answer.strip() == "walrus", f"{turn}\n{story}\n{world.describe()}"
+    assert {r["status"] for r in asked} == {200}, story

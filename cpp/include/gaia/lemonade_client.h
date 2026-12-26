@@ -11,7 +11,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -143,6 +145,17 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
     ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
     size_t limit;  // the cap that was passed
 };
+
+/// A side request (a check, title, summary or helper) gave up waiting for a chat's reply: the
+/// two would not fit in the window they share. The request was never sent.
+class GAIA_API WindowBusy : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+namespace detail {
+class WindowShare;
+}
 
 /// HTTP client for the Lemonade inference server.
 ///
@@ -463,6 +476,13 @@ private:
                            std::function<bool(const char*, size_t)> receiver,
                            int timeoutSec);
 
+    /// This request's place in a window the model's slots share: null when they share none.
+    /// Every completion goes through it, so a side request never makes a chat outgrow the window.
+    /// @throws WindowBusy when a side request waited its limit, or timeoutSec if that is shorter
+    std::unique_ptr<detail::WindowShare> shareWindow(json& body, int timeoutSec);
+    /// Remember what the server counted for a chat's prompt, so its next one is sized by what was added.
+    void notePromptTokens(const json& body, long long promptTokens);
+
     /// Poll /health until modelName is no longer listed in all_models_loaded.
     void waitUntilModelUnloaded(const std::string& modelName);
 
@@ -475,6 +495,9 @@ private:
     std::string recipeModel_;
     std::string exactHistoryModel_;  // the model needsExactHistory() has an answer for
     bool exactHistory_ = false;
+    std::string countedModel_;     // the model that counted countedPrompt_, a chat's last prompt,
+    std::string countedPrompt_;    // as countedTokens_ tokens
+    long long countedTokens_ = 0;
     std::string slotModel_;
     int slotForModel_ = -1;
     int unloadSettleTimeoutMs_ = 120000;
