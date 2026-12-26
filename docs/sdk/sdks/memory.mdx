@@ -1173,6 +1173,8 @@ These 6 tools are registered by `register_memory_tools()` and exposed to the LLM
 
 These map to CRUD operations: `remember` = create, `recall` = read, `update_memory` = update, `forget` = delete (`forget_everything` deletes all of it), plus `search_past_conversations` for history.
 
+When the user states a correction, `remember` can retire the previous value in the same context. It checks the subject words in order before ranking matches. A change from “standup at 9:05” to “standup at 10:15” can match on the single subject word. A different subject or an ambiguous rephrasing can leave both rows active. If two different appointment times tie for the best match, both stay active. A retired row keeps its `superseded_by` link until the replacement is forgotten.
+
 ---
 
 ## Knowledge Sources

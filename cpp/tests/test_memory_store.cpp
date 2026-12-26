@@ -1080,6 +1080,98 @@ TEST(MemoryStoreTest, ACorrectionLeavesFactsOnOtherSubjectsAlone) {
     EXPECT_EQ(h.live("Smith").size(), 1u);
 }
 
+TEST(MemoryStoreTest, AChangeOfSubjectLeavesTheOtherFactEvenAfterForget) {
+    struct Pair {
+        const char* first;
+        const char* said;
+        const char* second;
+    };
+    for (const Pair& pair : {
+             Pair{"The CPU uses build-32", "Update: the GPU uses build-64", "The GPU uses build-64"},
+             Pair{"Sam likes coffee", "Actually Pat likes coffee", "Pat likes coffee"},
+             Pair{"Coffee is liked by Sam", "Actually, coffee is liked by Pat", "Actually, coffee is liked by Pat"},
+             Pair{"Build-32 is used by the CPU", "Update: Build-32 is used by the GPU", "Build-32 is used by the GPU"},
+             Pair{"The green tickets are for Dr Sam", "Actually, the green tickets are for Dr Pat",
+                  "The green tickets are for Dr Pat"},
+             Pair{"The project release is about Alpha", "Update: the project release is about Beta",
+                  "The project release is about Beta"},
+             Pair{"The weekly meeting is with Oliver", "Actually the weekly meeting is with Anna",
+                  "The weekly meeting is with Anna"},
+             Pair{"Dentist appointment is 14 January for Sam", "Correction: dentist appointment moved to 21 January for Pat",
+                  "Dentist appointment moved to 21 January for Pat"},
+             Pair{"Dentist appointment is 14 January with Dr Sam", "Correction: dentist appointment moved to 21 January",
+                  "Dentist appointment moved to 21 January"},
+             Pair{"Sister Ana lives in Porto", "Actually my sister Ana moved to Braga with Pat",
+                  "Sister Ana moved to Braga with Pat"},
+             Pair{"Team Alpha uses build-32", "Update: Team Alpine uses build-64", "Team Alpine uses build-64"},
+             Pair{"Анна likes coffee", "Actually Иван likes coffee now", "Иван likes coffee now"},
+             Pair{"Allergic to peanuts", "Actually, my daughter is not allergic to peanuts",
+                  "Daughter is not allergic to peanuts"},
+             Pair{"Morning standup is at 9:05", "Evening standup is now at 10:15", "Evening standup is now at 10:15"},
+             Pair{"09:05 train to London", "Update: 10:15 train to London", "10:15 train to London"},
+             Pair{"Standup at 9:05 on Monday", "Update: standup at 10:15 on Tuesday", "Standup at 10:15 on Tuesday"},
+         }) {
+        SCOPED_TRACE(pair.said);
+        CorrectionHost h;
+        h.remember(std::string("Remember: ") + pair.first, pair.first);
+        const json result = h.remember(pair.said, pair.second);
+        ASSERT_EQ(result["status"], "success") << result.dump();
+        EXPECT_FALSE(result.contains("replaced")) << result.dump();
+        ASSERT_EQ(h.live().size(), 2u);
+        ASSERT_TRUE(h.m.forget(result["id"].get<std::string>()));
+        EXPECT_EQ(h.live(), std::vector<std::string>{pair.first});
+    }
+}
+
+TEST(MemoryStoreTest, ANewStandupTimeRetiresOnlyThePreviousTime) {
+    for (const char* second : {"My standup is now at 10:15", "Standup at 10:15"}) {
+        CorrectionHost h;
+        const json first = h.remember("Remember my standup is at 9:05", "My standup is at 9:05");
+        const std::string other = "My team standup is at 10:15";
+        h.remember("Remember my team standup is at 10:15", other);
+        const json result = h.remember("My standup is now at 10:15", second);
+        ASSERT_EQ(result["replaced"].size(), 1u) << result.dump();
+        EXPECT_EQ(result["replaced"][0]["id"], first["id"]);
+        ASSERT_EQ(h.live("standup").size(), 2u);
+        ASSERT_TRUE(h.m.forget(result["id"].get<std::string>()));
+        EXPECT_FALSE(h.m.forget(first["id"].get<std::string>()));
+        EXPECT_EQ(h.live(), std::vector<std::string>{other});
+    }
+}
+
+TEST(MemoryStoreTest, AChangedValueForTheSameSubjectStillReplacesIt) {
+    for (const auto& [oldFact, newFact] : std::vector<std::pair<std::string, std::string>>{
+             {"The CPU uses build-32", "The CPU uses build-64"},
+             {"The build for the CPU is build-32", "The build for the CPU is build-64"},
+             {"Next dentist appointment is 14 January at 3:00pm", "Dentist appointment moved to 21 January at 10:00am"},
+             {"Dentist appointment is 14 January for Sam", "Dentist appointment moved to 21 January for Sam"},
+             {"My default editor is Vim", "My default editor is VS Code now"},
+             {"Project uses React 18 with webpack", "Project uses React 19 with webpack"},
+             {"Standup at 9:05 am", "Standup at 9:05 pm"},
+             {"Standup at 9:05 on Monday", "Standup at 10:15 on Monday"},
+         }) {
+        SCOPED_TRACE(newFact);
+        CorrectionHost h;
+        h.remember("Remember " + oldFact, oldFact);
+        const json result = h.remember("Update: " + newFact, newFact);
+        ASSERT_EQ(result["replaced"].size(), 1u) << result.dump();
+        EXPECT_EQ(h.live(), std::vector<std::string>{newFact});
+    }
+}
+
+TEST(MemoryStoreTest, ANewTimeDoesNotRetireTwoDifferentAppointments) {
+    for (const char* early : {"My appointment is at 8:55", "Actually, my appointment is now at 8:55"}) {
+        SCOPED_TRACE(early);
+        CorrectionHost h;
+        h.remember("Remember my appointment is at 8:55", early);
+        h.remember("Remember my appointment is at 9:05", "My appointment is at 9:05");
+        const auto result = h.remember("My appointment is now at 10:15", "My appointment is at 10:15");
+        EXPECT_FALSE(result.contains("replaced")) << result.dump();
+        ASSERT_TRUE(h.m.forget(result["id"].get<std::string>()));
+        EXPECT_EQ(h.live().size(), 2u);
+    }
+}
+
 TEST(MemoryStoreTest, ACorrectionThatSaysLessThanAnEntryLeavesItStanding) {
     CorrectionHost h;
     h.remember("My sister Ana lives in Porto", "Sister Ana lives in Porto");
@@ -1249,6 +1341,23 @@ int rawRowCount(const fs::path& db, const char* table) {
 }
 
 }  // namespace
+
+TEST(MemoryStoreTest, AStandupInAnotherContextIsNotTheOneThatChanged) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const auto other = m.remember("My standup is at 9:05");
+        Database raw(db.string());
+        raw.prepare("UPDATE knowledge SET context = 'project:alpha' WHERE id = ?").bindText(1, other).execute();
+        std::vector<MemoryEntry> replaced;
+        m.remember("My standup is at 10:15", "fact", "", "", false, "", true, &replaced);
+        EXPECT_TRUE(replaced.empty());
+        EXPECT_EQ(m.count(), 2u);
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
 
 // A memory that looks like a credential (saved by an older version, or typed on the Memory page)
 // is replaced by a notice in what the model reads; the row stays so the user can remove it.

@@ -422,28 +422,130 @@ def _as_datetime(iso: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.astimezone()
 
 
-def correction_score(fact: str, existing: str) -> Optional[Tuple[int, float]]:
-    """How closely a fact the user stated as a correction replaces *existing*.
+_CORRECTION_CLOCK = re.compile(
+    r"(?:(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|(?:0?[1-9]|1[0-2]):[0-5][0-9][ap]m)"
+)
 
-    ``(shared stems, share of the larger set)`` when it does: at least two
-    shared stems covering half of the shorter statement, a stem of its own
-    (the new value), and either a stem of the entry's it drops (the old
-    value) or a denial of what they share ("ochre, not teal"). So a
-    correction that only restates part of an entry ("my sister is Ana" for
-    "my sister Ana lives in Porto") leaves it standing, and so does a fact
-    that extends one ("my daughter is allergic to peanuts too" for
-    "allergic to peanuts"). None otherwise. gaiacpp's ``correctionScore`` is
-    the same rule.
-    """
-    new, old = content_stems(fact), content_stems(existing)
+
+def _correction_words(text: str) -> list[str]:
+    """Keep the full words in order, including short names, signs and codes."""
+    words = []
+    for raw in text.lower().split():
+        word = raw.strip(".,:;!?")
+        if not word or word in {"the", "my", "user", "user's", "now"}:
+            continue
+        if not words and word in {"actually", "correction", "update", "remember"}:
+            continue
+        if word in {"am", "pm"} and words and words[-1][-1].isdigit():
+            words[-1] += word
+        else:
+            words.append(word)
+    return words
+
+
+def _trailing_subject(words: list[str]) -> list[str]:
+    """Keep the complete qualifier in 'liked by Sam' or 'for Dr Pat'."""
+    start = len(words)
+    for i in range(len(words) - 2, -1, -1):
+        if words[i] in {"is", "are", "uses", "runs", "moved", "lives"}:
+            break
+        if words[i] in {"by", "for", "with", "about"}:
+            start = i
+    return words[start:]
+
+
+def _changed_value(new: list[str], old: list[str], ordinary: bool) -> bool:
+    """Require the same ordered context up to the changed value."""
     if not new or not old:
-        return None
+        return False
+    if ordinary and "moved" in new:
+        i = new.index("moved")
+        if i and new[i : i + 2] == ["moved", "to"] and new[i + 2 :]:
+            if old[0] == "next":
+                old = old[1:]
+            if _trailing_subject(new) != _trailing_subject(old):
+                return False
+            return old[:i] == new[:i] and (
+                old[i : i + 2] == ["lives", "in"]
+                or (
+                    len(old) > i + 1
+                    and old[i] == "is"
+                    and old[i + 1][0].isdigit()
+                    and new[i + 2][0].isdigit()
+                )
+            )
+    left, right = [w for w in new if w != "is"], [w for w in old if w != "is"]
+    if len(left) == len(right) and len(left) > 1:
+        differences = [i for i, word in enumerate(left) if word != right[i]]
+        if len(differences) == 1:
+            i = differences[0]
+            a, b = left[i], right[i]
+            # A changed clock time can leave just one shared stem ("standup").
+            if ":" in a or ":" in b:
+                return bool(
+                    _CORRECTION_CLOCK.fullmatch(a)
+                    and _CORRECTION_CLOCK.fullmatch(b)
+                    and a.lstrip("0") != b.lstrip("0")
+                    and a.endswith("m") == b.endswith("m")
+                    and content_stems(" ".join(left[:i]))
+                )
+            if not ordinary:
+                return False
+            if i == len(left) - 1:
+                return not (_trailing_subject(new) or _trailing_subject(old))
+            return (
+                a.isdigit()
+                and b.isdigit()
+                and left[i + 1] == "with"
+                and ("uses" in left[:i] or "runs" in left[:i])
+            )
+    # A named value can span two words ("default editor is VS Code").
+    if ordinary and "is" in new and "is" in old:
+        i = new.index("is")
+        return (
+            i > 0
+            and old[: i + 1] == new[: i + 1]
+            and {len(new) - i, len(old) - i} == {2, 3}
+            and not (_trailing_subject(new) or _trailing_subject(old))
+            and not (_NEGATION_WORDS & set(new[i + 1 :] + old[i + 1 :]))
+        )
+    return False
+
+
+def _denies_same_fact(new: list[str], old: list[str]) -> bool:
+    """A denial must identify the old wording, even when the value came first."""
+    before = [w for w in old if w != "is"]
+    after = [w for w in new if w != "is"]
+    if len(after) >= 4 and after[-2] == "not":
+        subject, denied = after[:-3], after[-1:]
+        return before in (subject + denied, denied + subject)
+    return before == [w for w in after if w not in {"not", "no", "longer", "anymore"}]
+
+
+def _correction_stems(text: str) -> set:
+    """An hour and its minutes are one value when ranking a changed appointment."""
+    return content_stems(re.sub(r"(?<=[0-9]):(?=[0-9]{2})", "h", text))
+
+
+def correction_score(fact: str, existing: str) -> Optional[Tuple[int, float]]:
+    """Rank only replacements with the same subject, as in gaiacpp's correctionScore."""
+    # Correction cues like "actually" and "now" must not break a tie.
+    after, before = _correction_words(fact), _correction_words(existing)
+    new, old = _correction_stems(" ".join(after)), _correction_stems(" ".join(before))
     shared = new & old
-    if len(shared) < 2 or 2 * len(shared) < min(len(new), len(old)):
+    if not shared:
         return None
-    if new <= old:
+    overlap = len(shared) >= 2 and 2 * len(shared) >= min(len(new), len(old))
+    if not overlap and not (":" in fact and ":" in existing):
         return None
-    if old <= new and not (_negates(fact, shared) and not _negates(existing, shared)):
+    ordinary = overlap and not (new <= old or old <= new)
+    if not _changed_value(after, before, ordinary) and not (
+        overlap
+        and old < new
+        and _negates(fact, shared)
+        and not _negates(existing, shared)
+        and _denies_same_fact(after, before)
+    ):
         return None
     return len(shared), len(shared) / max(len(new), len(old))
 
@@ -3031,8 +3133,9 @@ class MemoryStore:
         """Retire the live entries a correction stored as *new_id* replaces.
 
         The caller has established that the user corrected a stored fact.
-        Every live row about the same subject that ``correction_score`` ranks
-        highest against the new content gets ``superseded_by = new_id``, so
+        The best match in the same context can include several wordings of
+        one value. If different values tie, they all stay live. Otherwise
+        each matching row gets ``superseded_by = new_id``, so
         search, listings and the system prompt stop showing it while
         :meth:`forget` on the new row still reaches it. Facts and preferences
         are one pool, as dedup treats them; every other category corrects
@@ -3043,7 +3146,7 @@ class MemoryStore:
         """
         with self._locked():
             row = self._conn.execute(
-                "SELECT content, category, entity FROM knowledge WHERE id = ?",
+                "SELECT content, category, entity, context FROM knowledge WHERE id = ?",
                 (new_id,),
             ).fetchone()
             if row is None:
@@ -3051,7 +3154,7 @@ class MemoryStore:
                     f"retire_corrected(): no memory with id {new_id}; pass the "
                     "id store() returned for the correction"
                 )
-            content, category, entity = row
+            content, category, entity, context = row
             kinds = (
                 sorted(INTERCHANGEABLE_CATEGORIES)
                 if category in INTERCHANGEABLE_CATEGORIES
@@ -3064,11 +3167,11 @@ class MemoryStore:
             candidates = self._conn.execute(
                 f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge k
-                WHERE k.id != ? AND k.superseded_by IS NULL
+                WHERE k.id != ? AND k.context = ? AND k.superseded_by IS NULL
                       AND k.category IN ({",".join("?" * len(kinds))})
                       AND {same_subject}
                 """,
-                (new_id, *kinds, *subject_params),
+                (new_id, context, *kinds, *subject_params),
             ).fetchall()
             scored = []
             for cand in candidates:
@@ -3080,6 +3183,19 @@ class MemoryStore:
                 return []
             best = max(score for score, _ in scored)
             retired = [item for score, item in scored if score == best]
+            # Several wordings of one value can tie. Distinct values (e.g.
+            # two appointments at different times) need clarification.
+            if len(retired) > 1:
+                wordings = {
+                    tuple(
+                        sorted(
+                            w for w in _correction_words(item["content"]) if w != "is"
+                        )
+                    )
+                    for item in retired
+                }
+                if len(wordings) > 1:
+                    return []
             now = _now_iso()
             try:
                 for item in retired:
