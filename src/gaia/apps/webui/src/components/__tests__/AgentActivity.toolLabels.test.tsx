@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity, failureText, toolRowText } from '../AgentActivity';
+import { AgentActivity, consolidateSteps, failureText, toolRowText } from '../AgentActivity';
 import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 import { toolResultUpdates } from '../../utils/toolEvents.core';
@@ -317,4 +317,12 @@ it.each([
     expect(plain(toolRowText(done, translator('de')))).toBe(german);
     expect(toolRowText({ ...done, success: false })).not.toContain('Menu');
     expect(toolRowText({ ...done, params: undefined })).not.toContain('Menu');
+});
+
+it('keeps clicks on different things apart, and groups repeats of one', () => {
+    const click = (id: number, target: string): AgentStep => ({ ...step('browser_click'), id, detail: 'ref: e3', success: true, params: { target } });
+
+    const rows = consolidateSteps([click(1, '"Menu"'), click(2, '"Visit"'), click(3, '"Visit"')], false);
+
+    expect(rows.map((r) => [r.params?.target, r.count ?? 1])).toEqual([['"Menu"', 1], ['"Visit"', 2]]);
 });

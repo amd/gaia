@@ -432,7 +432,9 @@ function samePlan(a?: string[], b?: string[]): boolean {
 }
 
 function sameCall(a: AgentStep, b: AgentStep): boolean {
-    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer;
+    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer
+        // A running call has no target yet.
+        && (!!b.active || a.params?.target === b.params?.target);
 }
 
 /** Status of each plan step, from the step being executed and the calls made since. */
