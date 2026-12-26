@@ -16,11 +16,11 @@ export interface WarmUpProgress {
 }
 
 /**
- * Prime the backend for this new chat's first turn and report progress.
+ * Report a model load already under way, such as one a model pick started.
  *
- * Returns what is loading and for how long, or null when nothing is. Never
- * blocks sending: a message sent mid-warm-up waits for it server-side instead
- * of reading the prompt twice.
+ * Opening a new chat loads nothing: the model loads when it is picked or the
+ * first message is sent. Returns what is loading and for how long, or null when
+ * nothing is. Never blocks sending.
  */
 export function useWarmUp(): WarmUpProgress | null {
     const [progress, setProgress] = useState<WarmUpProgress | null>(null);
@@ -48,7 +48,7 @@ export function useWarmUp(): WarmUpProgress | null {
             log.system.warn('Warm-up status unavailable', err);
             setProgress(null);
         };
-        api.requestWarmUp().then(show, fail);
+        api.getWarmUp().then(show, fail);
         return () => {
             stopped = true;
             if (timer) clearTimeout(timer);

@@ -117,6 +117,9 @@ def _chapter_text(markup: bytes) -> str:
     # pylint: disable-next=import-outside-toplevel
     from bs4 import CData, NavigableString, Tag
 
+    # pylint: disable-next=import-outside-toplevel
+    from gaia.utils.html_text import inline_text
+
     # One read-only pass: editing the tree costs a scan of the parent per edit.
     parts = []
     soup = _soup(_drop_attributes(markup))
@@ -132,10 +135,12 @@ def _chapter_text(markup: bytes) -> str:
         elif isinstance(node, Tag) and node.name not in _SKIPPED:
             if node.name in _HEADINGS:
                 # Headings become Markdown so the chunker sees chapter boundaries.
-                title = " ".join(node.get_text(" ").split())
+                title = inline_text(node)
                 level = int(node.name[1])
                 parts.append(f"\n\n{'#' * level} {title}\n\n" if title else "\n")
                 continue
+            if node.name in ("td", "th"):
+                parts.append(" ")
             if node.name in _BLOCK_TAGS:
                 stack.append(_BLOCK_END)
             stack.extend(reversed(node.contents))

@@ -22,6 +22,7 @@ from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
 from gaia.security import PathValidator, is_credential_file_name
 from gaia.tool_cancellation import raise_if_cancelled
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.hashing import sha256_file as _file_sha256
 from gaia.utils.vector_index import METRIC_L2, FlatIndex, read_faiss_flat_index
 
@@ -247,16 +248,20 @@ class CodeIndexSDK:
         # Fail before the embedding pass, not after it at index construction.
         _check_dependencies()
 
-        # Load existing metadata (for incremental indexing)
-        existing_meta = self._load_metadata()
+        # Validate the on-disk pair before trusting even the file hashes.
+        # Another client may have replaced the index since our last search.
+        try:
+            cached = self._read_checked_cache()
+        except CodeIndexCacheError as e:
+            self.log.warning(f"Rebuilding code index from source: {e}")
+            cached = None
         existing_file_hashes = {}
-        existing_chunks = []
-        if existing_meta and existing_meta.get("version") == _CACHE_VERSION:
-            if existing_meta.get("embedding_model") == self.config.embedding_model:
-                existing_file_hashes = existing_meta.get("file_hashes", {})
-                existing_chunks = [
-                    self._dict_to_chunk(c) for c in existing_meta.get("chunks", [])
-                ]
+        rows_by_file: Dict[str, List[int]] = {}
+        if cached and cached[0].get("embedding_model") == self.config.embedding_model:
+            metadata, cached_index, _, _ = cached
+            existing_file_hashes = metadata.get("file_hashes", {})
+            for row, chunk in enumerate(metadata.get("chunks", [])):
+                rows_by_file.setdefault(chunk["file_path"], []).append(row)
 
         # Discover source files
         source_files, discovery_truncated = self._discover_files()
@@ -267,6 +272,7 @@ class CodeIndexSDK:
 
         # Parse files — incremental: skip unchanged
         reused_chunks: List[CodeChunk] = []
+        reused_indices: List[int] = []
         new_chunks: List[CodeChunk] = []
         new_file_hashes: Dict[str, str] = {}
         files_indexed = 0
@@ -292,13 +298,11 @@ class CodeIndexSDK:
             new_file_hashes[rel_path] = file_hash
 
             if existing_file_hashes.get(rel_path) == file_hash:
-                # File unchanged — reuse existing chunks (and their embeddings)
-                reused = [
-                    c
-                    for c in existing_chunks
-                    if isinstance(c, CodeChunk) and c.file_path == rel_path
-                ]
-                reused_chunks.extend(reused)
+                # Preserve the original row even for split chunks that
+                # share a file and start line.
+                for row in rows_by_file.get(rel_path, ()):
+                    reused_chunks.append(self._dict_to_chunk(metadata["chunks"][row]))
+                    reused_indices.append(row)
                 continue
 
             # Parse changed/new file — honor the configured size cap, not the
@@ -338,69 +342,10 @@ class CodeIndexSDK:
         except ImportError as e:
             raise ImportError(_missing_deps_msg()) from e
 
-        # Reuse existing embeddings for unchanged chunks. Matching is keyed on
-        # (file_path, start_line, content) with each cache row consumed at
-        # most once — an oversized chunk split into parts gives every part
-        # the SAME (file_path, start_line), so a position-only match handed
-        # parts 2..N part 1's embedding. Matching is per-chunk: a chunk that
-        # misses the cache is re-embedded on its own instead of discarding
-        # reuse for every other chunk in the repo, and the keyed map makes
-        # the scan O(n) instead of O(reused x existing).
-        reused_embeddings = None
-        matched_chunks: List[CodeChunk] = []
-        missed_chunks: List[CodeChunk] = [
-            c for c in reused_chunks if isinstance(c, CodeChunk)
-        ]
-        if reused_chunks and existing_meta:
-            existing_chunk_dicts = existing_meta.get("chunks", [])
-            rows_by_key: Dict[tuple, List[int]] = {}
-            for i, cd in enumerate(existing_chunk_dicts):
-                if cd.get("chunk_type") == "code":
-                    key = (cd.get("file_path"), cd.get("start_line"), cd.get("content"))
-                    rows_by_key.setdefault(key, []).append(i)
-
-            reused_indices: List[int] = []
-            missed_chunks = []
-            for rc in reused_chunks:
-                if not isinstance(rc, CodeChunk):
-                    continue
-                rows = rows_by_key.get((rc.file_path, rc.start_line, rc.content))
-                if rows:
-                    reused_indices.append(rows.pop(0))
-                    matched_chunks.append(rc)
-                else:
-                    missed_chunks.append(rc)
-
-            if missed_chunks:
-                self.log.warning(
-                    f"{len(missed_chunks)}/{len(reused_chunks)} unchanged "
-                    "chunks missed the embedding cache — re-embedding only "
-                    "those"
-                )
-            try:
-                cache_loaded = bool(reused_indices) and self._ensure_index_loaded()
-            except CodeIndexCacheError as e:
-                # Rebuilding is the remedy; the unchanged chunks re-embed below.
-                self.log.warning(f"Not reusing embeddings: {e}")
-                cache_loaded = False
-            if cache_loaded:
-                try:
-                    reused_embeddings = np.array(
-                        [self._vector_index.reconstruct(i) for i in reused_indices],
-                        dtype=np.float32,
-                    )
-                except IndexError as e:
-                    # A stale chunk-id map: the cache lost sync with the index,
-                    # so log and re-embed from scratch.
-                    self.log.warning(
-                        f"Could not reuse embeddings (cache desync, will re-embed): {e}"
-                    )
-                    reused_embeddings = None
-        if reused_embeddings is None:
-            # No index to reconstruct from (or it desynced): every unchanged
-            # chunk goes through the re-embed path.
-            matched_chunks = []
-            missed_chunks = [c for c in reused_chunks if isinstance(c, CodeChunk)]
+        valid_chunks = list(reused_chunks)
+        embedding_parts = []
+        if reused_indices:
+            embedding_parts.append(cached_index.vectors[reused_indices])
 
         # Embed only new/changed chunks
         chunks_to_embed = new_chunks
@@ -419,25 +364,6 @@ class CodeIndexSDK:
             )
             new_embeddings = np.array([], dtype=np.float32).reshape(0, 0)
             valid_new_chunks = []
-
-        # Combine reused + new embeddings
-        valid_chunks = []
-        embedding_parts = []
-        if reused_embeddings is not None and reused_embeddings.size > 0:
-            valid_chunks.extend(matched_chunks)
-            embedding_parts.append(reused_embeddings)
-        if missed_chunks:
-            self.log.info(
-                f"Re-embedding {len(missed_chunks)} unchanged chunk(s) the "
-                "cache could not supply"
-            )
-            texts = [self._chunk_to_embed_text(c) for c in missed_chunks]
-            reused_emb, valid_reused = self._encode_texts_with_sync(
-                texts, missed_chunks
-            )
-            if valid_reused:
-                valid_chunks.extend(valid_reused)
-                embedding_parts.append(reused_emb)
 
         if valid_new_chunks:
             valid_chunks.extend(valid_new_chunks)
@@ -1074,12 +1000,8 @@ class CodeIndexSDK:
             tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
             # Metadata first: a crash between the renames leaves new metadata
             # whose index_sha256 the old index fails, never an unchecked pair.
-            # Path.replace (not .rename) — on Windows, rename() raises
-            # FileExistsError when the destination already exists, so every
-            # re-index after the first would crash here. replace() atomically
-            # overwrites on both Windows and POSIX.
-            tmp_meta.replace(self._meta_path)
-            tmp_index.replace(self._index_path)
+            replace_retrying(tmp_meta, self._meta_path)
+            replace_retrying(tmp_index, self._index_path)
             self.log.debug(f"Index saved to {self._cache_dir}")
         except Exception as e:
             self.log.error(f"Failed to save index: {e}")
@@ -1128,6 +1050,19 @@ class CodeIndexSDK:
         if self._vector_index is not None and self._metadata is not None:
             return True
 
+        loaded = self._read_checked_cache()
+        if loaded is None:
+            self.log.warning("No index found. Run index_repository() first.")
+            return False
+        meta, index, path, legacy = loaded
+        if legacy:
+            meta = self._convert_legacy_index(index, meta, path)
+        self._vector_index = index
+        self._metadata = meta
+        return True
+
+    def _read_checked_cache(self):
+        """Read matching metadata and vectors without replacing the live index."""
         try:
             loaded = self._load_metadata_and_index()
         except _LegacyIndexConverted:
@@ -1135,9 +1070,8 @@ class CodeIndexSDK:
             # second vanishing raises (it is a RuntimeError naming the path).
             loaded = self._load_metadata_and_index()
         if loaded is None:
-            self.log.warning("No index found. Run index_repository() first.")
-            return False
-        meta, index, path, legacy = loaded
+            return None
+        meta, index, path, _ = loaded
         if index.metric != METRIC_L2:
             raise CodeIndexCacheError(self._cache_error(f"{path} is not an L2 index"))
         expected = len(meta.get("chunks", []))
@@ -1148,11 +1082,7 @@ class CodeIndexSDK:
                     f"lists {expected} chunks"
                 )
             )
-        if legacy:
-            meta = self._convert_legacy_index(index, meta, path)
-        self._vector_index = index
-        self._metadata = meta
-        return True
+        return loaded
 
     def _load_metadata_and_index(self):
         """``(meta, index, path, legacy)`` read from disk, or None with no index."""
@@ -1164,13 +1094,24 @@ class CodeIndexSDK:
     def _read_index_file(self, path: Path, legacy: bool, stored_sha):
         """``(index, sha)`` read from *path*; RuntimeError when unreadable."""
         try:
+            # Writers replace files atomically. Reject a different file opened
+            # by the loader after the checksum was computed on the old one.
+            before = path.stat()
             actual_sha = _file_sha256(path) if stored_sha else None
-            if legacy:
-                return read_faiss_flat_index(path), actual_sha
-            return FlatIndex.load(path, METRIC_L2), actual_sha
+            index = (
+                read_faiss_flat_index(path)
+                if legacy
+                else FlatIndex.load(path, METRIC_L2)
+            )
+            if not os.path.samestat(before, path.stat()):
+                raise CodeIndexCacheError(
+                    self._cache_error(f"{path} changed during load")
+                )
+            return index, actual_sha
         except (ValueError, OSError) as e:
             # Unreadable means unusable; reporting "no results" would hide it.
-            raise RuntimeError(
+            error = CodeIndexCacheError if isinstance(e, ValueError) else RuntimeError
+            raise error(
                 f"Failed to load the code index at {path}: {e}. "
                 "The cache may be corrupt; run `clear_index()` and re-index."
             ) from e

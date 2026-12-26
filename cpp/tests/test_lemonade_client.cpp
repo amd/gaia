@@ -6,8 +6,11 @@
 #include <gtest/gtest.h>
 #include <gaia/lemonade_client.h>
 
+#include "hardware_facts.h"
+
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -570,6 +573,17 @@ TEST(LemonadeClientLoad, TheUsersModelIsNeverReloadedWhateverItsWindow) {
     }
 }
 
+TEST(LemonadeClientLoad, AGuestReloadsOnlyAWindowItCannotWorkInAndSavesNothing) {
+    for (const auto& [loaded, loads] : std::vector<std::pair<int, int>>{{8192, 0}, {16384, 0}, {0, 0}, {4096, 1}}) {
+        HealthServer server(loadedAt(loaded));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 32768});
+        c.setUsersServer(true, 8192);
+        c.ensureModelLoaded();
+        EXPECT_EQ(server.loads.load(), loads) << "loaded at " << loaded;
+        EXPECT_EQ(server.unloads.load(), loads) << "loaded at " << loaded;
+    }
+}
+
 TEST(LemonadeClientLoad, GaiasOwnServerStillReloadsATooSmallWindow) {
     for (const int loaded : {8192, 0}) {
         HealthServer server(loadedAt(loaded));
@@ -1059,6 +1073,66 @@ TEST(LemonadeClientReplyLimits, AStreamThatNeverStopsGrowingEndsAtTheSizeLimit) 
     EXPECT_LE(tokens * tokenEvent("more").size(), (2u << 20));
 }
 
+namespace {
+/// One streamed delta that begins tool call number `index` with complete arguments.
+std::string toolCallEvent(int index) {
+    return "data: " +
+           json{{"choices",
+                 json::array({{{"delta",
+                                {{"tool_calls",
+                                  json::array({{{"index", index},
+                                                {"id", "call_" + std::to_string(index)},
+                                                {"type", "function"},
+                                                {"function",
+                                                 {{"name", "add"},
+                                                  {"arguments", "{\"a\":" + std::to_string(index) + "}"}}}}})}}}}})}}
+               .dump() +
+           "\n\n";
+}
+}  // namespace
+
+TEST(LemonadeClientReplyLimits, AStreamThatKeepsBeginningToolCallsIsCutOffAtTheCallCap) {
+    // A looping model: one more tool call every 20 ms, for as long as anyone reads (#10968).
+    PiecewiseServer server("text/event-stream", [](int step) { return Piece{20, toolCallEvent(step)}; });
+    LemonadeClient client(server.baseUrl());
+    client.setMaxToolCallsPerReply(48);
+    std::vector<ToolCall> calls;
+    bool flood = false;
+    const Outcome out = runFor(server, 30000, [&] {
+        try {
+            client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, calls, 60);
+        } catch (const ToolCallFlood& e) {
+            flood = true;
+            EXPECT_EQ(e.limit, 48u);
+            EXPECT_NE(std::string(e.what()).find("more than 48 tool calls"), std::string::npos) << e.what();
+            EXPECT_NE(std::string(e.what()).find("none of them ran"), std::string::npos) << e.what();
+        }
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_TRUE(flood) << out.error;
+    EXPECT_TRUE(calls.empty()) << "a cut-off reply hands back no calls to run";
+    // About 1 s at 20 ms a call; a stream read to the end runs the full 30 s. Slow CI hosts need the margin.
+    EXPECT_LT(out.tookMs, 15000) << "the stream was read past the 49th call";
+}
+
+TEST(LemonadeClientReplyLimits, WithoutACallCapEveryStreamedToolCallIsKept) {
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step < 60) return Piece{0, toolCallEvent(step)};
+        if (step == 60) return Piece{0, "data: [DONE]\n\n"};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    EXPECT_EQ(client.maxToolCallsPerReply(), 0u);
+    std::vector<ToolCall> calls;
+    const Outcome out = runFor(server, 30000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, calls, 60);
+    });
+
+    EXPECT_EQ(out.error, "");
+    EXPECT_EQ(calls.size(), 60u);
+}
+
 TEST(LemonadeClientReplyLimits, AReplyBodyThatNeverEndsIsCutOffAtTheTimeLimit) {
     const std::string burst(32 * 1024, ' ');
     PiecewiseServer server("application/json", [&](int) { return Piece{20, burst}; });
@@ -1123,6 +1197,71 @@ TEST(LemonadeClientReplyLimits, AnErrorReplyStillReportsItsStatusAndWholeBody) {
     }
 }
 
+TEST(LemonadeClientReplyEnd, AReplyThatEndsWithoutTheServerSayingItIsFinishedIsAnError) {
+    const std::string usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}\n\n";
+    for (const std::string& reply : {tokenEvent("The heron walked "), tokenEvent("The heron walked ") + usage,
+                                     std::string("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n"),
+                                     std::string("data: {\"choices\":[{\"delta\":{\"reasoning\":\"hm\"}}]}\n\n")}) {
+        SCOPED_TRACE(reply);
+        // Chunked, with its last chunk sent: the HTTP reply itself is whole.
+        PiecewiseServer server("text/event-stream", [&](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, reply};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        const Outcome out = runFor(server, 60000, [&] {
+            try {
+                client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 30);
+                ADD_FAILURE() << "a cut-off reply was returned as a whole one";
+            } catch (const HttpError& e) {
+                EXPECT_EQ(e.transport(), TransportFailure::EndedEarly) << e.what();
+                EXPECT_EQ(e.status(), 0);
+            }
+        });
+        EXPECT_EQ(out.error, "");
+    }
+}
+
+TEST(LemonadeClientReplyEnd, AFinishReasonOrDoneAloneIsAWholeReply) {
+    const std::string finish = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    const std::string last = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+    for (const std::string& reply : {tokenEvent("hi") + finish, tokenEvent("hi") + "data: [DONE]\n\n",
+                                     tokenEvent("hi") + "data: [DONE]", last}) {
+        SCOPED_TRACE(reply);
+        PiecewiseServer server("text/event-stream", [&](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, reply};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        std::string answer;
+        const Outcome out = runFor(server, 60000, [&] {
+            client.chatCompletionsStreaming(kRequest, [&](const std::string& t) { answer += t; }, 30);
+        });
+        EXPECT_EQ(out.error, "");
+        EXPECT_EQ(answer, "hi");
+    }
+}
+
+TEST(LemonadeClientReplyEnd, APlainJsonReplyToAStreamedRequestIsReturnedAsItCame) {
+    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"hi"}}]})";
+    bench::MockLlmServer mock;
+    mock.pushResponse(body);
+    LemonadeClient client(mock.baseUrl());
+    EXPECT_EQ(client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 30), body);
+}
+
+TEST(LemonadeClientReplyEnd, AReplyTheCallerStoppedIsCancelledNotCutOff) {
+    PiecewiseServer server("text/event-stream", [](int) { return Piece{10, tokenEvent("t")}; });
+    LemonadeClient client(server.baseUrl());
+    std::atomic<bool> stop{false};
+    client.setAbortCheck([&] { return stop.load(); });
+    const Outcome out = runFor(server, 60000, [&] {
+        client.chatCompletionsStreaming(kRequest, [&](const std::string&) { stop = true; }, 30);
+    });
+    // Whichever thread sees the stop first words it: "the request was cancelled" or "was cancelled before …".
+    EXPECT_NE(out.error.find("was cancelled"), std::string::npos) << out.error;
+}
+
 TEST(LemonadeClientReplyLimits, ASizeLimitOfZeroIsRefused) {
     LemonadeClient client("http://127.0.0.1:1");
     EXPECT_THROW(client.setMaxReplyBytes(0), std::invalid_argument);
@@ -1176,6 +1315,36 @@ TEST(LemonadeClientReplyLimits, TheSameTokenCountsWithKeysReorderedEndAtTheTimeL
 
 namespace {
 
+// Hardware facts a test keeps go to a file of its own, never the real ~/.gaia.
+struct TempFactsFile {
+    std::filesystem::path path;
+
+    TempFactsFile() {
+        static std::atomic<int> n{0};
+        path = std::filesystem::temp_directory_path() /
+               testsupport::perProcess("gaia_hardware_facts_" + std::to_string(++n));
+        std::filesystem::remove_all(path);
+        hardware_facts::testing::setFactsFile(path / "lemonade-hardware.json");
+    }
+
+    ~TempFactsFile() {
+        hardware_facts::testing::setFactsFile(sharedFile());
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+
+    static std::filesystem::path sharedFile() {
+        return std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_hardware_facts") /
+               "lemonade-hardware.json";
+    }
+};
+
+class FactsOutsideTheRealHome : public ::testing::Environment {
+public:
+    void SetUp() override { hardware_facts::testing::setFactsFile(TempFactsFile::sharedFile()); }
+};
+const auto* const kFactsOutsideTheRealHome = ::testing::AddGlobalTestEnvironment(new FactsOutsideTheRealHome);
+
 struct TempGaiaConfig {
     testsupport::EnvGuard configFile{"GAIA_CONFIG_FILE"};
     testsupport::EnvGuard configDir{"GAIA_CONFIG_DIR"};
@@ -1218,6 +1387,10 @@ struct LoadParityMockServer {
     json                      systemInfo = {{"recipes", {{"llamacpp", {{"default_backend", "metal"}}}}},
                                             {"devices", {{"metal", {{"available", true}}}}}};
     int                       systemInfoStatus = 200;
+    std::chrono::seconds      systemInfoDelay{0};
+    int                       systemInfoCalls = 0;
+    bool                      stopping = false;
+    std::condition_variable   released;
     json                      loadReply = {{"status", "ok"}};
     int                       loadStatus = 200;
     int                       unloadStatus = 200;
@@ -1246,7 +1419,9 @@ struct LoadParityMockServer {
             res.set_content(models.dump(), "application/json");
         });
         srv.Get("/api/v1/system-info", [this](const httplib::Request&, httplib::Response& res) {
-            std::lock_guard<std::mutex> lk(mu);
+            std::unique_lock<std::mutex> lk(mu);
+            ++systemInfoCalls;
+            released.wait_for(lk, systemInfoDelay, [this] { return stopping; });
             res.status = systemInfoStatus;
             res.set_content(systemInfo.dump(), "application/json");
         });
@@ -1270,6 +1445,11 @@ struct LoadParityMockServer {
     }
 
     ~LoadParityMockServer() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stopping = true;
+        }
+        released.notify_all();
         srv.stop();
         if (thread.joinable()) thread.join();
     }
@@ -1339,6 +1519,87 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     EXPECT_EQ(srv.loadBodies[3].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
+// With no internet Lemonade takes a minute to answer /system-info; the load must not wait for it.
+TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {
+    TempFactsFile facts;
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfoDelay = std::chrono::seconds(6);
+    TempGaiaConfig cfg(json::object());
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    const auto started = std::chrono::steady_clock::now();
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(6));
+
+    ASSERT_EQ(srv.loadBodies.size(), 1u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+// Offline, a load still places the token tables with the hardware Lemonade reported last time.
+TEST(LemonadeClientLoadParity, LoadUsesKeptHardwareWhileSystemInfoHangs) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"name", "Radeon 8060S"}, {"available", true}}}}},
+    };
+    const std::string withTables = std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS;
+
+    LemonadeClient(LemonadeClientConfig{srv.baseUrl()}).loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    ASSERT_TRUE(testsupport::waitUntil([&] { return hardware_facts::keptFacts(srv.baseUrl()).has_value(); },
+                                       "the hardware facts to be kept"));
+
+    {
+        std::lock_guard<std::mutex> lk(srv.mu);
+        srv.systemInfoDelay = std::chrono::seconds(60);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    LemonadeClient(LemonadeClientConfig{srv.baseUrl()}).loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(6));
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), withTables);
+    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""), withTables);
+}
+
+// A server that takes /system-info and never answers is asked once, and no caller waits on it twice.
+TEST(LemonadeClientLoadParity, HangingSystemInfoIsAskedOnceAndStallsNoCall) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    hardware_facts::keep(srv.baseUrl(), {{"devices", {{"amd_igpu", {{"available", true}}}}}});
+    srv.systemInfoDelay = std::chrono::seconds(60);
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    const auto started = std::chrono::steady_clock::now();
+    for (int call = 0; call < 3; ++call) {
+        EXPECT_TRUE(c.getHardwareInfo().contains("devices"));
+    }
+    // The first call waits its few seconds; the others join that request's clock.
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(6));
+    std::lock_guard<std::mutex> lk(srv.mu);
+    EXPECT_EQ(srv.systemInfoCalls, 1);
+}
+
+TEST(LemonadeClientLoadParity, HardwareInfoErrorsStayLoud) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    hardware_facts::keep(srv.baseUrl(), {{"devices", {{"amd_igpu", {{"available", true}}}}}});
+    srv.systemInfoStatus = 401;
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    try {
+        c.getHardwareInfo();
+        FAIL() << "a refused /system-info must not be answered with kept facts";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 401);
+    }
+}
+
 TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {
     LoadParityMockServer srv;
     srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
@@ -1357,6 +1618,34 @@ TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {
     ASSERT_EQ(srv.loadBodies.size(), 2u);
     for (const auto& body : srv.loadBodies) {
         EXPECT_EQ(body.value("llamacpp_args", "").find("--override-tensor"), std::string::npos) << body.dump();
+    }
+}
+
+TEST(LemonadeClientLoadParity, NoGpuTokenEmbdWhenModelSavesNonVulkanBackend) {
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {
+        {"data", json::array({
+                     {{"id", "Gemma-CPU"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_backend", "cpu"}}}},
+                     {{"id", "Gemma-ROCm"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_backend", "rocm"}}}},
+                 })},
+    };
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"available", true}}}}},
+    };
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    c.loadModel("Gemma-CPU", 65536);
+    c.loadModel("Gemma-ROCm", 65536);
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    for (const auto& body : srv.loadBodies) {
+        EXPECT_EQ(body.value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS) << body.dump();
     }
 }
 
@@ -1417,18 +1706,37 @@ TEST(LemonadeClientLoadParity, AppliesLlamacppBackendFromConfigAndSkipsSaveOnExt
         << "FLM recipe must not receive llamacpp_args";
 }
 
-TEST(LemonadeClientLoadParity, UsesCompactArgsWhenFullModelServerIsDisabled) {
-    TempGaiaConfig cfg({{"harness_mode", "compact"}});
+namespace {
+std::string llamacppArgsLoadedWith(const json& gaiaConfig) {
+    TempGaiaConfig cfg(gaiaConfig);
     LoadParityMockServer srv;
     srv.models = {
         {"data", json::array({{{"id", "Qwen3.5-2B-GGUF"}, {"recipe", "llamacpp"}}})},
     };
-
     LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
     c.loadModel("Qwen3.5-2B-GGUF", 32768);
+    EXPECT_EQ(srv.loadBodies.size(), 1u);
+    return srv.loadBodies.empty() ? "" : srv.loadBodies[0].value("llamacpp_args", "");
+}
+} // namespace
 
-    ASSERT_EQ(srv.loadBodies.size(), 1u);
-    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_COMPACT_LLAMACPP_ARGS);
+TEST(LemonadeClientLoadParity, UsesCompactArgsInLightAndBalancedModes) {
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "light"}}), LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "balanced"}}), LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "full"}}), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "full"}, {"harness_parts", {{"full_model_server", false}}}}),
+              LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "balanced"}, {"harness_parts", {{"full_model_server", true}}}}),
+              LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+// The launcher resolves an automatic mode and passes --no-full-model-server.
+TEST(LemonadeClientLoadParity, UsesCompactArgsWhenTheLauncherTurnsTheFullServerOff) {
+    setFullModelServerOff(true);
+    const std::string args = llamacppArgsLoadedWith(json::object());
+    setFullModelServerOff(false);
+    EXPECT_EQ(args, LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith(json::object()), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
 TEST(LemonadeClientLoadParity, FailsLoudlyWhenCatalogUnreadableWithExplicitBackend) {

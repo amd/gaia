@@ -45,7 +45,9 @@ std::string materializeEmbeddedSkills(const std::string& cacheRoot);
 
 /// The skill roots gaiacpp reads: SkillLibrary's defaults, with the built-in
 /// pack among the agent-bundled roots. Throws std::runtime_error naming how to
-/// run without skills when the pack can't be unpacked.
-std::vector<SkillRoot> gaiacppSkillRoots();
+/// run without skills when the pack can't be unpacked. `configuredSetOnly` is
+/// for a run with skills already off that loads a configured skill set: the
+/// error then says how to start without that set.
+std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly = false);
 
 }  // namespace gaia

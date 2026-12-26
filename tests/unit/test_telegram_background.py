@@ -263,3 +263,34 @@ def test_stop_removes_an_unreadable_pid_file(mock_home, monkeypatch, capsys):
 
     assert not pid_path.exists()
     assert "Unreadable PID file" in capsys.readouterr().out
+
+
+def test_stop_and_status_read_the_pid_file_under_gaia_home(
+    tmp_path, monkeypatch, capsys
+):
+    """A custom GAIA_HOME must not hide the adapter from `stop` and `status`."""
+    import sys
+
+    from gaia import cli
+
+    home = tmp_path / "custom-home"
+    home.mkdir()
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path / "other"))
+
+    for action in ("stop", "status"):
+        monkeypatch.setattr(sys, "argv", ["gaia", "telegram", action])
+        try:
+            cli.main()
+        except SystemExit:
+            pass
+    out = capsys.readouterr().out
+    assert str(tmp_path / "other") not in out
+
+    (home / "telegram.pid").write_text("not-a-pid", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["gaia", "telegram", "stop"])
+    try:
+        cli.main()
+    except SystemExit:
+        pass
+    assert f"Unreadable PID file {home / 'telegram.pid'}" in capsys.readouterr().out

@@ -10,11 +10,14 @@ import { useChatStore } from '../../../stores/chatStore';
 
 vi.mock('../../../services/api');
 vi.mock('../GeneralSettings', () => ({ GeneralSettings: () => <p>general pane</p> }));
+vi.mock('../AgentSettings', () => ({ AgentSettings: () => <p>agent pane</p> }));
+vi.mock('../AboutSettings', () => ({ AboutSettings: () => <p>about pane</p> }));
+vi.mock('../PermissionsSettings', () => ({ PermissionsSettings: () => <p>permissions pane</p> }));
 vi.mock('../ModelSettings', () => ({ ModelSettings: () => <p>model pane</p> }));
 vi.mock('../PrivacySettings', () => ({ PrivacySettings: () => <p>privacy pane</p> }));
 
 beforeEach(() => {
-    useChatStore.setState({ settingsSection: 'general' });
+    useChatStore.setState({ settingsSection: 'general', settingsJump: null });
 });
 
 describe('SettingsDialog nav', () => {
@@ -23,13 +26,13 @@ describe('SettingsDialog nav', () => {
         const general = screen.getByRole('button', { name: 'General' });
         expect(general).toHaveFocus();
 
-        const model = screen.getByRole('button', { name: 'Agent & model' });
-        fireEvent.click(model);
+        const models = screen.getByRole('button', { name: 'Models' });
+        fireEvent.click(models);
 
-        expect(model).toHaveFocus();
-        expect(model).toHaveAttribute('aria-current', 'page');
+        expect(models).toHaveFocus();
+        expect(models).toHaveAttribute('aria-current', 'page');
         expect(general).not.toHaveAttribute('aria-current');
-        expect(screen.getByText('model pane')).toBeInTheDocument();
+        expect(screen.getByText('agent pane')).toBeInTheDocument();
     });
 
     it('opens every tab at its top, not where the last tab was scrolled to', () => {
@@ -37,7 +40,7 @@ describe('SettingsDialog nav', () => {
         const pane = container.ownerDocument.querySelector('.settings-scroll') as HTMLElement;
         pane.scrollTop = 900;
 
-        fireEvent.click(screen.getByRole('button', { name: 'Agent & model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Models' }));
 
         expect(pane.scrollTop).toBe(0);
     });
@@ -45,18 +48,41 @@ describe('SettingsDialog nav', () => {
     it('is one Tab stop, and the arrow keys move through it', () => {
         render(<SettingsDialog onUseSkill={vi.fn()} />);
         const general = screen.getByRole('button', { name: 'General' });
-        const setup = screen.getByRole('button', { name: 'Setup' });
+        const models = screen.getByRole('button', { name: 'Models' });
         expect(general).toHaveAttribute('tabindex', '0');
-        expect(setup).toHaveAttribute('tabindex', '-1');
+        expect(models).toHaveAttribute('tabindex', '-1');
 
         fireEvent.keyDown(general, { key: 'ArrowDown' });
-        expect(setup).toHaveFocus();
-        expect(setup).toHaveAttribute('aria-current', 'page');
-        expect(setup).toHaveAttribute('tabindex', '0');
+        expect(models).toHaveFocus();
+        expect(models).toHaveAttribute('aria-current', 'page');
+        expect(models).toHaveAttribute('tabindex', '0');
 
-        fireEvent.keyDown(setup, { key: 'End' });
-        expect(screen.getByRole('button', { name: 'About' })).toHaveFocus();
-        fireEvent.keyDown(screen.getByRole('button', { name: 'About' }), { key: 'ArrowDown' });
+        fireEvent.keyDown(models, { key: 'End' });
+        expect(screen.getByRole('button', { name: 'Advanced' })).toHaveFocus();
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Advanced' }), { key: 'ArrowDown' });
         expect(general).toHaveFocus();
+    });
+
+    it('keeps the menu entry of a page one step down marked, and offers the way back to the row', () => {
+        useChatStore.setState({ settingsSection: 'agent', settingsJump: null });
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Model provider/ }));
+
+        expect(screen.getByText('model pane')).toBeInTheDocument();
+        expect(screen.queryByText('agent pane')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Models' })).toHaveAttribute('aria-current', 'page');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Back to Models' }));
+        expect(screen.getByText('agent pane')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /^Model provider/ })).toHaveFocus();
+    });
+
+    it('shows a group\'s sections together, and an old link to the second one still opens it', () => {
+        useChatStore.getState().openSettings('about');
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        expect(screen.getByText('general pane')).toBeInTheDocument();
+        expect(screen.getByText('about pane')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
+        expect(useChatStore.getState().settingsSection).toBe('about');
     });
 });

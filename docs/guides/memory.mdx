@@ -22,10 +22,10 @@ Before using Agent Memory, make sure you have the following in place:
   cd gaia
   uv venv .venv --python 3.12
   source .venv/bin/activate        # Windows: .venv\Scripts\activate
-  uv pip install -e ".[dev,rag]"
+  uv pip install -e ".[dev,rag,ui]"
   ```
 
-- **Extras required:** `[dev,rag]` — `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
+- **Extras required:** `[dev,rag,ui]` — `[ui]` adds the Agent UI and the GAIA daemon that `gaia chat` starts; `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
 
 - **Model server:** nothing to start — `gaia daemon` resolves and supervises it. If Lemonade isn't installed yet, run `gaia init`
 
@@ -43,7 +43,7 @@ Before using Agent Memory, make sure you have the following in place:
 
 ## Turn Memory On or Off
 
-Memory is on by default, in the terminal UI and the Agent UI alike. Turning it off stops all memory writes on this machine until you turn it back on; a private chat pauses it for that chat only. To keep even a chat's first message out of memory, open the **Remember across chats: on** chip next to the message box and choose **Private chat** before you send it (while memory is turned off the chip reads **Remember across chats: off** and can't be opened); an open chat can be made private with the eye button in its header, which stays filled while the chat is private. Either switch takes effect on the next message, in open chats as well as new ones; the Agent UI's background goal runs and scheduled tasks follow it too.
+Memory is on by default, in the terminal UI and the Agent UI alike. Turning it off stops all memory writes on this machine until you turn it back on; a private chat pauses it for that chat only. To keep even a chat's first message out of memory, choose **Private chat** in the message box's **+** menu before you send it (while memory is turned off it can't be chosen, and says so); an open chat can be made private with the eye button in its header, which stays filled while the chat is private. Either switch takes effect on the next message, in open chats as well as new ones; the Agent UI's background goal runs and scheduled tasks follow it too.
 
 ### Via the Agent UI (recommended)
 
@@ -182,11 +182,24 @@ Agent: "Noted. I'll remind you as it gets closer."
 
 You: "I always want dark mode in code examples"
 Agent: "Got it, I'll apply that preference going forward."
+
+You: "Correction: my favourite colour is now ochre, not teal"
+Agent: "Updated -- ochre it is. Teal is no longer kept."
+       [the new fact retires the one it corrects; only ochre is recalled]
 ```
+
+When your message corrects a saved fact ("correction", "actually", "no longer",
+"moved to", "is now"), the new fact replaces the one it corrects instead of sitting
+beside it: the old entry is kept in the fact history (see
+[Fact lineage](#how-memory-improves-over-time)) but is no longer recalled,
+listed or summarised. A fact about a different subject, or one that merely
+repeats what is saved, is left alone.
 
 ### recall
 
 Searches memory for relevant knowledge using **hybrid semantic+keyword search** -- it finds concepts, not just exact keywords. If you say "frontend framework," it matches memories about React, Vue, and Angular, even if those exact words aren't in your query.
+
+The current chat comes first: when the conversation already holds the answer, GAIA answers from it and does not search memory or report what is or isn't stored.
 
 ```
 You: "What do you know about my deployment process?"
@@ -212,7 +225,8 @@ Modifies an existing memory entry. The agent uses `recall` first to find the ID,
 ```
 You: "Actually, we switched from React to Vue"
 Agent: "Updated -- I've changed your project's framework from React to Vue 3."
-       [agent recalls the React fact, updates it in place, marks old as superseded]
+       [agent recalls the React fact and updates it in place; saving the
+        correction with remember would retire the React fact the same way]
 
 You: "What's today looking like?"
 Agent: "You have a busy afternoon. By the way, your online course
@@ -246,7 +260,7 @@ Agent: [asks to erase all of memory, then erases it]
 
 ### search_past_conversations
 
-Searches across all past conversation sessions by keyword (`query`), time range (`days` or `time_from`/`time_to`), or both.
+Searches across all past conversation sessions by keyword (`query`), time range (`days` or `time_from`/`time_to`), or both. The current conversation is preferred over a search; this is for what it does not hold.
 
 ```
 You: "What did we discuss about database migration?"
@@ -348,9 +362,10 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | `recall` and past-conversation search | Returned | Returned only when your own message asks for them (for example "my private notes", or to forget one) |
 | Tool history args | Full args logged | Args redacted to keys only |
 | Memory page | Normal display | Hidden until clicked |
+| Chat titles in the sidebar | May name it | Never name it; a chat GAIA named after it goes back to "New Chat" when it is marked or forgotten (a title you typed is kept). A message that asks to keep something private ("Remember privately: ...") never names its chat, not even while GAIA answers it |
 | Terminal `/memory` view | Normal display | Shown in full, tagged `sensitive` -- not blurred |
 
-The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, or ask it to forget something. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message.
+The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, ask it to forget something, or ask directly for your own fact in a search ("what's my ...", "when's my ...", "do you remember my ..."), which returns the private rows that search matches while listings still leave private rows out and say how many. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message. Allergies and dietary restrictions are saved as ordinary facts unless you ask to keep them private, so later chats can apply them to food suggestions.
 
 ```
 You: "Remember Sarah's email is sarah@company.com, mark it as sensitive"
@@ -433,7 +448,7 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
+Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Models › Agent**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
 
 **Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
 
@@ -442,7 +457,7 @@ Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so wha
 The page opens on **What GAIA knows about you**: the facts, preferences, reminders and notes GAIA uses in every chat, grouped and in plain words, each with where it came from ("Picked up in a chat", "You added this").
 
 - **Edit** an item in place when it's wrong.
-- **Forget** an item in one click. GAIA won't learn it again from old chats; **Undo** restores it.
+- **Forget** an item in one click. Every copy of that fact goes with it, the page says how many entries went, and GAIA won't learn it again from old chats. A memory that only mentions the fact alongside something else stays. **Undo** restores all of them, except for a sensitive memory, which is gone for good.
 - **Add** something GAIA should know, like "I prefer short answers".
 - The page lists the 200 newest items first. With more, it says how many there are, and **Show more** lists the next 200.
 
@@ -531,7 +546,7 @@ A learned procedure keeps a track record after it is first used. When GAIA recal
 
 **Off switches:**
 
-- `GAIA_MEMORY_DISABLED=1` turns off both synthesis and recall.
+- `GAIA_MEMORY_DISABLED=1` turns off all of memory, synthesis and recall included, for either agent program. `gaiacpp` also takes `--no-memory`.
 - `"skill_synthesis": { "enabled": false }` in `memory_settings.json` skips synthesis while leaving the rest of memory active.
 - A procedure you disable (`enabled = 0`) or that has been superseded is never recalled.
 
@@ -582,7 +597,7 @@ rm ~/.gaia/memory.db
 | `gaia memory bootstrap` | Run full onboarding (conversation + discovery) |
 | `gaia memory bootstrap --chat-only` | Conversational onboarding only |
 | `gaia memory bootstrap --discover` | System discovery scan only |
-| `gaia memory bootstrap --infer` | LLM-assisted profile inference from browser history and installed apps |
+| `gaia memory bootstrap --infer` | LLM-assisted profile inference from browser history (it asks first), installed apps and projects. Needs a downloaded local model |
 | `gaia memory bootstrap --reset` | Delete discovery items (with confirmation) |
 | `gaia memory bootstrap --system` | Re-scan and refresh system context (OS, hardware, apps, versions) |
 | `gaia memory bootstrap --reset-system` | Clear system context entries and optionally disable auto-collection |

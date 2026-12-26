@@ -268,6 +268,28 @@ def test_settings_marks_models_that_leave_other_apps_little_memory():
     assert not any(m["tight"] for m in out)
 
 
+def test_settings_charges_a_loom_model_what_it_holds():
+    """45 GB holds Qwen4's 38.2 GB Loom download, not the ~49 GB it runs in."""
+    pool = MachineCapacity(memory_gb=45.0, memory_source="AMD iGPU", disk_free_gb=500.0)
+    models = [
+        {
+            "id": "Qwen4-35B-A3B-Loom",
+            "recipe": "loom",
+            "downloaded": False,
+            "size_gb": 38.2,
+        }
+    ]
+    (row,) = annotate_local_models(
+        models,
+        health={"all_models_loaded": []},
+        system_info=system_info(npu=False),
+        capacity=pool,
+        preferred_backend=None,
+        speeds={},
+    )
+    assert row["fits"] is False and "needs about" in row["unavailable_reason"]
+
+
 @pytest.mark.parametrize(
     "state,offered",
     [("installed", True), ("installable", True), ("unsupported", False)],
@@ -501,7 +523,7 @@ def test_config_rejects_a_malformed_context_sizes():
     # Looked up at call time: test_cli_config reloads gaia.config, replacing the class.
     with pytest.raises(config_mod.GaiaConfigError, match="context_sizes"):
         config_mod.GaiaConfig.load()
-    with pytest.raises(config_mod.GaiaConfigError, match="Settings › Agent & model"):
+    with pytest.raises(config_mod.GaiaConfigError, match="Settings › Models"):
         config_mod.GaiaConfig().set("context_sizes", "{}")
 
 
@@ -585,7 +607,7 @@ def test_a_saved_size_is_not_loaded_unchecked_when_memory_is_unreadable(monkeypa
             LemonadeClientError, match="can't read this PC's memory"
         ) as e:
             resolve_ctx_size(LARGE_DEFAULT_MODEL_NAME, base_url=BASE)
-        assert "Choose Automatic in Settings › Agent & model" in str(e.value)
+        assert "Choose Automatic in Settings › Models" in str(e.value)
         assert _load_bodies() == []
     finally:
         lc._CAPACITY_CACHE.clear()

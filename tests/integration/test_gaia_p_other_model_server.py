@@ -165,6 +165,7 @@ def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway)
         ],
         cwd=work,
         env=_scratch_env(home, binary),
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",

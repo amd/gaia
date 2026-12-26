@@ -38,10 +38,24 @@ func (m ChatModel) warmUpApplies() bool {
 	return ok && w.SupportsWarmUp() && m.agentID == setupAgentID && m.initialQuery == ""
 }
 
+// WithLaunchTime hands the chat the process start time for its first
+// warm-up. First-boot model downloads count toward the ready time: the
+// ready line answers how long launch to ready took (wall clock from
+// process start), so no download time is subtracted.
+func (m ChatModel) WithLaunchTime(t time.Time) ChatModel {
+	m.launchTime = t
+	return m
+}
+
 func (m ChatModel) startWarmUp() (tea.Model, tea.Cmd) {
 	m.warming = true
 	m.warmStart = time.Now()
-	if m.startup.confirmed && !m.startup.began.IsZero() {
+	if !m.launchTime.IsZero() {
+		// Process start is earlier than the restore turn, so it wins. It
+		// counts once: a later warm-up must not reuse it.
+		m.warmStart = m.launchTime
+		m.launchTime = time.Time{}
+	} else if m.startup.confirmed && !m.startup.began.IsZero() {
 		// The ready line counts the restore turn that loaded the model too.
 		m.warmStart = m.startup.began
 	}

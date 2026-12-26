@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace gaia::detail {
 
@@ -16,6 +18,8 @@ namespace gaia::detail {
 struct ThinkParts {
     std::string inside;   ///< the text between <think> and </think>
     std::string outside;  ///< everything else, the tags themselves left out
+    /// The same text in the order it was written: `first` is true for a piece inside the tags.
+    std::vector<std::pair<bool, std::string>> pieces;
 };
 
 /// Splits @p token, the next piece of a streamed reply. @p inThink and @p held
@@ -26,10 +30,14 @@ inline ThinkParts splitThinkTags(const std::string& token, bool& inThink, std::s
     const std::string text = held + token;
     held.clear();
     ThinkParts parts;
+    const auto add = [&parts](bool inside, std::string piece) {
+        if (piece.empty()) return;
+        (inside ? parts.inside : parts.outside) += piece;
+        parts.pieces.emplace_back(inside, std::move(piece));
+    };
     size_t i = 0;
     while (i < text.size()) {
         const std::string marker = inThink ? "</think>" : "<think>";
-        std::string& part = inThink ? parts.inside : parts.outside;
         const size_t at = text.find(marker, i);
         if (at == std::string::npos) {
             size_t keep = 0;
@@ -39,11 +47,11 @@ inline ThinkParts splitThinkTags(const std::string& token, bool& inThink, std::s
                     break;
                 }
             }
-            part += text.substr(i, text.size() - i - keep);
+            add(inThink, text.substr(i, text.size() - i - keep));
             held = text.substr(text.size() - keep);
             break;
         }
-        part += text.substr(i, at - i);
+        add(inThink, text.substr(i, at - i));
         inThink = !inThink;
         i = at + marker.size();
     }

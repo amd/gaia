@@ -261,6 +261,25 @@ def test_start_immediate_crash(launcher, fake_agent):
         _start(launcher, fake_agent, mode="crash")
 
 
+def test_a_crash_noticed_while_writing_still_shows_its_reason(
+    launcher, fake_agent, monkeypatch
+):
+    # The process can die between the alive check and the write.
+    proc = _start(launcher, fake_agent)
+    state = launcher._states[proc.pid]
+    proc.kill()
+    proc.wait(timeout=10)
+    state._stderr_lines.append("boom: simulated startup crash")
+    monkeypatch.setattr(proc, "poll", lambda: None)
+
+    def closed(_payload):
+        raise NativeAgentError("native agent stdin closed: [Errno 22]")
+
+    monkeypatch.setattr(state, "write_line", closed)
+    with pytest.raises(NativeAgentError, match="simulated startup crash"):
+        launcher.send_rpc(proc, "ping")
+
+
 def _fake_state(proc, reader, stderr_lines):
     return SimpleNamespace(
         proc=proc,

@@ -11,6 +11,7 @@ import binascii
 import contextlib
 import dataclasses
 import fnmatch
+import functools
 import ipaddress
 import logging
 import os
@@ -55,6 +56,7 @@ from gaia.agents.base.denied_effects import (
 )
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import SnapshotError, before_change, note_untracked
+from gaia.agents.base.live_output import LiveOutput
 from gaia.agents.base.verification import (
     EXECUTED_KEY,
     NOT_EXECUTED,
@@ -752,6 +754,7 @@ _SHELL_BUILTINS = frozenset(
         "assoc",
         "break",
         "call",
+        "cd",
         "chcp",
         "chdir",
         "cls",
@@ -760,6 +763,8 @@ _SHELL_BUILTINS = frozenset(
         "date",
         "del",
         "dpath",
+        "dir",
+        "echo",
         "erase",
         "ftype",
         "keys",
@@ -824,6 +829,7 @@ def _is_missing_program(name: str, cwd: str) -> bool:
         or re.search(r"[\\/:]", name)
         or "-" in name
         or lowered in _SHELL_BUILTINS
+        or lowered in SHELL_KEYWORDS
         or lowered in _UNIX_TO_WIN
     ):
         return False
@@ -6911,6 +6917,65 @@ def _read_all(files: list) -> str:
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
+def line_only_reads(
+    command: str, granted: frozenset = frozenset(), windows_reads: bool = False
+) -> bool:
+    """Return whether *command* is read-only under the ordinary policy.
+
+    Full access changes whether a command may run, not whether it can write.
+    Reparse under the normal policy so redirections and other shell-only
+    constructs still count as untracked changes. *granted* names the
+    skill-granted CLIs to judge as granted, since their confirmable writes
+    pass the whitelist. *windows_reads* also counts the ways a Windows
+    line reads a file: double-quoted paths, ``type``, ``certutil
+    -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
+    It says only that the line reads, not that it may run unasked.
+    """
+    cmd = _pipe_dialect() == "cmd"
+    if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
+        return True
+    # Full access hands the raw line to sh, which expands $ and backticks
+    # even inside double quotes; the shell-less parse sees only text.
+    if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
+        return False
+    # Braces and globs can expand into a write flag (`find . {-delete,}`):
+    # sh does it off Windows, Git's GNU tools do it to their own argv on it.
+    if any(char in command for char in "{*?["):
+        return False
+    # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
+    # program runs, so only a line of plain characters can be judged read-only.
+    if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
+        # A backslash before a quote escapes it for the program, not for GAIA.
+        quoted = windows_reads and '\\"' not in command
+        if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
+            return False
+    # A PowerShell body can run any cmdlet inside a subexpression; never a read.
+    if "powershell" in command.lower() or "pwsh" in command.lower():
+        return False
+    steps, parse_error = _parse_line(command, bypass_gates=False)
+    if parse_error is not None or not steps:
+        return False
+    for step in steps:
+        if step.is_cd:
+            return False
+        for segment in step.segments:
+            if windows_reads and cmd and segment and _windows_read_segment(segment):
+                continue
+            if (
+                not segment
+                or _interpreter_name(segment[0]) == "powershell"
+                or ShellToolsMixin._validate_command(
+                    segment[0].lower(),
+                    segment,
+                    shlex.join(segment),
+                    granted_binaries=granted,
+                )
+                is not None
+            ):
+                return False
+    return True
+
+
 class ShellToolsMixin:
     """
     Mixin providing shell command execution tools with rate limiting.
@@ -7790,61 +7855,9 @@ class ShellToolsMixin:
     def _line_is_read_only(
         self, command: str, honour_grants: bool = True, windows_reads: bool = False
     ) -> bool:
-        """Return whether *command* is read-only under the ordinary policy.
-
-        Full access changes whether a command may run, not whether it can write.
-        Reparse under the normal policy so redirections and other shell-only
-        constructs still count as untracked changes. *honour_grants* False
-        judges a skill-granted CLI as ungranted, since its confirmable writes
-        pass the whitelist. *windows_reads* also counts the ways a Windows
-        line reads a file: double-quoted paths, ``type``, ``certutil
-        -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
-        It says only that the line reads, not that it may run unasked.
-        """
-        cmd = _pipe_dialect() == "cmd"
-        if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
-            return True
-        # Full access hands the raw line to sh, which expands $ and backticks
-        # even inside double quotes; the shell-less parse sees only text.
-        if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
-            return False
-        # Braces and globs can expand into a write flag (`find . {-delete,}`):
-        # sh does it off Windows, Git's GNU tools do it to their own argv on it.
-        if any(char in command for char in "{*?["):
-            return False
-        # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
-        # program runs, so only a line of plain characters can be judged read-only.
-        if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
-            # A backslash before a quote escapes it for the program, not for GAIA.
-            quoted = windows_reads and '\\"' not in command
-            if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
-                return False
-        # A PowerShell body can run any cmdlet inside a subexpression; never a read.
-        if "powershell" in command.lower() or "pwsh" in command.lower():
-            return False
-        steps, parse_error = _parse_line(command, bypass_gates=False)
-        if parse_error is not None or not steps:
-            return False
+        """:func:`line_only_reads`; *honour_grants* False judges a granted CLI as ungranted."""
         granted = shell_granted_binaries(self) if honour_grants else frozenset()
-        for step in steps:
-            if step.is_cd:
-                return False
-            for segment in step.segments:
-                if windows_reads and cmd and segment and _windows_read_segment(segment):
-                    continue
-                if (
-                    not segment
-                    or _interpreter_name(segment[0]) == "powershell"
-                    or self._validate_command(
-                        segment[0].lower(),
-                        segment,
-                        shlex.join(segment),
-                        granted_binaries=granted,
-                    )
-                    is not None
-                ):
-                    return False
-        return True
+        return line_only_reads(command, granted, windows_reads)
 
     def _read_only_line_runs_unasked(self, tool_args: Dict[str, Any]) -> bool:
         """Whether this call only reads, inside the allowed folders, so nobody is asked.
@@ -9063,8 +9076,16 @@ class ShellToolsMixin:
             interrupt.wait(min(CANCEL_POLL_SECONDS, remaining))
         return True
 
+    def _live_output(self) -> Optional[LiveOutput]:
+        """Where a command's lines go while it runs, or None with no console."""
+        console = getattr(self, "console", None)
+        return LiveOutput(console) if console is not None else None
+
     def _communicate_or_cancel(
-        self, process: "subprocess.Popen", timeout: int
+        self,
+        process: "subprocess.Popen",
+        timeout: int,
+        live: Optional[LiveOutput] = None,
     ) -> Tuple[str, str, bool]:
         """Wait for *process*, checking for Stop while it runs.
 
@@ -9072,6 +9093,8 @@ class ShellToolsMixin:
         Stop during a 30-minute build would be honoured 30 minutes late. Waiting
         in short slices costs nothing (the call still blocks in select/reader
         threads) and lets the kill fire while the command is still running.
+        Each slice hands *live* what the command has printed so far; on
+        Windows the reader threads hold it until the end, so nothing shows.
 
         Returns:
             ``(stdout, stderr, cancelled)``.
@@ -9081,6 +9104,9 @@ class ShellToolsMixin:
                 tree and reports the timeout.
         """
         deadline = time.monotonic() + timeout
+        if live is not None:
+            # Each step of a line is a new process whose output starts empty.
+            live.start_process()
         while True:
             if self._cancel_requested():
                 stdout, stderr = terminate_process_tree(process)
@@ -9093,8 +9119,11 @@ class ShellToolsMixin:
                     timeout=min(CANCEL_POLL_SECONDS, remaining)
                 )
                 return stdout, stderr, False
-            except subprocess.TimeoutExpired:
-                continue  # slice expired, not the command's own deadline
+            except subprocess.TimeoutExpired as slice_end:
+                # A slice expired, not the command's own deadline.
+                if live is not None:
+                    live.update(slice_end.output, slice_end.stderr)
+                continue
 
     def _timeout_hint(self, timeout_class: str, cwd: str, command: str = "") -> str:
         """The next step after a kill: scope a check to what this turn changed.
@@ -9906,7 +9935,9 @@ class ShellToolsMixin:
         if not full_access:
             self._record_command_execution()
         try:
-            stdout, stderr, cancelled = self._communicate_or_cancel(process, timeout)
+            stdout, stderr, cancelled = self._communicate_or_cancel(
+                process, timeout, self._live_output()
+            )
         except subprocess.TimeoutExpired:
             stdout, stderr = terminate_process_tree(process)
             return {
@@ -10029,6 +10060,8 @@ class ShellToolsMixin:
             # inside its own (correct) timeout.
             timeout=MAX_COMMAND_TIMEOUT + 60,
             model_view=lean_shell_result,
+            # A reworded description is the same command run again.
+            dedup_key=("command", "working_directory", "timeout"),
         )
         @_with_windows_note
         # The class table leads the docstring because the prompt renders a tool
@@ -10043,8 +10076,9 @@ class ShellToolsMixin:
             # read as a string, so Optional[int] would tell a tool-calling model
             # to send "60". None still means "use the class default".
             timeout: int = None,
+            description: str = "",
         ) -> Dict[str, Any]:
-            """Run a shell command. Leave timeout unset; defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
+            """Run a shell command. Leave timeout unset; defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest. Set description: what it's for, in plain words.
 
             Chain on one line: 'a && b', 'a || b', 'a; b', 'a | b'. One
             approval covers the line; each part is allowlist-checked. '2>&1'
@@ -10058,11 +10092,15 @@ class ShellToolsMixin:
                 timeout: Maximum execution time in seconds, for the whole
                     line. Omit it for the class default above. Above the 3600s
                     ceiling it is refused, not clamped.
+                description: What this is for, in 3-8 plain words in the
+                    user's language ("Listing files in src"). Shown as the
+                    step's title; never changes what runs.
 
             Returns:
                 status, output, last exit code; 'steps' per step; a kill at
                 the limit adds 'timed_out', 'timeout', 'timeout_class'.
             """
+            del description  # Only the step's title; never part of what runs.
             working_directory = _expand_home(working_directory)
             try:
                 bypass = self.full_access_active()
@@ -10326,6 +10364,8 @@ class ShellToolsMixin:
                         "cwd": cwd,
                     }
 
+                # One tail for the whole line, so a later step adds to the earlier ones.
+                live = self._live_output()
                 for index, (step, step_cwd) in enumerate(zip(steps, step_cwds)):
                     if step.connector not in ("&&", "||"):
                         and_or_list += 1
@@ -10385,7 +10425,9 @@ class ShellToolsMixin:
                                 # Waiting in short slices is what lets a Stop
                                 # kill the command while it is still running,
                                 # not when its budget expires.
-                                self._communicate_or_cancel,
+                                functools.partial(
+                                    self._communicate_or_cancel, live=live
+                                ),
                                 bypass,
                                 **in_terminal,
                             )

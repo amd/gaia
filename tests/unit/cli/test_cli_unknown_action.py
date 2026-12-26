@@ -44,7 +44,7 @@ def test_every_command_has_a_dispatch_branch(name):
 def test_undispatched_command_exits_nonzero(monkeypatch, capsys):
     real_build_parser = cli.build_parser
 
-    def build_with_orphan():
+    def build_with_orphan(_argv=None):
         parser = real_build_parser()
         sub = next(
             a for a in parser._actions if isinstance(a, argparse._SubParsersAction)

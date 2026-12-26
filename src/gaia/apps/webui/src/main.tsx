@@ -6,6 +6,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { EngineInstallScreen } from './components/EngineInstallScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LocaleLoadError } from './components/LocaleLoadError';
 import { isInstallScreen } from './utils/engineInstall';
 import { purgeLegacyAlwaysAllow } from './stores/notificationStore';
 import { applyTheme, markTitleBar, resolveTheme, syncTitleBar, watchTitleBarScrim } from './utils/theme';
@@ -16,6 +17,7 @@ import { log } from './utils/logger';
 import { registerServiceWorker } from './pwa/register';
 import './styles/index.css';
 import './styles/palettes.css';
+import './styles/status.css';
 import './styles/motion.css';
 
 // Always-allow tool grants are session-scoped; drop anything an older build
@@ -28,6 +30,7 @@ markTitleBar();
 const savedTheme = localStorage.getItem('gaia-chat-theme');
 applyTheme(resolveTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system'));
 // Then the saved palette, which reads the theme it is painted in.
+useChatStore.setState({ awaitingStatus: true });
 const ui = useChatStore.getState();
 applyPalette(ui.palette, ui.customColors, ui.theme);
 // And the language, so an RTL layout never paints left-to-right first.
@@ -41,6 +44,7 @@ function render(): void {
         <React.StrictMode>
             <ErrorBoundary area="app" variant="window">
                 {isInstallScreen() ? <EngineInstallScreen /> : <App />}
+                <LocaleLoadError />
             </ErrorBoundary>
         </React.StrictMode>,
     );
@@ -49,7 +53,8 @@ function render(): void {
 // The saved language's messages load before the first paint; only English is built in.
 loadLocale(ui.locale).then(render, (e: unknown) => {
     log.system.error(`Couldn't load the "${ui.locale}" interface language; showing English.`, e);
-    useChatStore.setState({ locale: DEFAULT_LOCALE });
+    // The saved choice stays, so a reload tries it again.
+    useChatStore.setState({ locale: DEFAULT_LOCALE, failedLocale: ui.locale });
     applyLocale(DEFAULT_LOCALE);
     syncTitleBar();
     render();

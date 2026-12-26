@@ -29,13 +29,23 @@ on:
       # Other repo files the C++ tests open; a PR touching only these must still run them.
       - 'tests/fixtures/security/escape_corpus.json'
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/app_help_cases.json'
       - 'tests/fixtures/offline_commands.json'
+      - 'tests/fixtures/one_time_commands.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'tests/fixtures/local_only_policy_cases.json'
       - 'tests/fixtures/summary_imitation_cases.json'
+      - 'tests/fixtures/folder_note_cases.json'
       - 'tests/fixtures/credential_mask_cases.json'
       - 'tests/fixtures/memory_tool_policy_cases.json'
       - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/skill_lock/**'
+      - 'tests/fixtures/write_guard_cases.json'
+      - 'tests/fixtures/shell_write_guard_cases.json'
+      - 'tests/fixtures/shell_tier_cases.json'
+      - 'tests/fixtures/web_address_cases.json'
       - 'tests/fixtures/summary_close_like_cases.json'
       - 'tests/fixtures/gaia/tiers_documents/**'
       - 'src/gaia/mcp/mcp.json'
@@ -62,13 +72,23 @@ on:
       - 'tests/fixtures/skill_overlay_cases.json'
       - 'tests/fixtures/security/escape_corpus.json'
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/app_help_cases.json'
       - 'tests/fixtures/offline_commands.json'
+      - 'tests/fixtures/one_time_commands.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'tests/fixtures/local_only_policy_cases.json'
       - 'tests/fixtures/summary_imitation_cases.json'
+      - 'tests/fixtures/folder_note_cases.json'
       - 'tests/fixtures/credential_mask_cases.json'
       - 'tests/fixtures/memory_tool_policy_cases.json'
       - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/skill_lock/**'
+      - 'tests/fixtures/write_guard_cases.json'
+      - 'tests/fixtures/shell_write_guard_cases.json'
+      - 'tests/fixtures/shell_tier_cases.json'
+      - 'tests/fixtures/web_address_cases.json'
       - 'tests/fixtures/summary_close_like_cases.json'
       - 'tests/fixtures/gaia/tiers_documents/**'
       - 'src/gaia/mcp/mcp.json'
@@ -136,7 +156,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # windows-2022 has Visual Studio 2022, the compiler the docs name. Its std::regex is slower
+        # and reads ^ and $ per line, so a check that passes on windows-latest can fail there.
+        os: [ubuntu-latest, windows-latest, windows-2022, macos-latest]
 
     steps:
       - uses: actions/checkout@v7
@@ -580,6 +602,9 @@ jobs:
     name: C++ Benchmarks
     needs: [build-and-test]
     if: "!cancelled() && needs.build-and-test.result == 'success' && github.event_name != 'pull_request'"
+    permissions:
+      contents: read
+      actions: read   # benchmark_cpp.yml reads main's last results
     uses: ./.github/workflows/benchmark_cpp.yml
 
   # The binary-size budget on pull requests: sizes are deterministic, so unlike the
@@ -588,6 +613,9 @@ jobs:
   binary-size:
     name: C++ Binary Size
     if: github.event_name == 'pull_request' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/benchmark_cpp.yml
     with:
       sizes_only: true

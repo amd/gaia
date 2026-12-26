@@ -13,7 +13,7 @@
 #
 # Self-hosted and slow (a real download of the model this PC is offered), so it
 # runs on RC tags, Mondays, main pushes that touch setup, dispatch, and only
-# the pull requests that change this workflow. The backend, Lemonade and the browser share ONE step because a
+# the pull requests that change this workflow or its summary script. The backend, Lemonade and the browser share ONE step because a
 # process started in one step does not survive the step boundary on this pool.
 
 name: Agent UI Setup (Hardware)
@@ -28,6 +28,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/test_agent_ui_setup_hw.yml'
+      - 'util/fetch_ci_gaiacpp.py'
+      - 'util/agent_ui_setup_hw_summary.py'
       - 'src/gaia/ui/routers/setup.py'
       - 'src/gaia/ui/setup_plan.py'
       - 'src/gaia/ui/setup_runner.py'
@@ -43,6 +45,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_agent_ui_setup_hw.yml'
+      - 'util/agent_ui_setup_hw_summary.py'
 
 # The pool hands out one machine per job; a superseded run would hold hardware.
 concurrency:
@@ -53,14 +56,62 @@ permissions:
   contents: read
 
 jobs:
-  setup:
-    name: Agent UI setup (cold, real Lemonade)
-    # Same-repo PRs only: fork code must never run on the lab pool.
+  # A tag's run starts before Publish Release attaches gaiacpp, so setup takes
+  # the one build_agents.yml built, laid out as a release: a tag its own build,
+  # anything else main's newest. Hosted, so the wait holds no lab machine.
+  gaiacpp:
+    name: gaiacpp under test
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.draft == false ||
       contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch gaiacpp and lay it out as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
+        run: |
+          set -euo pipefail
+          from=()
+          if [ -n "$TAG_SHA" ]; then from=(--sha "$TAG_SHA" --wait-minutes 120); fi
+          binary="$(python3 util/fetch_ci_gaiacpp.py --platform win-x64 --out "$RUNNER_TEMP/fetched" "${from[@]}")"
+          out="$RUNNER_TEMP/gaiacpp-release"
+          mkdir -p "$out"
+          cp "$binary" "$out/gaiacpp-windows-x64.exe"
+          version="$(sed -n 's/^__version__ = "\([0-9][0-9.]*\)"$/\1/p' src/gaia/version.py)"
+          [ -n "$version" ] || { echo "::error::could not read an X.Y.Z __version__ from src/gaia/version.py"; exit 1; }
+          for f in gaiacpp-windows-x64.exe; do
+            python3 -c 'import sys; sys.path.insert(0, "util"); from pathlib import Path; from gaiacpp_release_assets import is_stamped; sys.exit(0 if is_stamped(Path(sys.argv[1]), sys.argv[2]) else 1)' "$out/$f" "$version" \
+              || { echo "::error::$f is not stamped 'gaiacpp $version', so setup would refuse it. The build_agents.yml run it came from built another version; dispatch build_agents.yml on main, then re-run this."; exit 1; }
+          done
+          (cd "$out" && sha256sum gaiacpp-windows-x64.exe > gaiacpp-SHA256SUMS.txt)
+          cat "$out/gaiacpp-SHA256SUMS.txt"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-release
+          path: ${{ runner.temp }}/gaiacpp-release
+          if-no-files-found: error
+          retention-days: 3
+
+  setup:
+    name: Agent UI setup (cold, real Lemonade)
+    needs: gaiacpp
+    # Same-repo PRs only: fork code must never run on the lab pool.
+    if: >-
+      !cancelled() && needs.gaiacpp.result == 'success' &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.draft == false ||
+      contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))))
     # `Windows` is load-bearing: most of the pool's Halos are Linux.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
     timeout-minutes: 180
@@ -75,7 +126,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Build the Agent UI and install Chromium
         working-directory: src/gaia/apps/webui
@@ -83,13 +134,18 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; Node 22 ships npm 10.
-          npx -y npm@11 ci --ignore-scripts
+          # Not `npx -y npm@11`: on this pool it finds Node's own npm 11 and can't start it.
+          npm ci --ignore-scripts
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm run build
           if ($LASTEXITCODE -ne 0) { throw "The Agent UI build failed" }
           npx playwright install chromium
           if ($LASTEXITCODE -ne 0) { throw "Installing Chromium for Playwright failed" }
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-release
+          path: ${{ runner.temp }}\gaiacpp-release
 
       - name: Set up GAIA through the Agent UI, from an empty home
         shell: powershell
@@ -110,6 +166,8 @@ jobs:
           foreach ($cold in @($env:GAIA_HOME, $env:HF_HOME)) {
               if (Test-Path $cold) { throw "$cold already exists - this run would not start cold." }
           }
+          # Setup still downloads, checks and installs gaiacpp; only the source differs.
+          $env:GAIA_GAIACPP_ASSETS_URL = 'file:///' + ((Join-Path $env:RUNNER_TEMP 'gaiacpp-release') -replace '\\', '/')
           $logs = Join-Path $env:RUNNER_TEMP 'agent-ui-setup'
           New-Item -ItemType Directory -Force -Path $logs | Out-Null
           $ui = Join-Path $env:GITHUB_WORKSPACE 'src\gaia\apps\webui'
@@ -134,11 +192,41 @@ jobs:
           $code = $LASTEXITCODE
           Pop-Location
 
-          # Only what this step started: the backend, then GAIA's own Lemonade.
+          # Only what this step started: the backend, the daemon setup started,
+          # then GAIA's own Lemonade. The daemon owns that Lemonade, which
+          # refuses to stop while it runs.
           Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
+          $teardown = @()
+          & gaia daemon stop
+          if ($LASTEXITCODE -ne 0) { $teardown += "gaia daemon stop exited $LASTEXITCODE" }
           & gaia lemonade embedded stop
+          if ($LASTEXITCODE -ne 0) { $teardown += "gaia lemonade embedded stop exited $LASTEXITCODE" }
           Remove-Item -Recurse -Force $env:HF_HOME -ErrorAction SilentlyContinue
           if ($code -ne 0) { throw "Setup did not finish through the Agent UI on real hardware; the Playwright output above names the screen, and the screenshots, trace and backend log are uploaded." }
+          if ($teardown) { throw "Setup passed, but teardown left GAIA running on this runner: $($teardown -join '; '). The command output above says why." }
+
+      # A pass or fail means little without the configuration behind it: Loom
+      # on this pool faults where a default-carve-out Halo passes (#10981).
+      - name: Name the hardware and model this run used
+        if: always()
+        shell: powershell
+        env:
+          GAIA_HOME: ${{ runner.temp }}\gaia_home
+        run: |
+          $display = '{4d36e968-e325-11ce-bfc1-08002be10318}'
+          $gpu = @()
+          foreach ($vc in Get-CimInstance Win32_VideoController) {
+              $key = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$display" -ErrorAction SilentlyContinue |
+                  Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DriverDesc -eq $vc.Name } |
+                  Select-Object -First 1
+              $bytes = if ($key) { (Get-ItemProperty $key.PSPath).'HardwareInformation.qwMemorySize' } else { $null }
+              $dedicated = if ($bytes) { '{0:N1} GB dedicated' -f ($bytes / 1GB) } else { 'dedicated memory not reported' }
+              $gpu += "$($vc.Name), driver $($vc.DriverVersion), $dedicated"
+          }
+          $gpuArgs = @()
+          foreach ($g in $gpu) { $gpuArgs += @('--gpu', $g) }
+          python util/agent_ui_setup_hw_summary.py --gaia-home $env:GAIA_HOME @gpuArgs
+          if ($LASTEXITCODE -ne 0) { throw "util/agent_ui_setup_hw_summary.py failed; its error is above." }
 
       - name: Upload screens, trace and logs
         if: always()

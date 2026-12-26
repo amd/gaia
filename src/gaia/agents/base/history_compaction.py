@@ -54,8 +54,8 @@ COMPACTION_MODES = ("on", "off")
 #: ``~/.gaia/config.json`` key; ``GAIA_HISTORY_COMPACTION`` overrides it.
 CONFIG_KEY = "history_compaction"
 
-#: Below this history budget (a window under about 8K) the summary and one or two
-#: turns already fill it, so a fold would recur every turn.
+#: Below this history budget the summary and one or two turns already fill it,
+#: so a fold would recur every turn.
 MIN_BUDGET = 4096
 #: A fold leaves the history at most this share of its budget.
 TARGET_FRACTION = 0.5
@@ -68,10 +68,14 @@ SUMMARY_MIN_TOKENS = 512
 SUMMARY_MAX_TOKENS = 2048
 #: Share of the summary cap the quoted requests may take.
 REQUESTS_SHARE = 0.4
+#: Words asked for per token of notes, so most notes fit their cap unshortened.
+NOTES_WORDS_SHARE = 0.4
 #: Characters of one user request quoted in the summary.
 REQUEST_CHARS = 300
 #: A request quoted when the list runs short of room; a fact the user states fits.
 CLIPPED_REQUEST_CHARS = 100
+#: A note line shortened to fit keeps at least this, about 100 characters.
+MIN_NOTE_LINE_TOKENS = 34
 #: Characters of one message a summary call reads, head and tail.
 MESSAGE_EXCERPT_CHARS = 2000
 MIN_EXCERPT_CHARS = 300
@@ -751,7 +755,7 @@ def _write_notes(
         transcript = _transcript(chunk, excerpt)
         if count_tokens(transcript) > room:
             transcript = _clip_middle(transcript, room * 3)
-        prompt = _summary_prompt(notes, transcript, int(notes_cap * 0.7))
+        prompt = _summary_prompt(notes, transcript, int(notes_cap * NOTES_WORDS_SHARE))
         try:
             # The chat's own slot: the fold re-reads the whole prompt anyway.
             response = chat.send_messages(
@@ -774,19 +778,54 @@ def _write_notes(
     return notes
 
 
-_NOTES_CUT = "\n- (notes cut to fit)"
+_NOTES_CUT = "- (notes cut to fit)"
+
+
+def _clip_to_tokens(text: str, tokens: int) -> str:
+    cost = count_tokens(text)
+    if cost <= tokens:
+        return text
+    keep = len(text) * tokens // cost
+    while keep > 0 and count_tokens(text[:keep].rstrip() + "…") > tokens:
+        keep = keep * 9 // 10
+    return text[:keep].rstrip() + "…"
 
 
 def _fit_notes(notes: str, cap: int) -> str:
+    """*notes* within *cap* tokens: long lines give way and the newest stay.
+
+    New facts are written last, so a cut by position would lose those first.
+    """
     if count_tokens(notes) <= cap:
         return notes
-    room = cap - count_tokens(_NOTES_CUT)
-    kept: List[str] = []
-    for line in notes.splitlines():
-        if count_tokens("\n".join([*kept, line])) > room:
+    room = max(cap - count_tokens(_NOTES_CUT) - 1, 1)
+    lines = [line.rstrip() for line in notes.splitlines()]
+    lines = [line for line in lines if line and line != _NOTES_CUT]
+    costs = [count_tokens(line) + 1 for line in lines]
+    total = sum(costs)
+    share = room // max(len(lines), 1) - 1
+    limit = min(max(share, MIN_NOTE_LINE_TOKENS), room - 1)
+
+    def longest_first(count: int) -> List[int]:
+        return sorted(range(count), key=lambda i: (-costs[i], i))
+
+    for index in longest_first(len(lines)):
+        if total <= room:
             break
-        kept.append(line)
-    return "\n".join(kept) + _NOTES_CUT
+        lines[index] = _clip_to_tokens(lines[index], limit)
+        total -= costs[index]
+        costs[index] = count_tokens(lines[index]) + 1
+        total += costs[index]
+    newest, kept = len(lines), 0
+    while newest > 0 and (kept == 0 or kept + costs[newest - 1] <= room // 3):
+        newest -= 1
+        kept += costs[newest]
+    for index in longest_first(newest):
+        if total <= room:
+            break
+        total -= costs[index]
+        lines[index] = ""
+    return "\n".join([*(line for line in lines if line), _NOTES_CUT])
 
 
 # ---------------------------------------------------------------- reporting
@@ -865,7 +904,7 @@ def _warn_below_floor(agent: Any, budget: int) -> None:
         "_compaction_floor_warned",
         "Chat summaries are on, but this model's history budget (%d tokens) is "
         "under the %d a summary needs, so older turns are dropped instead. "
-        "Raise the context window (Settings > Agent & model) to summarize them.",
+        "Raise the context window (Settings > Models) to summarize them.",
         budget,
         MIN_BUDGET,
     )

@@ -58,6 +58,13 @@ beforeEach(() => {
 });
 
 describe('AdvancedSettings', () => {
+    it('lays out its rows while it checks, so the page does not jump', () => {
+        mockedApi.getSystemStatus.mockReturnValue(new Promise(() => {}));
+        const { container } = render(<AdvancedSettings />);
+        expect(screen.getByRole('status')).toHaveTextContent('Checking system');
+        expect(container.querySelectorAll('.status-row')).toHaveLength(3);
+    });
+
     it('offers no local model actions for a cloud model', async () => {
         mockedApi.getSystemStatus.mockResolvedValue(status({ default_model_is_cloud: true }));
         render(<AdvancedSettings />);
@@ -113,7 +120,7 @@ describe('AdvancedSettings', () => {
 
         expect(screen.getByText('Download again')).toBeInTheDocument();
         expect(screen.getByText('Device')).toBeInTheDocument();
-        // Context size lives in Settings › Model, sized to what fits (#5213).
+        // Context size lives in Settings › Models › Model provider, sized to what fits (#5213).
         expect(screen.queryByText('Context Size')).not.toBeInTheDocument();
     });
 

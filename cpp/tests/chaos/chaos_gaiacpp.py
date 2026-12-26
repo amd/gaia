@@ -451,6 +451,9 @@ def run_once(
         "--max-steps",
         "12",
         "--dangerously-skip-permissions",
+        # A plain -p run has full access; naming a folder holds it there.
+        "--allow-dir",
+        str(work),
         "--no-memory",
         "--no-skills",
     ]
@@ -459,7 +462,12 @@ def run_once(
     start = time.time()
     try:
         proc = subprocess.run(
-            cmd, cwd=work, env=env, capture_output=True, timeout=timeout
+            cmd,
+            cwd=work,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
         )
         elapsed = time.time() - start
         stdout = proc.stdout.decode("utf-8", errors="replace")

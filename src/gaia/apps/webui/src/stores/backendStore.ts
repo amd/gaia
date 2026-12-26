@@ -11,17 +11,25 @@ interface BackendState {
     lifecycle: BackendLifecycle | null;
     /** Why the last Restart GAIA failed, or null. */
     restartError: string | null;
+    /** GAIA is starting for the first time since a damaged file was repaired. */
+    openingAfterRepair: boolean;
     apply: (state: BackendLifecycle) => void;
     restart: () => Promise<void>;
+    openAfterRepair: () => Promise<void>;
 }
 
 export const useBackendStore = create<BackendState>((set, get) => ({
     lifecycle: null,
     restartError: null,
+    openingAfterRepair: false,
     apply: (state) => {
         // A restarted backend listens on a new port: every later request goes there.
         if (state.apiBase) setApiBase(state.apiBase);
-        set({ lifecycle: state, restartError: state.status === 'running' ? null : get().restartError });
+        set({
+            lifecycle: state,
+            restartError: state.status === 'running' ? null : get().restartError,
+            openingAfterRepair: state.status === 'stopped' ? false : get().openingAfterRepair,
+        });
     },
     restart: async () => {
         const bridge = window.gaiaAPI?.backend;
@@ -31,8 +39,12 @@ export const useBackendStore = create<BackendState>((set, get) => ({
             get().apply(await bridge.restart());
         } catch (err) {
             log.system.error('Restart GAIA failed', err);
-            set({ restartError: err instanceof Error ? err.message : String(err) });
+            set({ restartError: err instanceof Error ? err.message : String(err), openingAfterRepair: false });
         }
+    },
+    openAfterRepair: async () => {
+        set({ openingAfterRepair: true });
+        await get().restart();
     },
 }));
 

@@ -217,7 +217,7 @@ describe('useT and the language setting', () => {
         expect(useChatStore.getState().locale).toBe('ar');
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');
         expect(screen.getByRole('heading', { name: readsAs('عام (General)') })).toBeInTheDocument();
-        expect(screen.getByText(readsAs('رمادي دافئ (Warm gray)'))).toBeInTheDocument();
+        expect(screen.getByText(readsAs('أردوازي (Slate)'))).toBeInTheDocument();
     });
 
     it('names every palette in English exactly as the palette list does', () => {

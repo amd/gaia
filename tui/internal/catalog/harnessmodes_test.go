@@ -141,12 +141,11 @@ func TestGaiacppFlagsMatchThePythonTable(t *testing.T) {
 		overrides map[string]any
 		want      []string
 	}{
-		{"light", nil, []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0"}},
-		{"balanced", nil, []string{"--max-helpers", "0"}},
+		{"light", nil, []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}},
+		{"balanced", nil, []string{"--max-helpers", "0", "--no-full-model-server"}},
 		{"full", nil, []string{}},
 		{"full", map[string]any{"web": false}, []string{"--no-web"}},
-		// The compact model server is a load setting, not a gaiacpp flag.
-		{"full", map[string]any{"full_model_server": false}, []string{}},
+		{"full", map[string]any{"full_model_server": false}, []string{"--no-full-model-server"}},
 	}
 	for _, c := range cases {
 		s, err := ResolveHarness(c.mode, c.overrides, HarnessHost{})
@@ -414,7 +413,7 @@ func TestInstalledRAMGBReadsTheOS(t *testing.T) {
 // An automatic Light PC: 16 GB, or up to 32 GB when the chat model is the 2B.
 func TestAutomaticLightResolvesFromRAMAndModel(t *testing.T) {
 	t.Setenv(HarnessRAMEnv, "16")
-	want := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0"}
+	want := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}
 	s, err := HarnessSetupFromConfig([]byte(`{"default_model":"Gemma-4-E4B-it-GGUF"}`), noCloud)
 	if err != nil || s.Mode != "light" || !s.Auto || s.AutoReason != AutoReasonRAM || *s.Host.RAMGB != 16 {
 		t.Fatalf("setup = %+v err=%v", s, err)

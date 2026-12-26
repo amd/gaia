@@ -58,6 +58,7 @@ def flagship_registry():
                 silent_mode=True,
                 dynamic_tools=True,
                 model_id=GPT_OSS_20B_MODEL_NAME,
+                step_list=True,
             )
         )
         assert agent.tool_loader is not None, (
@@ -138,6 +139,7 @@ def test_core_is_the_list_every_session_starts_on():
         "search_tools",
         "search_web",
         "set_loop_state",
+        "update_plan",
         "write_file",
     }
 
@@ -289,3 +291,15 @@ def test_small_talk_triggers_nothing():
         "wait what?",
     ):
         assert not [n for rx, names in FULL_TRIGGERS if rx.search(text) for n in names]
+
+
+@pytest.mark.parametrize("step_list", [False, True])
+def test_only_an_app_that_draws_the_checklist_gets_update_plan(step_list):
+    """A headless run (gaiapy -p, eval tasks) gets neither the tool nor its rule."""
+    with isolated_registry(), pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GAIA_MEMORY_DISABLED", "1")
+        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, step_list=step_list))
+        registered = "update_plan" in agent._tools_registry
+        prompt = agent.system_prompt
+    assert registered is step_list
+    assert ("**STAGES (required):**" in prompt) is step_list

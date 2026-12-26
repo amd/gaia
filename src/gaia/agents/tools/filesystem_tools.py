@@ -45,6 +45,7 @@ from gaia.filesystem.name_match import (
     glob_matches_mid_word,
 )
 from gaia.logger import get_logger
+from gaia.utils.parsing import password_protected_message
 from gaia.utils.sizes import format_size
 from gaia.utils.user_folders import documents_dir
 
@@ -873,6 +874,9 @@ class FileSystemToolsMixin:
                 results = []
                 # One past the limit, so a full list and a cut one differ.
                 probe = max_results + 1
+                # The top of a sorted list is only known once every match is in.
+                ranked = sort_by in ("size", "modified", "name")
+                walk_limit = sys.maxsize if ranked else probe
 
                 # Parse file type filters
                 type_filters = None
@@ -966,10 +970,15 @@ class FileSystemToolsMixin:
                             max_size=max_size,
                             modified_after=min_date,
                             modified_before=max_date,
+                            # SQLite reads a negative LIMIT as no limit.
                             limit=(
-                                probe * _INDEX_SCOPE_OVERFETCH
-                                if scope_roots or by_name
-                                else probe
+                                -1
+                                if ranked
+                                else (
+                                    probe * _INDEX_SCOPE_OVERFETCH
+                                    if scope_roots or by_name
+                                    else probe
+                                )
                             ),
                         )
                         # The index matches word prefixes; hold its rows to the
@@ -985,12 +994,13 @@ class FileSystemToolsMixin:
                                 r
                                 for r in index_results
                                 if _path_in_roots(r.get("path", ""), scope_roots)
-                            ][:probe]
+                            ]
                         index_results = [
                             r
                             for r in index_results
                             if in_env_scope(self, r.get("path", ""))
-                        ][:probe]
+                        ]
+                        _sort_found(index_results, sort_by)
                         index_cut = len(index_results) > max_results
                         index_results = index_results[:max_results]
                         if index_results:
@@ -1045,6 +1055,7 @@ class FileSystemToolsMixin:
                 # One allowance for the whole call, well under the tool timeout.
                 budget = SearchBudget()
                 skipped = [0]
+                seen = set()
                 searched = []
                 # A full file name found in the chat's own folder is the one meant.
                 wanted = query.strip().casefold()
@@ -1057,7 +1068,7 @@ class FileSystemToolsMixin:
                 stopped_here = False
 
                 for position, root_path in enumerate(search_roots):
-                    if len(results) >= probe:
+                    if len(results) >= walk_limit:
                         break
                     if stopped_here:
                         break
@@ -1085,7 +1096,8 @@ class FileSystemToolsMixin:
                             root,
                             query,
                             results,
-                            probe,
+                            seen,
+                            walk_limit,
                             type_filters,
                             min_size,
                             max_size,
@@ -1107,7 +1119,8 @@ class FileSystemToolsMixin:
                             root,
                             name_matches,
                             results,
-                            probe,
+                            seen,
+                            walk_limit,
                             type_filters,
                             min_size,
                             max_size,
@@ -1133,18 +1146,10 @@ class FileSystemToolsMixin:
                     ):
                         stopped_here = True
 
-                # The hit past the limit only says the list was cut.
+                _sort_found(results, sort_by)
+                # A hit past the limit only says the list was cut.
                 walk_cut = len(results) > max_results
                 del results[max_results:]
-
-                # Sort results
-                if sort_by == "size":
-                    results.sort(key=lambda x: x.get("size", 0), reverse=True)
-                elif sort_by == "modified":
-                    results.sort(key=lambda x: x.get("modified", 0), reverse=True)
-                elif sort_by == "name":
-                    results.sort(key=lambda x: x.get("name", "").lower())
-                # relevance = default order (already by search priority)
 
                 stopped = ""
                 if budget.truncated:
@@ -1656,7 +1661,9 @@ class FileSystemToolsMixin:
             elif s.startswith("<"):
                 return None, s[1:].strip()
             elif len(s) == 7:  # YYYY-MM format
-                return f"{s}-01", f"{s}-31"
+                # Compared as text with full timestamps, so the bound needs a time
+                # to take in the last day.
+                return f"{s}-01", f"{s}-31T23:59:59.999999"
             return None, None
 
         def _get_search_roots(scope: str) -> list:
@@ -1702,14 +1709,21 @@ class FileSystemToolsMixin:
                 # the validation and indexed-result paths above.
                 return [str(_resolve_target(scope, None, _workspace_default(self)))]
 
-        def _listed(results, path):
-            # Search roots overlap (cwd sits under home), so a file can be met twice.
-            return any(r["path"] == path for r in results)
+        def _sort_found(rows, sort_by):
+            """Sort hits in place; relevance keeps the order they were found in."""
+            if sort_by == "size":
+                rows.sort(key=lambda r: r.get("size", 0), reverse=True)
+            elif sort_by == "modified":
+                # Index rows have no "modified" and already come newest first.
+                rows.sort(key=lambda r: r.get("modified", 0), reverse=True)
+            elif sort_by == "name":
+                rows.sort(key=lambda r: Path(r.get("path", "")).name.lower())
 
         def _search_names(
             root,
             name_matches,
             results,
+            seen,
             max_results,
             type_filters,
             min_size,
@@ -1768,7 +1782,10 @@ class FileSystemToolsMixin:
                                         continue
 
                                 found = str(Path(entry.path).resolve())
-                                if not _listed(results, found):
+                                # Roots overlap (cwd sits under home), so a file
+                                # can be met twice.
+                                if found not in seen:
+                                    seen.add(found)
                                     results.append(
                                         {
                                             "path": found,
@@ -1800,6 +1817,7 @@ class FileSystemToolsMixin:
             root,
             query,
             results,
+            seen,
             max_results,
             type_filters,
             min_size,
@@ -1891,7 +1909,8 @@ class FileSystemToolsMixin:
                                 if st.st_size > 10 * 1024 * 1024:  # 10MB
                                     continue
 
-                                if _listed(results, str(Path(entry.path).resolve())):
+                                found = str(Path(entry.path).resolve())
+                                if found in seen:
                                     continue
                                 if not readable_entry(mixin, entry.path):
                                     if skipped is not None:
@@ -1906,11 +1925,10 @@ class FileSystemToolsMixin:
                                     ) as f:
                                         for line_num, line in enumerate(f, 1):
                                             if query_lower in line.lower():
+                                                seen.add(found)
                                                 results.append(
                                                     {
-                                                        "path": str(
-                                                            Path(entry.path).resolve()
-                                                        ),
+                                                        "path": found,
                                                         "name": name,
                                                         "size": st.st_size,
                                                         "modified": st.st_mtime,
@@ -2026,6 +2044,8 @@ class FileSystemToolsMixin:
             try:
                 with open(path, "rb") as f:
                     reader = _pdf.PdfReader(f)
+                    if reader.is_encrypted and not reader.decrypt(""):
+                        return password_protected_message(path)
                     num_pages = len(reader.pages)
 
                     lines = [f"File: {path} (PDF, {num_pages} pages)"]

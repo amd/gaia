@@ -41,7 +41,9 @@ type rowEntry struct {
 	support string
 	// backendUntested: it runs on a Lemonade engine GAIA hasn't tested.
 	backendUntested bool
-	readsImages     bool
+	// experimental: offered, but it may crash.
+	experimental bool
+	readsImages  bool
 	// compact is a chat model that can't take image creation.
 	compact bool
 	// optional is the extra's role: speech, voice or image creation.
@@ -77,6 +79,7 @@ func entryFrom(e setupapi.CatalogEntry) rowEntry {
 		compact:         e.FeatureTier == setupapi.TierCompact,
 		purpose:         e.Purpose,
 		backendUntested: e.BackendUntested,
+		experimental:    e.Experimental,
 	}
 	if e.FullSizeGB != nil {
 		r.fullGB = *e.FullSizeGB
@@ -99,8 +102,12 @@ func entryFrom(e setupapi.CatalogEntry) rowEntry {
 	return r
 }
 
-// supportText is the row's label, in the Agent UI's words.
+// supportText is the row's label, in the Agent UI's words. An experimental
+// model has none: its Experimental mark replaces Verified.
 func (r rowEntry) supportText() string {
+	if r.experimental {
+		return ""
+	}
 	switch r.support {
 	case setupapi.SupportVerified:
 		return labelVerified

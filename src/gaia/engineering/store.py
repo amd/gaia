@@ -16,6 +16,7 @@ from typing import Callable
 
 from gaia.credential_shapes import mask_private_keys
 from gaia.engineering.repository import repository_lock
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
 
 BACKENDS = frozenset({"claude", "codex"})
@@ -94,7 +95,7 @@ def atomic_json(path: Path, value: dict) -> None:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
+        replace_retrying(name, path)
     finally:
         if os.path.exists(name):
             os.unlink(name)

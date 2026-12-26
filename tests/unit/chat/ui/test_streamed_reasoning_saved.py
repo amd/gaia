@@ -9,14 +9,11 @@ chat must hold the whole thought so the Thought row comes back after a reload.
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from gaia.ui import _chat_helpers as helpers
-from gaia.ui.database import ChatDatabase
 from gaia.ui.models import ChatRequest
-from gaia.ui.run_manager import RunManager
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,22 +47,6 @@ class _ScriptedAgent:
         }
 
 
-@pytest.fixture
-def runtime():
-    db = ChatDatabase(":memory:")
-    manager = RunManager()
-    helpers._agent_cache.clear()
-    with (
-        patch("gaia.ui.run_manager.run_manager", manager),
-        patch.object(helpers, "_agent_registry", None),
-        patch.object(helpers, "_maybe_load_expected_model"),
-        patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
-    ):
-        yield db
-    helpers._agent_cache.clear()
-    db.close()
-
-
 async def _saved_steps(db, events, answer):
     agent = _ScriptedAgent(events, answer)
     session = db.create_session(model="M-GGUF", agent_type="chat")
@@ -87,10 +68,10 @@ def _thinking(text):
     return {"type": "thinking", "content": text}
 
 
-async def test_streamed_reasoning_pieces_are_saved_as_one_thought(runtime):
+async def test_streamed_reasoning_pieces_are_saved_as_one_thought(chat_runtime):
     pieces = ["Three", " days", ": Alfama", ", Belem", ", Sintra."]
     steps = await _saved_steps(
-        runtime,
+        chat_runtime,
         [*map(_thinking, pieces), {"type": "chunk", "content": "Day 1: Alfama."}],
         "Day 1: Alfama.",
     )
@@ -100,9 +81,9 @@ async def test_streamed_reasoning_pieces_are_saved_as_one_thought(runtime):
     assert "latencyMs" in thoughts[0]
 
 
-async def test_reasoning_on_either_side_of_a_tool_stays_two_thoughts(runtime):
+async def test_reasoning_on_either_side_of_a_tool_stays_two_thoughts(chat_runtime):
     steps = await _saved_steps(
-        runtime,
+        chat_runtime,
         [
             _thinking("Look it up"),
             {"type": "tool_start", "tool": "search_file", "detail": "lisbon"},

@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ArrowLeft, ArrowRight, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
 import { Popover } from '../Popover';
-import { CLAIMS_ESCAPE } from '../../hooks/useEscapeToClose';
+import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { log } from '../../utils/logger';
 import { formatShortcut } from '../../utils/platform';
 import { normalizeAddress } from './address';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
 import { DevServersMenu } from './DevServersMenu';
-import type { GaiaBrowserPaneAPI, PaneState, TabState, ViewportChoice } from '../../../services/browser-pane/contract';
+import { SignedInSitesMenu } from './SignedInSitesMenu';
+import type { GaiaBrowserPaneAPI, HistoryEntry, PaneState, TabState, ViewportChoice } from '../../../services/browser-pane/contract';
 
 export const TOGGLE_SHORTCUT = 'Mod+Shift+B';
 export const PICK_SHORTCUT = 'Mod+Shift+S';
@@ -26,9 +27,11 @@ interface BrowserToolbarProps {
     api: GaiaBrowserPaneAPI;
     onClosePane: () => void;
     addressRef: RefObject<HTMLInputElement | null>;
+    onOpenChromeImport?: () => void;
+    importSupported?: boolean;
 }
 
-export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserToolbarProps) {
+export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
     const active = pane.tabs.find((tab) => tab.id === pane.activeTabId) as TabState;
     const hasPage = active.url !== null;
     const t = useT();
@@ -119,6 +122,7 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserTo
                 <AddressBar
                     key={active.id}
                     tab={active}
+                    api={api}
                     inputRef={addressRef}
                     onSubmit={(url) => run('navigate', api.navigate(active.id, url))}
                 />
@@ -145,8 +149,9 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserTo
                     <SquareCode size={15} />
                 </button>
                 <ResponsiveMenu api={api} tab={active} />
+                <SignedInSitesMenu api={api} activeUrl={active.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
                 <DevServersMenu api={api} servers={pane.devServers} />
-                <PaneMenu api={api} tab={active} />
+                <PaneMenu api={api} tab={active} onOpenChromeImport={onOpenChromeImport} />
                 <button
                     type="button"
                     className="btn-icon-sm"
@@ -161,20 +166,67 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserTo
     );
 }
 
-function AddressBar({ tab, inputRef, onSubmit }: {
+function AddressBar({ tab, api, inputRef, onSubmit }: {
     tab: TabState;
+    api: GaiaBrowserPaneAPI;
     inputRef: RefObject<HTMLInputElement | null>;
     onSubmit: (url: string) => void;
 }) {
     const [draft, setDraft] = useState<string | null>(null);
     const [invalid, setInvalid] = useState(false);
+    const [focused, setFocused] = useState(false);
+    const [suggestions, setSuggestions] = useState<HistoryEntry[]>([]);
+    const [activeIndex, setActiveIndex] = useState(-1);
+    const searchSeqRef = useRef(0);
     const t = useT();
+
+    const closeSuggestions = useCallback(() => {
+        searchSeqRef.current += 1;
+        setSuggestions([]);
+        setActiveIndex(-1);
+    }, []);
+
+    const dropdownOpen = focused && suggestions.length > 0;
+    useEscapeToClose(dropdownOpen, closeSuggestions);
 
     // A navigation the page made replaces whatever was half-typed.
     useEffect(() => {
         setDraft(null);
         setInvalid(false);
-    }, [tab.url]);
+        closeSuggestions();
+    }, [tab.url, closeSuggestions]);
+
+    useEffect(() => {
+        const query = draft?.trim() ?? '';
+        if (!focused || draft === null || query.length === 0 || typeof api.searchHistory !== 'function') {
+            closeSuggestions();
+            return;
+        }
+        const callId = ++searchSeqRef.current;
+        const timer = setTimeout(() => {
+            api.searchHistory?.(query, 6)
+                .then((entries) => {
+                    if (searchSeqRef.current !== callId) return;
+                    setSuggestions(entries ?? []);
+                    setActiveIndex(-1);
+                })
+                .catch((err) => {
+                    if (searchSeqRef.current !== callId) return;
+                    log.ui.warn('Browser pane: history search failed', err);
+                    setSuggestions([]);
+                    setActiveIndex(-1);
+                });
+        }, 80);
+        return () => clearTimeout(timer);
+    }, [focused, draft, api, closeSuggestions]);
+
+    const selectSuggestion = (url: string) => {
+        setDraft(null);
+        setInvalid(false);
+        closeSuggestions();
+        onSubmit(url);
+        inputRef.current?.blur();
+    };
 
     const submit = (e: FormEvent) => {
         e.preventDefault();
@@ -185,6 +237,7 @@ function AddressBar({ tab, inputRef, onSubmit }: {
         }
         setDraft(null);
         setInvalid(false);
+        closeSuggestions();
         onSubmit(url);
         inputRef.current?.blur();
     };
@@ -207,21 +260,64 @@ function AddressBar({ tab, inputRef, onSubmit }: {
                     setDraft(e.target.value);
                     setInvalid(false);
                 }}
-                onFocus={(e) => e.currentTarget.select()}
+                onFocus={(e) => {
+                    e.currentTarget.select();
+                    setFocused(true);
+                }}
+                onBlur={() => setFocused(false)}
                 onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' && dropdownOpen) {
+                        e.preventDefault();
+                        setActiveIndex((prev) => (prev + 1) % suggestions.length);
+                        return;
+                    }
+                    if (e.key === 'ArrowUp' && dropdownOpen) {
+                        e.preventDefault();
+                        setActiveIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+                        return;
+                    }
+                    if (e.key === 'Enter' && dropdownOpen && activeIndex >= 0 && suggestions[activeIndex]) {
+                        e.preventDefault();
+                        selectSuggestion(suggestions[activeIndex].url);
+                        return;
+                    }
                     if (e.key !== 'Escape') return;
                     e.preventDefault();
+                    if (dropdownOpen) {
+                        closeSuggestions();
+                        return;
+                    }
                     setDraft(null);
                     setInvalid(false);
                     e.currentTarget.blur();
                 }}
                 {...CLAIMS_ESCAPE}
             />
+            {dropdownOpen && (
+                <ul className="bp-suggestions" role="listbox" aria-label={t('browserPane.historySuggestions')}>
+                    {suggestions.map((entry, index) => (
+                        <li key={entry.url} role="option" aria-selected={index === activeIndex}>
+                            <button
+                                type="button"
+                                tabIndex={-1}
+                                className={`bp-suggestion-item${index === activeIndex ? ' is-active' : ''}`}
+                                title={entry.url}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onMouseEnter={() => setActiveIndex(index)}
+                                onClick={() => selectSuggestion(entry.url)}
+                            >
+                                <span className="bp-suggestion-title">{entry.title || entry.url}</span>
+                                <span className="bp-suggestion-url" dir="ltr">{entry.url}</span>
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            )}
         </form>
     );
 }
 
-function PaneMenu({ api, tab }: { api: GaiaBrowserPaneAPI; tab: TabState }) {
+function PaneMenu({ api, tab, onOpenChromeImport }: { api: GaiaBrowserPaneAPI; tab: TabState; onOpenChromeImport?: () => void }) {
     const [open, setOpen] = useState(false);
     const anchor = useRef<HTMLButtonElement>(null);
     const close = () => setOpen(false);
@@ -270,6 +366,21 @@ function PaneMenu({ api, tab }: { api: GaiaBrowserPaneAPI; tab: TabState }) {
                         <span className="popover-item-title">{t('browserPane.openExternal')}</span>
                     </span>
                 </button>
+                {onOpenChromeImport && (
+                    <button
+                        type="button"
+                        className="popover-item"
+                        onClick={() => {
+                            close();
+                            onOpenChromeImport();
+                        }}
+                    >
+                        <Download size={14} aria-hidden="true" />
+                        <span className="popover-item-body">
+                            <span className="popover-item-title">{t('browserPane.chromeImport.action')}</span>
+                        </span>
+                    </button>
+                )}
                 <button
                     type="button"
                     className="popover-item"
@@ -448,9 +559,16 @@ export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAP
         );
     }
     if (tab.control === 'user') {
+        const login = tab.pauseReason === 'login';
+        const reason = typeof tab.loginReason === 'string' ? tab.loginReason.trim() : '';
+        const label = login
+            ? reason
+                ? t('browserPane.pausedForLoginReason', { reason })
+                : t('browserPane.pausedForLogin')
+            : t('browserPane.paused');
         return (
-            <div className="bp-agent-strip is-paused" role="status">
-                <span>{t('browserPane.paused')}</span>
+            <div className={`bp-agent-strip is-paused${login ? ' is-login' : ''}`} role="status">
+                <span>{label}</span>
                 <button type="button" className="bp-chip" onClick={() => run('resume', api.setControl(tab.id, 'shared'))}>
                     {t('browserPane.resume')}
                 </button>

@@ -80,6 +80,7 @@ def test_dark_mode_gets_the_appearance_choice():
         ("set a custom model", "settings.advanced.custom_model"),
         ("change the model server", "settings.advanced.model_server"),
         ("connect Gmail", "settings.connectors"),
+        ("import browser logins", "settings.browser"),
     ],
 )
 def test_a_security_setting_gets_a_way_in_and_never_a_control(topic, place):
@@ -380,7 +381,7 @@ def test_asking_about_any_settings_tab_answers(label):
     assert result["sections"], label
 
 
-def test_run_mode_opens_its_tab():
-    assert {"open": "settings.mode"} in _items(
+def test_run_mode_opens_the_model_provider_tab():
+    assert {"open": "settings.model"} in _items(
         _ask("how do I switch to cloud run mode")
     )

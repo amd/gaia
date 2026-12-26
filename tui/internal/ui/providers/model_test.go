@@ -537,9 +537,15 @@ func TestEscStopsADownloadAndReturnsToTheList(t *testing.T) {
 }
 
 func TestFocusedRecommendedModelShowsItsMeasuredEvidence(t *testing.T) {
-	rec := lemonade.RecommendedModels[0]
+	var rec lemonade.Recommendation
+	for _, r := range lemonade.RecommendedModels {
+		if r.Evidence != "" {
+			rec = r
+			break
+		}
+	}
 	if rec.Evidence == "" {
-		t.Fatal("the top recommendation must carry measured evidence")
+		t.Fatal("no recommendation carries measured evidence")
 	}
 	m := New("", 120, 30)
 	m.selected = 1

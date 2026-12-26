@@ -61,6 +61,20 @@ def _pytest(workdir: Path) -> str:
     ).stdout
 
 
+def test_commit_does_not_query_an_unused_hash(tmp_path, monkeypatch):
+    repo = builder.Repo(tmp_path / "history")
+    commands = []
+    git = repo.git
+
+    def record(*args, **kwargs):
+        commands.append(args[0])
+        return git(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "git", record)
+    builder._basics_step(repo, 1)
+    assert commands == ["add", "commit"]
+
+
 def test_every_workspace_is_built(built):
     assert set(built) == set(builder.BUILDERS)
     assert (built["git_basics"].parent / "git_leaked_secret_origin.git").is_dir()

@@ -33,6 +33,7 @@ Endpoints covered:
 
 import contextlib
 import json
+import os
 import sqlite3
 from unittest.mock import MagicMock, patch
 
@@ -287,6 +288,86 @@ class TestKnowledgeCRUD:
         assert set(resp.json()["knowledge_ids"]) == {hidden, visible}
         assert test_store._conn.execute("SELECT 1 FROM knowledge").fetchall() == []
 
+    def test_delete_of_a_long_wording_keeps_the_shorter_ones(self, client, test_store):
+        """The shorter wordings say other things ("causes throat swelling"):
+        a sensitive Forget has no Undo, so they stay, hidden."""
+        long_one = test_store.store(
+            category="preference",
+            content=(
+                "Allergic to mango — mango makes their throat swell, so no "
+                "mango lassi or mango dishes."
+            ),
+            sensitive=True,
+            source="tool",
+        )
+        short = test_store.store(
+            category="fact",
+            content="Allergic to mango (causes throat swelling)",
+            source="llm_extract",
+        )
+        test_store.store(
+            category="fact",
+            content="Allergic to mango (private health info, marked sensitive)",
+            source="llm_extract",
+        )
+        kept = test_store.store(category="fact", content="User likes green tea")
+
+        resp = client.delete(f"/api/memory/knowledge/{long_one}")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "knowledge_ids" not in body
+        assert body["sensitive"] is True
+        rows = test_store._conn.execute(
+            "SELECT id, sensitive FROM knowledge"
+        ).fetchall()
+        assert len(rows) == 3 and (kept, 0) in rows and (short, 1) in rows
+
+    def test_delete_says_when_nothing_sensitive_was_erased(self, client, test_store):
+        kid = test_store.store(category="fact", content="User likes green tea")
+
+        resp = client.delete(f"/api/memory/knowledge/{kid}")
+
+        assert resp.json() == {
+            "status": "deleted",
+            "knowledge_id": kid,
+            "sensitive": False,
+        }
+
+    def test_marking_one_copy_sensitive_marks_the_others(self, client, test_store):
+        first = test_store.store(
+            category="fact", content="My salary is 92,000 euros a year."
+        )
+        second = test_store.store(
+            category="fact",
+            content="User earns 92,000 euros per year",
+            source="llm_extract",
+        )
+        assert first != second
+
+        resp = client.put(f"/api/memory/knowledge/{first}", json={"sensitive": True})
+
+        assert resp.status_code == 200
+        flags = test_store._conn.execute("SELECT sensitive FROM knowledge").fetchall()
+        assert flags == [(1,), (1,)]
+
+    def test_clearing_the_flag_on_a_memory_that_uses_the_word_sticks(
+        self, client, test_store
+    ):
+        """ "sensitive skin" states something; it is not a privacy label."""
+        kid = test_store.store(
+            category="fact", content="User has sensitive skin", sensitive=True
+        )
+
+        resp = client.put(f"/api/memory/knowledge/{kid}", json={"sensitive": False})
+        assert resp.status_code == 200
+        client.put(
+            f"/api/memory/knowledge/{kid}",
+            json={"content": "User has sensitive, dry skin"},
+        )
+
+        assert test_store.get_item(kid)["sensitive"] is False
+
     def test_delete_takes_every_copy_of_the_fact(self, client, test_store):
         """A copy saved under another context must not keep the fact alive."""
         kid = test_store.store(
@@ -298,8 +379,10 @@ class TestKnowledgeCRUD:
         copy = test_store.store(
             category="fact", content="Allergic to mango.", context="personal"
         )
+        # Someone else's allergy. A topic tag (medication:, app:) no longer sets
+        # a row apart: extraction tags the user's own facts that way.
         apps = test_store.store(
-            category="fact", content="Allergic to mango", entity="app:slack"
+            category="fact", content="Allergic to mango", entity="person:Sam"
         )
         other = test_store.store(
             category="fact", content="User is allergic to green mango"
@@ -963,6 +1046,13 @@ class TestReconcileEndpoint:
         memory_router_mod._reconcile_fn = None
         yield
         memory_router_mod._reconcile_fn = None
+
+    @pytest.fixture(autouse=True)
+    def downloaded_local_model(self):
+        with patch.object(
+            memory_router_mod, "local_chat_model", return_value="Gemma-4-E4B-it-GGUF"
+        ):
+            yield
 
     def test_reconcile_standalone_derives_dim_from_vectors(self, client, test_store):
         """Standalone reconcile builds the vector index at the stored vectors'
@@ -1968,6 +2058,13 @@ class TestStreamInferencePlatformReporting:
                 patch("gaia.agents.base.discovery._LINUX_DESKTOP_DIRS", ())
             )
             stack.enter_context(patch("gaia.agents.base.discovery.winreg", None))
+            stack.enter_context(
+                patch.object(
+                    memory_router_mod,
+                    "local_chat_model",
+                    return_value="Gemma-4-E4B-it-GGUF",
+                )
+            )
             for extra in extra_patches:
                 stack.enter_context(extra)
             return client.get("/api/memory/stream-inference")
@@ -2053,52 +2150,45 @@ class TestStreamInferencePlatformReporting:
         assert "scan exploded" not in body, "exception detail must stay server-side"
 
 
-class TestCollectSignalGate:
-    """`gaia memory bootstrap --infer` applies the same gate as the UI stream."""
+class TestScanOrReason:
+    """`gaia memory bootstrap --infer` and the UI stream share this gate."""
 
-    def test_unsupported_source_is_named_and_returns_empty(self, capsys):
-        from gaia.cli import _collect_signal
+    @staticmethod
+    def _scan(source, scanner):
+        from gaia.agents.base.profile_inference import scan_or_reason
 
-        def _must_not_run():
-            raise AssertionError("scanner ran on a platform with no branch")
+        return scan_or_reason(source, scanner, lambda key, e: f"{key} failed: {e}")
 
+    @staticmethod
+    def _must_not_run():
+        raise AssertionError("scanner ran on a platform with no branch")
+
+    def test_unsupported_source_is_named_and_returns_empty(self):
         with patch("sys.platform", "linux"):
-            result = _collect_signal("windows_userassist", _must_not_run)
+            items, message = self._scan("windows_userassist", self._must_not_run)
 
-        assert result == []
-        out = capsys.readouterr().out
-        assert "windows_userassist" in out and "linux" in out
+        assert items == []
+        assert "windows_userassist" in message and "linux" in message
 
-    def test_another_os_twin_is_skipped_without_a_line(self, capsys):
-        from gaia.cli import _collect_signal
-
-        def _must_not_run():
-            raise AssertionError("scanner ran on a platform with no branch")
-
+    def test_another_os_twin_is_skipped_without_a_line(self):
         with patch("sys.platform", "win32"):
-            assert _collect_signal("macos_app_usage", _must_not_run) == []
-        assert capsys.readouterr().out == ""
+            assert self._scan("macos_app_usage", self._must_not_run) == ([], None)
 
     def test_supported_source_runs(self):
-        from gaia.cli import _collect_signal
-
         with patch("sys.platform", "darwin"):
-            result = _collect_signal("installed_apps", lambda: [{"content": "app"}])
+            result = self._scan("installed_apps", lambda: [{"content": "app"}])
 
-        assert result == [{"content": "app"}]
+        assert result == ([{"content": "app"}], None)
 
-    def test_scanner_failure_is_reported_not_swallowed(self, capsys):
-        from gaia.cli import _collect_signal
-
+    def test_scanner_failure_is_reported_not_swallowed(self):
         def _boom():
             raise RuntimeError("scan exploded")
 
         with patch("sys.platform", "darwin"):
-            result = _collect_signal("installed_apps", _boom)
+            items, message = self._scan("installed_apps", _boom)
 
-        assert result == []
-        out = capsys.readouterr().out
-        assert "installed_apps" in out and "scan exploded" in out
+        assert items == []
+        assert message == "installed_apps failed: scan exploded"
 
 
 # ===========================================================================
@@ -2310,9 +2400,8 @@ class TestStreamInferenceModel:
         with contextlib.ExitStack() as stack:
             if downloaded is not None:
                 stack.enter_context(
-                    patch.object(
-                        memory_router_mod,
-                        "_downloaded_on_this_pc",
+                    patch(
+                        "gaia.llm.local_model.downloaded_on_this_pc",
                         return_value=downloaded,
                     )
                 )
@@ -2565,6 +2654,19 @@ class TestStreamInferenceModel:
         assert "Manage downloads and disk space" in resp.text
         assert "Calling local LLM" not in resp.text
 
+    def test_nothing_is_scanned_without_a_usable_model(self, client, tmp_path):
+        with patch("gaia.agents.base.profile_inference.collect_sections") as scan:
+            resp, create = self._stream(
+                client,
+                tmp_path,
+                default_model="Gemma-4-E4B-it-GGUF",
+                downloaded=False,
+            )
+
+        assert "isn't downloaded on this PC" in resp.text
+        scan.assert_not_called()
+        create.assert_not_called()
+
     def test_a_downloaded_default_model_runs(self, client, tmp_path):
         from gaia.llm import lemonade_client as lc
 
@@ -2594,7 +2696,7 @@ class TestStreamInferenceModel:
             ],
         }
         with (
-            patch("gaia.ui._chat_helpers._runs_on_this_pc", return_value=True),
+            patch("gaia.llm.local_model.runs_on_this_pc", return_value=True),
             patch.object(lc.LemonadeClient, "list_models", return_value=payload),
         ):
             resp, create = self._stream(
@@ -2623,8 +2725,8 @@ class TestStreamInferenceModel:
         assert "isn't downloaded on this PC" in resp.text
 
     def test_a_cloud_default_never_reads_the_download_catalog(self, client, tmp_path):
-        with patch.object(
-            memory_router_mod, "_downloaded_on_this_pc", side_effect=AssertionError
+        with patch(
+            "gaia.llm.local_model.downloaded_on_this_pc", side_effect=AssertionError
         ) as check:
             resp, create = self._stream(
                 client,
@@ -2803,3 +2905,84 @@ class TestDeleteForgetsOnlyFactsAboutTheUser:
         data = client.get("/api/memory/knowledge?about_user=true").json()
 
         assert [i["content"] for i in data["items"]] == ["User lives in Calgary"]
+
+
+# ---------------------------------------------------------------------------
+# A damaged memory file
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def damaged_memory(tmp_path, monkeypatch):
+    """The page on a damaged memory file, and the ids of the agents stopped."""
+    path = tmp_path / "memory.db"
+    path.write_bytes(b"not a database" * 1000)
+    monkeypatch.setenv("GAIA_MEMORY_DB", str(path))
+    stopped = []
+    monkeypatch.setattr("gaia.ui.sidecar.daemon_client.stop_sidecar", stopped.append)
+    memory_router_mod.close_store()
+    app = FastAPI()
+    app.include_router(memory_router_mod.router)
+    with TestClient(app, headers={"X-Gaia-UI": "1"}) as c:
+        yield c, path, stopped
+    memory_router_mod.close_store()
+
+
+def test_a_damaged_memory_file_is_named_and_repaired_on_request(damaged_memory):
+    client, path, stopped = damaged_memory
+    health = client.get("/api/memory/health").json()
+    assert health["damaged"] and health["path"] == str(path)
+    assert path.exists() and not stopped
+
+    done = client.post("/api/memory/repair")
+
+    assert done.status_code == 200, done.text
+    assert done.json()["memories"] == 0
+    assert os.path.exists(done.json()["kept_at"])
+    # The agent has the file open, so it goes first.
+    assert stopped == ["gaia"]
+    assert client.get("/api/memory/health").json()["damaged"] is False
+    assert client.get("/api/memory/knowledge").json()["total"] == 0
+    assert client.post("/api/memory/repair").status_code == 409
+
+
+def test_memory_is_not_repaired_under_a_running_reply(damaged_memory, monkeypatch):
+    client, path, stopped = damaged_memory
+    before = path.read_bytes()
+    monkeypatch.setattr("gaia.ui._chat_helpers.active_turns_in_flight", lambda: "busy")
+    refused = client.post("/api/memory/repair")
+    assert refused.status_code == 409 and "reply is running" in refused.text
+    assert path.read_bytes() == before and not stopped
+
+
+def test_a_memory_file_in_use_is_not_reported_as_sound(damaged_memory):
+    client, path, _ = damaged_memory
+    path.unlink()
+    MemoryStore(path).close()
+    with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("PRAGMA locking_mode=EXCLUSIVE")
+        other.execute("BEGIN EXCLUSIVE")
+        assert client.get("/api/memory/health").json()["damaged"] is False
+        refused = client.post("/api/memory/repair")
+    assert refused.status_code == 503 and "locked" in refused.text
+    assert "close other GAIA windows" in refused.text
+
+
+def test_failed_page_loads_do_not_hold_a_damaged_file_open(damaged_memory):
+    client, path, _ = damaged_memory
+    failures = []  # Keeps each traceback, and so its half-opened store, alive.
+    for page in ("knowledge", "entities", "upcoming"):
+        with pytest.raises(sqlite3.DatabaseError) as failure:
+            client.get(f"/api/memory/{page}")
+        failures.append(failure)
+    stores = [
+        entry.frame.f_locals["self"]
+        for failure in failures
+        for entry in failure.traceback
+        if isinstance(entry.frame.f_locals.get("self"), MemoryStore)
+    ]
+    assert stores
+    for store in stores:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            store._conn.execute("SELECT 1")
+    assert client.post("/api/memory/repair").status_code == 200

@@ -18,7 +18,9 @@ The GAIA admin dashboard at `amd-gaia.ai/admin`, in five pages:
 - **CI** (`/admin/ci`): run outcomes, unit-test counts, where CI time goes, per-workflow health,
   and line coverage per area against the baseline CI holds it to.
 - **Evals** (`/admin/evals`): agent-eval pass rate per run and tier, tied to the commit, tag
-  or branch measured; per-category and per-scenario results with regressions; SWE-bench.
+  or branch measured, kept apart per harness (gaiacpp or gaiapy) and agent model;
+  per-category and per-scenario results with regressions; SWE-bench; whether each harness
+  and model has a committed baseline; and the issues the evals found, with their fixes.
 
 Headline numbers are coloured green, amber or red against thresholds stated in each
 card's info text, and amber or red ones are listed at the top of the page.
@@ -212,6 +214,9 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   stay hidden until it has.
   After `0013_coverage.sql`, run one collection with `only=coverage` to read the 90 days
   of coverage artifacts GitHub still holds.
+  After `0014_eval_harness.sql`, repeat `only=evals&full=1` until the footer no longer says
+  runs are left, so stored runs whose artifacts GitHub still holds get their harness; older
+  runs show no harness (—) and are kept apart from runs that record one. Then run `only=eval%20baselines,eval%20issues`.
 
 ### If something is wrong
 
@@ -269,10 +274,27 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   in `wrangler.toml` to follow a different workflow.
 - The Actions API returns at most 1,000 runs per query, so a busy day is split into
   smaller windows until each fits.
-- Eval results come from the artifacts of `eval_flagship.yml`, `test_gaia_agent_eval.yml`
-  and `eval_swebench.yml` (`EVAL_WORKFLOWS` in `src/evals.ts`). GitHub deletes those
-  artifacts after 14 days, so the nightly job re-reads the last 14 days and this
-  database is the only long-term record. Re-read one source with `?only=evals`.
+- Eval results come from the eval artifacts (`eval-*`, `flagship-*`, `swebench-*`,
+  `gaia-agent-eval`) of `eval_flagship.yml`, `eval_flagship_gemma_stx.yml`,
+  `test_gaia_agent_eval.yml`, `release_agent_gaia.yml` (which runs the agent release eval)
+  and `eval_swebench.yml` (`EVAL_WORKFLOWS` in `src/evals.ts`). A run's other artifacts are
+  never downloaded. GitHub deletes eval artifacts after 14 days, so the nightly job re-reads
+  the last 14 days and this database is the only long-term record. Re-read one source with
+  `?only=evals`.
+- Each run stores the harness and agent model its scorecards record (`config.harness`,
+  `config.agent_model`); a run whose lanes disagree is refused rather than stored. Trends,
+  previous-run comparisons and per-scenario reliability never mix two harnesses or models.
+- Scenario cost is what the Claude CLI billed (`claude_usage` in the scorecard), not the
+  `cost_estimate` the driving model writes into its own answer.
+- The `eval baselines` source reads `harness_baselines` in `eval/ci_tiers.json` and each
+  baseline folder on the default branch. A folder with `meta.json` and no scorecards is
+  "no baseline yet": CI does not compare those runs and reports NOT CHECKED.
+- The `eval issues` source counts an issue as eval-found when its body cites a collected
+  eval run by id, the way findings are filed (`Run: 49144778847`), or when it carries the
+  `eval-finding` label, for findings from runs not collected here (a local eval, say). It
+  searches for runs of the last 30 days and for the label, and re-reads stored issues by
+  number; it needs `GITHUB_TOKEN`, since
+  the pull requests that close an issue come from the GraphQL API.
 - SWE-bench tasks whose model backend never answered are stored as `INFRA_ERROR`, not
   `FAIL`, so a broken backend does not look like a broken agent.
 - Test coverage comes from the `coverage-areas-<lang>` artifacts that `test_unit.yml`,

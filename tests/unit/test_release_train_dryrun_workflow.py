@@ -347,9 +347,22 @@ def test_a_packer_freezes_no_core_only_when_its_run_holds_them(filename, job):
 def test_the_terminal_packages_read_the_runs_cores_by_their_own_name():
     text = (WORKFLOWS / "tui_installers.yml").read_text(encoding="utf-8")
     prefix = "${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}"
-    assert text.count(f"pattern: {prefix}gaia-core-*") == 2  # the try and its retry
-    assert f"CORE_PREFIX: {prefix}\n" in text
+    pattern = f"pattern: {prefix}gaia-core-${{{{ matrix.artifacts }}}}"
+    assert text.count(pattern) == 2  # the try and its retry
     assert "tui-gaia-core" not in text
+
+
+def test_the_terminal_packages_find_a_core_however_many_artifacts_match():
+    # One match (the Intel Mac call's lone core) unpacks without the
+    # per-artifact folder that several matches get; merged, both are flat.
+    wf = _load(WORKFLOWS / "tui_installers.yml")
+    steps = wf["jobs"]["tui-installers"]["steps"]
+    downloads = [s for s in steps if s.get("with", {}).get("path") == "core-download"]
+    assert len(downloads) == 2  # the try and its retry
+    for step in downloads:
+        assert step["with"]["merge-multiple"] is True
+    (stage,) = [s for s in steps if 'core="core-download/' in s.get("run", "")]
+    assert 'core="core-download/gaia-core-${p}.tar.gz"' in stage["run"]
 
 
 @pytest.mark.parametrize("flavor", ["rc", "final"])

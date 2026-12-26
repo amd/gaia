@@ -121,6 +121,9 @@ class _FakeProc:
         }
         self._env = env
 
+    def as_dict(self, attrs):
+        return {k: self.info[k] for k in attrs}
+
     def environ(self):
         if isinstance(self._env, Exception):
             raise self._env
@@ -143,7 +146,7 @@ def test_find_daemons_lists_only_the_outer_process_of_a_launcher_pair(
         _FakeProc(50, 1, DAEMON, OLD + 9, psutil.AccessDenied(50)),
         _FakeProc(60, 1, DAEMON, OLD + 9, psutil.NoSuchProcess(60)),
     ]
-    monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter(procs))
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(procs))
     found = strays.find_daemons()
     assert [d.pid for d in found] == [20, 10, 50]
     assert found[0].home == tmp_path / "b"

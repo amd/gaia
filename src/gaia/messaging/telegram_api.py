@@ -85,6 +85,10 @@ class TelegramTimedOut(TelegramNetworkError):
     """A request to Telegram timed out."""
 
 
+class TelegramFileTooBig(TelegramAPIError):
+    """The file is over the 20 MB a bot may download."""
+
+
 class TelegramRetryAfter(TelegramAPIError):
     """HTTP 429: Telegram asked the caller to wait ``retry_after`` seconds."""
 
@@ -254,6 +258,8 @@ class TelegramBotAPI:
         # A 429 without retry_after is still transient; callers back off.
         if response.status_code >= 500 or error_code == 429:
             raise TelegramNetworkError(message, **common)
+        if "file is too big" in description.lower():
+            raise TelegramFileTooBig(message, **common)
         raise TelegramAPIError(message, **common)
 
     async def get_me(self) -> Dict[str, Any]:
@@ -366,7 +372,7 @@ class TelegramFile:
 
     async def download_to_drive(self, destination: str) -> None:
         if not self.file_path:
-            raise TelegramAPIError(
+            raise TelegramFileTooBig(
                 f"Telegram returned no file_path for file {self.file_id!r}, so it "
                 "cannot be downloaded. Bots can only fetch files up to 20 MB; "
                 "send a smaller file.",

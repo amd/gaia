@@ -106,7 +106,7 @@ class ActiveSkill(WireModel):
     """A skill loaded in the chat, and how it came to be."""
 
     name: str
-    how: Literal["model", "auto", "always"]
+    how: Literal["model", "auto", "always", "user"]
 
 
 class AgentCapabilities(WireModel):

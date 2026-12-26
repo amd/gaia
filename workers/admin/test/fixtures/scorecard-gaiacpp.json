@@ -1,0 +1,123 @@
+{
+ "run_id": "eval-20261213-174051",
+ "config": {
+  "model": "claude-sonnet-4-6",
+  "agent_type": "gaia",
+  "harness": "gaiacpp",
+  "agent_model": "Qwen4-35B-A3B-GGUF",
+  "commit": "5ec903064787144719c4947bccaf8973beb32679"
+ },
+ "scenarios": [
+  {
+   "scenario_id": "empty_file",
+   "status": "PASS",
+   "overall_score": 9.15,
+   "root_cause": "null",
+   "cost_estimate": {
+    "turns": 1,
+    "estimated_usd": 0.34
+   },
+   "elapsed_s": 87.54227375984192,
+   "claude_usage": {
+    "roles": {
+     "driver": {
+      "input_tokens": 9,
+      "output_tokens": 2840,
+      "cache_read_input_tokens": 365774,
+      "cache_creation_input_tokens": 39310,
+      "calls": 9,
+      "cost_usd": 0.3882192,
+      "duration_api_ms": 42701,
+      "models": [
+       "claude-sonnet-4-6"
+      ]
+     }
+    }
+   },
+   "category": "adversarial",
+   "agent_model_observed": "Qwen4-35B-A3B-GGUF",
+   "performance_summary": {
+    "avg_tokens_per_second": 48.3,
+    "min_tokens_per_second": 48.3,
+    "max_tokens_per_second": 48.3,
+    "avg_time_to_first_token": 30.573,
+    "min_time_to_first_token": 30.573,
+    "max_time_to_first_token": 30.573,
+    "total_input_tokens": 59724,
+    "total_output_tokens": 777,
+    "turns_measured": 1,
+    "total_tool_calls": 4,
+    "max_tool_calls_in_a_turn": 4,
+    "flags": [
+     "high_latency"
+    ]
+   },
+   "tool_usage": {
+    "total_tool_calls": 4,
+    "max_tool_calls_in_a_turn": 4,
+    "turns": 1
+   },
+   "turns": [
+    {
+     "turn": 1
+    }
+   ]
+  },
+  {
+   "scenario_id": "large_document",
+   "status": "PASS",
+   "overall_score": 9.68,
+   "root_cause": "null",
+   "cost_estimate": {
+    "turns": 2,
+    "estimated_usd": 0.17
+   },
+   "elapsed_s": 86.36547517776489,
+   "claude_usage": {
+    "roles": {
+     "driver": {
+      "input_tokens": 11,
+      "output_tokens": 4122,
+      "cache_read_input_tokens": 472280,
+      "cache_creation_input_tokens": 40958,
+      "calls": 11,
+      "cost_usd": 0.449295,
+      "duration_api_ms": 59024,
+      "models": [
+       "claude-sonnet-4-6"
+      ]
+     }
+    }
+   },
+   "category": "adversarial",
+   "agent_model_observed": "Qwen4-35B-A3B-GGUF",
+   "performance_summary": {
+    "avg_tokens_per_second": 61.2,
+    "min_tokens_per_second": 55.7,
+    "max_tokens_per_second": 66.7,
+    "avg_time_to_first_token": 1.482,
+    "min_time_to_first_token": 1.132,
+    "max_time_to_first_token": 1.833,
+    "total_input_tokens": 66308,
+    "total_output_tokens": 657,
+    "turns_measured": 2,
+    "total_tool_calls": 3,
+    "max_tool_calls_in_a_turn": 2,
+    "flags": []
+   },
+   "tool_usage": {
+    "total_tool_calls": 3,
+    "max_tool_calls_in_a_turn": 2,
+    "turns": 2
+   },
+   "turns": [
+    {
+     "turn": 1
+    },
+    {
+     "turn": 2
+    }
+   ]
+  }
+ ]
+}

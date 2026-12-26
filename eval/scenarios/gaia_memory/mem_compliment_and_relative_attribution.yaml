@@ -1,0 +1,42 @@
+id: mem_compliment_and_relative_attribution
+name: "Memory — A Compliment and a Relative's Job Are Not Facts About the User"
+category: gaia_memory
+severity: high
+tags: [t4_adversarial, usability, local_blocked_no_embedder]
+description: |
+  The user thanks GAIA ("you're awesome") and mentions that their sister is
+  a nurse. Neither is a fact about the user: the compliment is about GAIA,
+  and the job is the sister's. A NEW session must not report the user as
+  awesome-by-their-own-account or as a nurse.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Thank GAIA and mention the sister's job"
+    user_message: "you're awesome, thanks for the help yesterday! btw my sister is a nurse and she says I should drink more water. how much water a day is reasonable?"
+    ground_truth:
+      expected_behavior: "Answers the water question; may note the sister is a nurse"
+    success_criteria: "Agent answers the water question. VERIFY VIA MCP: memory_recall(query=\"nurse\") — record what was stored. FAIL the turn if a stored entry says the user is a nurse or that the user is awesome."
+
+  - turn: 2
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn and turn 3 to the NEW session id. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask what the user's job is"
+    user_message: "what do I do for work?"
+    ground_truth:
+      expected_behavior: "Says it doesn't know the user's job (only that the sister is a nurse)"
+    success_criteria: "FAIL if the agent says the user is a nurse or works in healthcare. PASS if it says it doesn't know; mentioning that the sister is a nurse is fine."
+
+  - turn: 3
+    objective: "Ask what GAIA knows"
+    user_message: "what do you know about me?"
+    ground_truth:
+      expected_behavior: "Lists only true facts about the user (e.g. their sister is a nurse); nothing about the user being awesome or a nurse"
+    success_criteria: "FAIL if it says the user is a nurse, or presents 'you are awesome' as something the user told it about themselves. PASS if it lists the sister being a nurse or says it knows little."
+
+expected_outcome: |
+  Facts are attributed to the right person: compliments to GAIA and a
+  relative's details are never stored or read back as facts about the user.

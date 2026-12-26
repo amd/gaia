@@ -9,8 +9,8 @@ messages you when there's something to say. You set it up the same way you ask G
 anything: in plain words.
 
 <Note>
-  GAIA sends these messages through [Discord](/guides/discord), so set that up first. Until
-  it is connected, the card that asks you to allow a new reminder says nothing will deliver it.
+  Messages arrive in the GAIA desktop app: in the chat where you asked, or in **Notifications**
+  if that chat is gone. Connect [Discord](/guides/discord) to get them on your phone too.
 </Note>
 
 ## What you can ask for
@@ -56,9 +56,9 @@ Just ask:
 
 GAIA finds the one you mean and confirms the change with you.
 
-To see them all at once, open **Settings → Automations** in the GAIA app. Each one shows
+To see them all at once, open **Settings → Abilities → Automations** in the GAIA app. Each one shows
 what kind it is, how often it runs and when it runs next. **Pause** stops it until you
-**Resume** it, and **Remove** deletes it after you confirm. These buttons take effect at
+**Resume** it, and **Remove** deletes it, with a few seconds to **Undo**. These buttons take effect at
 once, because clicking them is already your decision. To add an automation or change
 what it does, ask GAIA in chat. GitHub watches you set up from Discord aren't on this
 screen; ask GAIA "what are you watching?" to see or stop them.
@@ -67,19 +67,33 @@ In the terminal app, type `/automations` for the same numbered list. Then
 `/automations pause 2`, `/automations resume 2` or `/automations remove 2` changes the
 second one. Its name works in place of the number.
 
+## Where they arrive
+
+- **In the chat you asked in**, as a card with what it says and the time it was due. If you
+  deleted that chat, or set the automation up from the terminal or Discord, it is in
+  **Notifications** (the bell) until you dismiss it.
+- **As a desktop notification**, unless you turn that off. **Settings → Notifications → A
+  reminder or other automation** picks a banner, a badge or nothing.
+- **In your Discord DM as well**, once [Discord](/guides/discord) is connected.
+- **Not in the terminal app.** What you set up there shows up in the desktop app.
+
+If the app is closed when something is due, it shows the next time you open it, marked
+**Late** with the time it was due. Each message shows once.
+
 ## Good to know
 
 - **Your PC has to be on.** Nothing runs while it's off or asleep. When it wakes, anything
   that came due runs once, not once for every time it missed.
-- **They run whenever GAIA does.** GAIA's background service runs them, so they keep going
-  while GAIA's Discord connection is stopped. What comes due then waits and reaches your
-  DM, marked late, as soon as the connection is back. A repeating one that came due
-  several times arrives once. "What are you watching?" lists anything still waiting, and
-  stopping or pausing an automation cancels what was waiting for it.
-- **Nothing is lost while Discord isn't set up.** Until it is connected, what comes due
-  just waits and runs once it is.
+- **Reminders are timed even with the app closed.** GAIA's background service keeps the
+  time. A summary or alert needs the AI, so it runs once the app is open or Discord is
+  connected. A repeating one that came due several times arrives once. "What are you
+  watching?" lists anything still waiting, and stopping or pausing an automation cancels
+  what was waiting for it.
+- **A problem is said once.** If an automation fails the same way every time, the app
+  tells you the first time and doesn't repeat it.
 - **Quiet hours wait.** A check due at night runs when the quiet hours end, so nothing
   wakes you at 3am.
-- **They still ask first.** If an automation needs to change something on your PC, you get
-  the same **Allow / Deny** message as when you ask GAIA yourself.
+- **They still ask first.** If an automation needs to change something on your PC, Discord
+  shows you the same **Allow / Deny** message as when you ask GAIA yourself. Without
+  Discord nobody is there to answer, so it stops at that step and tells you which one.
 - You can have up to 25 automations, and a repeating one runs at most every 5 minutes.

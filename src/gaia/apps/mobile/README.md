@@ -1,6 +1,6 @@
 # GAIA mobile
 
-The phone app for GAIA, built with Expo and React Native (iOS first; Android can't pair yet).
+The phone app for GAIA, built with Expo and React Native, for iOS and Android.
 
 ## What it is
 
@@ -17,8 +17,8 @@ changing the app.
 
 ## Quick start
 
-You need Node 22.13 or newer (what React Native 0.88 declares; the repo-root `.nvmrc` pins 20.20.0
-for the web UI), Xcode with an iOS simulator, and
+You need Node 22.13 or newer (what React Native 0.88 declares; the repo-root `.nvmrc` pins 26
+for the web UI), Xcode with an iOS simulator (or the Android SDK with an emulator), and
 the Python environment that runs GAIA ([`docs/reference/dev.mdx`](../../../../docs/reference/dev.mdx)).
 Ruby with Bundler is needed only for the fastlane lanes under [Native builds](#native-builds).
 
@@ -26,6 +26,7 @@ Ruby with Bundler is needed only for the fastlane lanes under [Native builds](#n
 cd src/gaia/apps/mobile
 npm ci
 APP_ENV=development npx expo run:ios      # first time: generates ios/ and builds a dev client
+# or: APP_ENV=development npx expo run:android
 APP_ENV=development npx expo start --dev-client
 ```
 
@@ -43,7 +44,7 @@ skips the pairing screens. Native production builds ignore the variable; a web e
 
 **Paired with a real PC.** Leave `EXPO_PUBLIC_GAIA_URL` unset so the app shows the pairing screens
 and uses the pinned transport. On the PC, turn on phone access as the guide describes (the
-`device_pairing` setting in `~/.gaia/config.json`, then Settings › Phones and tablets › Allow
+`device_pairing` setting in `~/.gaia/config.json`, then Settings › Connectors › Phones and tablets › Allow
 paired devices to connect). A simulator has no usable camera: choose **Pair a phone or tablet** on
 the PC, use **Copy pairing link**, paste it into the app's paste field, and choose **Allow** on the
 PC. The simulator must reach the PC's home-network address, so run both on the same network.
@@ -53,33 +54,43 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
 - **Routes vs features.** `src/app` holds thin Expo Router routes. Each screen's logic lives in
   `src/features/<name>`.
 - **API and types.** `src/api` has `GaiaClient` (`client.types.ts`, `http.ts`, `sse.ts`) and the
-  endpoint table (`constants.ts`). Shared code is not copied: the app imports it from the web
-  Agent UI through the `@webui/*` alias (`../webui/src/*`): types (type-only) and the translator
-  and locale registry. API shapes come from the generated `webui/src/types/api.gen.ts`.
+  endpoint table (`constants.ts`). API shapes come from the generated
+  `webui/src/types/api.gen.ts`.
+- **Code shared with the web Agent UI.** It is imported through the `@webui/*` alias
+  (`../webui/src/*`), never copied: types (type-only), the translator and locale registry, and the
+  logic that needs no browser, from `utils/` (Markdown plugins, activity steps, citations, palettes)
+  and a few files under `components/` and `services/`. A change there changes both apps, so run
+  both test suites.
 - **State.** `src/data` is TanStack Query (queries, mutations, the chat stream). `src/state` is
   zustand (the connection, notifications, locale, per-chat stream state). `src/platform` holds
   per-platform code as file trios: `x.types.ts`, `x.ts`, `x.web.ts`. `src/ui` is the component
   library and design tokens.
 - **Pairing and the pinned transport.** `src/features/pairing` is the flow
   (`PairingFlow.tsx`, `pinnedPairingService.ts`; `fakePairingService.ts` serves dev builds
-  and the web export). The native module `modules/gaia-transport` (Swift, `ios/`) opens every request
-  to a paired PC with its certificate pin and keeps the device token in the Keychain, so
-  JavaScript never holds it. A pin that no longer matches shows `PinMismatchScreen`. The PC
+  and the web export). The native module `modules/gaia-transport` (Swift in `ios/`, Kotlin in
+  `android/`) opens every request to a paired PC with its certificate pin and keeps the device
+  token in the Keychain, or on Android sealed by a non-exportable Keystore key in storage that is
+  never backed up, so JavaScript never holds it. The Kotlin unit tests run with
+  `./gradlew :gaia-transport:testDebugUnitTest` from a prebuilt `android/`. A pin that no longer matches shows `PinMismatchScreen`. The PC
   must also **Allow** each new phone before it can reach any chat.
 - **Route classes.** A paired phone reaches only the routes the PC's device allowlist
   (`src/gaia/ui/devices/routes.py`) lists. `src/api/routeAccess.gen.ts` is generated from the PC's
   route guards (`python -m gaia.ui.export_route_access` from the repo root) and classifies each
   route as `pc`, `remote` and so on; do not edit it. `api/constants.test.ts` fails if the app
   calls a route a paired phone can't reach.
-- **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. A pairing
-  code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
+- **Running chats.** `state/chatRuns.ts` merges the PC's list of running chats (`GET /api/chat/active`,
+  polled by `AppPolls.tsx`) with the turns this phone follows. The drawer's dots and
+  `ChatAlertFeed.tsx` read only that, so a chat in both raises one alert.
+- **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. Whenever
+  the PC in use changes, `useDropPcDataOnChange` drops everything the last one sent; add any new per-PC
+  store to it. A pairing code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
   in `HomeNetwork.swift`.
 
 ## Strings, Arabic and design rules
 
-New copy goes in the web Agent UI's catalogs, `../webui/src/i18n/locales/en.ts` and `ar.ts`, under a
-`mobileApp.` key, in both languages in the same change. Never edit a desktop key for the phone. Copy
-speaks from the phone: say "your PC", not "this PC". Use `useT`
+New copy goes in the web Agent UI's catalogs, under a `mobileApp.` key, in every file of
+`../webui/src/i18n/locales/` (`en`, `ar`, `de`, `es-419` and `pt-BR`) in the same change. Never edit
+a desktop key for the phone. Copy speaks from the phone: say "your PC", not "this PC". Use `useT`
 (`src/i18n/useT.ts`). Arabic shows the English in brackets as the desktop does, so compact controls
 (chips, tabs, badges) and text-field placeholders use `t.bare(key)`, and their accessibility label
 keeps the full `t(key)`. Layout is right-to-left in Arabic, so use logical properties and keep
@@ -138,9 +149,8 @@ the native fingerprint needs a new build.
   only `10.0.2.2` (the emulator's alias for this computer), `127.0.0.1` and `localhost`. On the
   Android emulator, reach Metro at `10.0.2.2`, or at `localhost` through `adb reverse`; a LAN
   address is refused. A production phone build never sends plain HTTP: it reaches a PC only by
-  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. iOS keeps
-  App Transport Security's local-network exception in every build, because the paired PC is a
-  home-network address.
+  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. Only a
+  development build has App Transport Security's local-network exception (`app.config.ts`).
 - **Android C++ compiles** run at most `GAIA_BUILD_JOBS` (default 4) at a time in each module.
 - **iOS builds with fastlane:** `bundle exec fastlane ios check` (an unsigned simulator build),
   `ios device` and `ios sideload` (a signed build on your own iPhone). Every account value comes
@@ -163,4 +173,3 @@ the native fingerprint needs a new build.
 - **The installed dev client ignores a new native module or plugin.** The native fingerprint
   changed. Compare it as above and rebuild with `npx expo run:ios`; Metro can't deliver native
   changes.
-- **Android can't pair.** The pinned transport is iOS only.

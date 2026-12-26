@@ -197,6 +197,47 @@ def test_a_hub_binary_agent_lists_its_skills_through_the_daemon(client, monkeypa
     assert calls == ["gaia"]
 
 
+def test_gaiacpp_lists_its_own_skills_with_the_python_agent_installed(
+    client, monkeypatch
+):
+    """A pip install has the Python agent beside gaiacpp; its skills aren't what runs."""
+    from gaia.daemon.sidecars import fetch
+
+    payload = {
+        "skills": [
+            {
+                "name": "only-in-gaiacpp",
+                "description": "",
+                "version": None,
+                "tier": "experimental",
+                "tools": [],
+                "path": "",
+            }
+        ],
+        "invalid": {},
+    }
+    calls = _no_agent_package(monkeypatch, handle=_FakeHandle("2.35", payload))
+    _fake_agent_module(monkeypatch, ["/bundled/python"])
+    monkeypatch.setattr(fetch, "pinned_flagship", lambda: "gaiacpp")
+
+    resp = client.get("/api/skills")
+
+    assert resp.status_code == 200, resp.text
+    assert [s["name"] for s in resp.json()["skills"]] == ["only-in-gaiacpp"]
+    assert calls == ["gaia"]
+
+
+def test_a_preference_for_a_gaiacpp_skill_does_not_ask_the_python_agent(monkeypatch):
+    from gaia.daemon.sidecars import fetch
+
+    payload = {"skills": [{"name": "only-in-gaiacpp"}], "invalid": {}}
+    _no_agent_package(monkeypatch, handle=_FakeHandle("2.35", payload))
+    _fake_agent_module(monkeypatch, ["/bundled/python"])
+    monkeypatch.setattr(fetch, "pinned_flagship", lambda: "gaiacpp")
+
+    assert skills_router._preference_schema("only-in-gaiacpp") is None
+
+
 def test_an_agent_too_old_to_list_skills_says_to_update_it(client, monkeypatch):
     _no_agent_package(monkeypatch, handle=_FakeHandle("2.16", {"skills": []}))
 
@@ -353,7 +394,7 @@ def test_a_link_with_nothing_behind_it_names_no_terminal_command(
     message = detail["message"]
     assert "gaia skill" not in message
     assert "skills folder inside .gaia" in message
-    # The user is already in Settings > Skills, and the list reloads on focus.
+    # The user is already in Settings > Abilities > Skills, and the list reloads on focus.
     assert "reopen" not in message
 
 

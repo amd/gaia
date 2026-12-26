@@ -7,7 +7,7 @@ Provides ``Depends``-compatible callables to retrieve shared resources
 (database, tunnel manager, indexing tasks) from ``app.state``.
 """
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from .database import ChatDatabase
 from .tunnel import TunnelManager
@@ -18,6 +18,12 @@ def get_db(request: Request) -> ChatDatabase:
     return request.app.state.db
 
 
+def require_session(db: ChatDatabase, session_id: str) -> None:
+    """Raise a 404 ``Session not found`` when ``session_id`` is not a chat."""
+    if db.get_session(session_id) is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+
 def get_tunnel(request: Request) -> TunnelManager:
     """Return the TunnelManager instance stored on ``app.state``."""
     return request.app.state.tunnel
@@ -26,6 +32,11 @@ def get_tunnel(request: Request) -> TunnelManager:
 def get_indexing_tasks(request: Request) -> dict:
     """Return the dict of active background indexing tasks."""
     return request.app.state.indexing_tasks
+
+
+def get_index_jobs(request: Request):
+    """Return the :class:`~gaia.ui.index_jobs.IndexJobs` registry on ``app.state``."""
+    return request.app.state.index_jobs
 
 
 def get_upload_locks(request: Request) -> dict:

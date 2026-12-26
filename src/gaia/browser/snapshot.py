@@ -40,6 +40,9 @@ MAX_ELEMENTS = 120
 #: Max characters of accessible name kept per element.
 MAX_NAME_CHARS = 120
 
+#: Max characters of link ``href`` kept per anchor element.
+MAX_HREF_CHARS = 180
+
 #: Max characters of readable page text returned with a snapshot. Separate from
 #: the name cap on purpose — see the two helpers in the injected script.
 MAX_TEXT_CHARS = 4000
@@ -51,15 +54,38 @@ MAX_TABLE_ROWS = 30
 MAX_TABLE_COLS = 12
 
 
+# Visible text of every shadow root under ``root``. ``textContent`` would join
+# neighbouring blocks into one word and include stylesheets.
+_SHADOW_TEXT_JS = r"""(function shadowText(root) {
+    let out = '';
+    for (const el of root.querySelectorAll('*')) {
+      if (!el.shadowRoot) continue;
+      out += ' ';
+      for (const node of el.shadowRoot.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) out += node.data;
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const display = getComputedStyle(node).display;
+        if (display === 'none') continue;
+        const gap = /^(inline|contents)/.test(display) ? '' : '\n';
+        out += gap + (node.innerText || '') + gap;
+      }
+      out += shadowText(el.shadowRoot);
+    }
+    return out;
+  })"""
+
+
 # Collects interactive elements, stamps a ref on each, returns compact records.
 #
 # Runs in the page, not in Python, so the whole traversal is one CDP round trip
 # instead of one per element. Skips hidden, zero-size, and `inert` subtrees the
 # way a user's eye would.
-_SNAPSHOT_JS = """
+_SNAPSHOT_JS = (
+    """
 (args) => {
   const { attr, gen, maxElements, maxNameChars, maxTextChars,
           maxTables, maxTableRows, maxTableCols } = args;
+  const maxHrefChars = args.maxHrefChars || 180;
   const SELECTOR = [
     'a[href]', 'button', 'input', 'select', 'textarea',
     '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]',
@@ -75,6 +101,20 @@ _SNAPSHOT_JS = """
   const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const clean = (s) => squash(s).slice(0, maxNameChars);
 
+  const closestDeep = (el, sel) => {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1 && typeof cur.closest === 'function') {
+        const hit = cur.closest(sel);
+        if (hit) return hit;
+      }
+      const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    return null;
+  };
+  const isDisabled = (el) =>
+    Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || closestDeep(el, 'fieldset[disabled]'));
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return false;
@@ -154,18 +194,18 @@ _SNAPSHOT_JS = """
     return out;
   };
 
-  const shadowText = (root) => {
-    let out = '';
-    for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) {
-        out += ' ' + (el.shadowRoot.textContent || '') + shadowText(el.shadowRoot);
-      }
-    }
-    return out;
-  };
+  const shadowText = """
+    + _SHADOW_TEXT_JS
+    + """;
 
-  // Clear refs from any previous snapshot so stale ids never resolve.
-  document.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
+  // Clear refs from any previous snapshot (including open shadow trees) so stale ids never resolve.
+  const clearRefs = (root) => {
+    root.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) clearRefs(el.shadowRoot);
+    }
+  };
+  clearRefs(document);
 
   const out = [];
   let truncated = false;
@@ -187,10 +227,30 @@ _SNAPSHOT_JS = """
       const around = squash(holder.innerText || '');
       if (around && around !== rec.name && around.length <= 160) rec.context = around;
     }
-    if (el.disabled) rec.disabled = true;
+    if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
     const tag = el.tagName.toLowerCase();
     const role = rec.role;
+    if (tag === 'a') {
+      const rawHref = (el.getAttribute('href') || '').trim();
+      const rawLower = rawHref.toLowerCase();
+      if (
+        rawHref &&
+        !rawLower.startsWith('javascript:') &&
+        !rawLower.startsWith('mailto:') &&
+        !rawHref.startsWith('#')
+      ) {
+        const resolved = squash(el.href || rawHref);
+        const resolvedLower = resolved.toLowerCase();
+        if (
+          resolved &&
+          !resolvedLower.startsWith('javascript:') &&
+          !resolvedLower.startsWith('mailto:')
+        ) {
+          rec.href = resolved.slice(0, maxHrefChars);
+        }
+      }
+    }
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       // Never echo a password back into the model's context. For a checkbox
@@ -245,25 +305,20 @@ _SNAPSHOT_JS = """
   };
 }
 """
+)
 
 
 # Finds text anywhere in the page and returns what surrounds each hit. Takes
 # ``[query, context]``. Shadow roots are included: a web component's content
 # is not part of body.innerText, so searching without it misses exactly the
 # text a snapshot could not show either.
-_FIND_JS = r"""([q, ctx]) => {
-    const shadow = (root) => {
-      let out = '';
-      for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) {
-          out += ' ' + (el.shadowRoot.textContent || '')
-               + shadow(el.shadowRoot);
-        }
-      }
-      return out;
-    };
+_FIND_JS = (
+    r"""([q, ctx]) => {
+    const shadowText = """
+    + _SHADOW_TEXT_JS
+    + r""";
     const text = ((document.body && document.body.innerText) || '')
-               + shadow(document);
+               + shadowText(document);
     const hay = text.toLowerCase();
     const needle = q.toLowerCase();
     const hits = [];
@@ -276,6 +331,7 @@ _FIND_JS = r"""([q, ctx]) => {
     return {matches: hits, total: hits.length,
             page_chars: text.length};
 }"""
+)
 
 
 def merge_frames(
@@ -320,6 +376,7 @@ def snapshot_args(generation: int = 0) -> Dict[str, Any]:
         "gen": generation,
         "maxElements": MAX_ELEMENTS,
         "maxNameChars": MAX_NAME_CHARS,
+        "maxHrefChars": MAX_HREF_CHARS,
         "maxTextChars": MAX_TEXT_CHARS,
         "maxTables": MAX_TABLES,
         "maxTableRows": MAX_TABLE_ROWS,
@@ -345,6 +402,14 @@ _PICK_REF_RE = re.compile(r"^p\d{1,6}$")
 def is_pick_ref(ref: str) -> bool:
     """True for a ref the user's pick made (``p1``), not a snapshot."""
     return bool(ref) and bool(_PICK_REF_RE.match(ref))
+
+
+def as_ref(ref: str) -> str:
+    """The ref in what the model sent: small models copy the whole line, ``g1e1 button "Go"``."""
+    first = ref.split(maxsplit=1)[0] if isinstance(ref, str) and ref.strip() else ref
+    if first and (_REF_RE.match(first) or _PICK_REF_RE.match(first)):
+        return first
+    return ref
 
 
 def ref_selector(ref: str) -> str:
@@ -382,6 +447,13 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             "asks the user before reading them."
         )
 
+    if snap.get("elements"):
+        # Outside the fence: the model is told not to follow what is inside it.
+        notes.append(
+            "To act on an element below, pass its ref to browser_click or "
+            "browser_type."
+        )
+
     if snap.get("dialog"):
         lines.insert(
             2,
@@ -397,6 +469,8 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             name = el.get("name")
             if name:
                 bits.append(f'"{name}"')
+            if el.get("href"):
+                bits.append(f"-> {str(el['href'])[:MAX_HREF_CHARS]}")
             if el.get("value"):
                 bits.append(f"(value: {el['value']})")
             if el.get("options"):

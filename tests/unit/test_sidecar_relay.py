@@ -289,6 +289,28 @@ class TestCanonicalEventShapes:
         relay.relay_query(handler, proxy, query="q", context=[])
         assert handler.events[0] == {"type": "status", "message": "Thinking..."}
 
+    def test_turns_leaving_the_models_view_are_relayed_as_history_cut(self):
+        handler = _FakeHandler()
+        notice = "Summarized 3 earlier turns so this conversation can keep going."
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "status",
+                    "message": notice,
+                    "history_cut": {"turns": 3, "tokens": 5200},
+                },
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[0] == {
+            "type": "status",
+            "status": "history_cut",
+            "message": notice,
+            "turns": 3,
+            "tokens": 5200,
+        }
+
     def test_token_with_truthy_delta_emits_chunk(self):
         handler = _FakeHandler()
         proxy = _ScriptedProxy(
@@ -847,6 +869,30 @@ class TestSidecarHTTPErrorDetail:
         agent_errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert agent_errors[0]["content"] == relay.ENGINE_START_FAILED_MESSAGE
         assert "lemond" not in agent_errors[0]["content"]
+
+    def test_a_provider_key_error_names_the_app_screen_not_the_tui(self):
+        """The sidecar's TUI remedy for a 401/403 reads as the Agent UI's own (#10185)."""
+        from gaia.llm.surface_hints import (
+            AGENT_UI_PROVIDER_AUTH_HINT,
+            TUI_PROVIDER_AUTH_HINT,
+        )
+
+        handler = _FakeHandler()
+        detail = (
+            "The cloud provider rejected the request (HTTP 401). "
+            f"{TUI_PROVIDER_AUTH_HINT}"
+        )
+        proxy = _ScriptedProxy(
+            lambda: _RaisingIterator(
+                SidecarHTTPError(502, detail, path="/v1/gaia/query")
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        agent_errors = [e for e in handler.events if e["type"] == "agent_error"]
+        content = agent_errors[0]["content"]
+        assert AGENT_UI_PROVIDER_AUTH_HINT in content
+        assert "/provider" not in content
+        assert "TUI" not in content
 
     def test_a_detail_that_already_says_to_resend_gains_no_hint(self):
         self._assert_left_alone(

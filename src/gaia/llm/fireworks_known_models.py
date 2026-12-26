@@ -31,6 +31,7 @@ from gaia.llm.providers.fireworks import (
     check_model_list,
 )
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -46,12 +47,15 @@ def offered_models() -> List[str]:
     """Bare Fireworks names GAIA prices and still offers."""
     from gaia.eval.bench.metering import RATES
     from gaia.llm.recommended_models import rank
+    from gaia.llm.retired_models import RETIRED_MODELS, WITHDRAWN_FIREWORKS_MODELS
 
     # A dated snapshot priced only for old comparisons is no longer offered.
     return [
         name
         for name in RATES
-        if rank(f"{LEMONADE_PREFIX}{name}") or not re.search(r"-\d{4}$", name)
+        if f"{LEMONADE_PREFIX}{name}" not in RETIRED_MODELS
+        and name not in WITHDRAWN_FIREWORKS_MODELS
+        and (rank(f"{LEMONADE_PREFIX}{name}") or not re.search(r"-\d{4}$", name))
     ]
 
 
@@ -88,7 +92,7 @@ def _write(config_dir: Path, models: Dict[str, object]) -> None:
     try:
         config_dir.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(models, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        replace_retrying(tmp, path)
     except OSError as e:
         raise KnownModelsError(f"Could not write {path}: {e}") from e
 
@@ -142,7 +146,8 @@ def start_env(config_dir: Path) -> Dict[str, str]:
 
 def _restart(embedded, change) -> None:
     status = embedded.status()
-    embedded.stop()
+    # The server is handed straight back to its owner below.
+    embedded.stop(allow_live_owner=True)
     change(embedded.config_dir)
     embedded.start(
         port=status.port,

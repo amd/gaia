@@ -237,9 +237,11 @@ def test_reads_this_repository():
         return p.read_text(encoding="utf-8") if p.exists() else None
 
     s = gate.surface(read, "HEAD")
-    assert s["LARGE_DEFAULT_MODEL_NAME"] == s["DEFAULT_MODEL_LADDER"][0]
-    assert s["recommended_local"][0] == s["LARGE_DEFAULT_MODEL_NAME"]
-    assert s["halo_model"] == s["LARGE_DEFAULT_MODEL_NAME"]
+    assert s["LOOM_DEFAULT_MODEL_NAME"] == s["DEFAULT_MODEL_LADDER"][0]
+    assert s["recommended_local"][0] == s["DEFAULT_MODEL_LADDER"][0]
+    assert s["halo_model"] in s["DEFAULT_MODEL_LADDER"]
+    # A run the gate asks for has a baseline to compare against.
+    assert set(s["DEFAULT_MODEL_LADDER"][:2]) <= set(s["scored_models"])
     assert s["halo_model"] in s["scored_models"]
 
 

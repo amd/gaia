@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Privacy: how long chats are kept. */
+/** Settings › Safety and privacy: how long chats are kept. */
 
 import type { ChatRetention, ChatRetentionSaved } from '../types/privacy';
 import { apiFetch } from './api';

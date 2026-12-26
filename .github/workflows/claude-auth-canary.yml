@@ -31,7 +31,34 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HAS_SECONDARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY != '' }}
+      CLAUDE_SETTINGS: '{"permissions":{"deny":["Read(//proc/**)"]}}'
     steps:
+      # The same allowlist and settings as claude-run.yml, so this canary also proves
+      # Claude still installs and authenticates behind them. Dispatch it on a branch
+      # before merging a change to either.
+      - name: Block network egress outside the allowlist
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
+          allowed-endpoints: >
+            api.anthropic.com:443 claude.ai:443 downloads.claude.ai:443
+            github.com:443 api.github.com:443 codeload.github.com:443
+            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443 results-receiver.actions.githubusercontent.com:443
+            productionresultssa0.blob.core.windows.net:443 productionresultssa1.blob.core.windows.net:443
+            productionresultssa2.blob.core.windows.net:443 productionresultssa3.blob.core.windows.net:443
+            productionresultssa4.blob.core.windows.net:443 productionresultssa5.blob.core.windows.net:443
+            productionresultssa6.blob.core.windows.net:443 productionresultssa7.blob.core.windows.net:443
+            productionresultssa8.blob.core.windows.net:443 productionresultssa9.blob.core.windows.net:443
+            productionresultssa10.blob.core.windows.net:443 productionresultssa11.blob.core.windows.net:443
+            productionresultssa12.blob.core.windows.net:443 productionresultssa13.blob.core.windows.net:443
+            productionresultssa14.blob.core.windows.net:443 productionresultssa15.blob.core.windows.net:443
+            productionresultssa16.blob.core.windows.net:443 productionresultssa17.blob.core.windows.net:443
+            productionresultssa18.blob.core.windows.net:443 productionresultssa19.blob.core.windows.net:443
+            registry.npmjs.org:443 pypi.org:443 files.pythonhosted.org:443 astral.sh:443
+            azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
+            esm.ubuntu.com:443 packages.microsoft.com:443
+
       # This job used to run with no checkout at all. It now needs
       # util/classify_claude_probe.py on disk to classify the probe response,
       # so check the repo out first. Still no untrusted input reaches any step.
@@ -61,6 +88,7 @@ jobs:
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ env.CLAUDE_SETTINGS }}
           # REQUIRED for the scheduled run to work at all. On a `schedule` event the
           # actor is whoever/whatever last touched the workflow — here that resolved to
           # `github-merge-queue`, and the action's actor gate rejected it outright:
@@ -78,6 +106,7 @@ jobs:
             --max-turns 1
             --model ${{ github.event.inputs.model || 'claude-opus-5-5' }}
             --allowedTools Read
+            --disallowedTools Agent,Task
 
       # Both probes write the SAME $RUNNER_TEMP/claude-execution-output.json, so the
       # secondary would overwrite the primary's log and the primary got judged on the
@@ -103,6 +132,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ env.CLAUDE_SETTINGS }}
           allowed_bots: "*"
           prompt: |
             Reply with exactly the word: ok
@@ -110,6 +140,7 @@ jobs:
             --max-turns 1
             --model ${{ github.event.inputs.model || 'claude-opus-5-5' }}
             --allowedTools Read
+            --disallowedTools Agent,Task
 
       # The canary used to pass whenever the action did not error, which means
       # "the token parses", not "CI can call Claude": a budget rejection can

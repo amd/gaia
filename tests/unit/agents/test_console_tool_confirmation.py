@@ -315,7 +315,7 @@ class TestAgentConsoleInteractive:
         _answer(monkeypatch, answer)
         console = AgentConsole()
         assert console.confirm_tool_execution("send_now", {}) is False
-        assert "denied by the user" in console.confirmation_denied_reason("send_now")
+        assert "declined by the user" in console.confirmation_denied_reason("send_now")
 
     def test_eof_denies(self, tty, monkeypatch):
         def _eof(prompt=""):
@@ -437,7 +437,10 @@ class TestExecuteToolContract:
         agent = _make_agent(AgentConsole())
         result = agent._execute_tool("send_now", {"to": "a@b.c"})
         assert result["status"] == "denied"
-        assert result["error"] == "Tool 'send_now' was denied by the user."
+        assert (
+            result["error"]
+            == "Tool 'send_now' was declined by the user, so it did not run."
+        )
         assert agent.sent == []
 
     def test_interactive_yes_executes(self, tty, monkeypatch):
@@ -466,7 +469,10 @@ class TestExecuteToolContract:
         agent = _make_agent(_BareConsole())
         result = agent._execute_tool("send_now", {"to": "a@b.c"})
         assert result["status"] == "denied"
-        assert result["error"] == "Tool 'send_now' was denied by the user."
+        assert (
+            result["error"]
+            == "Tool 'send_now' was declined by the user, so it did not run."
+        )
 
 
 class TestSilentModeStillAsks:
@@ -583,7 +589,7 @@ class TestDenialReasonBinding:
         # A console that denies without recording a reason (a third-party
         # handler, a monkeypatched test seam) must not inherit this one.
         assert console.confirmation_denied_reason("permanent_delete") == (
-            "Tool 'permanent_delete' was denied by the user."
+            "Tool 'permanent_delete' was declined by the user, so it did not run."
         )
 
     def test_approval_clears_a_stale_reason(self, tty, monkeypatch):
@@ -735,7 +741,7 @@ class TestGateNeverCrashes:
         # Nobody said no — the reason must not blame the user.
         reason = console.confirmation_denied_reason("send_now")
         assert "could not present the request or read an answer" in reason
-        assert "denied by the user" not in reason
+        assert "declined by the user" not in reason
 
     def test_undisplayable_request_denies_without_prompting(self, tty, monkeypatch):
         """If the request cannot be rendered, do not ask the user to approve

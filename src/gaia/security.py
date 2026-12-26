@@ -346,6 +346,14 @@ def _is_gaia_user_content(norm_path: str, state_dir: str) -> bool:
     return first_segment in GAIA_STATE_USER_CONTENT_SUBDIRS
 
 
+def _is_gaia_state_dir(normalized: str) -> bool:
+    """Whether *normalized* (macOS ``/private`` stripped) is one of GAIA's state dirs."""
+    return any(
+        os.path.normpath(_normalize_macos_symlinks(d)) == normalized
+        for d in GAIA_STATE_DIRECTORIES
+    )
+
+
 #: The suffixes the image tool saves; nothing else in its folder is readable.
 GENERATED_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
@@ -540,9 +548,7 @@ def protected_directory_of(path: Any) -> Optional[str]:
         normalized = os.path.normpath(_normalize_macos_symlinks(blocked_dir))
         if not _path_is_within(Path(real), Path(normalized)):
             continue
-        if normalized in GAIA_STATE_DIRECTORIES and _is_gaia_user_content(
-            real, normalized
-        ):
+        if _is_gaia_state_dir(normalized) and _is_gaia_user_content(real, normalized):
             continue
         return blocked_dir
     for secret_dir in sorted(SECRET_DIRECTORIES):
@@ -2231,7 +2237,7 @@ class PathValidator:
                 cmp_norm = norm_path.lower() if fold else norm_path
                 cmp_blocked = normalized_blocked.lower() if fold else normalized_blocked
                 if cmp_norm.startswith(cmp_blocked + os.sep) or cmp_norm == cmp_blocked:
-                    if normalized_blocked in GAIA_STATE_DIRECTORIES and (
+                    if _is_gaia_state_dir(normalized_blocked) and (
                         _is_gaia_user_content(norm_path, normalized_blocked)
                     ):
                         continue
