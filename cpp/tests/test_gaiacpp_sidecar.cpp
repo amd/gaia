@@ -11466,6 +11466,7 @@ TEST_F(GaiacppSidecar, DesktopAlwaysIsImmediatelyListedAndRevocableWithAnotherCh
     Turn first(port_, queryBody("desktop-first", "Open Notepad.", opts));
     auto card = first.waitEvent([](const json& ev) { return ev.value("type", "") == "needs_confirmation"; });
     ASSERT_TRUE(card) << first.describe();
+    ASSERT_TRUE(card->value("needs_person", false)) << *card;
     ASSERT_EQ(card->value("always_scope", ""), "pc_app:desktop") << *card;
     const auto id = card->value("confirm_id", "");
 
@@ -11534,7 +11535,11 @@ TEST_F(GaiacppSidecar, DesktopApprovalCannotAnswerAfterAConnectorDecline) {
         });
         ASSERT_TRUE(card) << run.describe();
         EXPECT_EQ(card->value("action", ""), i == 2 ? "connector_question" : "pc_app");
-        if (i == 3) EXPECT_NE(card->dump().find("You declined a change a moment ago"), std::string::npos);
+        EXPECT_TRUE(card->value("needs_person", false)) << *card;
+        if (i == 3) {
+            EXPECT_NE(card->dump().find("You declined a change a moment ago"), std::string::npos);
+            EXPECT_FALSE(card->contains("always_scope")) << *card;
+        }
         const auto id = card->at("confirm_id").get<std::string>();
         seen.insert(id);
         const auto reply = decideFor("desktop-deny", i == 1 ? "allow" : "deny", id);

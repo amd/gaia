@@ -547,7 +547,7 @@ class _DecisionProxy:
 
 
 class TestRelayedGate:
-    def _dispatch(self, handler, **event):
+    def _dispatch(self, handler, *, offers_always=False, **event):
         from gaia.ui.sidecar import relay
         from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
@@ -560,7 +560,7 @@ class TestRelayedGate:
             "args": {"command": "pytest"},
             **event,
         }
-        relay._dispatch_one(handler, prompt, GAIA_PROFILE, True)
+        relay._dispatch_one(handler, prompt, GAIA_PROFILE, True, offers_always)
         return handler.active_relay_proxy.decisions, _events(handler)
 
     def test_a_cleared_prompt_is_answered_for_the_sidecar(self):
@@ -586,6 +586,25 @@ class TestRelayedGate:
         handler = auto_handler(Verdict(False, "Too long.", checked=True))
         self._dispatch(handler, args_truncated=True)
         assert handler.auto_reviewer.truncated is True
+
+    @pytest.mark.parametrize(
+        ("tool", "scope"),
+        [("pc_app", "pc_app:desktop"), ("connector_question", ""), ("pc_app", "")],
+    )
+    def test_auto_cannot_answer_desktop_or_connector_consent(self, tool, scope):
+        handler = auto_handler(Verdict(True, checked=True))
+        decisions, events = self._dispatch(
+            handler,
+            action=tool,
+            args={"operation": "controls", "app": "Clock"} if tool == "pc_app" else {},
+            needs_person=True,
+            always_scope=scope,
+            offers_always=True,
+        )
+        assert not decisions and not handler.auto_reviewer.calls
+        [card] = [e for e in events if e["type"] == "permission_request"]
+        assert card["needs_person"] is True
+        assert card.get("always_scope", "") == scope
 
     def test_a_prompt_only_a_person_may_answer_is_not_checked(self):
         handler = auto_handler(Verdict(True))
