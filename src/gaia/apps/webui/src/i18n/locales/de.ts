@@ -2066,6 +2066,7 @@ const messages: Messages = {
     'prompt.title.command': 'Diesen Befehl ausführen?',
     'prompt.outsideFolders': '{path} liegt außerhalb der Ordner dieses Chats. Wenn du das erlaubst, darf GAIA diese Datei auch für den Rest des Chats verwenden.',
     'prompt.needsOk': 'GAIA braucht deine Zustimmung für: {tool}.',
+    'prompt.title.connectorQuestion': 'Diese Anfrage eines MCP-Servers erlauben?',
     'prompt.trust.title': 'Den Anweisungen und Skills dieses Ordners vertrauen?',
     'prompt.trust.ask': 'GAIA würde CLAUDE.md, AGENTS.md und die Skills dieses Ordners in den Prompt des Modells aufnehmen, jetzt und jedes Mal, wenn du darin arbeitest.',
     'prompt.trust.allow': 'Diesem Ordner vertrauen',

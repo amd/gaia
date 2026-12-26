@@ -1321,6 +1321,7 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
+        const bool question = tool == kMcpQuestionPrompt;
         std::string browserSummary;
         if (tool == "browser_open") {
             const std::string url = visible(args.value("url", ""), Shown::Line);
@@ -1372,7 +1373,7 @@ private:
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || tool == kWriteFilesPrompt ? approvalSummary(tool, args)
+                                    : pathAccess || question || tool == kWriteFilesPrompt ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
@@ -1386,7 +1387,8 @@ private:
                    {"args", args}};
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
-            ev["tool_label"] = shownTool;
+            // The desktop app words its heading from this: "Allow answering ...?".
+            ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
         }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);

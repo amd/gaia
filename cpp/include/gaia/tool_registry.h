@@ -246,6 +246,10 @@ public:
 
     /// Install (or clear, with {}) what stands between a gated call and the confirm callback.
     void setConfirmRoute(ToolConfirmRoute route) { confirmRoute_ = std::move(route); }
+    /// Puts a question that is not a tool call (`prompt` names its card) to the confirm
+    /// callback. Only that answer counts: no policy, pre-approval or saved grant is read.
+    /// UNATTENDED when no callback is set.
+    ToolConfirmResult askPerson(const std::string& prompt, const json& args) const;
 
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);

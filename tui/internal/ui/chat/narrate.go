@@ -73,6 +73,8 @@ type toolPhrase struct {
 // is a table that silently rots, so this one only has to be better than the
 // derivation for the tools people see most.
 var toolPhrases = map[string]toolPhrase{
+	"connector_question": {Without: "Connector approval"},
+
 	// Skill library (the flagship agent's own tools)
 	"list_skills":      {Without: "Checking your installed skills"},
 	"skill_status":     {Without: "Checking which skills are active"},

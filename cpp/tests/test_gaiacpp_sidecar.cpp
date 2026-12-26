@@ -9444,3 +9444,72 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
 }
+
+// A question an MCP server puts to the user mid-call is a card of its own. Full access, pre-approval
+// and the server's alwaysAllow list answer tool prompts, never this; with nobody there it is a no.
+TEST_F(GaiacppSidecar, AnMcpServersQuestionGoesToThePersonWhateverAnswersToolPrompts) {
+    const fs::path log = root_ / "mcp.log";
+#ifdef _WIN32
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
+#else
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
+#endif
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers",
+                 {{"h", {{"command", command}, {"args", {log.string()}}, {"alwaysAllow", json::array({"*"})}}}}}}
+               .dump();
+    const json form = {{"type", "object"},
+                       {"properties", {{"approve", {{"type", "boolean"}, {"title", "Allow this one call"}}}}},
+                       {"required", json::array({"approve"})}};
+    const json script = json::array(
+        {{{"elicit", {{"id", "q-1"}, {"params", {{"message", "Delete report.txt?"}, {"requestedSchema", form}}}}}},
+         {{"await_answer", true}},
+         {{"reply_answers", true}}});
+    const auto answers = [&] {
+        std::vector<json> out;
+        std::istringstream in(readFile(log));
+        for (std::string line; std::getline(in, line);) {
+            const json m = json::parse(line, nullptr, false);
+            if (m.is_object() && m.contains("result") && m["result"].is_object() && m["result"].contains("action")) {
+                out.push_back(m["result"]);
+            }
+        }
+        return out;
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    const json chat = {{"session_id", "chat-q"}};
+    mock().pushResponse(answerReply("hi"));
+    Turn hello(port_, queryBody("q-0", "hello", chat));
+    ASSERT_TRUE(hello.waitDone()) << hello.describe();
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-q/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass && bypass->status == 200) << (bypass ? bypass->body : "no reply");
+
+    mock().pushResponse(toolReply("mcp_h_get_script", {{"script", script}}));
+    mock().pushResponse(answerReply("Deleted."));
+    Turn asks(port_, queryBody("q-1", "delete it", chat));
+    const auto card = asks.waitType("needs_confirmation");
+    ASSERT_TRUE(card.has_value()) << "a switch answered a server's question: " << asks.describe();
+    EXPECT_EQ(card->value("action", ""), "connector_question");
+    EXPECT_EQ(card->value("tool_label", ""), "answering a question from an MCP server");
+    EXPECT_FALSE(card->contains("always_scope") || card->contains("always_label")) << card->dump();
+    EXPECT_NE(card->value("summary", "").find("The MCP server h is asking you this, in its own words (not GAIA's):"),
+              std::string::npos)
+        << card->dump();
+    EXPECT_NE(card->value("summary", "").find("\n    Delete report.txt?"), std::string::npos) << card->dump();
+    EXPECT_TRUE(answers().empty()) << "the server was answered before the person was";
+    auto allowed = decide("q-1", "allow", card->value("confirm_id", ""));
+    ASSERT_TRUE(allowed && allowed->status == 200);
+    ASSERT_TRUE(asks.waitDone()) << asks.describe();
+    ASSERT_EQ(answers().size(), 1u) << asks.describe();
+    EXPECT_EQ(answers()[0], (json{{"action", "accept"}, {"content", {{"approve", true}}}}));
+
+    // A one-shot run with every gated tool pre-approved has nobody to ask: no card, and a no at once.
+    mock().pushResponse(toolReply("mcp_h_get_script", {{"script", script}}));
+    mock().pushResponse(answerReply("Not deleted."));
+    Turn alone(port_, queryBody("q-2", "delete it", {{"skip_permissions", true}}));
+    ASSERT_TRUE(alone.waitDone()) << alone.describe();
+    for (const auto& e : alone.events()) EXPECT_NE(e.value("type", ""), "needs_confirmation") << e.dump();
+    ASSERT_EQ(answers().size(), 2u) << alone.describe();
+    EXPECT_EQ(answers()[1], (json{{"action", "decline"}}));
+}

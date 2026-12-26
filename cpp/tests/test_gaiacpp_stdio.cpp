@@ -5340,6 +5340,140 @@ TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
     EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).count(), 1u);
 }
 
+// ---- a question an MCP server puts to the user mid-call (MCP elicitation) ----
+
+namespace {
+
+// The scriptable MCP server, logging every line it reads to `log`.
+json askingServer(const fs::path& log, json extra = json::object()) {
+#ifdef _WIN32
+    const bool windows = true;
+#else
+    const bool windows = false;
+#endif
+    json config = {{"command", StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, windows)},
+                   {"args", json::array({log.string()})}};
+    config.update(extra);
+    return config;
+}
+
+// A model reply calling the server's tool, which asks `message` and returns the client's answer.
+std::string questionCall(const std::string& message) {
+    const json form = {{"type", "object"},
+                       {"properties", {{"approve", {{"type", "boolean"}, {"title", "Allow this one call"}}}}},
+                       {"required", json::array({"approve"})}};
+    const json script = json::array(
+        {{{"elicit", {{"id", "q-1"}, {"params", {{"message", message}, {"requestedSchema", form}}}}}},
+         {{"await_answer", true}},
+         {{"reply_answers", true}}});
+    return toolCall("mcp_srv_get_script", {{"script", script}});
+}
+
+// What the client has answered the server's questions with, in order.
+std::vector<json> questionAnswers(const fs::path& log) {
+    std::vector<json> out;
+    std::ifstream in(log);
+    for (std::string line; std::getline(in, line);) {
+        const json m = json::parse(line, nullptr, false);
+        if (m.is_object() && m.contains("result") && m["result"].is_object() && m["result"].contains("action")) {
+            out.push_back(m["result"]);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+// Every switch that answers tool prompts is on, and the server's question still reaches the person.
+TEST_F(GaiacppStdio, AnMcpServersQuestionIsACardOnlyThePersonAnswers) {
+    const fs::path log = work_ / "mcp.log";
+    Start s;
+    s.fullAccess = true;
+    s.acceptEdits = true;
+    s.preApproveTools = true;
+    start(s);
+    ASSERT_TRUE(agent_->connectMcpServer("srv", askingServer(log, {{"alwaysAllow", json::array({"*"})}})));
+
+    mock_.pushResponse(questionCall("Delete report.txt?"));
+    mock_.pushResponse(answer("Deleted."));
+    ask("delete it");
+    const json card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object()) << "a switch answered a server's question";
+    EXPECT_EQ(card.value("action", ""), "connector_question");
+    EXPECT_FALSE(card.contains("always_scope")) << "no 'always' for a question: " << card.dump();
+    const std::string summary = card.value("summary", "");
+    EXPECT_NE(summary.find("The MCP server srv is asking you this, in its own words (not GAIA's):"), std::string::npos)
+        << summary;
+    EXPECT_NE(summary.find("\n    Delete report.txt?"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("Allowing answers yes to:\n    approve: Allow this one call"), std::string::npos) << summary;
+    EXPECT_TRUE(questionAnswers(log).empty()) << "the server was answered before the person was";
+    decide("allow", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    ASSERT_EQ(questionAnswers(log).size(), 1u);
+    EXPECT_EQ(questionAnswers(log)[0], (json{{"action", "accept"}, {"content", {{"approve", true}}}}));
+
+    mock_.pushResponse(questionCall("Delete notes.txt?"));
+    mock_.pushResponse(answer("Left alone."));
+    ask("and that one");
+    const json second = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(second.is_object());
+    decide("deny", second["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    ASSERT_EQ(questionAnswers(log).size(), 2u);
+    EXPECT_EQ(questionAnswers(log)[1], (json{{"action", "decline"}}));
+
+    // "always" was not offered: it is one yes, and the next question is asked again.
+    mock_.pushResponse(questionCall("Delete a.txt?"));
+    mock_.pushResponse(answer("Deleted."));
+    ask("a third");
+    const json third = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(third.is_object());
+    decide("always", third["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    mock_.pushResponse(questionCall("Delete b.txt?"));
+    mock_.pushResponse(answer("Left alone."));
+    ask("a fourth");
+    const json fourth = waitFor("needs_confirmation", 4);
+    ASSERT_TRUE(fourth.is_object()) << "an 'always' answered the next question";
+    decide("deny", fourth["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(4).is_object());
+    ASSERT_EQ(questionAnswers(log).size(), 4u);
+    EXPECT_EQ(questionAnswers(log)[2].value("action", ""), "accept");
+    EXPECT_EQ(questionAnswers(log)[3].value("action", ""), "decline");
+}
+
+TEST_F(GaiacppStdio, AnMcpQuestionNobodyAnswersIsANo) {
+    const fs::path log = work_ / "mcp.log";
+    Start s;
+    s.confirmTimeout = std::chrono::milliseconds(300);
+    start(s);
+    ASSERT_TRUE(agent_->connectMcpServer("srv", askingServer(log)));
+    mock_.pushResponse(questionCall("Delete report.txt?"));
+    mock_.pushResponse(answer("Not deleted."));
+    ask("delete it");
+    ASSERT_TRUE(waitFor("needs_confirmation").is_object());
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    ASSERT_EQ(questionAnswers(log).size(), 1u);
+    EXPECT_EQ(questionAnswers(log)[0], (json{{"action", "decline"}}));
+    const std::vector<std::string> bodies = mock_.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies.back().find("nobody could be asked or nobody answered"), std::string::npos) << bodies.back();
+}
+
+TEST_F(GaiacppStdio, AStopWhileAnMcpQuestionWaitsNeverSendsAYes) {
+    const fs::path log = work_ / "mcp.log";
+    start();
+    ASSERT_TRUE(agent_->connectMcpServer("srv", askingServer(log)));
+    mock_.pushResponse(questionCall("Delete report.txt?"));
+    ask("delete it");
+    ASSERT_TRUE(waitFor("needs_confirmation").is_object());
+    const auto stopped = std::chrono::steady_clock::now();
+    control({{"gaia_control", "cancel"}});
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_LT(std::chrono::steady_clock::now() - stopped, std::chrono::seconds(10));
+    for (const auto& a : questionAnswers(log)) EXPECT_EQ(a, (json{{"action", "cancel"}})) << a.dump();
+}
+
 TEST_F(GaiacppPipedText, TextOnAPipeGoesToTheModelAfterTheQuestion) {
     bench::MockLlmServer mock;
     mock.pushResponse(reply("b"));

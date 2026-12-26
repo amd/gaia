@@ -2260,6 +2260,7 @@ const messages: Messages = {
     'prompt.title.command': 'Executar este comando?',
     'prompt.outsideFolders': '{path} está fora das pastas desta conversa. Permitir isso também deixa o GAIA usar esse arquivo pelo resto da conversa.',
     'prompt.needsOk': 'O GAIA precisa da sua autorização antes de {tool}.',
+    'prompt.title.connectorQuestion': 'Permitir esta solicitação de um servidor MCP?',
     'prompt.trust.title': 'Confiar nas instruções e skills desta pasta?',
     'prompt.trust.ask': 'O GAIA colocaria o CLAUDE.md, o AGENTS.md e as skills desta pasta no prompt do modelo, agora e sempre que você trabalhar nela.',
     'prompt.trust.allow': 'Confiar nesta pasta',

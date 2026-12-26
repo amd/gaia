@@ -3004,6 +3004,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 When a server asks you a question",
+     "A server that runs on your PC can pause in the middle of a step and ask you to confirm something, such as deleting a file. GAIA shows its question as a permission card, with the server's own words set apart from GAIA's. **Allow** sends your yes to that server for that one question, and **Deny** sends a no.\n"
+         "\n"
+         "Only you can answer it: **Full access**, saved \"always\" choices and the server's pre-approved tools don't. If nobody answers, or the step runs unattended (a scheduled task, for example), the server is told no. A server that asks for more than a yes or a no, such as text to type in, is told no as well, and GAIA says so in the chat.",
+     "",
+     ""},
+    {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 Slow responses from MCP servers",
      "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
      "",
@@ -5708,7 +5715,11 @@ constexpr SectionEntry kSections[] = {
          "prompt for the files of one step, listing each one; **a** then covers new files\n"
          "directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run\n"
          "this command\?`, `Write this file\?`, `Install this skill\?`); any other tool reads\n"
-         "`Allow <tool>\?`. A `DESTRUCTIVE` prompt adds a warning line under the call.",
+         "`Allow <tool>\?`. A `DESTRUCTIVE` prompt adds a warning line under the call.\n"
+         "A connector (an MCP server) that stops mid-call to ask you something gets its own\n"
+         "prompt, `Answer yes to this connector's question\?`, with the server's words\n"
+         "indented under a line saying they are not GAIA's. It has no `a`, and\n"
+         "`--full-access` doesn't answer it: only your **y** sends a yes.",
      "",
      ""},
     {"tui",

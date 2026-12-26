@@ -9327,7 +9327,11 @@ const CALENDAR_PROMPTS = {
 /** A reply that asks one calendar approval and stays open: a closed stream dismisses the prompt. */
 async function replyWithCalendarApproval(page: Page, kind: keyof typeof CALENDAR_PROMPTS): Promise<void> {
     const label = { create: 'creating', update: 'changing', cancel: 'cancelling' }[kind];
-    const event = JSON.stringify({ type: 'permission_request', tool: `calendar/${kind}_calendar_event`, tool_label: `${label} calendar event`, args: CALENDAR_PROMPTS[kind], confirm_id: `perm-${kind}` });
+    await replyWithApproval(page, { type: 'permission_request', tool: `calendar/${kind}_calendar_event`, tool_label: `${label} calendar event`, args: CALENDAR_PROMPTS[kind], confirm_id: `perm-${kind}` });
+}
+
+async function replyWithApproval(page: Page, request: Record<string, unknown>): Promise<void> {
+    const event = JSON.stringify(request);
     await page.addInitScript((line) => {
         const realFetch = window.fetch;
         window.fetch = (input, init) => (String(input).endsWith('/chat/send')
@@ -10927,9 +10931,12 @@ for (const locale of ['ar', 'en']) {
         await page.locator('textarea').first().fill('summarize my sales data');
         await page.keyboard.press('Enter');
         await expect(page.locator('.perm-card-title')).toBeVisible();
+        // Check the entrance as well as the resting position. The panel
+        // must clear the bell even on its very first frame.
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.addStyleTag({ content: '.notification-center { animation-play-state: paused; }' });
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
-        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
@@ -10937,6 +10944,10 @@ for (const locale of ['ar', 'en']) {
         const nearBell = locale === 'ar' ? vw - (p.x + p.width) < 40 : p.x < 40;
         expect(nearBell, 'the panel opens on the bell side of the window').toBe(true);
         expect(p.y + p.height).toBeLessThanOrEqual(b.y);
+        await panel.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
+        const settled = (await panel.boundingBox())!;
+        expect(settled.y + settled.height).toBeLessThanOrEqual(b.y);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
         // Every tab is whole: none cut off at the panel's edge.
         const bar = (await panel.locator('.notification-filter-bar').boundingBox())!;
         for (const tab of await panel.getByRole('tab').all()) {
@@ -13863,6 +13874,52 @@ for (const locale of ['en', 'ar'] as const) {
         await toast.getByRole('button').click();
         await expect(page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' })).toBeVisible();
         await expect(page.locator('.sb-delete-toast')).toHaveCount(0);
+    });
+}
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`connector question (${locale})`, async ({ page }, info) => {
+        const question = 'Delete report.txt?';
+        const summary = [
+            "The MCP server files is asking you this, in its own words (not GAIA's):",
+            '    ' + question,
+            '',
+            'Allowing answers yes to:',
+            '    approve: Allow this one call',
+            '',
+            'Allow sends your yes to that server only, for this one question. Deny sends a no.',
+        ].join('\n');
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => replyWithApproval(p, {
+            type: 'permission_request', tool: 'connector_question', confirm_id: 'q-1',
+            tool_label: 'answering a question from an MCP server', summary,
+            args: { server: 'files', message: question, confirms: ['approve: Allow this one call'] },
+        }));
+        await page.locator('textarea').first().fill('Delete report.txt');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toContainText('The MCP server files');
+        await expect(card).not.toContainText('answering a question from an MCP server');
+        const text = await card.innerText();
+        expect(text.split(question)).toHaveLength(2);
+        expect(text).toContain('\n    ' + question + '\n');
+        await expect(card.locator('.perm-card-actions')).toBeInViewport();
+        await card.screenshot({ path: info.outputPath(`connector-${locale}.png`) });
+        await expect(card.getByTestId('perm-always')).toHaveCount(0);
+        for (const approved of [false, true]) {
+            await page.route('**/api/chat/confirm-tool', (route) =>
+                route.fulfill({ json: { status: 'ok', approved, granted: null } }), { times: 1 });
+            const posted = page.waitForRequest('**/api/chat/confirm-tool');
+            await card.getByRole('button', { name: approved ? /Allow once/ : /Deny/ }).click();
+            expect((await posted).postDataJSON()).toEqual({
+                session_id: ANSWER_SESSION, confirm_id: 'q-1', approved, always: false,
+            });
+            await expect(card).toHaveCount(0);
+            if (!approved) {
+                await page.reload();
+                await page.locator('textarea').first().fill('Delete report.txt');
+                await page.keyboard.press('Enter');
+            }
+        }
     });
 }
 

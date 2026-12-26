@@ -212,6 +212,12 @@ public:
     /// Delegates to ToolRegistry::setConfirmCallback().
     void setToolConfirmCallback(ToolConfirmCallback cb);
 
+    /// Who answers when an MCP server asks the user to confirm something mid-call (MCP
+    /// elicitation). `ask` gets kMcpQuestionPrompt and {server, message, confirms}, and must
+    /// return a person's own answer: ALLOW_ONCE is a yes, DENY a no, UNATTENDED nobody.
+    /// Unset (the default), servers are not told they may ask. Set it before connecting one.
+    void setMcpQuestionPrompt(ToolConfirmCallback ask) { mcpQuestionAsk_ = std::move(ask); }
+
     /// Give up the NPU until this agent's next model call. A confirm callback calls it
     /// before it waits on a person, so other agents aren't held up meanwhile.
     void releaseNpu() { npuTurnLock_.reset(); }
@@ -1096,6 +1102,9 @@ private:
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
     std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    ToolConfirmCallback mcpQuestionAsk_;
+    /// Routes a server's question to mcpQuestionAsk_; a no-op while that is unset.
+    void answerMcpQuestions(MCPClient& client);
     // The client for `name`, its server started again if it was paused; null when unknown.
     MCPClient* mcpClient(const std::string& name);
 

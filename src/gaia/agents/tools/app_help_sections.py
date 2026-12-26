@@ -1302,6 +1302,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Connect and extend › Connectors › MCP servers › When a server asks you a question",
+        "A server that runs on your PC can pause in the middle of a step and ask you to confirm something, such as deleting a file. GAIA shows its question as a permission card, with the server's own words set apart from GAIA's. **Allow** sends your yes to that server for that one question, and **Deny** sends a no.\n\nOnly you can answer it: **Full access**, saved \"always\" choices and the server's pre-approved tools don't. If nobody answers, or the step runs unattended (a scheduled task, for example), the server is told no. A server that asks for more than a yes or a no, such as text to type in, is told no as well, and GAIA says so in the chat.",
+    ),
+    (
+        "agent_ui",
         "Connect and extend › Connectors › MCP servers › Slow responses from MCP servers",
         "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
     ),
@@ -2198,7 +2203,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › When GAIA asks permission",
-        "Some tools do things that are hard to undo. Those stop and ask:\n\n```\nRUNS CODE  Run this command?\n\n<the command the agent wants to run>\n\nmode: … · expires in …\n\n y once · a always: <command> (this session) · n/esc deny\n```\n\nThe first line is a risk badge — `READ`, `WRITE`, `RUNS CODE` or\n`DESTRUCTIVE` — and the question. A prompt to let GAIA into a file or folder\noutside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`\nprompt for the files of one step, listing each one; **a** then covers new files\ndirectly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run\nthis command?`, `Write this file?`, `Install this skill?`); any other tool reads\n`Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.",
+        "Some tools do things that are hard to undo. Those stop and ask:\n\n```\nRUNS CODE  Run this command?\n\n<the command the agent wants to run>\n\nmode: … · expires in …\n\n y once · a always: <command> (this session) · n/esc deny\n```\n\nThe first line is a risk badge — `READ`, `WRITE`, `RUNS CODE` or\n`DESTRUCTIVE` — and the question. A prompt to let GAIA into a file or folder\noutside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`\nprompt for the files of one step, listing each one; **a** then covers new files\ndirectly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run\nthis command?`, `Write this file?`, `Install this skill?`); any other tool reads\n`Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.\nA connector (an MCP server) that stops mid-call to ask you something gets its own\nprompt, `Answer yes to this connector's question?`, with the server's words\nindented under a line saying they are not GAIA's. It has no `a`, and\n`--full-access` doesn't answer it: only your **y** sends a yes.",
     ),
     (
         "tui",

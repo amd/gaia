@@ -1221,6 +1221,10 @@ prompt for the files of one step, listing each one; **a** then covers new files
 directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run
 this command?`, `Write this file?`, `Install this skill?`); any other tool reads
 `Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.
+A connector (an MCP server) that stops mid-call to ask you something gets its own
+prompt, `Answer yes to this connector's question?`, with the server's words
+indented under a line saying they are not GAIA's. It has no `a`, and
+`--full-access` doesn't answer it: only your **y** sends a yes.
 
 **y** runs it once, **a** then **Enter** runs it and stops asking about that
 kind of call for the session, **n** or **esc** denies. Typing a message while the
