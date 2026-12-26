@@ -159,6 +159,7 @@ const NATIVE_AGENT = 'gaiacpp';
 
 /** How often the Goals list re-reads while a goal is queued or running. */
 export const GOAL_POLL_MS = 5000;
+const DELETE_COUNT_TIMEOUT_MS = 10_000;
 
 export function MemoryDashboard() {
     const t = useT();
@@ -226,7 +227,8 @@ export function MemoryDashboard() {
     const [mcpMemoryEnabled, setMcpMemoryEnabled] = useState(false);
     const [systemDiscoveryConsent, setSystemDiscoveryConsent] = useState(false);
     const [settingsLoading, setSettingsLoading] = useState(false);
-    const [deleteConfirm, setDeleteConfirm] = useState(false);
+    const [deleteCount, setDeleteCount] = useState<number | null>(null);
+    const deleteCountRequest = useRef<AbortController | null>(null);
     const [reinitConfirm, setReinitConfirm] = useState(false);
     const [betaConfirm, setBetaConfirm] = useState<null | 'memory' | 'mcp' | 'discovery'>(null);
 
@@ -763,7 +765,36 @@ export function MemoryDashboard() {
     );
     const shownEntries = (knowledge?.items ?? []).filter((entry) => !goneEntries.some((x) => x.id === entry.id));
     // An Undo bar shows on its own tab only, so leaving the tab settles it.
-    useEffect(() => () => { void flushEntryDelete(); void flushGoalDelete(); }, [activeTab, flushEntryDelete, flushGoalDelete]);
+    useEffect(() => () => {
+        deleteCountRequest.current?.abort();
+        void flushEntryDelete();
+        void flushGoalDelete();
+    }, [activeTab, flushEntryDelete, flushGoalDelete]);
+
+    const askDeleteAll = async (trigger: HTMLButtonElement) => {
+        // Keep the trigger focusable so ConfirmSheet can return focus after Cancel or Escape.
+        if (settingsLoading || deleteCountRequest.current) return;
+        const request = new AbortController();
+        deleteCountRequest.current = request;
+        setSettingsLoading(true);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            if (await flushEntryDelete() || !trigger.isConnected) return;
+            // The page can be filtered, and one pending deletion can remove several copies.
+            timer = setTimeout(() => request.abort(), DELETE_COUNT_TIMEOUT_MS);
+            const count = (await memoryApi.getMemoryStats(request.signal))?.knowledge?.total;
+            if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid memory count');
+            if (trigger.isConnected && !request.signal.aborted) setDeleteCount(count);
+        } catch (err) {
+            if (!trigger.isConnected) return;
+            log.system.warn('Failed to count saved memories before deletion', err);
+            showToast(t('mem.loadFailed'), 'error');
+        } finally {
+            clearTimeout(timer);
+            deleteCountRequest.current = null;
+            setSettingsLoading(false);
+        }
+    };
 
     const handleToggleSensitive = useCallback(async (entry: KnowledgeEntry) => {
         try {
@@ -2438,14 +2469,16 @@ export function MemoryDashboard() {
                                     </div>
                                     <button
                                         className="mem-btn-danger"
-                                        disabled={settingsLoading}
-                                        onClick={() => { void flushEntryDelete(); setDeleteConfirm(true); }}
+                                        aria-disabled={settingsLoading}
+                                        onClick={(e) => void askDeleteAll(e.currentTarget)}
                                     >
                                         {t('mem.settings.deleteButton')}
                                     </button>
-                                    {deleteConfirm && (
+                                    {deleteCount !== null && (
                                         <ConfirmSheet
-                                            title={t('mem.settings.deleteAll')}
+                                            title={deleteCount === 0
+                                                ? t('mem.settings.deleteHistory')
+                                                : t.plural('mem.settings.deleteAsk', deleteCount)}
                                             confirmLabel={t('mem.settings.deleteConfirm')}
                                             cancelLabel={t('mem.cancel')}
                                             danger
@@ -2461,10 +2494,10 @@ export function MemoryDashboard() {
                                                     showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
                                                 } finally {
                                                     setSettingsLoading(false);
-                                                    setDeleteConfirm(false);
+                                                    setDeleteCount(null);
                                                 }
                                             }}
-                                            onCancel={() => setDeleteConfirm(false)}
+                                            onCancel={() => setDeleteCount(null)}
                                         >
                                             <p>{t('mem.settings.deleteAllDesc')}</p>
                                         </ConfirmSheet>

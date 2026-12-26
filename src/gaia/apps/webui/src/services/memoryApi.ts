@@ -67,8 +67,8 @@ export function repairMemory() {
     return apiFetch<{ kept_at: string; memories: number }>('POST', '/memory/repair');
 }
 
-export function getMemoryStats() {
-    return apiFetch<any>('GET', '/memory/stats');
+export function getMemoryStats(signal?: AbortSignal) {
+    return apiFetch<any>('GET', '/memory/stats', undefined, undefined, signal);
 }
 
 export function getMemoryActivity(days = 30) {

@@ -1243,11 +1243,12 @@
     transition: background var(--duration) var(--ease), color var(--duration) var(--ease);
     white-space: nowrap;
 }
-.mem-btn-danger:hover:not(:disabled) {
+.mem-btn-danger:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--danger);
     color: var(--text-inverse);
 }
-.mem-btn-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+.mem-btn-danger:disabled,
+.mem-btn-danger[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 
 .mem-db-footer {
     margin-top: 20px;

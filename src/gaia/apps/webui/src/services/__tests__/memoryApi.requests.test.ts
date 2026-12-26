@@ -36,6 +36,15 @@ describe('memoryApi requests', () => {
         });
     });
 
+    it('passes the caller’s cancellation signal to the unfiltered stats request', async () => {
+        const controller = new AbortController();
+        await memory.getMemoryStats(controller.signal);
+        expect(fetch).toHaveBeenCalledWith(
+            expect.stringMatching(/\/memory\/stats$/),
+            expect.objectContaining({ signal: controller.signal }),
+        );
+    });
+
     it('sends no query string when no filter is set', async () => {
         await memory.getKnowledge();
         await memory.listGoals();

@@ -11918,6 +11918,23 @@ for (const locale of ['ar', 'en']) {
             await checkMemory(page, locale, 'profile-review');
         });
 
+        test('delete all counts saved memories and focuses Cancel', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            const remove = page.getByRole('button', { name: locale === 'ar' ? /حذف الكل/ : /^Delete all$/ });
+            await remove.focus();
+            await remove.press('Enter');
+            const sheet = page.getByRole('alertdialog');
+            await expect(sheet).toHaveAccessibleName(/[7٧]/);
+            await expect(sheet.locator('.btn-secondary')).toBeFocused();
+            await shot(page, `memory-delete-all-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await page.keyboard.press('Escape');
+            await expect(sheet).toHaveCount(0);
+            await expect(remove).toBeFocused();
+        });
+
         test('reinitialize asks in the shared dialog', async ({ page }) => {
             await openMemory(page, locale);
             await memoryTab(page, /Advanced/);

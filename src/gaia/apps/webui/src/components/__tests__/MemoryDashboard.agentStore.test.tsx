@@ -33,6 +33,7 @@ beforeEach(() => {
     useChatStore.setState({ settingsSection: null });
     let items = [ODALYS, STANDUP];
     mockedApi.getMemoryStore.mockResolvedValue(NATIVE_MEMORY_STORE);
+    mockedApi.getGoalStoreHealth.mockResolvedValue({ error: null, damaged: false });
     mockedApi.getKnowledge.mockImplementation(async () => ({ items, total: items.length, offset: 0, limit: 200 }));
     mockedApi.getMemorySettings.mockResolvedValue({ memory_enabled: true, mcp_memory_enabled: false, system_discovery_consent: false });
     mockedApi.deleteKnowledge.mockImplementation(async (id: string) => {
@@ -150,40 +151,152 @@ describe('Memory page when it cannot tell whose memory this is', () => {
 
 describe('Delete all confirmation', () => {
     async function openAdvanced() {
+        mockedApi.getMemoryStats.mockResolvedValue({ knowledge: { total: 2 } });
         await open();
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Delete all' }));
+        return screen.findByRole('button', { name: 'Delete all' });
     }
 
-    it('asks in the shared dialog and Cancel leaves every memory', async () => {
-        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
-        await openAdvanced();
+    it('counts every saved memory, even outside the current page, and focuses Cancel', async () => {
+        const remove = await openAdvanced();
+        mockedApi.getMemoryStats.mockResolvedValue({ knowledge: { total: 217 } });
+        fireEvent.click(remove);
 
-        const sheet = screen.getByRole('alertdialog');
-        expect(sheet).toHaveTextContent('Delete all memories');
+        const sheet = await screen.findByRole('alertdialog');
+        expect(sheet).toHaveAccessibleName('Delete all 217 memories and history?');
         expect(sheet).toHaveTextContent('Permanently wipe all knowledge entries');
-        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+        expect(sheet).toHaveTextContent('This cannot be undone.');
+        const cancel = within(sheet).getByRole('button', { name: 'Cancel' });
+        expect(cancel).toHaveFocus();
+        fireEvent.click(cancel);
 
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
         expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
         expect(screen.getByText('Sister Odalys lives in Trondheim')).toBeInTheDocument();
     });
 
-    it('Escape cancels the same way', async () => {
-        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
-        await openAdvanced();
-
+    it.each([
+        [1, 'Delete 1 memory and history?'],
+        [0, 'Clear memory history?'],
+    ] as const)('uses the count of %i and lets Escape cancel', async (total, title) => {
+        const remove = await openAdvanced();
+        mockedApi.getMemoryStats.mockResolvedValue({ knowledge: { total } });
+        fireEvent.click(remove);
+        expect(await screen.findByRole('alertdialog')).toHaveAccessibleName(title);
         fireEvent.keyDown(document, { key: 'Escape' });
 
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
         expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
     });
 
-    it('Yes, delete all clears the memory', async () => {
-        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
-        await openAdvanced();
+    it.each(['Cancel', 'Escape'])('returns focus after a slow count and %s', async (action) => {
+        const remove = await openAdvanced();
+        const before = mockedApi.getMemoryStats.mock.calls.length;
+        let finish!: () => void;
+        mockedApi.getMemoryStats.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve({ knowledge: { total: 2 } });
+        }));
+        remove.focus();
+        fireEvent.click(remove);
+        await waitFor(() => expect(finish).toBeDefined());
+        // A native disabled button loses focus in a browser, even though jsdom keeps it.
+        expect(remove).toBeEnabled();
+        expect(remove).toHaveAttribute('aria-disabled', 'true');
+        expect(remove).toHaveFocus();
+        fireEvent.click(remove);
+        await act(async () => finish());
+        expect(mockedApi.getMemoryStats).toHaveBeenCalledTimes(before + 1);
 
-        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Yes, delete all' }));
+        const cancel = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' });
+        expect(cancel).toHaveFocus();
+        if (action === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+        else fireEvent.click(cancel);
+        expect(remove).toHaveFocus();
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+    });
+
+    it('aborts a stalled count, restores the controls and allows a retry', async () => {
+        const remove = await openAdvanced();
+        const reinit = screen.getByRole('button', { name: 'Re-initialize' });
+        let request: AbortSignal | undefined;
+        mockedApi.getMemoryStats.mockImplementationOnce(signal => new Promise((_, reject) => {
+            request = signal;
+            signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        }));
+        vi.useFakeTimers();
+        try {
+            await act(async () => { fireEvent.click(remove); });
+            expect(request?.aborted).toBe(false);
+            expect(reinit).toBeDisabled();
+            await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+            expect(request?.aborted).toBe(true);
+            expect(screen.getByText(/Failed to load memory data/)).toBeInTheDocument();
+            expect(reinit).toBeEnabled();
+            expect(remove).not.toHaveAttribute('aria-disabled', 'true');
+            expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+            expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+        fireEvent.click(remove);
+        expect(await screen.findByRole('alertdialog')).toHaveAccessibleName('Delete all 2 memories and history?');
+    });
+
+    it('refreshes the count after a pending row deletion has settled', async () => {
+        const remove = await openAdvanced();
+        let finish!: () => void;
+        mockedApi.deleteKnowledge.mockImplementation(() => new Promise(resolve => {
+            finish = () => resolve({ status: 'deleted' });
+        }));
+        fireEvent.click(screen.getAllByRole('button', { name: /Delete memory/ })[0]);
+        fireEvent.click(remove);
+        expect(remove).toHaveAttribute('aria-disabled', 'true');
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        await waitFor(() => expect(mockedApi.deleteKnowledge).toHaveBeenCalledTimes(1));
+        mockedApi.getMemoryStats.mockResolvedValue({ knowledge: { total: 1 } });
+        await act(async () => finish());
+        expect(await screen.findByRole('alertdialog')).toHaveAccessibleName('Delete 1 memory and history?');
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+    });
+
+    it('does not ask for an irreversible deletion using a stale or missing count', async () => {
+        const remove = await openAdvanced();
+        mockedApi.getMemoryStats.mockRejectedValueOnce(new Error('offline'));
+        fireEvent.click(remove);
+        expect(await screen.findByText(/Failed to load memory data/)).toBeInTheDocument();
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+        fireEvent.click(remove);
+        expect(await screen.findByRole('alertdialog')).toHaveAccessibleName('Delete all 2 memories and history?');
+    });
+
+    it('does not reopen a delayed confirmation after leaving Advanced', async () => {
+        const remove = await openAdvanced();
+        let finish!: () => void;
+        mockedApi.getMemoryStats.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve({ knowledge: { total: 2 } });
+        }));
+        fireEvent.click(remove);
+        await waitFor(() => expect(finish).toBeDefined());
+        const request = mockedApi.getMemoryStats.mock.lastCall?.[0];
+        fireEvent.click(screen.getByRole('tab', { name: /Profile setup/ }));
+        expect(request?.aborted).toBe(true);
+        await act(async () => finish());
+        expect(screen.queryByText(/Failed to load memory data/)).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+        expect(await screen.findByRole('button', { name: 'Delete all' })).toBeEnabled();
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+    });
+
+    it('clears once when the named destructive action is chosen', async () => {
+        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
+        fireEvent.click(await openAdvanced());
+
+        const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete memories and history' });
+        expect(confirm).toHaveClass('btn-danger');
+        fireEvent.click(confirm);
 
         await waitFor(() => expect(mockedApi.clearAllMemory).toHaveBeenCalledTimes(1));
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
