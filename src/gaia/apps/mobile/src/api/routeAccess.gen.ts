@@ -4,7 +4,7 @@
 // Generated from the backend's route guards; do not edit.
 // Regenerate from the repo root: python -m gaia.ui.export_route_access
 
-export type RouteAccessClass = 'device_self' | 'not_on_listener' | 'pair' | 'pc' | 'remote';
+export type RouteAccessClass = 'device' | 'device_self' | 'not_on_listener' | 'pair' | 'pc' | 'pc_or_device' | 'remote';
 
 export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'DELETE /api/agents/{agent_id}': 'pc',
@@ -18,8 +18,9 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'DELETE /api/connectors/{connector_id}/grants/{agent_id:path}': 'not_on_listener',
     'DELETE /api/devices/listener': 'pc',
     'DELETE /api/devices/me': 'device_self',
-    'DELETE /api/devices/pairing': 'pc',
-    'DELETE /api/devices/{device_id}': 'pc',
+    'DELETE /api/devices/pairing': 'pc_or_device',
+    'DELETE /api/devices/routes/{kind}': 'pc',
+    'DELETE /api/devices/{device_id}': 'pc_or_device',
     'DELETE /api/documents/{doc_id}': 'not_on_listener',
     'DELETE /api/goals/{goal_id}': 'not_on_listener',
     'DELETE /api/gpu-memory/pending': 'not_on_listener',
@@ -61,8 +62,10 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'GET /api/connectors/{connector_id}': 'not_on_listener',
     'GET /api/connectors/{connector_id}/activations': 'not_on_listener',
     'GET /api/connectors/{connector_id}/grants': 'not_on_listener',
-    'GET /api/devices': 'pc',
-    'GET /api/devices/status': 'pc',
+    'GET /api/devices': 'pc_or_device',
+    'GET /api/devices/me/routes': 'device',
+    'GET /api/devices/status': 'pc_or_device',
+    'GET /api/devices/{device_id}/changes': 'pc_or_device',
     'GET /api/documents': 'not_on_listener',
     'GET /api/documents/index-jobs': 'not_on_listener',
     'GET /api/documents/index-jobs/{job_id}': 'not_on_listener',
@@ -192,6 +195,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'POST /api/devices/pair': 'pair',
     'POST /api/devices/pairing': 'pc',
     'POST /api/devices/pairing/reset': 'pc',
+    'POST /api/devices/routes/{kind}': 'pc',
     'POST /api/devices/{device_id}/allow': 'pc',
     'POST /api/documents/index-folder': 'not_on_listener',
     'POST /api/documents/index-jobs/{job_id}/cancel': 'not_on_listener',

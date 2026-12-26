@@ -1867,6 +1867,48 @@
     "title": "AutomationRow",
     "type": "object"
   },
+  "AwayRouteStatus": {
+    "description": "An away route as the PC sees it: on or off, and why it failed.",
+    "properties": {
+      "error_code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Code"
+      },
+      "kind": {
+        "const": "tailnet",
+        "title": "Kind",
+        "type": "string"
+      },
+      "on": {
+        "title": "On",
+        "type": "boolean"
+      },
+      "origin": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Origin"
+      }
+    },
+    "required": [
+      "kind",
+      "on"
+    ],
+    "title": "AwayRouteStatus",
+    "type": "object"
+  },
   "BackendOption": {
     "description": "A llama.cpp backend this machine can run, with Lemonade's state for it.",
     "properties": {
@@ -4465,6 +4507,7 @@
               "port_in_use",
               "unsafe_folder",
               "certificate",
+              "no_home_network",
               "start_failed"
             ],
             "type": "string"
@@ -4523,6 +4566,18 @@
       "port": {
         "title": "Port",
         "type": "integer"
+      },
+      "routes": {
+        "items": {
+          "$ref": "#/components/schemas/AwayRouteStatus"
+        },
+        "title": "Routes",
+        "type": "array"
+      },
+      "waiting_for_home": {
+        "default": false,
+        "title": "Waiting For Home",
+        "type": "boolean"
       }
     },
     "required": [
@@ -4533,6 +4588,99 @@
       "pending_expiry_minutes"
     ],
     "title": "DeviceAccessStatus",
+    "type": "object"
+  },
+  "DeviceChange": {
+    "description": "One change a paired device made on the PC; ``params`` never hold a secret.",
+    "properties": {
+      "at": {
+        "title": "At",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": "Params",
+        "type": "object"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "params",
+      "at"
+    ],
+    "title": "DeviceChange",
+    "type": "object"
+  },
+  "DeviceChangeList": {
+    "description": "A device's changes, newest first, and how many it has on record.",
+    "properties": {
+      "changes": {
+        "items": {
+          "$ref": "#/components/schemas/DeviceChange"
+        },
+        "title": "Changes",
+        "type": "array"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "changes",
+      "total"
+    ],
+    "title": "DeviceChangeList",
+    "type": "object"
+  },
+  "DeviceOrigin": {
+    "description": "One origin a paired device may reach this PC at.",
+    "properties": {
+      "kind": {
+        "enum": [
+          "home",
+          "tailnet"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "origin": {
+        "title": "Origin",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "origin"
+    ],
+    "title": "DeviceOrigin",
     "type": "object"
   },
   "DevicePairRequest": {
@@ -4663,6 +4811,37 @@
       "exp"
     ],
     "title": "DevicePairingOffer",
+    "type": "object"
+  },
+  "DeviceRemoved": {
+    "description": "A device the PC unpaired: how many of its changes stay on the PC.",
+    "properties": {
+      "changes_count": {
+        "title": "Changes Count",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "changes_count"
+    ],
+    "title": "DeviceRemoved",
+    "type": "object"
+  },
+  "DeviceRoutes": {
+    "description": "Every origin a paired device may reach this PC at now.",
+    "properties": {
+      "origins": {
+        "items": {
+          "$ref": "#/components/schemas/DeviceOrigin"
+        },
+        "title": "Origins",
+        "type": "array"
+      }
+    },
+    "required": [
+      "origins"
+    ],
+    "title": "DeviceRoutes",
     "type": "object"
   },
   "DeviceUsage": {
@@ -11465,6 +11644,11 @@
   "PairedDevice": {
     "description": "A paired device, as the PC lists it. Never carries a token or its hash.",
     "properties": {
+      "changes_count": {
+        "default": 0,
+        "title": "Changes Count",
+        "type": "integer"
+      },
       "created_at": {
         "title": "Created At",
         "type": "string"

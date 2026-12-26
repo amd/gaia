@@ -13,9 +13,13 @@ import {
     closeDevicePairing,
     openDevicePairing,
     removeDevice,
+    getDeviceChanges,
     resetDevicePairing,
+    startAwayRoute,
     startDeviceListener,
+    stopAwayRoute,
     stopDeviceListener,
+    type DeviceChange,
     type DevicePairingOffer,
     type PairedDevice,
 } from '../../services/devicesApi';
@@ -25,6 +29,7 @@ import { log } from '../../utils/logger';
 import { pairingLink } from '../../utils/pairingLink';
 import { MarkedText, markLtr } from '../MarkedText';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
+import { SettingsDisclosure } from './SettingsDisclosure';
 import './DevicesSettings.css';
 
 const REASON_KEYS = {
@@ -35,11 +40,131 @@ const REASON_KEYS = {
     rate_limited: 'settings.devices.reason.rateLimited',
 } as const;
 
+const ROUTE_ERROR_KEYS = {
+    no_tailscale_address: 'settings.devices.tailnetMissing',
+} as const;
+
 const PLATFORM_KEYS = {
     ios: 'settings.devices.platform.ios',
     ipados: 'settings.devices.platform.ipados',
     android: 'settings.devices.platform.android',
 } as const;
+
+/** Each change kind the server sends: its message, and the params that message fills in. */
+const CHANGE_KINDS = {
+    folderAdded: ['settings.devices.change.folderAdded', ['folder']],
+    pairingClosed: ['settings.devices.change.pairingClosed', []],
+} as const satisfies Record<string, readonly [MessageKey, readonly string[]]>;
+
+const CHANGES_PAGE = 20;
+const CHANGES_ALL = 200;
+const warnedKinds = new Set<string>();
+
+/** True the first time an id is seen, so each unknown kind logs once. */
+function firstSight(id: string): boolean {
+    if (warnedKinds.has(id)) return false;
+    warnedKinds.add(id);
+    return true;
+}
+
+const present = (v: unknown): v is string | number => (typeof v === 'string' && v !== '') || typeof v === 'number';
+
+/** A change's label: its params are values, each kept left to right; a kind or variant this app lacks reads as a generic change. */
+function changeWhat(c: DeviceChange): { what: MessageRef; unknownKind?: string } {
+    const generic = { what: ref('settings.devices.change.unknown'), unknownKind: c.kind };
+    const p = c.params ?? {};
+    const val = (name: string): string => markLtr(String(p[name]));
+    const missing = (name: string) => {
+        log.ui.error(`A device change of kind ${c.kind} came without ${name}`);
+        return generic;
+    };
+    switch (c.kind) {
+        case 'deviceRemoved':
+            return present(p.device)
+                ? { what: ref('settings.devices.change.deviceRemoved', { device: val('device') }) }
+                : { what: ref('settings.devices.change.deviceRemovedUnnamed') };
+    }
+    if (!(c.kind in CHANGE_KINDS)) {
+        if (firstSight(c.kind)) log.ui.warn(`A device change of a kind this app has no label for: ${c.kind}`);
+        return generic;
+    }
+    const [key, names] = CHANGE_KINDS[c.kind as keyof typeof CHANGE_KINDS] as readonly [MessageKey, readonly string[]];
+    const params: Record<string, string> = {};
+    for (const name of names) {
+        const value = p[name];
+        if (value === null || value === undefined) return missing(name);
+        params[name] = markLtr(String(value));
+    }
+    return { what: ref(key, params) };
+}
+
+type ChangesState =
+    | { phase: 'loading' }
+    | { phase: 'error'; message: string }
+    | { phase: 'ready'; changes: DeviceChange[]; total: number };
+
+/** What one device changed on this PC, read when the section opens. */
+function DeviceChanges({ device, now }: { device: PairedDevice; now: number }) {
+    const t = useT();
+    const [opened, setOpened] = useState(false);
+    const [limit, setLimit] = useState(CHANGES_PAGE);
+    const [state, setState] = useState<ChangesState>({ phase: 'loading' });
+    const [attempt, setAttempt] = useState(0);
+    const count = device.changes_count ?? 0;
+
+    useEffect(() => {
+        if (!opened) return;
+        let live = true;
+        getDeviceChanges(device.id, limit)
+            .then((list) => { if (live) setState({ phase: 'ready', changes: list.changes, total: list.total }); })
+            .catch((err: unknown) => {
+                log.api.error('Reading what a device changed failed', err);
+                if (live) setState({ phase: 'error', message: errorText(err) });
+            });
+        return () => { live = false; };
+    }, [opened, device.id, limit, attempt, count]);
+
+    return (
+        <div className="devices-changes">
+            <SettingsDisclosure title={t('settings.devices.changesTitle', { n: count })} onToggle={(open) => { if (open) setOpened(true); }}>
+                {state.phase === 'loading' && <p className="settings-hint" role="status">{t('settings.loading')}</p>}
+                {state.phase === 'error' && (
+                    <div className="settings-field">
+                        <p className="settings-error" role="alert">{t('settings.devices.changesLoadFailed', { error: state.message })}</p>
+                        <div className="settings-row">
+                            <button type="button" className="btn-secondary" onClick={() => { setState({ phase: 'loading' }); setAttempt((n) => n + 1); }}>
+                                {t('settings.devices.changesRetry')}
+                            </button>
+                        </div>
+                    </div>
+                )}
+                {state.phase === 'ready' && state.changes.length === 0 && <p className="settings-hint">{t('settings.devices.changesNone')}</p>}
+                {state.phase === 'ready' && state.changes.length > 0 && (
+                    <>
+                        <ul className="devices-list devices-change-list">
+                            {state.changes.map((c) => {
+                                const { what, unknownKind } = changeWhat(c);
+                                return (
+                                    <li key={c.id} className="devices-change">
+                                        <span><MarkedText text={t('settings.devices.changeRow', { what, when: ago(c.at, now) })} /></span>
+                                        {unknownKind && <span className="settings-hint devices-change-kind"><bdi dir="ltr">{unknownKind}</bdi></span>}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                        {state.total > state.changes.length && limit < CHANGES_ALL && (
+                            <div className="settings-row">
+                                <button type="button" className="btn-secondary" onClick={() => { setState({ phase: 'loading' }); setLimit(CHANGES_ALL); }}>
+                                    {t('settings.devices.changesShowAll')}
+                                </button>
+                            </div>
+                        )}
+                    </>
+                )}
+            </SettingsDisclosure>
+        </div>
+    );
+}
 
 function errorText(err: unknown): string {
     if (err instanceof ApiError) return err.detail || err.message;
@@ -121,7 +246,7 @@ export function DevicesSettings() {
     const [offer, setOffer] = useState<DevicePairingOffer | null>(null);
     const [expired, setExpired] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [actionError, setActionError] = useState<string | null>(null);
+    const [actionError, setActionError] = useState<{ text: string; code: unknown } | null>(null);
     const [confirm, setConfirm] = useState<Confirm | null>(null);
     const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
 
@@ -131,6 +256,8 @@ export function DevicesSettings() {
     const allowed = devices.filter((d) => d.status === 'allowed');
     const now = useNow(offer !== null || pending.length > 0);
     const listening = status?.listening === true;
+    // Left on before this PC had a home network: the switch stays on, and the backend starts it on its own.
+    const waiting = status?.waiting_for_home === true;
 
     // The window closes on the first pairing (or on the PC's Cancel): the code must vanish with it.
     useEffect(() => {
@@ -158,16 +285,27 @@ export function DevicesSettings() {
             await run();
         } catch (err) {
             log.ui.error('Device action failed', err);
-            setActionError(errorText(err));
+            setActionError({ text: errorText(err), code: err instanceof ApiError ? err.body?.code : null });
         } finally {
             setBusy(false);
             await refresh();
         }
     }, [refresh]);
 
+    const tailnet = status?.routes?.find((r) => r.kind === 'tailnet');
+    const toggleTailnet = () => act(async () => {
+        setStatus(await (tailnet?.on ? stopAwayRoute('tailnet') : startAwayRoute('tailnet')));
+    });
+
+    useEffect(() => {
+        if (!waiting) return;
+        const timer = setInterval(() => void refresh(), 5000);
+        return () => clearInterval(timer);
+    }, [waiting, refresh]);
+
     const toggle = () => act(async () => {
         if (listening) setOffer(null);
-        setStatus(await (listening ? stopDeviceListener() : startDeviceListener()));
+        setStatus(await (listening || waiting ? stopDeviceListener() : startDeviceListener()));
     });
     const pair = () => act(async () => {
         setExpired(false);
@@ -200,9 +338,12 @@ export function DevicesSettings() {
     }
 
     const connectLabel = t('settings.devices.connect');
-    const listenError = status.error_code === 'port_in_use'
+    const listenError = waiting ? null : status.error_code === 'port_in_use'
         ? t('settings.devices.portInUse', { port: markLtr(String(status.port)) })
         : status.error_code ? t('settings.devices.listenFailed', { detail: status.error_detail ?? status.error_code }) : null;
+    // A refusal that a switch above already explains isn't said twice.
+    const explained = actionError?.code && [listenError && status.error_code, tailnet?.error_code].includes(actionError.code as string);
+    const pageError = (explained ? null : actionError?.text) ?? loadError;
     const failed = status.failed_redemptions ?? [];
 
     return (
@@ -218,7 +359,7 @@ export function DevicesSettings() {
                             <input
                                 type="checkbox"
                                 role="switch"
-                                checked={listening}
+                                checked={listening || waiting}
                                 aria-describedby="devices-connect-hint"
                                 onChange={() => void toggle()}
                                 aria-busy={busy}
@@ -228,7 +369,43 @@ export function DevicesSettings() {
                     </label>
                     <p className="settings-hint" id="devices-connect-hint">{t('settings.devices.connectHint')}</p>
                 </div>
+                {waiting && (
+                    <div className="devices-waiting" role="status">
+                        <Hourglass size={16} aria-hidden="true" className="devices-row-icon" />
+                        <div>
+                            <p className="settings-note">{t('settings.devices.waitingForHome')}</p>
+                            <p className="settings-hint">{t('settings.devices.waitingForHomeHint')}</p>
+                        </div>
+                    </div>
+                )}
                 {listenError && <p className="settings-error" role="alert"><MarkedText text={listenError} /></p>}
+                {tailnet && (
+                    <div>
+                        <label className="setting-row">
+                            <strong>{t('settings.devices.tailnet')}</strong>
+                            <span className="toggle-switch">
+                                <input
+                                    type="checkbox"
+                                    role="switch"
+                                    checked={tailnet.on}
+                                    disabled={!listening}
+                                    aria-describedby="devices-tailnet-hint"
+                                    onChange={() => void toggleTailnet()}
+                                    aria-busy={busy}
+                                />
+                                <span className="toggle-track" />
+                            </span>
+                        </label>
+                        <p className="settings-hint" id="devices-tailnet-hint">
+                            {tailnet.on && tailnet.origin
+                                ? <MarkedText text={t('settings.devices.tailnetOnHint', { address: markLtr(new URL(tailnet.origin).hostname) })} />
+                                : t('settings.devices.tailnetHint')}
+                        </p>
+                        {tailnet.error_code && (
+                            <p className="settings-error" role="alert">{mapped(ROUTE_ERROR_KEYS, tailnet.error_code, t, 'route error')}</p>
+                        )}
+                    </div>
+                )}
             </section>
 
             <section className="settings-card" aria-label={t('settings.devices.pair')}>
@@ -320,6 +497,7 @@ export function DevicesSettings() {
                                         {t('settings.devices.remove')}
                                     </button>
                                 </div>
+                                <DeviceChanges device={d} now={now} />
                             </li>
                         ))}
                     </ul>
@@ -356,7 +534,7 @@ export function DevicesSettings() {
                 <p className="settings-hint">{t('settings.devices.resetHint')}</p>
             </section>
 
-            {actionError && <p className="settings-error" role="alert">{actionError}</p>}
+            {pageError && <p className="settings-error" role="alert">{pageError}</p>}
             <p className="settings-note">{t('settings.devices.browserNote', { label: t('sidebar.mobileAccess') })}</p>
 
             {confirm?.kind === 'remove' && (
@@ -369,7 +547,10 @@ export function DevicesSettings() {
                     onCancel={() => setConfirm(null)}
                     onConfirm={() => void act(() => removeDevice(confirm.device.id)).then(() => setConfirm(null))}
                 >
-                    {t('settings.devices.removeBody')}
+                    <span>{t('settings.devices.removeBody')}</span>
+                    {(confirm.device.changes_count ?? 0) > 0 && (
+                        <span>{t.plural('settings.devices.removeHasChanges', confirm.device.changes_count ?? 0)}</span>
+                    )}
                 </ConfirmSheet>
             )}
             {confirm?.kind === 'reset' && (

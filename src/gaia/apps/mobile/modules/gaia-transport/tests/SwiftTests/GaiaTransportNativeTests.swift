@@ -26,7 +26,7 @@ final class GaiaTransportNativeTests: XCTestCase {
     XCTAssertNil(pinBytes(String(repeating: "g", count: 64)))
   }
 
-  func testPinnedRequestMatchesTheLeafCertificateDER() throws {
+  func testLeafMatchesPinChecksTheLeafCertificateDER() throws {
     let certificateDER = try fixtureCertificateDER()
     let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, certificateDER as CFData))
     var trustReference: SecTrust?
@@ -45,8 +45,8 @@ final class GaiaTransportNativeTests: XCTestCase {
     XCTAssertTrue(SecTrustEvaluateWithError(trust, &trustError), "\(String(describing: trustError))")
     let pin = try XCTUnwrap(pinBytes(try fixturePin()))
 
-    XCTAssertTrue(PinnedRequest(pin: pin).matchesPin(trust))
-    XCTAssertFalse(PinnedRequest(pin: Data(repeating: 0, count: 32)).matchesPin(trust))
+    XCTAssertTrue(leafMatchesPin(trust, pin))
+    XCTAssertFalse(leafMatchesPin(trust, Data(repeating: 0, count: 32)))
   }
 
   func testARequestThatNeverConnectsStopsAtItsSetupBudgetNotItsIdleTime() throws {
@@ -70,8 +70,8 @@ final class GaiaTransportNativeTests: XCTestCase {
     let pcID = "xctest-\(UUID().uuidString)"
     defer { try? DeviceVault.delete(pcID) }
     let pin = try fixturePin()
-    let first = DeviceSecret(origin: "https://pc.example:443", pin: pin, token: "gaiad_first")
-    let replacement = DeviceSecret(origin: "https://pc.example:443", pin: pin, token: "gaiad_second")
+    let first = DeviceSecret(origins: [RouteOrigin(kind: "home", origin: "https://pc.example:443")], pin: pin, token: "gaiad_first")
+    let replacement = DeviceSecret(origins: [RouteOrigin(kind: "home", origin: "https://pc.example:443")], pin: pin, token: "gaiad_second")
 
     try DeviceVault.save(pcID, first)
     XCTAssertEqual(try DeviceVault.load(pcID)?.pin, pin)

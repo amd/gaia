@@ -3,14 +3,60 @@
 
 package ai.amd.gaia.transport
 
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
 /** The networks a pairing code may name: the PC's OFFERED_NETWORKS (gaia/ui/devices). Twins: homeNetwork.ts, HomeNetwork.swift. */
 private val OFFERED_NETWORKS = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+/** Tailscale's IPv4 range, the only addresses a `tailnet` origin may name. */
+private const val TAILNET_NETWORK = "100.64.0.0/10"
 
 /**
  * `origin` as `https://<address>:<port>` when it is exactly that, with a dotted IPv4 address on a
  * home network: no name, IPv6, userinfo, path, query or fragment. Null for anything else.
  */
 internal fun homeNetworkOrigin(origin: String): String? = ipv4Origin(origin, OFFERED_NETWORKS)
+
+/** `https://<address>:<port>` with a dotted IPv4 address in 100.64.0.0/10; null for anything else. */
+internal fun tailnetOrigin(origin: String): String? = ipv4Origin(origin, listOf(TAILNET_NETWORK))
+
+/** A route the PC reported, checked by its kind; null when the kind is unknown or the origin isn't one that kind may name. */
+internal fun routeOrigin(kind: String, origin: String): String? = when (kind) {
+  "home" -> homeNetworkOrigin(origin)
+  "tailnet" -> tailnetOrigin(origin)
+  else -> null
+}
+
+/** The routes JSON `[{kind, origin}]`, every one valid for its kind; any other entry refuses the whole set. */
+internal fun checkedRoutes(json: String): List<RouteOrigin> {
+  val notAList = transportError(
+    "invalid_origin",
+    "The PC's addresses for this phone weren't a list of routes, so none were saved.",
+  )
+  val entries = try {
+    JSONArray(json)
+  } catch (e: JSONException) {
+    throw notAList
+  }
+  if (entries.length() == 0) throw notAList
+  val objects = (0 until entries.length()).map { entries.opt(it) as? JSONObject ?: throw notAList }
+  val routes = ArrayList<RouteOrigin>()
+  for (entry in objects) {
+    val kind = entry.opt("kind") as? String
+    val origin = entry.opt("origin") as? String
+    val checked = if (kind != null && origin != null) routeOrigin(kind, origin) else null
+    if (kind == null || checked == null) {
+      throw transportError(
+        "invalid_origin",
+        "The PC reported an address this phone won't use (a ${kind ?: "unnamed"} route), so none were saved.",
+      )
+    }
+    val route = RouteOrigin(kind, checked)
+    if (route !in routes) routes.add(route)
+  }
+  return routes
+}
 
 private fun ipv4Origin(origin: String, networks: List<String>): String? {
   val scheme = "https://"

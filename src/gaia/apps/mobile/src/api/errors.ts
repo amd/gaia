@@ -23,18 +23,26 @@ export class GaiaApiError extends GaiaError {
     readonly detail: string;
     /** The error's `detail` when GAIA sent an object, such as a 409 asking to be confirmed. */
     readonly body: Record<string, unknown> | null;
+    /** A 429's `Retry-After`, in seconds. */
+    readonly retryAfterSeconds: number | null;
+    /** The device listener's machine-readable refusal, such as `pc_only`; null when the answer had none. */
+    readonly code: string | null;
 
     constructor(
         status: number,
         detail: string,
-        messageKey: MessageKey = 'mobileApp.error.http',
+        messageKey: MessageKey = 'mobileApp.error.httpNoDetail',
         params?: Params,
         body: Record<string, unknown> | null = null,
+        retryAfterSeconds: number | null = null,
+        code: string | null = null,
     ) {
         super(messageKey, params ?? { status, detail });
+        this.code = code;
         this.status = status;
         this.detail = detail;
         this.body = body;
+        this.retryAfterSeconds = retryAfterSeconds;
     }
 }
 
@@ -120,7 +128,7 @@ export class GaiaTurnError extends GaiaError {
     readonly detail: string;
 
     constructor(detail: string) {
-        super('mobileApp.error.turnFailed', { detail });
+        super(detail ? 'mobileApp.error.turnFailed' : 'mobileApp.error.turnFailedNoDetail', { detail });
         this.detail = detail;
     }
 }
@@ -151,6 +159,16 @@ export function parseErrorDetail(errorText: string): string {
     } catch {
         // Not JSON (proxy HTML, empty body): the raw text is the useful part.
         return errorText;
+    }
+}
+
+/** The top-level `code` of an error answer, else null. */
+export function parseErrorCode(errorText: string): string | null {
+    try {
+        const code: unknown = JSON.parse(errorText).code;
+        return typeof code === 'string' ? code : null;
+    } catch {
+        return null;
     }
 }
 

@@ -73,11 +73,11 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
   never backed up, so JavaScript never holds it. The Kotlin unit tests run with
   `./gradlew :gaia-transport:testDebugUnitTest` from a prebuilt `android/`. A pin that no longer matches shows `PinMismatchScreen`. The PC
   must also **Allow** each new phone before it can reach any chat.
-- **Route classes.** A paired phone reaches only the routes the PC's device allowlist
-  (`src/gaia/ui/devices/routes.py`) lists. `src/api/routeAccess.gen.ts` is generated from the PC's
-  route guards (`python -m gaia.ui.export_route_access` from the repo root) and classifies each
-  route as `pc`, `remote` and so on; do not edit it. `api/constants.test.ts` fails if the app
-  calls a route a paired phone can't reach.
+- **Route classes.** The PC's route guards define who may call what. `src/api/routeAccess.gen.ts`
+  is generated from them (`python -m gaia.ui.export_route_access` from the repo root) and
+  classifies each route as `pc`, `device`, `remote` and so on; do not edit it. `routeAccess.ts`
+  exposes `isDeviceRefused` and `useDeviceRefused`, so a screen can hide an action a paired phone
+  can't take.
 - **Running chats.** `state/chatRuns.ts` merges the PC's list of running chats (`GET /api/chat/active`,
   polled by `AppPolls.tsx`) with the turns this phone follows. The drawer's dots and
   `ChatAlertFeed.tsx` read only that, so a chat in both raises one alert.
@@ -149,8 +149,9 @@ the native fingerprint needs a new build.
   only `10.0.2.2` (the emulator's alias for this computer), `127.0.0.1` and `localhost`. On the
   Android emulator, reach Metro at `10.0.2.2`, or at `localhost` through `adb reverse`; a LAN
   address is refused. A production phone build never sends plain HTTP: it reaches a PC only by
-  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. Only a
-  development build has App Transport Security's local-network exception (`app.config.ts`).
+  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. On iOS,
+  only a development build has App Transport Security's local-network exception (`app.config.ts`).
+  Production leaves `NSAllowsLocalNetworking` out; set to `false`, it stops the app reaching the PC.
 - **Android C++ compiles** run at most `GAIA_BUILD_JOBS` (default 4) at a time in each module.
 - **iOS builds with fastlane:** `bundle exec fastlane ios check` (an unsigned simulator build),
   `ios device` and `ios sideload` (a signed build on your own iPhone). Every account value comes
