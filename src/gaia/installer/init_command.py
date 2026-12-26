@@ -1303,6 +1303,11 @@ class WrongAnswer(str):
     """The model loaded but its answer was empty or wrong: not a damaged file."""
 
 
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# A saved "Use mine" server will not be resized at the first chat turn.
+_SMALLEST_SHARED_WINDOW = 8192
+
+
 class WindowTooSmall(str):
     """The model loaded with a smaller context window than GAIA needs: not a damaged file."""
 
@@ -3819,6 +3824,16 @@ class InitCommand:
                     # /load takes total context. A parallel server may give a
                     # single chat only part of that window.
                     actual_ctx = entry_ctx_size(entry)
+                    window = entry_request_window(entry) if users_server else actual_ctx
+                    if users_server and window and window < _SMALLEST_SHARED_WINDOW:
+                        return (
+                            False,
+                            WindowTooSmall(
+                                f"Your server gives this model {window} tokens per request. "
+                                "Reload it on your Lemonade server with at least "
+                                f"{_SMALLEST_SHARED_WINDOW} tokens per request, then run setup again."
+                            ),
+                        )
                     if actual_ctx and not keep_window and actual_ctx < requested_ctx:
                         return (
                             False,
@@ -3826,7 +3841,6 @@ class InitCommand:
                                 f"Context {actual_ctx} < {requested_ctx} required"
                             ),
                         )
-                    window = entry_request_window(entry) if users_server else actual_ctx
                     if window:
                         self._ctx_verified = window
                         if window < min_ctx:
@@ -4155,6 +4169,7 @@ class InitCommand:
             # Testing Gemma can evict the chat model on a single-slot server.
             # Keep the owner's original load size even if it has to come back.
             original_models = health.get("all_models_loaded") if users_server else None
+            # Respect --skip-models: a load can make Lemonade download a missing model.
             if (
                 min_ctx
                 and not self.skip_chat_model
@@ -4271,13 +4286,34 @@ class InitCommand:
             chat_id = None if self.skip_chat_model else self._chat_model(client)
 
             try:
-                for model_id in model_ids:
-                    job = self._test_job(model_id, chat_id)
+                checks = [(model_id, False) for model_id in model_ids]
+                vision = self._vision_test_model(client)
+                if vision:
+                    checks.append((vision, True))
+                if users_server and chat_id:
+                    # Leave chat in the last slot. A separate image model could
+                    # otherwise evict it, losing the window we just verified.
+                    checks.sort(
+                        key=lambda check: model_choice.ids_match(check[0], chat_id)
+                    )
+
+                for model_id, image_test in checks:
+                    if image_test and any(
+                        model_choice.ids_match(m, model_id) for m, _ in models_failed
+                    ):
+                        # Don't overwrite a failed load with the image test.
+                        continue
+                    job = (
+                        model_choice.ROLE_VISION
+                        if image_test
+                        else self._test_job(model_id, chat_id)
+                    )
                     # Check if model is available first
                     if not client.check_model_available(model_id):
-                        self.console.print(
-                            f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
-                        )
+                        if not image_test:
+                            self.console.print(
+                                f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
+                            )
                         self._emit_test(job, model_id, "skipped")
                         continue
 
@@ -4291,10 +4327,14 @@ class InitCommand:
                     self._ctx_warning = None
 
                     # Test the model
-                    test = self._test_model_inference
-                    original_ctx = loaded_ctx_size(original_models, model_id)
-                    if original_ctx:
-                        test = functools.partial(test, original_ctx=original_ctx)
+                    if image_test:
+                        vision_tested = True
+                        test = self._test_vision
+                    else:
+                        test = self._test_model_inference
+                        original_ctx = loaded_ctx_size(original_models, model_id)
+                        if original_ctx:
+                            test = functools.partial(test, original_ctx=original_ctx)
                     success, error = self._run_test(
                         job,
                         model_id,
@@ -4303,7 +4343,13 @@ class InitCommand:
                         client,
                         model_id,
                     )
-                    if success:
+                    if success and image_test:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{model_id}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
+                        models_passed += 1
+                    elif success:
                         # Show context only when verification was attempted
                         # (LLM models with a min_ctx requirement).
                         ctx_msg = ""
@@ -4330,44 +4376,14 @@ class InitCommand:
                             f"   [red]❌[/red] [cyan]{model_id}[/cyan] [dim]- {error}[/dim]"
                         )
                         # An optional extra failing is reported, but chat still works.
-                        if model_choice.optional_role(model_id):
+                        if not image_test and model_choice.optional_role(model_id):
                             extras_failed.append((model_id, error))
                         else:
                             models_failed.append((model_id, error))
-
-                vision = self._vision_test_model(client)
-                # A vision-only model already failed its load test on this row.
-                load_failed = vision and any(
-                    model_choice.ids_match(m, vision) for m, _ in models_failed
-                )
-                if load_failed:
-                    pass
-                elif vision and client.check_model_available(vision):
-                    success, error = self._run_test(
-                        model_choice.ROLE_VISION,
-                        vision,
-                        self._test_alone_when_short,
-                        self._test_vision,
-                        client,
-                        vision,
-                    )
-                    vision_tested = True
-                    if success:
-                        self.console.print(
-                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
-                            "[dim]- reads images[/dim]"
-                        )
-                        models_passed += 1
-                    else:
-                        self.console.print(
-                            f"   [red]❌[/red] [cyan]{vision}[/cyan] [dim]- {error}[/dim]"
-                        )
-                        models_failed.append((vision, error))
-                        # It loaded and answered; it's the image test that failed.
-                        if not isinstance(error, (MemoryShortfall, CheckTimedOut)):
-                            vision_failed = (vision, error)
-                elif vision:
-                    self._emit_test(model_choice.ROLE_VISION, vision, "skipped")
+                        if image_test and not isinstance(
+                            error, (MemoryShortfall, CheckTimedOut)
+                        ):
+                            vision_failed = (model_id, error)
 
             except KeyboardInterrupt:
                 self.console.print()
@@ -4387,7 +4403,9 @@ class InitCommand:
             broken = [
                 (m, e)
                 for m, e in models_failed
-                if not isinstance(e, (MemoryShortfall, CheckTimedOut, ServerRefused))
+                if not isinstance(
+                    e, (MemoryShortfall, CheckTimedOut, ServerRefused, WindowTooSmall)
+                )
                 and (m, e) != vision_failed
             ]
             if models_failed:
@@ -4548,7 +4566,8 @@ class InitCommand:
                 )
                 return False
 
-            return True
+            # WindowTooSmall already explains how to reload on the model's row.
+            return not models_failed
 
         except Exception as e:
             self._print_error(f"Verification failed: {e}")

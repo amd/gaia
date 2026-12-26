@@ -422,6 +422,8 @@ class TestInit:
             (False, 32768, None),
             (True, 32768, None),
             (True, 65536, 32768),
+            (True, 65536, 8192),
+            (True, 65536, 4096),
         ],
     )
     def test_init_does_not_clobber_the_users_server(
@@ -439,23 +441,28 @@ class TestInit:
         client.check_model_loaded.return_value = resident
         entry = {"model_name": model, "recipe_options": {"ctx_size": window}}
         if per_request:
-            entry["parallel"] = {"requests": 2, "context_tokens": per_request}
+            entry["parallel"] = {
+                "requests": window // per_request,
+                "context_tokens": per_request,
+            }
         client.health_check.return_value = {"all_models_loaded": [entry]}
         client.chat_completions.return_value = {
             "choices": [{"message": {"content": "ok"}}]
         }
         ok, error = cmd._test_model_inference(client, model)
-        if not resident and window < 65536:
+        available = per_request or window
+        if (not resident and window < 65536) or available < 8192:
             assert not ok and isinstance(error, WindowTooSmall)
             client.chat_completions.assert_not_called()
         else:
             assert ok and error is None
             client.chat_completions.assert_called_once()
+            assert cmd._ctx_verified == available
+            if available < 65536:
+                assert f"{available}-token window" in cmd._ctx_warning
         client.unload_model.assert_not_called()
         if resident:
             client.load_model.assert_not_called()
-            assert cmd._ctx_verified == (per_request or window)
-            assert "32768-token window" in cmd._ctx_warning
         else:
             client.load_model.assert_called_once_with(
                 model,

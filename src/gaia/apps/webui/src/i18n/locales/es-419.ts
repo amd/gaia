@@ -2888,6 +2888,7 @@ const messages: Messages = {
     'setup.test.why.broken': 'El archivo del modelo no se cargó. Volver a descargarlo suele solucionarlo.',
     'setup.test.why.brokenYours': 'El modelo no se cargó en tu servidor de modelos. Prueba con otro modelo o revisa el modelo en tu servidor.',
     'setup.test.why.answer': 'El modelo se cargó, pero dio una respuesta vacía o incorrecta. Vuelve a probar o elige otro modelo.',
+    'setup.test.why.windowYours': 'Vuelve a cargar el modelo en tu servidor de Lemonade con una ventana de contexto más grande y repite la prueba. Asigna al menos 8192 tokens por solicitud.',
     'setup.test.why.window': 'El modelo se cargó con menos espacio para una conversación del que GAIA necesita. Cierra otras apps y vuelve a probar, o elige un modelo más pequeño.',
     'setup.test.why.refused': "El servidor de modelos rechazó la clave de GAIA. Solo su clave de administrador puede iniciar modelos con la configuración de GAIA.",
     'setup.test.useAdminKey': "Usar esta clave y probar de nuevo",
