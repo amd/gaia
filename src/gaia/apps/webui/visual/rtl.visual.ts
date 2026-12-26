@@ -12884,6 +12884,92 @@ async function withPaneUnderControls(page: Page, locale: string, width: number):
 
 const titleIsWhole = (header: Locator) => header.locator('.task-title > span').evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
 
+async function expectWindowsHeader(page: Page): Promise<void> {
+    const actions = page.locator('.task-header-right');
+    await expect(actions.locator('.sp-toggle')).toBeInViewport({ ratio: 1 });
+    await nextFrames(page);
+    const right = await actions.locator('button:visible').evaluateAll((buttons) =>
+        Math.max(...buttons.map((b) => b.getBoundingClientRect().right)));
+    expect(Math.round(right)).toBe(page.viewportSize()!.width - WINDOW_CONTROLS_W - 12);
+}
+
+test('Windows chat actions stop at the window controls and leave the model name whole', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 640 });
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+        await withWindowsControls(p);
+        await withPanelOpen(p);
+        await withMeasuredContext(p);
+        await withCloudSpending(p);
+    });
+    await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
+    await expect(page.locator('.session-panel.is-docked')).toBeVisible();
+    for (const width of [1100, 820, 1440]) {
+        await page.setViewportSize({ width, height: 640 });
+        await expectWindowsHeader(page);
+        const model = modeChip(page).locator('.composer-chip-detail.is-model');
+        await expect(model).toContainText(/deepseek/i);
+        await expect(model).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.spend-meter')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.context-meter-label')).toBeInViewport({ ratio: 1 });
+        expect(await model.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        expect(await composerOverlaps(page)).toEqual([]);
+        await shot(page, `windows-chat-controls-${width}`);
+    }
+});
+
+for (const buttons of [5, 8]) {
+    test(`a short chat title leaves room to type beside ${buttons} Windows chat actions`, async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 800 });
+        await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+            await withWindowsControls(p);
+            if (buttons === 8) {
+                await withFakeTerminal(p);
+                await withBrowserPane(p);
+                await withDocument(p);
+            }
+            const sessions = SESSIONS.map((s) => s.id === ANSWER_SESSION ? { ...s, title: 'Q3' } : s);
+            await p.route((url) => url.pathname === '/api/sessions', (route) => route.fulfill({ json: { sessions, total: sessions.length } }));
+            await p.addInitScript(() => localStorage.setItem('gaia-chat-sidebar-width', '420'));
+        });
+        await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
+        if (buttons === 8) {
+            await expect(page.locator('.browser-pane')).toBeVisible();
+            await page.locator('.bp-toggle').click();
+            await expect(page.locator('.browser-pane')).toHaveCount(0);
+        }
+        await expect(page.locator('.task-header-right button:visible')).toHaveCount(buttons);
+        await page.locator('.task-title').click();
+        const editor = page.locator('.title-edit');
+        await expect(editor).toHaveValue('Q3');
+        // Five icons at 820px or eight at 922px leave only 58px before More opens.
+        for (const width of buttons === 8 ? [922, 820] : [820]) {
+            await page.setViewportSize({ width, height: 640 });
+            await expect(page.locator('.sb')).toHaveCSS('width', '420px');
+            await expect(editor).toBeFocused();
+            await expect(page.getByRole('button', { name: 'More for this chat' })).toBeVisible();
+            await expectWindowsHeader(page);
+            expect(await editor.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(120);
+            await shot(page, `windows-chat-rename-${buttons}-${width}`);
+        }
+        await page.setViewportSize({ width: 533, height: 520 });
+        await expect(editor).toBeFocused();
+        await expectWindowsHeader(page);
+        expect(await editor.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(120);
+        await page.setViewportSize({ width: 820, height: 640 });
+        await editor.fill('Q3 planning and follow-up notes for next year and the next fiscal quarter');
+        await page.setViewportSize({ width: 1440, height: 800 });
+        await expect(page.locator('.task-header-right button:visible')).toHaveCount(buttons);
+        await expectWindowsHeader(page);
+        await expect(editor).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.task-title')).toContainText('Q3');
+        await expectWindowsHeader(page);
+        await page.setViewportSize({ width: 1440, height: 800 });
+        await expect(page.getByRole('button', { name: 'Export chat', exact: true })).toBeVisible();
+        await expectWindowsHeader(page);
+    });
+}
+
 test('beside a docked pane the chat title is whole and every header control stays in view', async ({ page }) => {
     const header = await withPaneUnderControls(page, 'en', 1400);
     expect(await titleIsWhole(header)).toBe(true);
@@ -13579,6 +13665,25 @@ test("each chat's command keeps its own GAIA tab, and one in the background neve
     await expect(panel.locator('.terminal-status')).toContainText('Stopped');
     await panel.getByRole('tab', { name: 'GAIA 2' }).click();
     await expect(panel.locator('.terminal-status')).toContainText('GAIA is running this');
+});
+
+test("what GAIA's command prints while the terminal is still loading is shown", async ({ page }) => {
+    let load = () => {};
+    const held = new Promise<void>((resolve) => { load = resolve; });
+    let asked = false;
+    await page.route(/\/assets\/agentRuns-[^/]*\.js$/, async (route) => { asked = true; await held; await route.continue(); });
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
+    await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+    await expect.poll(() => asked).toBe(true);
+    await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/amd/gaia.git');
+    await gaiaRuns(page, 'print', 'g1', "Cloning into 'gaia'...\r\n");
+    load();
+    await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
+    await gaiaRuns(page, 'print', 'g1', 'Receiving objects:  62% (29892/48213)\r\n');
+    await page.locator('.terminal-toggle').click();
+    const rows = page.locator('.terminal-panel .xterm-rows');
+    await expect(rows).toContainText('Receiving objects:  62%');
+    await expect(rows).toContainText("Cloning into 'gaia'...");
 });
 
 test('after a reload the GAIA tab shows the command still running, with its screen so far', async ({ page }) => {

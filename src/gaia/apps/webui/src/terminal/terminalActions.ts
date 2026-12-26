@@ -9,6 +9,7 @@
 import { TerminalPanelPage } from '../components/terminal/terminalPanelPage';
 import { useTerminalStore } from '../stores/terminalStore';
 import { log } from '../utils/logger';
+import { keepOutput, onEarlyData, takeOutput } from './earlyOutput';
 
 const sessions = () => import('./terminalSessions');
 
@@ -61,14 +62,23 @@ export function startAgentTerminal() {
     if (mirroring || !api?.agentRuns) return;
     mirroring = true;
     const enabled = agentTerminalEnabled();
-    // Loaded before the first command starts, so the tab shows its first output.
+    // Loaded ahead, so the tab is quick to show; a command that starts sooner has its output kept.
     const runs = enabled ? import('./agentRuns') : null;
+    const tabs = () => runs ?? import('./agentRuns');
+    const notShown = (ids: string[]) => (err: unknown) => {
+        ids.forEach(takeOutput);
+        report(err);
+    };
+    api.onData(onEarlyData);
     api.onAgent((event) => {
-        (runs ?? import('./agentRuns')).then((m) => m.onAgentEvent(event)).catch(report);
+        if (event.kind === 'start') keepOutput(event.id);
+        tabs().then((m) => m.onAgentEvent(event)).catch(event.kind === 'start' ? notShown([event.id]) : report);
     });
     api.agentRuns(enabled).then((existing) => {
-        if (existing.length > 0) return (runs ?? import('./agentRuns')).then((m) => m.restore(existing));
-        return undefined;
+        if (existing.length === 0) return undefined;
+        const running = existing.filter((run) => run.running).map((run) => run.id);
+        running.forEach(keepOutput);
+        return tabs().then((m) => m.restore(existing)).catch(notShown(running));
     }).catch(report);
 }
 

@@ -28,8 +28,7 @@ import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { SetupAlert } from './setup/SetupAlert';
 import { ExistingLemonadeOffer, OtherServerForm } from './setup/LemonadeOffer';
 import { LanguagePicker } from './setup/LanguagePicker';
-import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
-import { ExperimentalBackendsSwitch } from './ExperimentalBackendsSwitch';
+import { applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
 import { ModelsFolderForm } from './setup/ModelsFolderForm';
 import { GoBackOffer } from './setup/GoBackOffer';
@@ -1371,16 +1370,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 {plan?.catalog && selection && <p className="setup-lede">{t('setup.job.lede')}</p>}
                             </SetupHead>
                             {planError && plan?.catalog && selection && <PlanStale error={planError} onRetry={() => void loadPlan()} />}
-                            {plan && selection && <BackendChoice plan={plan} selection={selection} onSelection={changeSelection} disabled={busy || runGoing} onRecheck={() => void loadPlan()} />}
-                            {plan?.lemonade.reachable && (
-                                <ExperimentalBackendsSwitch enabled={!!plan.experimental_backends} onChanged={() => void loadPlan()} disabled={busy || runGoing} />
-                            )}
-                            {showGpu && gpu?.total_gb != null && gpu.gpu_gb != null && (
-                                <p className="setup-hint setup-gpu-option">
-                                    {t('setup.models.gpu', { gpu: formatMemorySize(gpu.gpu_gb), total: formatMemorySize(gpu.total_gb) })}{' '}
-                                    <button type="button" className="link-btn" onClick={() => openGpu('models')} disabled={busy || runGoing}>{t('setup.found.changeMemory')}</button>
-                                </p>
-                            )}
+                            {agentLine}
                             <ModelsStep
                                 plan={plan}
                                 planError={planError}
@@ -1395,6 +1385,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 onContinue={(ack) => void commit(ack)}
                                 busy={busy || runGoing}
                                 agentGb={agentGb}
+                                gpuOption={showGpu && gpu?.total_gb != null && gpu.gpu_gb != null && (
+                                    <p className="setup-hint setup-gpu-option">
+                                        {t('setup.models.gpu', { gpu: formatMemorySize(gpu.gpu_gb), total: formatMemorySize(gpu.total_gb) })}{' '}
+                                        <button type="button" className="link-btn" onClick={() => openGpu('models')} disabled={busy || runGoing}>{t('setup.found.changeMemory')}</button>
+                                    </p>
+                                )}
                                 error={actionError ?? startError}
                             />
                         </>
