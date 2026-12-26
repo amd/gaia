@@ -270,7 +270,7 @@ function originOf(rawUrl) {
  * @param {{
  *   blockedPorts: () => number[],
  *   openTab: (url: string) => void,
- *   onBlocked: (url: string, message: string) => void,
+ *   onBlocked: (url: string, message: string, source?: "navigation") => void,
  *   stopsAgent?: (url: string) => boolean,
  *   allowPopup?: () => boolean,
  * }} deps
@@ -310,7 +310,7 @@ function attachTabPolicy(
     const verdict = classifyNavigation(url, { blockedPorts: blockedPorts() });
     if (!verdict.allowed) {
       event.preventDefault();
-      onBlocked(url, verdict.message);
+      onBlocked(url, verdict.message, "navigation");
     } else if (stopsAgent(url)) {
       event.preventDefault();
     }
