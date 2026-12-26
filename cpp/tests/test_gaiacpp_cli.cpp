@@ -96,7 +96,7 @@ protected:
     // No settings file, GAIA install or model server from this machine or shell
     // (a config path that does not exist keeps the user's own settings out).
     std::map<std::string, std::string> isolated() const {
-        return {{"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+        return {{"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}, {"GAIACPP_ISOLATED", ""},
                 {"GAIA_HOME", (dir_ / "gaia-home").string()},
                 {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""},
                 {"LEMONADE_BASE_URL", ""}, {"LEMONADE_API_KEY", ""}, {"GAIA_LEMONADE_EMBEDDED", ""},
@@ -3923,8 +3923,17 @@ TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
     const auto refused = [&](const std::string& expected, const std::string& flags = "") {
         const auto r = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() + flags,
                                                 60000, (dir_ / "work").string(), env);
-        EXPECT_NE(r.exitCode, 0);
+        EXPECT_EQ(r.exitCode, 1);
         EXPECT_NE(r.stderr_output.find(expected), std::string::npos) << r.stderr_output;
+        if (flags.find("--output-format") != std::string::npos) {
+            const auto out = json::parse(r.stdout_output);
+            EXPECT_EQ(out.at("type"), "result");
+            EXPECT_EQ(out.at("status"), "error");
+            EXPECT_EQ(out.at("num_llm_calls"), 0);
+            EXPECT_NE(out.at("result").get<std::string>().find(expected), std::string::npos);
+        } else {
+            EXPECT_TRUE(r.stdout_output.empty()) << r.stdout_output;
+        }
     };
     env["GAIACPP_ISOLATED"] = "maybe";
     refused("neither on nor off");
@@ -3936,13 +3945,16 @@ TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
 
     // Explicit settings may override the file, never the required state folder.
     write(dir_ / "work" / "explicit.json", json{{"temperature", 0.25}}.dump());
-    refused("GAIACPP_ISOLATED needs GAIA_HOME", " --no-skills --config explicit.json");
+    for (const char* format : {"json", "stream-json"}) {
+        refused("GAIACPP_ISOLATED needs GAIA_HOME",
+                std::string(" --no-skills --config explicit.json --output-format ") + format);
+    }
     env["GAIACPP_CONFIG"] = (dir_ / "work" / "explicit.json").string();
     refused("GAIACPP_ISOLATED needs GAIA_HOME", " --no-skills");
     env["GAIA_HOME"] = own.string();
     EXPECT_DOUBLE_EQ(temperature(), 0.25);
     env["GAIACPP_ISOLATED"] = "maybe";
-    refused("neither on nor off", " --no-skills");
+    refused("neither on nor off", " --no-skills --output-format json");
 }
 
 // A user:password@ part in the model-server address authenticates requests and never reaches output.
