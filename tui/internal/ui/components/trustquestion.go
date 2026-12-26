@@ -11,7 +11,11 @@ import (
 
 // ToolServersNote says what else a yes allows where the project has its own
 // mcp_servers.json.
-const ToolServersNote = "It can also start this project's own tool servers."
+const ToolServersNote = "GAIA clients that read project settings can start its tool servers."
+
+// ProjectGuidanceNote avoids promising that the current model will receive
+// the project's guidance when project_context is auto or off.
+const ProjectGuidanceNote = "GAIA can load project instructions when your model and settings allow it. Local models skip them by default."
 
 // TrustQuestion asks, once per project, whether the agent may use what the
 // project brings and save its files without asking.
@@ -19,8 +23,10 @@ func TrustQuestion(project string, instructions, toolServers bool, width int) st
 	inner := max(width-4, 16)
 	wrap := func(s string) string { return WrapText(s, inner) }
 	brings := "instructions for agents"
-	yes := "Yes: GAIA can use its instructions and skills, and saves files here without asking. "
-	if !instructions {
+	yes := "Yes: GAIA saves ordinary files here without asking. "
+	if instructions {
+		yes += ProjectGuidanceNote + " "
+	} else {
 		brings = "tool servers"
 	}
 	if toolServers {

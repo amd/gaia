@@ -250,7 +250,7 @@ func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 	if preflight.ReadStartMode(folder).AcceptEdits {
 		m = m.StartInAcceptEdits()
 	}
-	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
+	note := "[✓] Trusted " + project + ". " + components.ProjectGuidanceNote + " "
 	if preflight.HasToolServers(folder) {
 		note += components.ToolServersNote + " "
 	}

@@ -2294,7 +2294,11 @@ gaia project trust <subcommand> [OPTIONS]
 
 _Alias:_ `gaia trust <subcommand> [OPTIONS]` — `gaia trust list`, `gaia trust add`, `gaia trust decline` and `gaia trust forget` behave exactly like their `gaia project trust` forms.
 
-In the terminal app, `/trust` does the same as `gaia trust add` for the project you started in.
+In the terminal app, `/trust` saves your choice for the current project. When a project
+has its own instructions or tool servers, or you previously declined it, trusting
+it also allows ordinary file edits without a prompt in new terminal sessions.
+An explicit permission mode such as `ask_mode` still takes precedence. See
+[terminal permission modes](/guides/tui#permission-modes).
 
 Only you can trust a folder. The agent cannot run `gaia trust` or `gaia project trust` from its tools, with or without your approval, and a `trusted` answer saved by an agent, or by a process it started, is refused.
 
