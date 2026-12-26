@@ -27,6 +27,7 @@
 #include "sha256.h"
 #include "text_util.h"
 #include "think_tags.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -3000,8 +3001,12 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     const auto clip = [&] {
         return clippedOutput(full, maxChars, id) + document_sources::trailer(files);
     };
+    // Keep the shell's timeout and next step verbatim even after a noisy test run.
+    const bool timeout = toolResult.contains("timed_out") && toolResult["timed_out"] == true &&
+                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") &&
+                                                     toolArgs["name"] == "bash_execute"));
     if (!cfg.toolResultSummaries || trs::keepsExactText(name) || toolFailure(toolResult) ||
-        trs::isRefusal(toolResult)) return clip();
+        trs::isRefusal(toolResult) || timeout) return clip();
     // Sized from the window the model is loaded with, so the summary call fits it.
     const bool hosted = runsOnHostedProvider(cfg);
     const int window = turnWindow(cfg, hosted);
@@ -3510,8 +3515,9 @@ json withinTimeLimit(const std::string& tool, const json& args,
     };
     json out = args;
     if (shell) {
-        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(120000));
-        if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(detail::kShellTimeoutMs));
+        if (given && (*given > 0 ? *given : detail::kShellTimeoutMs) > leftSec * 1000)
+            out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
         if (given && *given > leftSec) out["timeout"] = static_cast<long long>(leftSec);
@@ -3601,6 +3607,14 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
+        if (!deepArgs && recordedName == "bash_execute") {
+            auto& target = unwrapped ? limited["arguments"] : limited;
+            if (target.contains("timeout_ms") && target["timeout_ms"].is_number_integer() &&
+                target["timeout_ms"] > detail::kShellTimeoutMs && target.contains("command") &&
+                target["command"].is_string() && optionalSuite(target["command"].get_ref<const std::string&>())) {
+                target["timeout_ms"] = detail::kShellTimeoutMs;
+            }
+        }
         const auto run = [&] {
             // Start the clock once any host runner (e.g. working-folder lock wait) hands off to the tool.
             const auto started = std::chrono::steady_clock::now();
@@ -5652,9 +5666,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "[Check before finishing] Check this turn's work once now, before you finish. "
             "1) Re-read the task and list every requirement, limit and expected output it states: names, "
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
-            "program, any checker or test the task names, and the project's whole existing test suite: every "
-            "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
-            "parts you changed or tests you wrote; confirm every output file the task names exists where it "
+            "program and any checker or test the task names. When practical, run the project's whole existing test suite "
+            "across every package of a workspace or monorepo (cargo test --workspace, not -p one package). "
+            "If an optional broad run uses the full timeout, do not repeat it. Use any current focused results, check missing "
+            "cases for the change and, if the answer format permits, say the full suite did not finish. "
+            "Confirm every output file the task names exists where it "
             "says; time the commands "
             "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
             "each finish within a few seconds, never by doing less of the "
@@ -5683,7 +5699,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
             "missing. Test files you added only to check your work: remove them unless the task asks for "
             "tests, and any you keep must build on their "
-            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
+            "own. Last, after any commit, rename or deletion, build and verify the affected tests on "
             "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
             "not only that it checks out. This check is GAIA's, not the user's request: never describe it, "
             "list its steps or quote it in the answer.";
