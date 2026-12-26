@@ -574,6 +574,7 @@ const messages: Messages = {
     'connectCard.reconnect': '{name} erneut verbinden',
     'connectCard.connected': '{name} ist verbunden',
     'connectCard.settings': 'Connectors in den Einstellungen öffnen',
+    'connectCard.microsoftWork': 'Microsoft-Geschäfts- oder Schulkonten verwaltest du unter Einstellungen → Connectors. Der Chat kann nicht auf deren E-Mails oder Kalender zugreifen.',
     'connectCard.needsSetup': '{name} braucht eine einmalige Einrichtung, bevor GAIA sich verbinden kann. Die Schritte stehen in den Einstellungen.',
     'connectCard.setUp': '{name} einrichten',
     'connectCard.cancelled': 'Die Anmeldung wurde abgebrochen. Drücke „Verbinden“, um es erneut zu versuchen.',

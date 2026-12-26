@@ -29,13 +29,14 @@ describe('MessageBubble connect prompt', () => {
 
         expect(screen.getByRole('region', { name: 'Connect email account' })).toBeTruthy();
         expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy();
-        expect(screen.queryByRole('button', { name: 'Connect Microsoft' })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Connect Microsoft/ })).toBeNull();
+        expect(screen.queryByText(/work or school/)).toBeNull();
     });
 
     it('offers every provider when the reply names none', () => {
         render(<MessageBubble message={reply('AUTH_REQUIRED: connect an email account to continue.')} />);
 
-        for (const name of ['Connect Google', 'Connect Microsoft']) {
+        for (const name of ['Connect Google', 'Connect Microsoft Personal']) {
             expect(screen.getByRole('button', { name })).toBeTruthy();
         }
         // GAIA cannot read a work Microsoft 365 mailbox, so it is not offered.
@@ -46,6 +47,15 @@ describe('MessageBubble connect prompt', () => {
         render(<MessageBubble message={reply('Your inbox has three unread messages.')} />);
 
         expect(screen.queryByRole('region', { name: 'Connect email account' })).toBeNull();
+    });
+
+    it('does not add personal sign-in beside a work connector card based on reply text', () => {
+        const message = reply('AUTH_REQUIRED: Microsoft is not currently connected.');
+        message.cards = [{ render: 'connect_account', data: { kind: 'connect_account', providers: ['microsoft_work'] } }];
+        render(<MessageBubble message={message} />);
+
+        expect(screen.getByRole('button', { name: 'Connect Microsoft 365' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Connect Microsoft Personal' })).toBeNull();
     });
 
     it('shows no connect prompt while the reply is still streaming', () => {

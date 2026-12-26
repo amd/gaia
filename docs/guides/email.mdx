@@ -44,18 +44,19 @@ you haven't.
 
 ### 1. Connect your mailbox
 
-**In the Agent UI, just ask.** Ask about your mail or calendar before an account is
-connected ("what came in today?") and the reply comes with a **Connect Google** and
-**Connect Microsoft** button. Press one, sign in in the browser tab that opens, and
-ask again; GAIA gets access to the account in the same step. The same buttons are
-under **Settings › Connectors**. The agent never asks you to run a command for this.
+**In the Agent UI, just ask.** When a mail or calendar question needs a sign-in,
+choose **Connect Google** or **Connect Microsoft Personal** on the card. When the
+browser opens, sign in and return to chat to ask again. GAIA gets access in the same step.
+
+For a Microsoft work or school account, open **Settings › Connectors › Microsoft
+Work or School**. You can sign in there, but chat can’t use that account’s mail
+or calendar.
 
 The rest of this step is for a terminal, a headless host, or a first-time Google
 client.
 
-These steps connect **Gmail**. For Outlook or Microsoft 365, follow the
-[Microsoft connector guide](/connectors/microsoft) instead, then come back to step 2 —
-everything after the connection is the same.
+These steps connect **Gmail**. For a personal Outlook.com, Hotmail or Live account,
+follow the [Microsoft connector guide](/connectors/microsoft), then return to step 2.
 
 <Note>
   **First time connecting Gmail or Google Workspace?** You need to create your own
@@ -186,10 +187,10 @@ The error says the mail was not sent, and GAIA does not retry it. If the connect
 
 The agent could not reach any mailbox. It names each provider's own state, and the Agent UI shows a Connect card with the reply when signing in is the fix:
 
-- *not connected* → press **Connect Google** or **Connect Microsoft** on the card
+- *not connected* → press **Connect Google** or **Connect Microsoft Personal** on the card
 - *connected, but without permission to read mail* → press **Reconnect** on the card and leave mail access ticked on the consent screen
 - *connected and readable, but GAIA has not been given access to it* → turn GAIA's access on for that account under **Settings › Connectors** (no sign-in needed)
-- *this PC has no sign-in client for the provider yet* → the card says it needs a one-time setup; press **Set up Google** (or Microsoft) to open that provider in **Settings › Connectors**
+- *this PC has no sign-in client for the provider yet* → press **Set up Google** or **Set up Microsoft Personal** to open that provider in **Settings › Connectors**
 
 The card's sign-in asks only for what the request needs. Asking about your inbox asks to read mail (`gmail.readonly`, or `Mail.Read` on Outlook) and nothing else; the first draft or send asks for `gmail.compose` (`Mail.ReadWrite` and `Mail.Send`), and the first calendar request for calendar access, each keeping what the account already allows. It never asks for `gmail.modify` or Google Drive. Connecting from **Settings › Connectors**, or with the terminal command in [setup](#1-connect-your-mailbox), asks for all of it at once.
 

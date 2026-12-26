@@ -577,6 +577,7 @@ const messages: Messages = {
     'connectCard.reconnect': 'Reconectar {name}',
     'connectCard.connected': '{name} está conectado',
     'connectCard.settings': 'Abrir Conectores nas Configurações',
+    'connectCard.microsoftWork': 'Gerencie as contas corporativas ou escolares da Microsoft em Configurações → Conectores. O chat não consegue acessar os e-mails nem os calendários dessas contas.',
     'connectCard.needsSetup': '{name} precisa de uma configuração única antes que o GAIA possa se conectar a ele. As etapas estão nas Configurações.',
     'connectCard.setUp': 'Configurar {name}',
     'connectCard.cancelled': 'O login foi cancelado. Pressione Conectar para tentar novamente.',

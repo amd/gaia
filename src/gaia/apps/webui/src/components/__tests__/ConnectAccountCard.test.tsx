@@ -121,14 +121,31 @@ describe('ConnectAccountCard', () => {
     it('offers one button per account, by name', async () => {
         render(<ConnectAccountCard data={card()} />);
         expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy();
-        expect(screen.getByRole('button', { name: 'Connect Microsoft' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Connect Microsoft Personal' })).toBeTruthy();
         expect(shown()).toContain('GAIA needs you to connect an account for this.');
         // The whole point: no terminal command anywhere on the card.
         expect(shown()).not.toMatch(/gaia connectors|terminal/i);
     });
 
+    it('explains the work account limit even when both Microsoft clients are set up', async () => {
+        mocked.listConnectors.mockResolvedValue({
+            connectors: [connector('microsoft', false), connector('microsoft_work', false)],
+        });
+        render(<ConnectAccountCard data={card()} />);
+        expect(await screen.findByText(/work or school accounts in Settings/)).toHaveTextContent(
+            'Chat can’t use their mail or calendars.',
+        );
+        expect(screen.queryByRole('button', { name: /Connect Microsoft 365/ })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Open Connectors in Settings' }));
+        expect(useChatStore.getState().settingsSection).toBe('connectors');
+        expect(mocked.authorizeConnector).not.toHaveBeenCalled();
+        expect(window.open).not.toHaveBeenCalled();
+        act(() => useChatStore.getState().closeSettings());
+    });
+
     it('names the asking agent and sends no scopes, so the backend asks only for what it declares', async () => {
         render(<ConnectAccountCard data={card(['google'])} />);
+        expect(shown()).not.toContain('work or school');
         fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }));
         await waitFor(() => expect(mocked.authorizeConnector).toHaveBeenCalledTimes(1));
         expect(mocked.authorizeConnector).toHaveBeenCalledWith('google', [], ['installed:gaia']);
@@ -141,13 +158,13 @@ describe('ConnectAccountCard', () => {
     it('reconnects with the same request: the agent, and no scopes', async () => {
         mocked.listConnectors.mockResolvedValue({ connectors: [connector('microsoft', true)] });
         render(<ConnectAccountCard data={{ ...card(['microsoft']), reconnect: ['microsoft'] }} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Reconnect Microsoft' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Reconnect Microsoft Personal' }));
         await waitFor(() => expect(mocked.authorizeConnector).toHaveBeenCalledWith('microsoft', [], ['installed:gaia']));
     });
 
     it.each([
         ['google', 'Connect Google', 'https://www.googleapis.com/auth/gmail.readonly'],
-        ['microsoft', 'Connect Microsoft', 'https://graph.microsoft.com/Mail.Read'],
+        ['microsoft', 'Connect Microsoft Personal', 'https://graph.microsoft.com/Mail.Read'],
     ])('asks %s only to read mail when that is what the call needs', async (id, button, readScope) => {
         render(<ConnectAccountCard data={{ ...card([id]), scopes: { [id]: [readScope] } }} />);
         fireEvent.click(await screen.findByRole('button', { name: button }));
@@ -168,6 +185,7 @@ describe('ConnectAccountCard', () => {
 
     it('opens Connectors in Settings instead of signing in when the agent does not declare the account', async () => {
         render(<ConnectAccountCard data={card(['microsoft_work'])} />);
+        expect(shown()).not.toContain('Chat can’t use their mail');
         fireEvent.click(await screen.findByRole('button', { name: 'Connect Microsoft 365' }));
         await waitFor(() => expect(useChatStore.getState().settingsSection).toBe('connectors'));
         expect(mocked.authorizeConnector).not.toHaveBeenCalled();

@@ -605,6 +605,7 @@ export const enMessages = {
     'connectCard.reconnect': 'Reconnect {name}',
     'connectCard.connected': '{name} is connected',
     'connectCard.settings': 'Open Connectors in Settings',
+    'connectCard.microsoftWork': 'Manage Microsoft work or school accounts in Settings → Connectors. Chat can’t use their mail or calendars.',
     'connectCard.needsSetup': '{name} needs a one-time setup before GAIA can connect to it. The steps are in Settings.',
     'connectCard.setUp': 'Set up {name}',
     'connectCard.cancelled': 'Sign-in was cancelled. Press Connect to try again.',

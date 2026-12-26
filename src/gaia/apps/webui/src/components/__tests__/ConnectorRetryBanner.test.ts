@@ -63,6 +63,11 @@ describe('referencedProviderConnected', () => {
     it('a work Microsoft 365 connection does not answer a mail prompt', () => {
         expect(referencedProviderConnected(AMBIGUOUS_ERR, [connector('microsoft_work', true)])).toBe(false);
     });
+
+    it('does not offer to retry a work mailbox after a personal sign-in', () => {
+        const error = 'NOT_CONNECTED: microsoft_work is not currently connected.';
+        expect(referencedProviderConnected(error, [connector('microsoft', true)])).toBe(false);
+    });
 });
 
 describe('connectedProviderLabel', () => {
@@ -71,7 +76,7 @@ describe('connectedProviderLabel', () => {
     });
 
     it('labels an unambiguous personal Microsoft message', () => {
-        expect(connectedProviderLabel(MS_ERR, [connector('microsoft', true)])).toBe('Microsoft');
+        expect(connectedProviderLabel(MS_ERR, [connector('microsoft', true)])).toBe('Microsoft Personal');
     });
 
     it('for an ambiguous message, prefers Google when Google is configured', () => {
@@ -91,6 +96,6 @@ describe('connectedProviderLabel', () => {
                 connector('microsoft', true),
                 connector('microsoft_work', true),
             ])
-        ).toBe('Microsoft');
+        ).toBe('Microsoft Personal');
     });
 });

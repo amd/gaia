@@ -30,6 +30,7 @@ import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
+import { hasConnectCard } from '../utils/connectAccountCard.core';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
@@ -757,6 +758,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {message.role === 'assistant'
                         && !isStreaming
+                        && !hasConnectCard({ cards: message.cards ?? cards })
                         && isAuthRequiredMessage(cleanedContent) && (
                         <EmailConnectCta content={cleanedContent} />
                     )}
