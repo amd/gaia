@@ -76,6 +76,16 @@ def test_the_file_is_the_same_as_before(rag, tmp_path):
     assert path.read_bytes() == _as_before(data)
 
 
+@pytest.mark.parametrize("key", [1, None, False])
+def test_bad_cache_key_cannot_replace_a_readable_document(rag, tmp_path, key):
+    path = str(tmp_path / "cache" / "doc.json")
+    original = {"full_text": "First", "metadata": {"pages": {"1": 12}}}
+    rag._save_cache(path, original)
+    with pytest.raises(TypeError, match="cache keys must be strings"):
+        rag._save_cache(path, {"full_text": "Second", key: 12})
+    assert rag._verify_and_load_cache(path) == original
+
+
 def test_any_document_survives_and_damage_is_refused_like_json_does():
     rng = random.Random(7)
     letters = 'ab "\\/\n\t\x00\x1f\x7fé語😀\u2028u{}[],:'

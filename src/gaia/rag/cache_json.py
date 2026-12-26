@@ -29,7 +29,11 @@ _STRING_RUN = re.compile(
 
 
 def dump_pieces(data: Dict[str, Any]) -> Iterator[bytes]:
-    """``json.dumps(data, ensure_ascii=False)`` as UTF-8, in pieces."""
+    """Encode a string-keyed cache object like ``json.dumps`` with UTF-8 text.
+
+    Raises:
+        TypeError: If a top-level cache key is not a string.
+    """
 
     def encode(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False)
@@ -38,6 +42,8 @@ def dump_pieces(data: Dict[str, Any]) -> Iterator[bytes]:
         yield b"{"
     opening = "{"
     for key, value in data.items():
+        if not isinstance(key, str):
+            raise TypeError("Document cache keys must be strings")
         yield f"{opening}{encode(key)}: ".encode("utf-8")
         opening = ", "
         if isinstance(value, str):
@@ -72,6 +78,7 @@ def load(raw: bytes) -> Any:
     ]
     parts.append(decoder.decode(b"", final=True))
     text = "".join(parts)
+    del parts  # Release the decoded slices before building the document.
 
     at = _skip(text, 0)
     if text[at : at + 1] != "{":
