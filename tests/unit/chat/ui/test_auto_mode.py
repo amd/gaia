@@ -275,10 +275,7 @@ class TestSharedWithGaiacpp:
             args[RISK_NOTE_ARG] = case["risk_note"]
         replies = case["replies"]
         model = replies and ScriptedModel(
-            *(
-                AutoCheckError(r["error"]) if isinstance(r, dict) else r
-                for r in replies
-            )
+            *(AutoCheckError(r["error"]) if isinstance(r, dict) else r for r in replies)
         )
         if replies is not None and not replies:
             model = ScriptedModel()
@@ -889,6 +886,44 @@ class TestRoutes:
         finally:
             helpers._active_sse_handlers.pop(sid, None)
 
+    @pytest.mark.parametrize("mode, on", [("auto", True), ("ask", False)])
+    def test_an_agent_that_checks_itself_is_told_of_a_switch(self, client, mode, on):
+        """Unreachable, its turn stops: it must not go on in a mode turned off."""
+        from gaia.daemon.sidecars.errors import SidecarError
+
+        class Proxy:
+            def __init__(self, fail):
+                self.fail, self.calls = fail, []
+
+            def set_auto(self, session, enabled):
+                self.calls.append(("auto", session, enabled))
+                if self.fail:
+                    raise SidecarError("gone")
+
+            def set_bypass(self, session, enabled):
+                self.calls.append(("bypass", session, enabled))
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        handler.active_relay_mode_session = "side-1"
+        handler.active_relay_auto_session = "side-1"
+        helpers._active_sse_handlers[sid] = handler
+        try:
+            handler.active_relay_proxy = Proxy(fail=False)
+            client.put(f"/api/chat/permissions/{sid}", json={"mode": mode})
+            assert handler.active_relay_proxy.calls == [
+                ("auto", "side-1", on),
+                ("bypass", "side-1", False),
+            ]
+            assert not handler.cancelled.is_set()
+
+            handler.active_relay_proxy = Proxy(fail=True)
+            resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": mode})
+            assert resp.status_code == 502
+            assert handler.cancelled.is_set()
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+
 
 # ── What a turn checks with ────────────────────────────────────────────────
 
@@ -1010,3 +1045,68 @@ class TestAnAgentThatChecksItself:
         said = [f"m{i}" for i in range(10)]
         material = reviewer(tmp_path, None, said=said).material()
         assert material == {"user_messages": said[-8:], "folders": [str(tmp_path)]}
+
+    @pytest.mark.parametrize(
+        "capabilities, mode, sent",
+        [
+            ({"auto_mode": True}, "auto", True),
+            ({"auto_mode": True}, "ask", False),
+            ({}, "auto", None),
+        ],
+    )
+    def test_a_turn_carries_the_mode_only_to_an_agent_that_has_it(
+        self, monkeypatch, tmp_path, capabilities, mode, sent
+    ):
+        from types import SimpleNamespace
+
+        from gaia.ui.models import ChatRequest
+        from gaia.ui.sidecar import daemon_client
+
+        bodies = []
+
+        def query_stream(body, read_timeout, on_response):
+            bodies.append(body)
+            yield {"type": "final", "answer": "ok"}
+
+        proxy = SimpleNamespace(
+            agent_id="gaia",
+            capabilities=lambda: capabilities,
+            init=lambda: (200, {}),
+            query_stream=query_stream,
+            cancel_query=lambda _rid: None,
+            set_bypass=lambda *_a: None,
+            set_workspace=lambda *_a: None,
+            list_grants=lambda *_a: {"grants": []},
+        )
+        monkeypatch.setattr(
+            daemon_client,
+            "acquire_handle",
+            lambda _id: SimpleNamespace(api_version="2.27", proxy=lambda: proxy),
+        )
+        monkeypatch.setattr(helpers, "_replay_cloud_key_for_relay", lambda *_a: True)
+        permissions.seed_new_session("s-auto", mode)
+        handler = SSEOutputHandler()
+        handler.auto_mode = mode == "auto"
+        handler.auto_reviewer = reviewer(tmp_path, None, said=["push it"])
+        try:
+            helpers._dispatch_sidecar_query(
+                handler,
+                ChatRequest(session_id="s-auto", message="push it", agent_type="gaia"),
+                [],
+                None,
+                "gaia",
+                session_id="s-auto",
+            )
+        finally:
+            permissions.forget_session("s-auto")
+        [body] = bodies
+        assert not [e for e in _events(handler) if e["type"] == "agent_error"]
+        if sent is None:
+            assert "auto" not in body
+        else:
+            assert body["auto"] == {
+                "enabled": sent,
+                "user_messages": ["push it"],
+                "folders": [str(tmp_path)],
+            }
+        assert handler.active_relay_auto_session is None
