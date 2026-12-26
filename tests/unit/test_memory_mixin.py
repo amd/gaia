@@ -592,6 +592,7 @@ class TestSystemContext:
         """Prompt has a nudge to build personal memories when none exist yet."""
         prompt = mixin_host.get_memory_system_prompt()
         assert "No personal memories stored yet" in prompt
+        assert "gaia memory bootstrap" not in prompt
 
     def test_reminder_instruction_does_not_promise_an_alert(self, mixin_host):
         prompt = mixin_host.get_memory_system_prompt()
@@ -821,6 +822,7 @@ class TestSystemPrompt:
         assert "remember" in prompt.lower()
         # System context is auto-populated at init; personal memories are absent.
         assert "No personal memories stored yet" in prompt
+        assert "gaia memory bootstrap" not in prompt
 
     def test_system_prompt_says_to_remember_environment_blockers(self, mixin_host):
         """An environment blocker found mid-task is saved as an error memory."""
@@ -2437,6 +2439,7 @@ class TestSystemPromptSizeCap:
         assert "MEMORY" in prompt
         # System context is always present after init; personal memories absent.
         assert "No personal memories stored yet" in prompt
+        assert "gaia memory bootstrap" not in prompt
 
 
 # ===========================================================================

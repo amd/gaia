@@ -2485,7 +2485,11 @@ private:
                 try {
                     server = modelServer(true);
                 } catch (const GaiaServerStartFailed& e) {
-                    throw ServerDown(e.what(), true);  // the app offers its own Start
+                    if (surfaceOf(run->surface) == Surface::App) {
+                        std::cerr << "[gaiacpp] " << e.what() << std::endl;
+                        throw ServerDown(e.appMessage, true);
+                    }
+                    throw ServerDown(e.what(), true);
                 }
                 {
                     LemonadeClient probe(server.baseUrl);

@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Set
 
 from gaia.agents.base.model_features import FULL
+from gaia.agents.base.surfaces import in_app
 from gaia.agents.tools.search_scope import in_env_scope
 from gaia.logger import get_logger
 
@@ -136,18 +137,32 @@ def estimate_prompt_tokens(text: str) -> int:
     return estimate_tokens(text)
 
 
-def _failure(action: str, exc: Exception) -> Dict[str, Any]:
-    """Render a skills-runtime error for the model, message intact.
+def _failure(action: str, exc: Exception, *, agent: Any) -> Dict[str, Any]:
+    """Use the skills runtime's own advice for the caller's front-end."""
+    from gaia.skills.errors import SkillError, SkillNotFoundError
 
-    ``gaia.skills.errors`` guarantees every message names what failed, what to
-    do, and where to look, so it is surfaced verbatim rather than summarized.
-    """
     logger.warning("%s failed: %s: %s", action, type(exc).__name__, exc)
+    app_message = (
+        exc.app_message if in_app(agent) and isinstance(exc, SkillError) else None
+    )
+    if (
+        app_message
+        and action in ("load_skill", "remove_skill")
+        and isinstance(exc, SkillNotFoundError)
+    ):
+        # An installed tool may be denied or absent from this turn's tool list.
+        listed = getattr(agent, "_active_tool_filter", None)
+        if (
+            "list_skills" in agent._tools_registry
+            and agent._tool_permitted("list_skills")
+            and (listed is None or "list_skills" in listed)
+        ):
+            app_message += " Call list_skills to see the available skills."
     return {
         "status": "error",
         "action": action,
         "error_type": type(exc).__name__,
-        "error": str(exc),
+        "error": app_message or str(exc),
     }
 
 
@@ -194,7 +209,7 @@ def _reject_bad_name(
     }
 
 
-def _refuse_ungated_code(skill: Any) -> Dict[str, Any]:
+def _refuse_ungated_code(skill: Any, *, app: bool) -> Dict[str, Any]:
     """Refuse to import code from a root GAIA's install path never checked.
 
     ``.claude/skills`` is a read-only import of somebody else's marketplace: no
@@ -205,16 +220,26 @@ def _refuse_ungated_code(skill: Any) -> Dict[str, Any]:
     """
     from gaia.skills.capture import shell_path
 
-    # Importing code is refused without the opt-in, and this skill ships code.
-    import_command = (
-        f"gaia skill import {shell_path(skill.directory)} --allow-experimental"
-    )
     logger.warning(
         "Refusing model-issued load of '%s': it ships tool(s) %s from the "
         "un-gated '%s' root",
         skill.name,
         ", ".join(skill.tool_names),
         skill.root,
+    )
+    if app:
+        return {
+            "status": "error",
+            "action": "load_skill",
+            "error_type": "SkillPermissionError",
+            "error": (
+                f"GAIA can't load '{skill.name}' because it includes unchecked "
+                f"Python tools ({', '.join(skill.tool_names)}). Choose a skill "
+                "that contains instructions only."
+            ),
+        }
+    import_command = (
+        f"gaia skill import {shell_path(skill.directory)} --allow-experimental"
     )
     return {
         "status": "error",
@@ -294,15 +319,15 @@ class SkillLibraryToolsMixin:
             self.skill_manager.reload()
             candidate = self.skill_manager.load(skill_name)
         except SkillError as exc:
-            return _failure("load_skill", exc)
+            return _failure("load_skill", exc, agent=self)
 
         if candidate.gaia.tools and candidate.root in CLAUDE_ROOTS:
-            return _refuse_ungated_code(candidate)
+            return _refuse_ungated_code(candidate, app=in_app(self))
 
         try:
             skill = self.load_skill(skill_name)
         except SkillError as exc:
-            return _failure("load_skill", exc)
+            return _failure("load_skill", exc, agent=self)
         # Tools the framework supplies for this skill register now, so the
         # unmet-tools warning below describes what the model can really call.
         activate = getattr(self, "_activate_extraction_skills", None)
@@ -380,10 +405,15 @@ class SkillLibraryToolsMixin:
             payload["deferred_tools"] = list(skill.tool_names)
             payload["warning"] = (
                 f"Skill '{skill.name}' is not yet trusted: {inert}. Its "
-                "instructions are loaded and usable. Tell the user this "
-                f"stays inert until they run {deferred_remedy(skill)} in "
-                "a terminal — do not claim it works."
+                "instructions are loaded and usable. "
             )
+            if in_app(self):
+                payload["warning"] += "Chat cannot enable this code."
+            else:
+                payload["warning"] += (
+                    f"Tell the user this stays inert until they run {deferred_remedy(skill)} "
+                    "in a terminal — do not claim it works."
+                )
 
         # What the model can call now, by name: "registered_tools: []" alone
         # reads as "no tools" for a skill that uses the agent's own.
@@ -474,7 +504,7 @@ class SkillLibraryToolsMixin:
                 # in by hand between turns must show up.
                 discovered = manager.reload()
             except SkillError as exc:
-                return _failure("list_skills", exc)
+                return _failure("list_skills", exc, agent=agent)
 
             loaded = set(agent.loaded_skills)
             skills = [
@@ -499,13 +529,21 @@ class SkillLibraryToolsMixin:
             folder = manager.withheld_project_folder()
             withheld = manager.withheld_project_skills(folder) if folder else []
             if withheld:
-                from gaia.skills.manager import untrusted_project_remedy
+                if in_app(agent):
+                    noun = "skill" if len(withheld) == 1 else "skills"
+                    payload["project_skills_withheld"] = (
+                        f"GAIA withheld {len(withheld)} project {noun} in {folder} "
+                        "because the folder is untrusted. Choose a skill from a "
+                        "trusted source."
+                    )
+                else:
+                    from gaia.skills.manager import untrusted_project_remedy
 
-                payload["project_skills_withheld"] = (
-                    f"{len(withheld)} skill(s) in {folder} are not listed: the "
-                    "user has not trusted that folder. If they ask for one, "
-                    f"tell them so; {untrusted_project_remedy(folder)}"
-                )
+                    payload["project_skills_withheld"] = (
+                        f"{len(withheld)} skill(s) in {folder} are not listed: the "
+                        "user has not trusted that folder. If they ask for one, "
+                        f"tell them so; {untrusted_project_remedy(folder)}"
+                    )
             hub_offered = getattr(agent, "model_features", FULL).skill_hub
             if not skills and hub_offered:
                 payload["hint"] = (
@@ -552,7 +590,7 @@ class SkillLibraryToolsMixin:
             try:
                 found = search_skills(query)
             except SkillError as exc:
-                return _failure("search_skill_hub", exc)
+                return _failure("search_skill_hub", exc, agent=agent)
 
             installed = set(agent.skill_manager.discover())
             entries: List[Dict[str, Any]] = []
@@ -600,9 +638,8 @@ class SkillLibraryToolsMixin:
             """Download a skill from the Agent Hub into ~/.gaia/skills.
 
             Installing does not activate it — call load_skill after. An
-            unsigned skill or a dangerous permission is refused; only the user
-            can approve those, in a terminal (`gaia skill install <name>
-            --allow-experimental` / `--yes`). Report that and stop. A skill
+            unsigned skill or a dangerous permission is refused. Chat cannot
+            grant those approvals. Report the refusal and stop. A skill
             that fails verification is refused for good: never get it
             another way (capture, fetch, download, or writing a copy).
 
@@ -651,13 +688,13 @@ class SkillLibraryToolsMixin:
                 SkillBundleMismatchError,
             ) as exc:
                 _failed_verification(agent).add(skill_name)
-                payload = _failure("install_skill", exc)
+                payload = _failure("install_skill", exc, agent=agent)
                 payload["error"] = (
                     f"{payload['error']} {failed_verification_message(skill_name)}"
                 )
                 return payload
             except SkillError as exc:
-                return _failure("install_skill", exc)
+                return _failure("install_skill", exc, agent=agent)
 
             payload: Dict[str, Any] = {
                 "status": "success",
@@ -705,9 +742,8 @@ class SkillLibraryToolsMixin:
             """Capture a skill from pasted SKILL.md text, a URL, or a local path into ~/.gaia/skills.
 
             The user approves first, and a BLOCK from the security audit
-            refuses the capture. Bundled code stays INERT until the user
-            runs `gaia skill promote <name>` — never claim those tools work
-            before that.
+            refuses the capture. Chat cannot enable bundled code. Never
+            claim those tools work before the user has approved the code.
 
             Args:
                 source: Pasted SKILL.md text, an http(s) URL, or a local path.
@@ -750,7 +786,7 @@ class SkillLibraryToolsMixin:
                     failed_verification=_failed_verification(agent),
                 )
             except SkillError as exc:
-                return _failure("capture_skill", exc)
+                return _failure("capture_skill", exc, agent=agent)
 
             payload: Dict[str, Any] = {
                 "status": "success",
@@ -765,18 +801,20 @@ class SkillLibraryToolsMixin:
                 ),
             }
             if result.has_code:
-                count = len(result.deferred_tools) or "its"
                 payload["deferred_tools"] = list(result.deferred_tools)
                 # State exactly what is withheld. Registration and binary grants
                 # are enforced; a bundled scripts/ file is still a file on disk
                 # that the shell tool can be asked to run, so calling it "inert"
                 # would be a promise this code does not keep.
+                remedy = (
+                    "Chat cannot enable this code."
+                    if in_app(agent)
+                    else f"To enable them, the user runs `gaia skill promote {result.name}` in a terminal."
+                )
                 payload["code_inert"] = (
-                    f"This skill's {count} tool(s) are NOT registered and its "
-                    "binary grants are withheld until the user runs "
-                    f"`gaia skill promote {result.name}` in a terminal. Its "
-                    "instructions load now; its tools do not work. Say exactly "
-                    "that — do not claim the tools work."
+                    "GAIA withheld this skill's binary grants. Bundled tools "
+                    f"were not registered. {remedy} Its instructions can load, "
+                    "but its tools do not work. Do not claim they work."
                 )
                 if result.has_scripts:
                     payload["scripts_warning"] = (
@@ -821,7 +859,7 @@ class SkillLibraryToolsMixin:
                 # installed.
                 result = _hub_remove(skill_name, manager=agent.skill_manager)
             except SkillError as exc:
-                return _failure("remove_skill", exc)
+                return _failure("remove_skill", exc, agent=agent)
 
             unloaded = agent.unload_skill(skill_name)
             return {

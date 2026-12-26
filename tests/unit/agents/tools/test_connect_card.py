@@ -434,7 +434,7 @@ def test_a_not_connected_line_always_says_where_to_connect(mail):
     itself must not leave the model to invent a remedy."""
     out = mail("agent_ui", {"google": {"scopes": [GMAIL_READONLY]}})("list_inbox")
     assert CONNECT_CARD_KEY not in out
-    assert "microsoft: not connected. It is connected under Settings > Connectors" in (
+    assert "microsoft: not connected. Open Settings > Connectors to connect it" in (
         out["error"]
     )
 

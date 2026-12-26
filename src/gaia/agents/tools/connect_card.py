@@ -13,8 +13,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
+from gaia.agents.base import surfaces
 from gaia.agents.base.tool_outcome import tool_result_dict
 from gaia.agents.base.verification import NOT_EXECUTED
+
+# Existing connector skills import all three from here.
+AGENT_UI = surfaces.AGENT_UI
+agent_surface = surfaces.agent_surface
+in_app = surfaces.in_app
 
 #: The card's render key, and its payload's ``kind``.
 CONNECT_CARD_KIND = "connect_account"
@@ -25,9 +31,6 @@ CONNECT_CARD_KEY = "connect_card"
 #: The accounts a card may offer. Any tool result can carry a card, so one
 #: naming anything else is dropped rather than drawn as a sign-in button.
 CONNECT_CARD_PROVIDERS = frozenset({"google", "microsoft", "microsoft_work"})
-
-#: The front-end that draws the card.
-AGENT_UI = "agent_ui"
 
 #: What the model is told in the Agent UI. The button is the remedy.
 CONNECT_BUTTON_NOTE = (
@@ -50,16 +53,6 @@ CONNECT_CARD_SUMMARY = "Needs a connected account"
 
 #: Where a fix lives when signing in is not it (a grant, a setup fault).
 CONNECTORS_SETTINGS = "Settings > Connectors"
-
-
-def agent_surface(agent: Any) -> Optional[str]:
-    """The front-end *agent* serves: "agent_ui", "tui", "cli", or None."""
-    return getattr(getattr(agent, "config", None), "surface", None)
-
-
-def in_app(agent: Any) -> bool:
-    """Whether *agent* serves one of the apps, where a command is no remedy."""
-    return agent_surface(agent) in (AGENT_UI, "tui")
 
 
 def connect_note(

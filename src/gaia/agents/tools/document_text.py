@@ -15,6 +15,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.agents.base.surfaces import in_app
 from gaia.agents.install_hints import missing_package_hint
 from gaia.utils.document_formats import (
     UNSUPPORTED_DOCUMENTS,
@@ -341,8 +342,7 @@ def _pdf_text(path: str) -> Tuple[str, Dict[str, Any]]:
         )
     except ImportError as e:
         raise ImportError(
-            "Reading PDF text requires pypdf. Install it with: "
-            'uv pip install -e ".[rag]"'
+            "Reading PDF text requires pypdf. " + missing_package_hint("pypdf")
         ) from e
     from gaia.rag.pdf_utils import (  # pylint: disable=import-outside-toplevel
         pdf_parse_limits,
@@ -396,8 +396,7 @@ def _xlsx_text(path: str) -> Tuple[str, Dict[str, Any]]:
         import openpyxl  # pylint: disable=import-outside-toplevel
     except ImportError as e:
         raise ImportError(
-            "Reading Excel text requires openpyxl. Install it with: "
-            'uv pip install -e ".[rag]"'
+            "Reading Excel text requires openpyxl. " + missing_package_hint("openpyxl")
         ) from e
 
     def load(data_only: bool):
@@ -489,6 +488,15 @@ def cached_document_text(host: Any, path: str) -> Tuple[str, Dict[str, Any]]:
     if entry is None:
         try:
             entry = extract_document_text(real)
+        except ImportError as e:
+            kind = document_type(real)
+            if not kind or not in_app(host):
+                raise
+            export = "CSV" if kind == "xlsx" else "plain text"
+            raise ImportError(
+                f"GAIA couldn't load the {kind.upper()} reader. "
+                f"Save a copy as {export} and attach it to this chat."
+            ) from e
         except DocumentTooLong as too_long:
             # Kept too: finding out again means parsing a million characters.
             entry = too_long
@@ -585,7 +593,16 @@ def read_html_text(
         try:
             text = html_page_text(real)
         except (ImportError, ValueError) as e:
-            return {"status": "error", "file_path": path, "error": f"{e} {how_raw}"}
+            reason = (
+                "GAIA couldn't load the HTML reader."
+                if isinstance(e, ImportError) and in_app(host)
+                else str(e)
+            )
+            return {
+                "status": "error",
+                "file_path": path,
+                "error": f"{reason} {how_raw}",
+            }
     cache[key] = text
     while len(cache) > _CACHE_ENTRIES:
         cache.pop(next(iter(cache)))

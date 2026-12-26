@@ -5281,9 +5281,18 @@ TEST_F(GaiacppSidecar, ADaemonThatCantStartTheServerLetsTheAppOfferItsStart) {
     EXPECT_EQ(last.value("failed", false), true) << last.dump();
     EXPECT_EQ(last.value("failure", ""), "model_server_down") << last.dump();
     const std::string answer = last.value("answer", "");
-    EXPECT_NE(answer.find("lemond exited with code 3"), std::string::npos) << answer;
-    EXPECT_EQ(answer.find("gaia daemon start"), std::string::npos) << "the daemon is running: " << answer;
-    EXPECT_EQ(daemon.calls, 1);
+    EXPECT_NE(answer.find("HTTP 503"), std::string::npos) << answer;
+    EXPECT_NE(answer.find("Press Start the model server below"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("gaia daemon"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("daemon.log"), std::string::npos) << answer;
+
+    Turn cli(port_, queryBody("run-start-cli", "hello?", {{"surface", "cli"}}));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    const auto diagnostic = cli.events().back().value("answer", "");
+    EXPECT_NE(diagnostic.find("lemond exited with code 3"), std::string::npos) << diagnostic;
+    EXPECT_NE(diagnostic.find("gaia daemon status"), std::string::npos) << diagnostic;
+    EXPECT_NE(diagnostic.find("daemon.log"), std::string::npos) << diagnostic;
+    EXPECT_EQ(daemon.calls, 2);
     EXPECT_EQ(mock().requestCount(), 0);
 }
 

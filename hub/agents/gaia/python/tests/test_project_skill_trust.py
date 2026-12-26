@@ -6,7 +6,7 @@ A cloned repo's skills are its author's instructions. gaiacpp leaves the
 project's skill root out unless ``project_trust.json`` says ``trusted``
 (``SkillLibrary::defaultRoots``); a declined folder and one never asked about
 both answer "no such skill". The flagship matches that in ``list_skills`` and
-``load_skill``, and tells the model how the user can trust the folder. Skills
+``load_skill``, and explains the trust requirement for the current surface. Skills
 from GAIA itself and from ``~/.gaia/skills`` are not the repo's, so trust does
 not touch them.
 
@@ -61,12 +61,19 @@ def _refused(agent, folder):
     assert result["status"] == "error", result
     assert result["error_type"] == "SkillNotFoundError"
     assert str(folder) in result["error"]
-    assert "gaia trust add" in result["error"]
     assert "demo" not in agent.loaded_skills
     assert BODY not in agent._prompt_text()
     listing = _tool(agent, "list_skills")
     assert "demo" not in {s["name"] for s in listing["skills"]}
-    assert "gaia trust add" in listing["project_skills_withheld"]
+    withheld = listing["project_skills_withheld"]
+    assert str(folder) in withheld
+    if agent.config.surface == "agent_ui":
+        assert "withheld 1 project skill" in withheld
+        assert "untrusted" in withheld and "untrusted" in result["error"]
+        assert "gaia trust add" not in str(listing) + str(result)
+    else:
+        assert "gaia trust add" in result["error"]
+        assert "gaia trust add" in withheld
 
 
 def test_a_trusted_folder_s_skill_is_listed_and_loads(repo, flagship):
@@ -78,9 +85,13 @@ def test_a_trusted_folder_s_skill_is_listed_and_loads(repo, flagship):
     assert BODY in agent._prompt_text()
 
 
-def test_a_declined_folder_s_skill_is_not_found_and_names_the_fix(repo, flagship):
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+def test_a_declined_folder_s_skill_is_not_found_and_names_the_fix(
+    repo, flagship, surface
+):
     remember_folder_trust(repo, DECLINED)
     agent, _model, _doc = flagship
+    agent.config.surface = surface
     _refused(agent, repo)
 
 

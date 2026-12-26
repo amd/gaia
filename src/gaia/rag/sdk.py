@@ -503,6 +503,11 @@ _EMBEDDER_SWAP = _EmbedderSwapLock()
 EMBEDDER_RELEASE_DELAY_S = 20.0
 
 
+CLI_EMBEDDER_DOWNLOAD_HINT = (
+    f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+)
+
+
 class _MissingEmbedderError(RuntimeError):
     """The server answered but didn't list the requested model as downloaded."""
 
@@ -518,7 +523,7 @@ def _require_downloaded_embedder(client: Any, model: str) -> None:
         # caller's base_url can point at a different server than setup uses.
         hint = "Download it in that server's Model Manager."
         if model in EMBEDDER_MODELS and client.base_url == resolve_lemonade_base_url():
-            hint = f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+            hint = CLI_EMBEDDER_DOWNLOAD_HINT
         raise _MissingEmbedderError(
             f"The embedding model {model} isn't downloaded on this Lemonade server. "
             f"{hint}"

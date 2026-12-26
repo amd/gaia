@@ -205,6 +205,11 @@ def test_invalid_skill_is_reported_not_silently_dropped(roots):
     errors = manager.discovery_errors
     assert len(errors) == 1
     assert "broken" in next(iter(errors))
+    with pytest.raises(SkillNotFoundError) as exc:
+        manager.load("broken")
+    assert "gaia skill list" in str(exc.value)
+    assert "couldn't read 1 skill folder" in exc.value.app_message
+    assert "gaia skill" not in exc.value.app_message
 
 
 def test_invalid_claude_import_warns_once_and_is_tagged_as_import(roots):
@@ -372,6 +377,8 @@ def test_an_untrusted_project_adds_no_skills_and_no_plugin_settings(
     with pytest.raises(SkillNotFoundError) as exc:
         manager.load("demo")
     assert str(project) in str(exc.value) and "gaia trust add" in str(exc.value)
+    assert "untrusted" in exc.value.app_message
+    assert "gaia trust add" not in exc.value.app_message
     with pytest.raises(SkillNotFoundError, match="gaia skill create"):
         manager.load("nothing-like-it")
 

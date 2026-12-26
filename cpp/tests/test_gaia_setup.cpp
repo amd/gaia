@@ -171,10 +171,16 @@ protected:
                     {"api_version", apiVersion}, {"service", "gaia-daemon"}}
                    .dump();
     }
+    std::string appMessage;
     std::string failure() {
         try {
             start();
         } catch (const GaiaServerStartFailed& e) {  // the sidecar maps this type to model_server_down
+            appMessage = e.appMessage;
+            EXPECT_EQ(appMessage.find("gaia daemon"), std::string::npos) << appMessage;
+            EXPECT_EQ(appMessage.find("daemon.log"), std::string::npos) << appMessage;
+            EXPECT_EQ(appMessage.find("state.json"), std::string::npos) << appMessage;
+            EXPECT_EQ(appMessage.find(home_.u8string()), std::string::npos) << appMessage;
             return e.what();
         }
         ADD_FAILURE() << "a daemon that can't start the server must stop the run";
@@ -221,6 +227,7 @@ TEST_F(DaemonStart, AServerThatFailsToStartSaysWhyAndWhereToLook) {
     const std::string e = failure();
     EXPECT_NE(e.find("the GAIA daemon couldn't start it: lemond exited with code 3."), std::string::npos) << e;
     EXPECT_NE(e.find("Try again in a moment"), std::string::npos) << e;
+    EXPECT_NE(appMessage.find("Press Start the model server below"), std::string::npos) << appMessage;
     EXPECT_NE(e.find((home_ / "host" / "daemon.log").u8string()), std::string::npos) << e;
     EXPECT_EQ(e.find("gaia daemon start"), std::string::npos) << "the daemon is already running: " << e;
 }
@@ -230,6 +237,7 @@ TEST_F(DaemonStart, ARefusalThatWontPassIsNotToldToRetry) {
     runDaemon(409, R"({"detail": "GAIA does not run its own Lemonade Server"})", ownPid());
     const std::string e = failure();
     EXPECT_NE(e.find("GAIA does not run its own Lemonade Server."), std::string::npos) << e;
+    EXPECT_NE(appMessage.find("HTTP 409"), std::string::npos) << appMessage;
     EXPECT_EQ(e.find("Try again"), std::string::npos) << e;
     EXPECT_NE(e.find("gaia daemon status"), std::string::npos) << e;
 }
@@ -238,6 +246,7 @@ TEST_F(DaemonStart, AnUnreadableReplyStillNamesTheStatus) {
     installStopped(41999);
     runDaemon(500, "<html>oops</html>", ownPid());
     EXPECT_NE(failure().find("couldn't start it: HTTP 500."), std::string::npos);
+    EXPECT_NE(appMessage.find("Settings > Models > Setup"), std::string::npos) << appMessage;
 }
 
 TEST_F(DaemonStart, ADaemonTooOldToStartLemonadeIsNamedNotCalled) {
@@ -246,6 +255,7 @@ TEST_F(DaemonStart, ADaemonTooOldToStartLemonadeIsNamedNotCalled) {
     const std::string e = failure();
     EXPECT_EQ(calls_, 0);
     EXPECT_NE(e.find("gaia daemon restart"), std::string::npos) << e;
+    EXPECT_NE(appMessage.find("Quit GAIA"), std::string::npos) << appMessage;
 }
 
 TEST_F(DaemonStart, ADaemonThatDoesNotAnswerIsReported) {
@@ -253,6 +263,7 @@ TEST_F(DaemonStart, ADaemonThatDoesNotAnswerIsReported) {
     writeInstance(1, ownPid());  // nothing listens on port 1
     const std::string e = failure();
     EXPECT_NE(e.find("didn't answer when asked to start it"), std::string::npos) << e;
+    EXPECT_NE(appMessage.find("didn't answer"), std::string::npos) << appMessage;
     EXPECT_NE(e.find("gaia daemon status"), std::string::npos) << e;
 }
 
@@ -267,6 +278,7 @@ TEST_F(DaemonStart, AStartThatLeavesNoRunningServerIsAnError) {
     ASSERT_TRUE(testsupport::waitListening(srv_));
     writeInstance(port, ownPid());
     EXPECT_NE(failure().find("names no running server"), std::string::npos);
+    EXPECT_NE(appMessage.find("after startup"), std::string::npos) << appMessage;
 }
 
 TEST_F(DaemonStart, GaiaDaemonHomeNamesTheDaemon) {

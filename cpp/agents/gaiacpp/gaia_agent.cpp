@@ -3229,11 +3229,19 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 " tool. Start a regular GAIA chat to research a topic.");
         }
         if (!skills_ || !options_.skills) {
+            if (appSurface_ == "agent_ui") {
+                throw std::runtime_error("Research needs skills, which are off for this chat. "
+                                         "You can still ask about the topic in regular chat.");
+            }
             throw std::runtime_error(
                 "Research needs the research-report skill, and skills are off for this run (--no-skills).");
         }
         skills_->refresh();
         if (!skills_->isLoaded("research-report") && !skills_->loadSkill("research-report")) {
+            if (appSurface_ == "agent_ui") {
+                throw std::runtime_error("Research couldn't load the research-report skill. "
+                                         "Check Settings > Abilities > Skills or ask about the topic in regular chat.");
+            }
             throw std::runtime_error(
                 "Research needs the research-report skill, and it could not be loaded. "
                 "Install it with `gaia skill install research-report`.");
@@ -3259,6 +3267,16 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // The desktop has no gaia command. Give the model the remedy this chat actually offers.
+    if (appSurface_ == "agent_ui" && name == "forget_everything" && result.is_object() &&
+        result.value("status", "") == "cleared") {
+        std::string message = "Erased everything GAIA remembered about you and your chats, past conversations "
+                              "included. Lessons learned for skills are kept. ";
+        if (featureAvailable("undo_skill_changes") && tools().isListed("undo_skill_changes")) {
+            message += "To undo learned changes to a skill, ask in chat and name the skill. ";
+        }
+        result["message"] = message + "Chats in the sidebar, including this one, stay until you delete them there.";
+    }
     if (name == "unload_skill" && result.is_object() && result.value("status", "") == "success") {
         skillMatchNote_.clear();
         rebuildSystemPrompt();

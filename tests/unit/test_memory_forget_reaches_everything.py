@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -67,6 +68,16 @@ def test_forget_everything_takes_sensitive_rows_and_past_conversations(store):
     assert store._conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0] == 0
     assert store._conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
     assert _tool("search_past_conversations")(query="Lisbon")["count"] == 0
+
+
+@pytest.mark.parametrize("surface", ["agent_ui", "tui"])
+def test_forget_everything_explains_what_remains_in_apps(store, surface):
+    host = _Host(store, [])
+    host.config = SimpleNamespace(surface=surface)
+    message = _tool("forget_everything")()["message"]
+    assert "Lessons learned for skills are kept" in message
+    assert "Chats in the sidebar" in message
+    assert "gaia skill" not in message and "terminal" not in message
 
 
 def test_forget_everything_reply_names_only_the_lesson_reset_command(store):

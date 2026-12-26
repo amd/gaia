@@ -8,6 +8,9 @@ skill's own tool for that file; a .pptx could not be read at all; and an HTML
 file came back as markup several times the size of its text.
 """
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 
 from gaia.agents.base.completion import CompletionEvidence
@@ -257,8 +260,6 @@ def test_a_pptx_can_be_read_by_line_range(read_file, tmp_path):
 def test_without_python_pptx_the_error_says_how_to_get_it(
     read_file, tmp_path, monkeypatch
 ):
-    import sys
-
     path = _deck(tmp_path / "deck.pptx")
     monkeypatch.setitem(sys.modules, "pptx", None)
 
@@ -267,6 +268,29 @@ def test_without_python_pptx_the_error_says_how_to_get_it(
     assert result["status"] == "error"
     assert "requires python-pptx" in result["error"]
     assert missing_package_hint("python-pptx") in result["error"]
+
+
+@pytest.mark.parametrize(
+    "suffix,module,alternative",
+    [
+        ("pdf", "pypdf.errors", "plain text"),
+        ("xlsx", "openpyxl", "CSV"),
+        ("pptx", "pptx", "plain text"),
+        ("html", "bs4", "raw=true"),
+    ],
+)
+def test_missing_readers_offer_an_in_app_alternative(
+    host, tmp_path, monkeypatch, suffix, module, alternative
+):
+    path = tmp_path / f"document.{suffix}"
+    path.write_bytes(b"x")
+    monkeypatch.setitem(sys.modules, module, None)
+    host.config = SimpleNamespace(surface="agent_ui")
+    result = host.read_file(str(path))
+    assert result["status"] == "error"
+    assert alternative in result["error"]
+    assert "pip" not in result["error"]
+    assert "gaia " not in result["error"]
 
 
 def test_a_file_that_is_not_a_presentation_says_so(read_file, tmp_path):

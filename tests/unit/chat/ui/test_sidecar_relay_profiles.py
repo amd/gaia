@@ -336,9 +336,9 @@ class TestGaiaDispatch:
     def test_gaiacpps_start_gaia_remedy_is_reworded_inside_the_open_app(
         self, monkeypatch
     ):
-        """ "Open GAIA" is no remedy in the app; the hint names its Start button."""
+        """A readiness status has no Start button while the chat still runs."""
         from gaia.llm.surface_hints import (
-            AGENT_UI_SERVER_RESTART_HINT,
+            AGENT_UI_OWN_SERVER_START_HINT,
             NATIVE_SERVER_START_HINT,
         )
 
@@ -355,8 +355,34 @@ class TestGaiaDispatch:
 
         message = handler.events[0]["message"]
         assert "GAIA's model server isn't running" in message
-        assert AGENT_UI_SERVER_RESTART_HINT in message
+        assert AGENT_UI_OWN_SERVER_START_HINT in message
+        assert "Start the model server below" not in message
         assert "gaia daemon start" not in message and "Open GAIA" not in message
+
+    def test_python_readiness_does_not_pass_through_the_host_command(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from gaia.agents.base.readiness import start_advice
+        from gaia.llm.surface_hints import AGENT_UI_OWN_SERVER_START_HINT
+
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_launcher.describe_start_hint",
+            lambda: SimpleNamespace(instruction="Run host-specific launcher"),
+        )
+        hint = f"The local Lemonade Server is not reachable. {start_advice()}"
+        assert "gaia daemon start" in hint
+        body = self._init_body(reachable=False, hint=hint)
+        _, calls = self._patch(monkeypatch, _FakeHandle(init_result=(503, body)))
+        handler = _FakeSSEHandler()
+        request = ChatRequest(session_id="s1", message="hi", agent_type="gaia")
+
+        _dispatch_sidecar_query(handler, request, [], "m", "gaia")
+
+        assert len(calls) == 1
+        message = handler.events[0]["message"]
+        assert "not reachable" in message and AGENT_UI_OWN_SERVER_START_HINT in message
+        assert "Start the model server below" not in message
+        assert "host-specific launcher" not in message and "gaia daemon" not in message
 
     def test_a_missing_model_still_blocks(self, monkeypatch):
         """Not a false negative: the server answered and said the model is not
@@ -454,7 +480,12 @@ class TestGaiaDispatch:
 
     def test_an_incompatible_lemonade_still_blocks(self, monkeypatch):
         body = self._init_body(
-            reachable=True, compatible=False, hint="Lemonade 10.1 is too old"
+            reachable=True,
+            compatible=False,
+            hint=(
+                "Lemonade 10.1 is older than the required 10.2. Upgrade Lemonade "
+                "Server (see https://lemonade-server.ai or run `gaia init`), then re-check."
+            ),
         )
         _, calls = self._patch(monkeypatch, _FakeHandle(init_result=(503, body)))
         handler = _FakeSSEHandler()
@@ -464,6 +495,10 @@ class TestGaiaDispatch:
 
         assert calls == []
         assert handler.events[0]["type"] == "agent_error"
+        detail = handler.events[0]["content"]
+        assert "10.1 is older than the required 10.2" in detail
+        assert detail.count("Settings > Models > Setup") == 1
+        assert "gaia init" not in detail
 
     def test_unknown_agent_fails_loudly(self, monkeypatch):
         self._patch(monkeypatch, _FakeHandle())

@@ -119,7 +119,10 @@ GaiaServer startStoppedGaiaServer(GaiaServer s);
 
 /// A running GAIA daemon couldn't start GAIA's stopped server.
 struct GaiaServerStartFailed : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    GaiaServerStartFailed(const std::string& diagnostic, std::string app)
+        : std::runtime_error(diagnostic), appMessage(std::move(app)) {}
+    // what() carries the daemon detail and local log path for the terminal and logs.
+    std::string appMessage;
 };
 
 /// True when `url` is on the user's own server: lemonade_mode "external" picks the server
