@@ -858,11 +858,12 @@ bool sameSubjectEntity(const std::optional<std::string>& target, const std::opti
     return userTagName(gaia::detail::trimAllSpace(low.substr(colon + 1)));
 }
 
+const std::set<std::string> kNegationWords = {"not", "no", "never", "none", "neither", "nor", "without"};
+
 // Python's _negates: `text` denies the fact its `shared` stems state when a negation comes
 // before those stems have all been said ("ochre, not teal" denies teal; "allergic to mango,
 // so no mango lassi" does not).
 bool deniesShared(const std::string& text, const std::set<std::string>& shared) {
-    static const std::set<std::string> negation = {"not", "no", "never", "none", "neither", "nor", "without"};
     std::string low = gaia::detail::lowerAscii(text);
     for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
         for (auto at = low.find(curly); at != std::string::npos; at = low.find(curly, at + 1)) low.replace(at, 3, "'");
@@ -881,45 +882,161 @@ bool deniesShared(const std::string& text, const std::set<std::string>& shared) 
         const std::string word = low.substr(i, j - i);
         i = j;
         if (left.empty()) return false;
-        if (negation.count(word) || gaia::detail::endsWith(word, "n't")) return true;
+        if (kNegationWords.count(word) || gaia::detail::endsWith(word, "n't")) return true;
         for (const auto& stem : contentStems(word)) left.erase(stem);
     }
     return false;
 }
 
-// Whether a fact the user stated as a correction replaces `existing`: the same subject, at
-// least two shared stems covering half of the shorter statement, a word of its own (the new
-// value), and either a word of the entry's it drops (the old value) or a denial of what they
-// share ("ochre, not teal"). So a correction that only restates part of an entry leaves it
-// standing, and so does a fact that extends one ("my daughter is allergic to peanuts too" for
-// "allergic to peanuts"). Mirrors Python's correction_score.
+using CorrectionWords = std::vector<std::string>;
+
+// Keep full names, signs and codes in order. Four-letter stems lose the subject.
+CorrectionWords correctionWords(const std::string& text) {
+    std::istringstream input(gaia::detail::lowerAscii(text));
+    CorrectionWords words;
+    for (std::string word; input >> word;) {
+        const size_t start = word.find_first_not_of(".,:;!?");
+        if (start == std::string::npos) continue;
+        word = word.substr(start, word.find_last_not_of(".,:;!?") - start + 1);
+        if (word == "the" || word == "my" || word == "user" || word == "user's" || word == "now") continue;
+        if (words.empty() && (word == "actually" || word == "correction" || word == "update" || word == "remember"))
+            continue;
+        if ((word == "am" || word == "pm") && !words.empty() && std::isdigit(static_cast<unsigned char>(words.back().back())))
+            words.back() += word;
+        else
+            words.push_back(word);
+    }
+    return words;
+}
+
+CorrectionWords withoutIs(CorrectionWords words) {
+    words.erase(std::remove(words.begin(), words.end(), "is"), words.end());
+    return words;
+}
+
+// Keep the complete qualifier in "liked by Sam" or "for Dr Pat".
+CorrectionWords trailingSubject(const CorrectionWords& words) {
+    auto start = words.end();
+    for (size_t i = words.size(); i > 1; --i) {
+        const auto& word = words[i - 2];
+        if (word == "is" || word == "are" || word == "uses" || word == "runs" ||
+            word == "moved" || word == "lives") break;
+        if (word == "by" || word == "for" || word == "with" || word == "about") start = words.begin() + (i - 2);
+    }
+    return {start, words.end()};
+}
+
+bool changedValue(const CorrectionWords& fresh, const CorrectionWords& old, bool ordinary) {
+    if (fresh.empty() || old.empty()) return false;
+    const auto moved = std::find(fresh.begin(), fresh.end(), "moved");
+    if (ordinary && moved != fresh.end() && moved != fresh.begin() && fresh.end() - moved > 2 && moved[1] == "to") {
+        const auto start = old.begin() + (old.front() == "next" ? 1 : 0);
+        const auto n = moved - fresh.begin();
+        if (old.end() - start < n + 2 || !std::equal(fresh.begin(), moved, start)) return false;
+        if (trailingSubject(fresh) != trailingSubject(old)) return false;
+        return (start[n] == "lives" && start[n + 1] == "in") ||
+               (start[n] == "is" && std::isdigit(static_cast<unsigned char>(start[n + 1][0])) &&
+                std::isdigit(static_cast<unsigned char>(moved[2][0])));
+    }
+    const auto left = withoutIs(fresh), right = withoutIs(old);
+    if (left.size() == right.size() && left.size() > 1) {
+        const auto diff = std::mismatch(left.begin(), left.end(), right.begin());
+        if (diff.first != left.end() && std::equal(diff.first + 1, left.end(), diff.second + 1)) {
+            const auto& a = *diff.first;
+            const auto& b = *diff.second;
+            // Only an otherwise identical clock statement can match on a single stem.
+            if (a.find(':') != std::string::npos || b.find(':') != std::string::npos) {
+                static const std::regex clock(R"((?:[01]?[0-9]|2[0-3]):[0-5][0-9]|(?:0?[1-9]|1[0-2]):[0-5][0-9][ap]m)");
+                if (!std::regex_match(a, clock) || !std::regex_match(b, clock) ||
+                    (a.back() == 'm') != (b.back() == 'm') ||
+                    a.substr(a.find_first_not_of('0')) == b.substr(b.find_first_not_of('0'))) return false;
+                for (auto it = left.begin(); it != diff.first; ++it) {
+                    if (!contentStems(*it).empty()) return true;
+                }
+                return false;
+            }
+            if (!ordinary) return false;
+            if (diff.first + 1 == left.end()) return trailingSubject(fresh).empty() && trailingSubject(old).empty();
+            return a.find_first_not_of("0123456789") == std::string::npos &&
+                   b.find_first_not_of("0123456789") == std::string::npos && diff.first[1] == "with" &&
+                   (std::find(left.begin(), diff.first, "uses") != diff.first ||
+                    std::find(left.begin(), diff.first, "runs") != diff.first);
+        }
+    }
+    // A named value can span two words ("default editor is VS Code").
+    const auto is = std::find(fresh.begin(), fresh.end(), "is");
+    if (!ordinary || is == fresh.begin() || is == fresh.end()) return false;
+    const auto n = is - fresh.begin() + 1;
+    const auto size = static_cast<size_t>(n);
+    return std::min(fresh.size(), old.size()) == size + 1 && std::max(fresh.size(), old.size()) == size + 2 &&
+           std::equal(fresh.begin(), is + 1, old.begin()) &&
+           trailingSubject(fresh).empty() && trailingSubject(old).empty() &&
+           std::none_of(is + 1, fresh.end(), [](const auto& w) { return kNegationWords.count(w); }) &&
+           std::none_of(old.begin() + n, old.end(), [](const auto& w) { return kNegationWords.count(w); });
+}
+
+bool deniesSameFact(const CorrectionWords& fresh, const CorrectionWords& old) {
+    auto after = withoutIs(fresh);
+    const auto before = withoutIs(old);
+    if (after.size() >= 4 && after[after.size() - 2] == "not") {
+        const auto denied = after.back();
+        after.resize(after.size() - 3);
+        after.push_back(denied);
+        if (before == after) return true;
+        std::rotate(after.begin(), after.end() - 1, after.end());
+        return before == after;
+    }
+    after.erase(std::remove_if(after.begin(), after.end(), [](const auto& word) {
+        return word == "not" || word == "no" || word == "longer" || word == "anymore";
+    }), after.end());
+    return before == after;
+}
+
+// An hour and its minutes are one value when ranking a changed appointment.
+std::set<std::string> correctionStems(const std::string& text) {
+    if (text.find(':') == std::string::npos) return contentStems(text);
+    std::string joined = text;
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    for (size_t i = 1; i + 2 < text.size(); ++i) {
+        if (text[i] == ':' && digit(text[i - 1]) && digit(text[i + 1]) && digit(text[i + 2])) joined[i] = 'h';
+    }
+    return contentStems(joined);
+}
+
+// Rank only replacements with the same subject, as in Python's correction_score.
 std::optional<std::pair<size_t, double>> correctionScore(const std::string& fact, const std::string& existing) {
-    const std::set<std::string> fresh = contentStems(fact), old = contentStems(existing);
+    // Correction cues like "actually" and "now" must not break a tie.
+    const auto after = correctionWords(fact), before = correctionWords(existing);
+    const auto fresh = correctionStems(gaia::detail::join(after, " "));
+    const auto old = correctionStems(gaia::detail::join(before, " "));
     if (fresh.empty() || old.empty()) return std::nullopt;
     std::set<std::string> shared;
     for (const auto& w : fresh) {
         if (old.count(w)) shared.insert(w);
     }
     const size_t smaller = std::min(fresh.size(), old.size());
-    if (shared.size() < 2 || 2 * shared.size() < smaller) return std::nullopt;
-    if (shared.size() == fresh.size()) return std::nullopt;  // says no more than the entry
-    if (shared.size() == old.size() && !(deniesShared(fact, shared) && !deniesShared(existing, shared))) {
-        return std::nullopt;  // extends the entry, it corrects nothing
-    }
+    if (shared.empty()) return std::nullopt;
+    const bool overlap = shared.size() >= 2 && 2 * shared.size() >= smaller;
+    if (!overlap && (fact.find(':') == std::string::npos || existing.find(':') == std::string::npos)) return std::nullopt;
+    const bool ordinary = overlap && shared.size() < smaller;
+    if (!changedValue(after, before, ordinary) &&
+        !(overlap && shared.size() == old.size() && old.size() < fresh.size() && deniesShared(fact, shared) &&
+          !deniesShared(existing, shared) && deniesSameFact(after, before))) return std::nullopt;
     const double larger = static_cast<double>(std::max(fresh.size(), old.size()));
     return std::make_pair(shared.size(), static_cast<double>(shared.size()) / larger);
 }
 
-// Retires the live entries a correction replaces: the best-overlapping ones about the same
-// subject (facts and preferences are one pool, every other category its own) get
-// superseded_by = `newId`. Returns them as they were, for the tool result.
+// Retire the best match in the same context, including other wordings of that
+// value. If different values tie, they all stay live. Facts and preferences
+// share a pool. Return the original entries for the tool result.
 std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId, const std::string& content,
                                          const std::string& category, const std::string& entity,
                                          const std::string& now) {
     std::vector<std::string> kinds{category};
     if (category == "fact" || category == "preference") kinds = {"fact", "preference"};
     std::string sql = std::string("SELECT ") + kEntryCols +
-                      " FROM knowledge k WHERE k.id != ? AND k.superseded_by IS NULL AND k.category IN (";
+                      " FROM knowledge k WHERE k.id != ? AND k.context = 'global' AND k.superseded_by IS NULL"
+                      " AND k.category IN (";
     for (size_t i = 0; i < kinds.size(); ++i) sql += i ? ", ?" : "?";
     sql += ")";
     auto s = db.prepare(sql);
@@ -941,11 +1058,25 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
     for (const auto& [score, e] : scored) best = std::max(best, score);
     std::vector<MemoryEntry> retired;
     for (auto& [score, e] : scored) {
-        if (score != best) continue;
+        if (score == best) retired.push_back(std::move(e));
+    }
+    // Several wordings of one value can tie. Distinct values (e.g. two
+    // appointments at different times) need clarification before any write.
+    if (retired.size() > 1) {
+        const auto wording = [](const MemoryEntry& entry) {
+            auto words = withoutIs(correctionWords(entry.content));
+            std::sort(words.begin(), words.end());
+            return words;
+        };
+        const auto first = wording(retired.front());
+        for (size_t i = 1; i < retired.size(); ++i) {
+            if (wording(retired[i]) != first) return {};
+        }
+    }
+    for (const auto& e : retired) {
         db.prepare("UPDATE knowledge SET superseded_by = ?, updated_at = ? WHERE id = ? AND superseded_by IS NULL")
             .bindAll(newId, now, e.id)
             .execute();
-        retired.push_back(std::move(e));
     }
     return retired;
 }

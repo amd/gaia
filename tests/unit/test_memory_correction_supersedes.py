@@ -197,6 +197,175 @@ def test_a_correction_leaves_facts_on_other_subjects_alone(store):
     assert "Dentist is Dr Smith on Main Street" in live
 
 
+@pytest.mark.parametrize(
+    "first,said,second",
+    [
+        (
+            "The CPU uses build-32",
+            "Update: the GPU uses build-64",
+            "The GPU uses build-64",
+        ),
+        ("Sam likes coffee", "Actually Pat likes coffee", "Pat likes coffee"),
+        (
+            "Coffee is liked by Sam",
+            "Actually, coffee is liked by Pat",
+            "Actually, coffee is liked by Pat",
+        ),
+        (
+            "Build-32 is used by the CPU",
+            "Update: Build-32 is used by the GPU",
+            "Build-32 is used by the GPU",
+        ),
+        (
+            "The green tickets are for Dr Sam",
+            "Actually, the green tickets are for Dr Pat",
+            "The green tickets are for Dr Pat",
+        ),
+        (
+            "The project release is about Alpha",
+            "Update: the project release is about Beta",
+            "The project release is about Beta",
+        ),
+        (
+            "The weekly meeting is with Oliver",
+            "Actually the weekly meeting is with Anna",
+            "The weekly meeting is with Anna",
+        ),
+        (
+            "Dentist appointment is 14 January for Sam",
+            "Correction: dentist appointment moved to 21 January for Pat",
+            "Dentist appointment moved to 21 January for Pat",
+        ),
+        (
+            "Dentist appointment is 14 January with Dr Sam",
+            "Correction: dentist appointment moved to 21 January",
+            "Dentist appointment moved to 21 January",
+        ),
+        (
+            "Sister Ana lives in Porto",
+            "Actually my sister Ana moved to Braga with Pat",
+            "Sister Ana moved to Braga with Pat",
+        ),
+        (
+            "Team Alpha uses build-32",
+            "Update: Team Alpine uses build-64",
+            "Team Alpine uses build-64",
+        ),
+        (
+            "Анна likes coffee",
+            "Actually Иван likes coffee now",
+            "Иван likes coffee now",
+        ),
+        (
+            "Allergic to peanuts",
+            "Actually, my daughter is not allergic to peanuts",
+            "Daughter is not allergic to peanuts",
+        ),
+        (
+            "Morning standup is at 9:05",
+            "Evening standup is now at 10:15",
+            "Evening standup is now at 10:15",
+        ),
+    ],
+)
+def test_changing_the_subject_preserves_the_other_fact(store, first, said, second):
+    host = _Host(store)
+    original = _remember(host, f"Remember: {first}", first)
+    result = _remember(host, said, second)
+    assert result["status"] == "stored"
+    assert "replaced" not in result
+    assert sorted(_live(store)) == sorted([first, second])
+    assert store.get_item(original["knowledge_id"])["superseded_by"] is None
+    assert store.forget_with_copies(result["knowledge_id"])
+    assert _live(store) == [first]
+
+
+@pytest.mark.parametrize("second", ["My standup is now at 10:15", "Standup at 10:15"])
+def test_a_new_standup_time_retires_only_the_previous_time(store, second):
+    host = _Host(store)
+    first = "My standup is at 9:05"
+    other = "My team standup is at 10:15"
+    original = _remember(host, "Remember my standup is at 9:05", first)
+    _remember(host, "Remember my team standup is at 10:15", other)
+    result = _remember(host, "My standup is now at 10:15", second)
+    assert [row["content"] for row in result["replaced"]] == [first]
+    assert sorted(_live(store, "standup")) == sorted([second, other])
+    assert (
+        store.get_item(original["knowledge_id"])["superseded_by"]
+        == result["knowledge_id"]
+    )
+    assert store.forget_with_copies(result["knowledge_id"])
+    assert store.get_item(original["knowledge_id"]) is None
+    assert _live(store) == [other]
+
+
+def test_only_a_clock_change_can_use_one_shared_stem():
+    assert correction_score("Standup is now at 10:15", "Standup is at 9:05")
+    assert correction_score("Standup at 14:30", "Standup at 9:05")
+    assert correction_score("Standup room is red", "Standup room is green")
+    assert correction_score("Standup is late", "Standup is early") is None
+    assert correction_score("Standup at 99:99", "Standup at 9:05") is None
+    assert correction_score("Meeting at 10:15", "Standup at 9:05") is None
+    assert correction_score("Sam likes coffee", "Pat likes coffee") is None
+    assert correction_score("09:05 train to London", "10:15 train to London") is None
+    assert correction_score("Standup at 09:05", "Standup at 9:05") is None
+    assert correction_score("Standup at 9:05 pm", "Standup at 9:05") is None
+    assert correction_score("Standup at 9:05 pm", "Standup at 9:05 am")
+    assert correction_score("Standup at 10:15 on Monday", "Standup at 9:05 on Monday")
+    assert (
+        correction_score("Standup at 10:15 on Tuesday", "Standup at 9:05 on Monday")
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("The CPU uses build-32", "The CPU uses build-64"),
+        ("The build for the CPU is build-32", "The build for the CPU is build-64"),
+        (
+            "Next dentist appointment is 14 January at 3:00pm",
+            "Dentist appointment moved to 21 January at 10:00am",
+        ),
+        (
+            "Dentist appointment is 14 January for Sam",
+            "Dentist appointment moved to 21 January for Sam",
+        ),
+        ("My default editor is Vim", "My default editor is VS Code now"),
+        ("Project uses React 18 with webpack", "Project uses React 19 with webpack"),
+    ],
+)
+def test_a_changed_value_for_the_same_subject_still_replaces_it(store, first, second):
+    host = _Host(store)
+    _remember(host, f"Remember {first}", first)
+    result = _remember(host, f"Update: {second}", second)
+    assert [row["content"] for row in result["replaced"]] == [first]
+    assert _live(store) == [second]
+
+
+def test_a_standup_in_another_context_is_not_the_one_that_changed(store):
+    other = store.store("fact", "My standup is at 9:05", context="project:alpha")
+    new = store.store("fact", "My standup is at 10:15")
+    assert store.retire_corrected(new) == []
+    assert store.get_item(other)["superseded_by"] is None
+
+
+@pytest.mark.parametrize(
+    "early", ["My appointment is at 8:55", "Actually, my appointment is now at 8:55"]
+)
+def test_a_new_time_does_not_retire_two_different_appointments(store, early):
+    host = _Host(store)
+    originals = [early, "My appointment is at 9:05"]
+    for fact in originals:
+        _remember(host, f"Remember {fact}", fact)
+    result = _remember(
+        host, "My appointment is now at 10:15", "My appointment is at 10:15"
+    )
+    assert "replaced" not in result
+    assert store.forget_with_copies(result["knowledge_id"])
+    assert sorted(_live(store)) == originals
+
+
 def test_a_correction_that_says_less_than_an_entry_leaves_it_standing(store):
     host = _Host(store)
     _remember(host, "My sister Ana lives in Porto", "Sister Ana lives in Porto")
