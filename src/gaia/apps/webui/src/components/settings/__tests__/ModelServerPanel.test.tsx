@@ -199,7 +199,20 @@ describe('ModelServerPanel', () => {
         expect(await screen.findByText("GAIA's own Lemonade")).toBeInTheDocument();
         expect(screen.getAllByText('unknown')).toHaveLength(2);
         expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
-        expect(screen.getByText(/nothing to\s+choose/)).toBeInTheDocument();
+        expect(screen.queryByText('llama.cpp backend for chat models')).toBeNull();
+        expect(screen.queryByText(/nothing to\s+choose/)).toBeNull();
+        expect(screen.getByRole('switch', { name: 'Experimental backends' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Change model' })).toBeEnabled();
+    });
+
+    it('still shows a failed reload when there is no backend to pick', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info({ available_backends: [], default_backend: null }));
+        mockedApi.loadModelAskingFirst.mockRejectedValueOnce(new Error('Lemonade stopped during reload'));
+        render(<ModelServerPanel />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Reload chat model now' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Lemonade stopped during reload');
+        expect(screen.queryByRole('radiogroup')).toBeNull();
     });
 
     it('shows a cloud model as remote, with no local context window', async () => {

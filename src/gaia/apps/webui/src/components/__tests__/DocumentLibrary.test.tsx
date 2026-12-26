@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentLibrary, REMOVE_UNDO_MS } from '../DocumentLibrary';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
-import type { Document } from '../../types';
-import { stripIsolates } from '../../i18n/registry';
+import type { Document, HarnessView } from '../../types';
+import { LOCALES, stripIsolates, translate } from '../../i18n/registry';
 import { ARABIC_MONTH, ENGLISH_MONTH, resetUiLocale, setUiLocale } from '../../test/dates';
 
 vi.mock('../../services/api');
@@ -41,6 +41,7 @@ const COMPLETE_DOC: Document = {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockedApi.getHarness.mockResolvedValue({ parts: { document_search: true } } as HarnessView);
 
     mockedApi.listDocuments.mockResolvedValue({
         documents: [FAILED_DOC],
@@ -88,6 +89,16 @@ it('takes focus when it opens and gives it back when it closes', async () => {
 });
 
 describe('DocumentLibrary with no chat open', () => {
+    it('names the draft destination once when the queued group is visible', async () => {
+        mockedApi.listDocuments.mockResolvedValue({
+            documents: [COMPLETE_DOC], total: 1, total_size_bytes: 1024, total_chunks: 3,
+        });
+        useChatStore.setState({ draftDocumentIds: [COMPLETE_DOC.id] });
+        render(<DocumentLibrary />);
+        const heading = await screen.findByRole('heading', { name: 'For your next new chat' });
+        expect(screen.getByText('For your next new chat')).toBe(heading);
+    });
+
     it('holds a newly indexed document for the next chat instead of dropping it', async () => {
         mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
         mockedApi.uploadDocumentByPath.mockResolvedValue(COMPLETE_DOC);
@@ -251,7 +262,8 @@ describe('DocumentLibrary says where documents go', () => {
         useChatStore.setState({ currentSessionId: null });
         render(<DocumentLibrary />);
 
-        expect(screen.getByText('Documents you add here go to your next new chat.')).toBeInTheDocument();
+        expect(screen.getByText('For your next new chat')).toBeInTheDocument();
+        expect(screen.queryByText(/Documents you add here/)).toBeNull();
         expect(screen.queryByRole('combobox', { name: 'Add documents to' })).toBeNull();
     });
 
@@ -701,6 +713,18 @@ describe('DocumentLibrary notices follow the interface language', () => {
         fireEvent.change(input, { target: { value: path } });
         fireEvent.submit(input.form!);
     }
+
+    it.each(LOCALES.map((l) => l.meta.code))('labels the target, formats and folder choice in %s', async (code) => {
+        setUiLocale(code);
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        render(<DocumentLibrary />);
+
+        // A bracketed translation renders its English gloss in a separate element.
+        expect(screen.getByRole('dialog')).toHaveTextContent(translate(code, 'docs.group.next'));
+        const drop = await screen.findByRole('button', { name: translate(code, 'docs.drop') });
+        expect(drop).toHaveAccessibleDescription(translate(code, 'docs.dropHint'));
+        expect(screen.getByRole('checkbox', { name: translate(code, 'docs.includeSubfolders') })).not.toBeChecked();
+    });
 
     it('says in Arabic what a folder added and skipped', async () => {
         setUiLocale('ar');

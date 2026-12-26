@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScheduleManager, scheduleInputText } from '../ScheduleManager';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
+import { log } from '../../utils/logger';
 import * as api from '../../services/scheduleApi';
 import type { Schedule } from '../../types';
 
@@ -56,11 +57,8 @@ describe('Editing a schedule', () => {
 
         expect(screen.getByRole('heading', { name: 'Editing “Morning brief”' })).toBeInTheDocument();
         expect(screen.getByLabelText('When to run')).toHaveValue('daily at 8am');
-        expect(screen.getByLabelText('Name')).toHaveValue('Morning brief');
-        expect(screen.getByLabelText('Name')).toHaveAttribute('readonly');
-        const nameHint = screen.getByText(/name stays as it is, so this task keeps its chat and past runs/);
-        expect(screen.getByLabelText('Name')).toHaveAccessibleName('Name');
-        expect(screen.getByLabelText('Name').getAttribute('aria-describedby')).toContain(nameHint.id);
+        expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
+        expect(screen.queryByText(/name stays as it is/)).toBeNull();
         expect(screen.getByLabelText('What GAIA does')).toHaveValue('Summarize my inbox');
 
         fireEvent.click(screen.getByRole('button', { name: 'Weekdays at 9' }));
@@ -71,6 +69,22 @@ describe('Editing a schedule', () => {
         expect(mockedApi.createSchedule).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByRole('heading', { name: /Editing/ })).toBeNull());
         expect(await screen.findByText('Brief me on today')).toBeInTheDocument();
+    });
+
+    it('records a preview failure and still lets the server validate an edit', async () => {
+        const warn = vi.spyOn(log.ui, 'warn').mockImplementation(() => {});
+        const failure = new Error('Preview unavailable');
+        mockedApi.parseScheduleInput.mockRejectedValueOnce(failure);
+        mockedApi.editSchedule.mockRejectedValueOnce(new Error('Choose a day of the week.'));
+        try {
+            render(<ScheduleManager />);
+            fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
+            await waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('preview'), failure));
+            fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+            expect(await screen.findByText('Choose a day of the week.')).toBeInTheDocument();
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it('keeps the form open with the reason when the edit is refused', async () => {

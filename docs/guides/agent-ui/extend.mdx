@@ -67,7 +67,7 @@ GAIA remembers facts, preferences and decisions across chats. It is on by defaul
 
 <Accordion title="The embedding model and its device">
 
-**Settings → Memory** shows the embedding model and the device it runs on. GAIA uses this model for document search and for searching by meaning on the Memory page. In a chat, GAIA recalls memories by keyword without loading an embedding model. The device setting applies across chats. Unavailable devices and the NPU are listed but cannot be selected. A device change waits for the current reply to finish. If it changes the model, GAIA rebuilds the Memory page's search vectors.
+**Settings → Memory** shows the embedding model and the device it runs on. GAIA uses this model for document search and for searching by meaning on the Memory page. In a chat, GAIA recalls memories by keyword without loading an embedding model. The device setting applies across chats. Under **Embedding model**, unavailable devices are dimmed. If your PC has an NPU, GAIA marks it **not supported yet** because search results on it are unreliable. A device change waits for the current reply to finish. If it changes the model, GAIA rebuilds the Memory page's search vectors.
 
 </Accordion>
 
@@ -110,7 +110,11 @@ GAIA reads every word or rejects the schedule and says what to change; it never 
 
 <Accordion title="Managing schedules: pause, edit, run now and past runs">
 
-Each schedule runs in its own chat session, so the full history of runs (prompt + response per run) is one click away via the session list. A schedule's name can't contain `/`. Pause, resume, edit, or delete schedules from the panel; **Edit** reopens the form to change when it runs or what it does, keeping its name, chat and past runs (shown under **Past runs** on its card); run counts and the next-run countdown update live. **Run now** runs a schedule once immediately, to try a new one without waiting for its first due time; its next scheduled run stays as it was, and the reply lands in the schedule's chat like any other run. While a run is in flight, Run now is unavailable and a timed run that comes due is skipped.
+Each schedule has its own chat. Open it from the session list to see each prompt and reply, or choose **Past runs** on the schedule card. Run counts and the countdown to the next run update live.
+
+Choose **Edit** to change **When to run** or **What GAIA does**. The schedule keeps its name, chat and past runs. You can see the name in the heading. To use a different name, choose **New schedule** and enter a **Name** without `/`. Pause or delete the old schedule if you no longer want it to run. You can resume a paused schedule.
+
+**Run now** tries the schedule immediately and sends the reply to its chat. The next scheduled time stays the same. While a run is in progress, **Run now** is unavailable and GAIA skips any timed run that comes due.
 
 </Accordion>
 

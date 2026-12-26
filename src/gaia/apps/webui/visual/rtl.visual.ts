@@ -8123,15 +8123,9 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
             await expect(page.locator('.schedule-form-title')).toBeVisible();
             await expect(page.locator('.schedule-nl-input')).toHaveValue('Weekdays at 8:00 AM');
-            // The name cannot change (it keys the task, its chat and its runs), and the form says so (#7713).
-            const nameField = page.locator('.schedule-create-form input[readonly]');
-            await expect(nameField).toHaveCount(1);
-            await nameField.scrollIntoViewIfNeeded();
-            const hintId = await nameField.getAttribute('aria-describedby');
-            expect(hintId, 'the name field points at its hint').toBeTruthy();
-            const hint = page.locator(`#${hintId}`);
-            await expect(hint).toBeVisible();
-            await expect(hint).toHaveText(locale === 'ar' ? /يبقى الاسم كما هو/ : /name stays as it is/);
+            await expect(page.locator('.schedule-form-title')).toContainText(SCHEDULE_ROW.name);
+            await expect(page.locator('.schedule-create-form input[readonly]')).toHaveCount(0);
+            await expect(page.locator('.schedule-prompt-input')).toHaveValue(SCHEDULE_ROW.prompt);
             await check(page, 'form-edit');
         });
 

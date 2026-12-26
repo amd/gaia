@@ -107,7 +107,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.alerts.when', section: 'notifications', also: ['settings.alerts.approval', 'settings.alerts.question', 'settings.alerts.finished', 'settings.alerts.banner', 'settings.alerts.badge'], words: 'settings.search.words.alerts' },
     { label: 'settings.alerts.sound', section: 'notifications', words: 'settings.search.words.sound' },
     { label: 'settings.alerts.flash', section: 'notifications', shown: inDesktopApp },
-    { label: 'settings.alerts.keepAwakeTitle', section: 'notifications', target: '#keep-awake-title', also: ['settings.alerts.keepAwake', 'settings.alerts.battery', 'settings.alerts.screen'], words: 'settings.search.words.keepAwake' },
+    { label: 'settings.alerts.keepAwakeTitle', section: 'notifications', target: '#keep-awake-title', also: ['settings.alerts.keepAwake', 'settings.alerts.battery', 'settings.alerts.screen'], words: 'settings.search.words.keepAwake', shown: inDesktopApp },
 
     { label: 'readAloud.settings.voice', section: 'voice', target: '#read-aloud-voice', words: 'settings.search.words.voice' },
     { label: 'readAloud.settings.speed', section: 'voice', target: '#read-aloud-speed', words: 'settings.search.words.voice' },

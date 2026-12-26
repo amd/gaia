@@ -996,8 +996,8 @@ export function DocumentLibrary() {
                             </button>
                         </div>
                     )}
-                    <div className="doc-target">
-                        {currentSessionId ? (
+                    {currentSessionId ? (
+                        <div className="doc-target">
                             <label className="doc-target-choice">
                                 {t('docs.addTo')}
                                 <select
@@ -1008,10 +1008,10 @@ export function DocumentLibrary() {
                                     <option value="next">{t.bare('docs.nextChat')}</option>
                                 </select>
                             </label>
-                        ) : (
-                            <span>{t('docs.nextChatOnly')}</span>
-                        )}
-                    </div>
+                        </div>
+                    ) : !hereDocs.some(matchesFilter) && (
+                        <div className="doc-target">{t('docs.group.next')}</div>
+                    )}
 
                     {/* Drop zone: the one primary way in. Supported formats live in its tooltip. */}
                     <div
@@ -1026,6 +1026,7 @@ export function DocumentLibrary() {
                         <div
                             className="drop-zone-target"
                             role="button"
+                            aria-description={t('docs.dropHint')}
                             tabIndex={isUploading || docsOff ? -1 : 0}
                             aria-disabled={docsOff || isUploading || undefined}
                             onKeyDown={(e) => {

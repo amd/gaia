@@ -4,6 +4,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmbedderSetting } from '../EmbedderSetting';
+import { log } from '../../../utils/logger';
 import * as memoryApi from '../../../services/memoryApi';
 
 vi.mock('../../../services/memoryApi');
@@ -41,11 +42,11 @@ describe('EmbedderSetting', () => {
         expect(screen.getByRole('option', { name: 'Default (GPU)' })).toBeInTheDocument();
     });
 
-    it('shows the NPU but does not offer it, and says why', async () => {
+    it('marks an unsupported NPU in the device list without a separate warning', async () => {
         mockedApi.getEmbedder.mockResolvedValue(view('gpu', false));
         render(<EmbedderSetting />);
         expect(await screen.findByRole('option', { name: 'NPU (not supported yet)' })).toBeDisabled();
-        expect(screen.getByText(/Search with the NPU embedder isn't reliable yet/)).toBeInTheDocument();
+        expect(screen.queryByText(/Search with the NPU embedder isn't reliable yet/)).not.toBeInTheDocument();
     });
 
     it('moves a saved NPU choice back to the default', async () => {
@@ -81,6 +82,21 @@ describe('EmbedderSetting', () => {
         mockedApi.getEmbedder.mockResolvedValue(view('gpu', false, { gpuAvailable: false }));
         render(<EmbedderSetting />);
         expect(await screen.findByRole('option', { name: /GPU \(not available on this PC\)/ })).toBeDisabled();
+    });
+
+    it('keeps the refusal visible if the saved device cannot be read again', async () => {
+        const warn = vi.spyOn(log.ui, 'warn').mockImplementation(() => {});
+        const failure = new Error('Device status unavailable');
+        mockedApi.getEmbedder.mockResolvedValueOnce(view('npu', true)).mockRejectedValueOnce(failure);
+        mockedApi.setEmbedder.mockRejectedValueOnce(new Error('A reply is running.'));
+        try {
+            render(<EmbedderSetting />);
+            fireEvent.change(await screen.findByRole('combobox', { name: 'Embedding model' }), { target: { value: 'profile' } });
+            await waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('saved embedding device'), failure));
+            expect(screen.getByRole('alert')).toHaveTextContent('A reply is running');
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it('shows why a change was refused, and what is saved now', async () => {
