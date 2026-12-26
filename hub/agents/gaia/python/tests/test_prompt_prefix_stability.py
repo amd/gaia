@@ -22,9 +22,9 @@ import time
 
 import numpy as np
 import pytest
-from gaiapy import stdio
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy.chat_agent import ChatAgent
+from gaia_reference import stdio
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.chat_agent import ChatAgent
 from registry_isolation import isolated_registry
 
 from gaia.agents.base import project_map

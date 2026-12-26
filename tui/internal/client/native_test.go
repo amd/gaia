@@ -2,16 +2,20 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/event"
 )
 
 func nativeAgent(t *testing.T) catalog.Agent {
@@ -88,7 +92,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 	t.Helper()
 	accepted, _ := gaiacppFlags(t)
 	for i, a := range args {
-		if i > 0 && (args[i-1] == "--model" || args[i-1] == "--max-helpers") {
+		if i > 0 && slices.Contains([]string{"--model", ClaudeModelFlag, "--max-helpers", HistoryFileFlag, SessionKindFlag}, args[i-1]) {
 			continue
 		}
 		if !accepted[a] {
@@ -101,22 +105,21 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 // a respawn, has to be one its parser accepts: it exits on anything else.
 func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 	accepted, refused := gaiacppFlags(t)
-	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, "--model"},
+	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, WorkspaceFlag, "--model", HistoryFileFlag, SessionKindFlag},
 		nativeAgent(t).DevArgs...) {
 		if !accepted[flag] {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)
 		}
 	}
-	// The reason Claude is refused before launch: gaiacpp names these to exit.
 	for _, flag := range []string{UseClaudeFlag, ClaudeModelFlag} {
-		if !refused[flag] || accepted[flag] {
-			t.Errorf("%s is no longer refused by %s; if gaiacpp gained a Claude provider, "+
-				"the terminal UI's refusal (NativeClaudeUnavailable) is out of date", flag, gaiacppParser)
+		if !accepted[flag] || refused[flag] {
+			t.Errorf("%s must be accepted by %s", flag, gaiacppParser)
 		}
 	}
 
 	for _, opts := range []ForAgentOptions{
 		{},
+		{Workspace: true},
 		{Dev: true},
 		{FullAccess: true},
 		{Model: "fireworks.deepseek-v4p1-flash"},
@@ -133,6 +136,9 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 			for _, fullAccess := range []bool{false, true} {
 				spawn := sub.spawnArgs(fullAccess)
 				assertGaiacppAccepts(t, spawn)
+				if slices.Contains(spawn, WorkspaceFlag) != (opts.Workspace && !fullAccess) {
+					t.Errorf("incorrect workspace flag for full access %t: %v", fullAccess, spawn)
+				}
 				if len(spawn) == 0 || spawn[0] != catalog.NativeStdioFlag {
 					t.Errorf("a respawn dropped %s: %v", catalog.NativeStdioFlag, spawn)
 				}
@@ -141,6 +147,19 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 		sub.RecordModelSwitch("amd.gpt-4.1", false)
 		sub.RecordModelSwitch("claude-sonnet-5", true)
 		assertGaiacppAccepts(t, sub.spawnArgs(true))
+		c.Close()
+	}
+}
+
+func TestDeveloperModeOnlyReachesInteractiveNativeSessions(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Interactive: interactive, DeveloperMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.(*SubprocessClient).developerMode != interactive {
+			t.Errorf("wrong developer mode for interactive=%v", interactive)
+		}
 		c.Close()
 	}
 }
@@ -210,38 +229,35 @@ func TestThePythonAgentKeepsItsLaunchAndItsClaudeFlags(t *testing.T) {
 	}
 }
 
-// gaiacpp exits 2 on --use-claude. Asked for, it is refused in words before
-// anything is spawned, and no client is handed back to crash on every message.
-func TestClaudeIsRefusedForTheNativeAgentBeforeAnythingIsSpawned(t *testing.T) {
-	for _, opts := range []ForAgentOptions{
-		{UseClaude: true},
-		{UseClaude: true, ClaudeModel: "claude-sonnet-5"},
-	} {
-		c, err := ForAgent(nativeAgent(t), opts)
-		if err == nil {
-			c.Close()
-			t.Fatalf("Claude was accepted for the native agent: %+v", opts)
+func TestNativeClaudeLaunchAndRespawn(t *testing.T) {
+	for _, id := range []string{"", "claude-sonnet-5"} {
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{UseClaude: true, ClaudeModel: id, Model: "local"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err.Error() != NativeClaudeUnavailable {
-			t.Errorf("the refusal is not the shared message: %q", err)
+		sub := c.(*SubprocessClient)
+		if !sub.Native() || !sub.ClaudeAtLaunch() || sub.ClaudeModelAtLaunch() != id || sub.ModelAtLaunch() != "" {
+			t.Errorf("unexpected launch: %v", sub.args)
 		}
-	}
-	for _, want := range []string{"Claude", "native", "gaiacpp", "/provider", "Lemonade"} {
-		if !strings.Contains(NativeClaudeUnavailable, want) {
-			t.Errorf("the message does not say %q: %s", want, NativeClaudeUnavailable)
+		if !sub.RecordModelSwitch("claude-haiku-4-5", true) || sub.ClaudeModelAtLaunch() != "claude-haiku-4-5" {
+			t.Errorf("lost Claude model change: %v", sub.args)
 		}
-	}
-	// The remedy is something to do in the app, never a command to type.
-	for _, banned := range []string{"gaia init", "pip ", "`"} {
-		if strings.Contains(NativeClaudeUnavailable, banned) {
-			t.Errorf("the message tells the user to run a command (%q): %s", banned, NativeClaudeUnavailable)
+		if sub.RecordModelSwitch("local", false) {
+			t.Error("changed provider without a new launch")
 		}
+		for _, full := range []bool{false, true} {
+			argv := sub.spawnArgs(full)
+			assertGaiacppAccepts(t, argv)
+			if !strings.Contains(strings.Join(argv, " "), UseClaudeFlag) {
+				t.Errorf("lost provider: %v", argv)
+			}
+		}
+		c.Close()
 	}
 }
 
-// A Claude switch recorded on a native client would put --use-claude in the
-// next child's argv, and every respawn would then exit at once.
-func TestANativeClientNeverRecordsAClaudeSwitch(t *testing.T) {
+// Changes to a remote provider require an explicit launch.
+func TestNativeLemonadeClientCannotSwitchProviders(t *testing.T) {
 	c := NewNativeSubprocessClient("unused", []string{"--stdio", "--model", "Gemma-4-E4B-it-GGUF"}, false)
 	if c.RecordModelSwitch("claude-sonnet-5", true) {
 		t.Fatal("a Claude switch was recorded for gaiacpp")
@@ -364,7 +380,7 @@ func TestTheNativeAgentGetsTheFlagsForTheSavedFeatures(t *testing.T) {
 		config string
 		want   []string
 	}{
-		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}},
+		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-media", "--max-helpers", "0", "--no-full-model-server"}},
 		{`{"harness_mode":"full","harness_parts":{"web":false}}`, []string{"--stdio", "--model", "m", "--no-web"}},
 		{`{"harness_mode":"full","harness_parts":{"full_model_server":false}}`, []string{"--stdio", "--model", "m", "--no-full-model-server"}},
 		{`{}`, []string{"--stdio", "--model", "m"}},
@@ -420,7 +436,7 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 	}
 	defer c.Close()
 	args := c.(*SubprocessClient).args
-	want := []string{"--stdio", "--model", "fireworks.glm", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}
+	want := []string{"--stdio", "--model", "fireworks.glm", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-media", "--max-helpers", "0", "--no-full-model-server"}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("argv = %v, want %v", args, want)
 	}
@@ -435,7 +451,7 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 // 32 GB whose chat model is the 2B, runs Light, and never on a cloud chat model.
 // The user's own overrides go on top.
 func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
-	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}
+	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-media", "--max-helpers", "0", "--no-full-model-server"}
 	for _, tc := range []struct {
 		ram, config string
 		want        []string
@@ -445,12 +461,12 @@ func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
 		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, light},
 		{"32.1", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
 		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
-		{"16", `{"run_mode":"cloud"}`, []string{"--max-helpers", "0", "--no-full-model-server"}},
-		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--max-helpers", "0", "--no-full-model-server"}},
+		{"16", `{"run_mode":"cloud"}`, []string{"--no-media", "--max-helpers", "0", "--no-full-model-server"}},
+		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--no-media", "--max-helpers", "0", "--no-full-model-server"}},
 		{"16", `{"last_model":"hybrid"}`, light},
 		{"64", `{"run_mode":"cloud"}`, nil},
 		{"16", `{"harness_parts":{"memory":true}}`, light[1:]},
-		{"32", `{}`, []string{"--max-helpers", "0", "--no-full-model-server"}},
+		{"32", `{}`, []string{"--no-media", "--max-helpers", "0", "--no-full-model-server"}},
 		{"64", `{}`, nil},
 		{"16", `{"harness_mode":"full"}`, nil},
 	} {
@@ -515,6 +531,40 @@ func TestAnOlderGaiacppGetsOnlyTheFlagsItKnows(t *testing.T) {
 	}
 }
 
+// gaiacpp keeps a session in the same files as the Python agent, so it gets the
+// same two flags; one from before it did gets neither, and the log says so.
+func TestGaiacppGetsTheSessionFlagsUnlessItPredatesThem(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	history := filepath.Join(t.TempDir(), "00000000abcdef12.sqlite3")
+	launch := func(known string) ([]string, string) {
+		gaiacppKnownFlags = func(string) (map[string]bool, error) { return parseHelpFlags(known), nil }
+		var logged []string
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", HistoryFile: history, SessionKind: "chat",
+			Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		return c.(*SubprocessClient).args, strings.Join(logged, "\n")
+	}
+	args, said := launch("  --stdio\n  --history-file PATH\n  --session-kind KIND\n")
+	want := []string{"--stdio", "--model", "m", HistoryFileFlag, history, SessionKindFlag, "chat"}
+	if !reflect.DeepEqual(args, want) || said != "" {
+		t.Errorf("argv = %v, want %v (log %q)", args, want, said)
+	}
+	assertGaiacppAccepts(t, args)
+	args, said = launch("  --stdio\n")
+	if want := []string{"--stdio", "--model", "m"}; !reflect.DeepEqual(args, want) {
+		t.Errorf("an older gaiacpp got flags it exits on: %v", args)
+	}
+	if !strings.Contains(said, "keeps no sessions") {
+		t.Errorf("the log does not say the chat is not kept: %q", said)
+	}
+}
+
 func TestHelpFlagsAreReadWholeAndNotFromInsideWords(t *testing.T) {
 	known := parseHelpFlags("Usage: gaiacpp [--stdio] -m, --model ID\n  --no-vision   Image reading off (pre--no-vision is not one)\n  see a--b\n")
 	for _, f := range []string{"--stdio", "--model", "--no-vision"} {
@@ -524,6 +574,104 @@ func TestHelpFlagsAreReadWholeAndNotFromInsideWords(t *testing.T) {
 	}
 	if known["--b"] {
 		t.Errorf("a flag was read from inside a word: %v", known)
+	}
+}
+
+func TestDirectClaudeDropsLocalCredentials(t *testing.T) {
+	env := withoutModelServerEnv([]string{"GAIA_BASE_URL=other", "GAIA_API_KEY=local", "lemonade_api_key=local", "ANTHROPIC_API_KEY=direct", "HOME=test"})
+	if !reflect.DeepEqual(env, []string{"ANTHROPIC_API_KEY=direct", "HOME=test"}) {
+		t.Fatalf("wrong provider environment: %v", env)
+	}
+}
+
+func TestNativeQuestionsNeedALiveHostAndSupportingBinary(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	for _, interactive := range []bool{true, false} {
+		for _, supported := range []bool{true, false} {
+			gaiacppKnownFlags = func(string) (map[string]bool, error) {
+				return map[string]bool{"--stdio-questions": supported}, nil
+			}
+			c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", Interactive: interactive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := c.(*SubprocessClient).args
+			c.Close()
+			if slices.Contains(args, "--stdio-questions") != (interactive && supported) {
+				t.Fatalf("interactive=%v supported=%v argv=%v", interactive, supported, args)
+			}
+		}
+	}
+}
+
+func TestNativeQuestionReplyIsBoundToOneRequest(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	c.native = true
+	c.args = []string{"--stdio", "--stdio-questions"}
+	ctx := context.Background()
+	card := event.CanonicalNeedsInputEvent{RequestID: "q1"}
+	c.trackQuestion(card)
+	if c.Respond(ctx, "old", "wrong") == nil {
+		t.Fatal("stale answer accepted")
+	}
+	if err := c.Respond(ctx, "q1", "turquoise"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Respond(ctx, "q1", "late") == nil {
+		t.Fatal("duplicate answer accepted")
+	}
+	c.trackQuestion(card)
+	c.trackQuestion(event.CanonicalToolResultEvent{Tool: "request_user_input"})
+	if c.Respond(ctx, "q1", "expired") == nil {
+		t.Fatal("expired answer accepted")
+	}
+	var got map[string]string
+	if err := json.Unmarshal(stdin.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"gaia_control": "question_answer", "request_id": "q1", "value": "turquoise"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("reply = %v", got)
+	}
+}
+
+func TestNativeQuestionResumesOriginalStream(t *testing.T) {
+	bin := buildAgentFrom(t, t.TempDir(), "question", `package main
+import ("os"; "encoding/json")
+func main() {
+    in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+    var query, reply map[string]string
+    if in.Decode(&query) != nil {return}
+    out.Encode(map[string]string{"type":"needs_input","request_id":"pick", "question":"Which color?"})
+    if in.Decode(&reply) != nil || reply["gaia_control"] != "question_answer" || reply["request_id"] != "pick" {return}
+    out.Encode(map[string]string{"type":"final","answer":reply["value"]})
+    in.Decode(&query)
+}
+`)
+	c := NewNativeSubprocessClient(bin, []string{"--stdio", "--stdio-questions"}, false)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ch, err := c.Send(ctx, "ask for the color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer string
+	for msg := range ch {
+		switch e := msg.(type) {
+		case event.CanonicalNeedsInputEvent:
+			if err := c.Respond(ctx, e.RequestID, "green"); err != nil {
+				t.Fatal(err)
+			}
+		case event.CanonicalFinalEvent:
+			answer = e.Answer
+		}
+	}
+	if answer != "green" {
+		t.Fatalf("reply did not reach the running turn: %q", answer)
 	}
 }
 

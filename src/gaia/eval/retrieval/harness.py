@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Drive the production RAG stack over a corpus and score what it retrieves.
 
-Two retrieval pipelines are measured, because users get both:
+These two Python component baselines use the same indexed chunks:
 
 * ``sdk`` — :meth:`RAGSDK._search_chunks`, plain dense top-k (what
   ``RAGSDK.query`` puts in front of the model);
-* ``agent`` — the ``query_documents`` tool exactly as the chat agents run it:
+* ``agent`` — the historical Python ``query_documents`` tool:
   search-key expansion, dense and keyword rankings merged by reciprocal rank
   fusion, and the adaptive chunk cutoff.
 """
@@ -105,16 +105,7 @@ def make_rag(
 
 
 def agent_query_tool(rag) -> Callable[[str], dict]:
-    """The registered ``query_documents`` tool, bound to ``rag`` as the flagship binds it."""
-    try:
-        from gaiapy.agent import (  # pylint: disable=import-outside-toplevel
-            GaiaAgent,
-        )
-    except ImportError as e:
-        raise ImportError(
-            "The agent retrieval pipeline needs the flagship agent package "
-            "(hub/agents/gaia/python): run `uv pip install -e hub/agents/gaia/python`."
-        ) from e
+    """Bind the Python retrieval baseline without loading an agent or model."""
     from gaia.agents.base.tools import (  # pylint: disable=import-outside-toplevel
         _TOOL_REGISTRY,
     )
@@ -123,10 +114,6 @@ def agent_query_tool(rag) -> Callable[[str], dict]:
     )
 
     class _Host(RAGToolsMixin):
-        _generate_search_keys = (
-            GaiaAgent._generate_search_keys  # pylint: disable=protected-access
-        )
-
         def __init__(self):
             self.rag = rag
             self.max_chunks = AGENT_MAX_CHUNKS

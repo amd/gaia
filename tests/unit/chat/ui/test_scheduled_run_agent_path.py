@@ -1,15 +1,7 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""A scheduled run uses the same GAIA agent a chat does, and says so when it fails.
-
-A desktop install ships the flagship only as a daemon sidecar binary, so a
-scheduled run that imported the in-process package failed every time with a
-"not installed" message naming an install command that did not work. These
-pin that a scheduled run relays to the sidecar when that is how the flagship
-runs, that a missing flagship points at re-running setup, and that a failed run's
-error reaches the schedules API.
-"""
+"""Agent UI schedules use the native sidecar across installation types."""
 
 import json
 import sys
@@ -77,6 +69,9 @@ class _FakeProxy:
         self.bodies = []
         self.decisions = []
         self.cancelled = []
+
+    def capabilities(self):
+        return {}
 
     def init(self):
         return 200, {"ready": True}
@@ -177,37 +172,6 @@ def test_a_relayed_scheduled_run_uses_the_model_the_user_picked(
 
     [body] = proxy.bodies
     assert body["model"] == "fireworks.deepseek-v4p1-flash"
-
-
-def test_an_in_process_scheduled_run_uses_the_model_the_user_picked(monkeypatch, db):
-    db.set_setting("custom_model", "Qwen4-35B-A3B-GGUF")
-    registry = SimpleNamespace(
-        get=lambda _id: SimpleNamespace(is_sidecar=False),
-        get_load_error=lambda _id: None,
-    )
-    monkeypatch.setattr(chat_helpers_module, "_agent_registry", registry)
-    built = []
-
-    class _Agent:
-        def __init__(self, config):
-            built.append(config)
-
-        def process_query(self, prompt):
-            return {"result": "ok"}
-
-        def close(self):
-            pass
-
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = _Agent
-    fake_mod.GaiaAgentConfig = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
-
-    server._run_scheduled_prompt(db, "hi")
-
-    [config] = built
-    assert config.model_id == "Qwen4-35B-A3B-GGUF"
 
 
 def test_a_relayed_scheduled_run_raises_the_agents_error(
@@ -328,99 +292,22 @@ def test_a_stopped_scheduled_run_is_not_sent(monkeypatch, sidecar_flagship, db):
     assert acquired == [] and proxy.bodies == []
 
 
-def test_a_wheel_install_still_runs_in_process(monkeypatch, db):
-    """A source or wheel install registers a real factory: no relay."""
-    registry = SimpleNamespace(
-        get=lambda _id: SimpleNamespace(is_sidecar=False),
-        get_load_error=lambda _id: None,
-    )
+@pytest.mark.parametrize("has_wheel", [True, False])
+def test_a_wheel_registration_uses_the_native_sidecar_even_if_import_fails(
+    monkeypatch, db, has_wheel
+):
+    registry = SimpleNamespace(get=lambda _id: SimpleNamespace(is_sidecar=False))
     monkeypatch.setattr(chat_helpers_module, "_agent_registry", registry)
-
-    def _no_relay(*_args, **_kwargs):
-        raise AssertionError("an in-process flagship was relayed")
-
-    monkeypatch.setattr(daemon_client_module, "acquire_handle", _no_relay)
-    closed = []
-
-    class _Agent:
-        def __init__(self, config):
-            self.config = config
-
-        def process_query(self, prompt):
-            return {"result": f"in-process: {prompt}"}
-
-        def close(self):
-            closed.append(self)
-
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = _Agent
-    fake_mod.GaiaAgentConfig = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
-
-    assert server._run_scheduled_prompt(db, "hi") == "in-process: hi"
-    # Nothing caches it, so its MCP servers would outlive the run.
-    assert len(closed) == 1
-
-
-def test_an_in_process_run_whose_model_failed_is_a_failed_run(monkeypatch, db):
-    """Same rule as the relay: a model failure is a failed run, not an answer."""
-    closed = []
-    registry = SimpleNamespace(
-        get=lambda _id: SimpleNamespace(is_sidecar=False),
-        get_load_error=lambda _id: None,
+    monkeypatch.setitem(
+        sys.modules,
+        "gaiapy.agent",
+        types.ModuleType("gaiapy.agent") if has_wheel else None,
     )
-    monkeypatch.setattr(chat_helpers_module, "_agent_registry", registry)
-
-    class _Agent:
-        def __init__(self, config):
-            self.config = config
-
-        def process_query(self, prompt):
-            return {"result": "Couldn't reach the local LLM.", "model_failed": True}
-
-        def close(self):
-            closed.append(self)
-
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = _Agent
-    fake_mod.GaiaAgentConfig = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
-
-    with pytest.raises(RuntimeError, match="Couldn't reach the local LLM"):
-        server._run_scheduled_prompt(db, "hi")
-    assert len(closed) == 1
-
-
-def test_a_failed_close_does_not_replace_the_runs_own_error(monkeypatch, db):
-    registry = SimpleNamespace(
-        get=lambda _id: SimpleNamespace(is_sidecar=False),
-        get_load_error=lambda _id: None,
-    )
-    monkeypatch.setattr(chat_helpers_module, "_agent_registry", registry)
-
-    class _Agent:
-        def __init__(self, config):
-            self.config = config
-
-        def process_query(self, prompt):
-            raise ValueError("the run's own failure")
-
-        def close(self):
-            raise OSError("server already gone")
-
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = _Agent
-    fake_mod.GaiaAgentConfig = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
-
-    with pytest.raises(ValueError, match="the run's own failure"):
-        server._run_scheduled_prompt(db, "hi")
-
-
-# ── A missing flagship ──────────────────────────────────────────────────────
+    proxy, acquired = _sidecar_answers(monkeypatch, [_final("Native reply")])
+    db.set_setting("custom_model", "Qwen4-35B-A3B-GGUF")
+    assert server._run_scheduled_prompt(db, "hi") == "Native reply"
+    assert acquired == ["gaia"]
+    assert proxy.bodies[0]["model"] == "Qwen4-35B-A3B-GGUF"
 
 
 def test_no_flagship_at_all_says_to_run_setup_again(monkeypatch, db):
@@ -435,25 +322,6 @@ def test_no_flagship_at_all_says_to_run_setup_again(monkeypatch, db):
     message = str(exc.value)
     assert "Run setup again" in message and "gaia init" not in message
     assert "git+" not in message and "pip install" not in message
-
-
-def test_a_registered_flagship_whose_package_is_gone_says_to_run_setup_again(
-    monkeypatch, db
-):
-    registry = SimpleNamespace(
-        get=lambda _id: SimpleNamespace(is_sidecar=False),
-        get_load_error=lambda _id: None,
-    )
-    monkeypatch.setattr(chat_helpers_module, "_agent_registry", registry)
-    monkeypatch.setitem(sys.modules, "gaiapy", None)
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
-
-    with pytest.raises(RuntimeError) as exc:
-        server._run_scheduled_prompt(db, "hi")
-
-    message = str(exc.value)
-    assert "Run setup again" in message and "gaia init" not in message
-    assert "git+" not in message
 
 
 def test_a_run_before_agent_discovery_fails_loudly(monkeypatch, db):
@@ -536,36 +404,3 @@ async def test_a_failed_run_exposes_its_error_until_a_run_succeeds(db):
         assert db.list_scheduled_tasks()[0]["last_error"] is None
     finally:
         await scheduler.shutdown()
-
-
-def test_an_in_process_run_saves_its_memories_before_closing(monkeypatch, db):
-    """A save still queued at close kept the whole closed agent alive."""
-    registry = SimpleNamespace(
-        get=lambda _id: SimpleNamespace(is_sidecar=False),
-        get_load_error=lambda _id: None,
-    )
-    monkeypatch.setattr(chat_helpers_module, "_agent_registry", registry)
-    order = []
-
-    class _Agent:
-        def __init__(self, config):
-            self.config = config
-
-        def process_query(self, prompt):
-            return {"result": "ok"}
-
-        def wait_for_memory_extraction(self, timeout):
-            order.append("drained")
-            return True
-
-        def close(self):
-            order.append("closed")
-
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = _Agent
-    fake_mod.GaiaAgentConfig = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
-
-    server._run_scheduled_prompt(db, "hi")
-    assert order == ["drained", "closed"]

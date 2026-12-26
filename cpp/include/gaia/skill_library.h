@@ -14,8 +14,8 @@
 //   4. claude-import  ~/.claude/skills/<name>/ + enabled Claude Code plugins' skills
 //                     named <plugin>:<skill> (loadable, not listed)
 //
-// Skills that ship their own tools (tools.py) need the Python runtime; here
-// they load as instructions only, and load_skill says so.
+// A host can register run_skill_tool for trusted user packages. Loading the
+// instructions itself never imports Python code.
 //
 // <user root>/skill-lock.json is the record both runtimes keep of what a hub
 // install put there (Python's gaia.skills.lock). A load checks the skill
@@ -46,6 +46,7 @@ struct GAIA_API SkillRoot {
     bool listed = true;     // shown in the catalog
     bool readOnly = false;  // imported from another host
     std::string plugin;     // Claude Code plugin name: skills are named "<plugin>:<skill>"
+    bool projectPinned = false;  // the project path was resolved before checking trust
 };
 
 /// A `/<name>` or `/<plugin>:<name>` skill invocation found in a user message.
@@ -85,7 +86,9 @@ GAIA_API std::string skillCommandMessage(const SkillCommand& command, bool ok,
 class GAIA_API SkillLibrary : public SkillLoader {
 public:
     /// The default roots for this process (see the file comment).
-    static std::vector<SkillRoot> defaultRoots();
+    // A host with several workspaces supplies its scoped project folder.
+    // An explicit empty folder prevents discovery from another chat's cwd.
+    static std::vector<SkillRoot> defaultRoots(std::optional<std::string> project = std::nullopt);
 
     /// Skill folders of enabled Claude Code plugins from ~/.claude/plugins/installed_plugins.json
     /// and enabledPlugins in ~/.claude/settings.json (plus projectDir's .claude/settings*.json when non-empty).
@@ -94,6 +97,10 @@ public:
     /// The project folder `cwd` belongs to: the nearest folder below the home folder that holds a
     /// .git/.hg/.svn folder or a project manifest, else `cwd` itself. gaiapy's resolve_project_folder.
     static std::string projectFolder(const std::string& cwd);
+    /// An explicit GAIA_PROJECT_ROOT takes precedence over the enclosing repository.
+    static std::string projectRoot(const std::string& cwd);
+    /// True for a directory containing a VCS marker or build manifest.
+    static bool isRepository(const std::string& folder);
     /// Whether project_trust.json (beside GAIA's config.json) marks `folder` "trusted". A missing,
     /// unreadable or declined entry is not: a cloned repository's skills never load unasked.
     static bool projectTrusted(const std::string& folder);
@@ -149,6 +156,29 @@ public:
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
+
+    /// The same eligibility and active set used by the prompt and load_skill.
+    using BundleVerifier = std::function<bool(const Skill&)>;
+    void setBundleVerifier(BundleVerifier verify) { verifyBundle_ = std::move(verify); }
+    void setCatalogEnabled(bool enabled) { catalogEnabled_ = enabled; }
+    bool offered(const Skill& skill) const;
+    std::set<std::string> activeNames() const;
+
+    /// Strong load_skill recommendations use the same provenance and grant
+    /// checks as automatic loading, without activating the skill.
+    bool canRecommend(const std::string& name, bool fullAccess) const;
+
+    /// Read the checked bundled instructions for this turn, without pinning the skill.
+    std::string bundledInstructions(const std::string& name, bool fullAccess) const;
+
+    /// Opt-in semantic selection. False leaves the match as a suggestion.
+    /// A load still checks provenance, availability, size and shell grants.
+    bool loadMatched(const std::string& name, int contextSize, bool fullAccess);
+    void beginSkillTurn(bool fullAccess);
+    /// Hide unrelated skill-set bodies for this turn only. User pins, open
+    /// skills and automatic loads are never hidden. The catalogue stays visible.
+    void deferBodies(const std::set<std::string>& names);
+    void inheritUnloads(const SkillLibrary& previous, bool fullAccess);
 
     /// For a compact model, leave out a skill that needs a tool its tier withholds or that can run
     /// none of the tools it needs: a compact model improvises a stand-in for a missing tool, while a
@@ -217,16 +247,18 @@ public:
 
     /// Whether a skill loaded into requests or opened with load_skill declares `shell:execute:<binary>`
     /// and may hold it: bundled or installed, not imported, and not experimental.
-    bool grantsBinary(const std::string& binary) const;
+    bool grantsBinary(const std::string& binary, bool fullAccess = false) const;
 
 private:
+    std::string renderPromptWithStatus(json* status) const;
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
     AvailabilityCheck availability_;
-    Skill loadIntoPrompt(const std::string& name, const Skill& meta);
+    Skill checkedPromptSkill(const std::string& name, const Skill& meta) const;
+    Skill loadIntoPrompt(const std::string& name, const Skill& meta, bool userPin);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
@@ -239,7 +271,16 @@ private:
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
-    std::set<std::string> opened_;         // folders of skills the model opened with load_skill
+    std::set<std::string> opened_;  // folders of skills the model opened with load_skill
+    BundleVerifier verifyBundle_;
+    bool trustedMatch(const Skill& skill) const;
+    std::optional<Skill> checkedMatch(const std::string& name, bool fullAccess) const;
+    bool catalogEnabled_ = true;
+    std::map<std::string, int> autoLoaded_;  // turns left including the current turn
+    std::set<std::string> userPins_;  // explicit session or slash-command activations
+    std::set<std::string> deferred_;  // loaded but omitted from this turn's prompt
+    std::set<std::string> collapsed_;
+    std::set<std::string> unloaded_;  // no further automatic loads in this session
 };
 
 } // namespace gaia

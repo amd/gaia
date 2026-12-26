@@ -6,13 +6,14 @@
  * are test_installers_headless.yml's. See playwright.config.ts for how to run it.
  */
 
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
     CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, oneOf, pastChecks, stepTitle, test,
-    testToReady, type Say,
+    testToReady, type Lang, type Say,
 } from './harness';
 import type { Page } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { compose } from '../src/i18n/registry';
 
 const ALL_MODELS = [CHAT_MODEL, EMBEDDER];
 const start = (page: Page, say: Say) => page.getByRole('button', { name: say('setup.plan.start') });
@@ -208,14 +209,21 @@ test('finishing setup without choosing a GPU size changes nothing', async ({ pag
     await shot('ready');
 });
 
-test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
-    await openSetUp(journey, open, page, say);
+// With both models and the native engine present, setup is intentionally
+// reached from Settings. No missing compatibility package is needed.
+async function runSetupAgain(page: Page, say: Say): Promise<void> {
+    await expect(newChat(page, say)).toBeVisible({ timeout: 2 * 60_000 });
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
     const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
     await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
     await settings.locator('[data-link="settings.group.setupLink"]').click();
     await page.getByTestId('setup-run-again').click();
     await page.getByRole('button', { name: say('settings.setup.confirmYes') }).click();
+}
+
+test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
+    await openSetUp(journey, open, page, say);
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await shot('run-again');
     await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
@@ -223,17 +231,15 @@ test('Settings runs setup again', async ({ page, journey, say, shot, open }) => 
     expect(journey.pulls(), 'everything was already on this PC').toEqual([]);
 });
 
-test('a server that already has the models still gets setup, which installs the agent', async ({ page, journey, say, shot, open }) => {
+test('a native engine and downloaded models open chat without the Python launcher', async ({ page, journey, say, shot, open }) => {
     await journey.startFake({ models: ALL_MODELS });
     await journey.startBackend();
     await open();
-    await expect(page.locator('main.setup')).toBeVisible({ timeout: 2 * 60_000 });
-    await pastChecks(page, say);
-    await shot('agent-missing');
-    await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
-    await testToReady(page, say, shot);
-    await expectTestsPassed(page, journey.url, ['chat', 'vision', 'embedding', 'agent']);
+    await expect(newChat(page, say)).toBeVisible({ timeout: 2 * 60_000 });
+    await expect(page.locator('main.setup')).toHaveCount(0);
+    expect(journey.hasCompatibilityLauncher()).toBe(false);
     expect(journey.pulls(), 'the models were already on the server').toEqual([]);
+    await shot('native-only');
 });
 
 // #10110: a user's own Lemonade with Gemma on disk that won't load, and two models on
@@ -245,6 +251,7 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
     await journey.startBackend();
     await open();
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
@@ -283,6 +290,7 @@ test('Experimental backends offers a Loom model tagged Untested backend, and set
     await journey.startFake({ models: [...ALL_MODELS, LOOM] });
     await journey.startBackend();
     await open();
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
@@ -320,6 +328,7 @@ test('an image model already on the server can create images instead of download
     await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, NOISE] });
     await journey.startBackend();
     await open();
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
@@ -357,7 +366,7 @@ test('a Lemonade Server on another PC with two GPUs sets up and answers a first 
     // A runner's own RAM would pick Light mode, which swaps in a text-only twin of the chat model.
     await journey.startBackend({ GAIA_HARNESS_RAM_GB: '64' });
     await open();
-    await expect(page.locator('main.setup')).toBeVisible({ timeout: 2 * 60_000 });
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await shot('remote-plan');
     // That PC isn't this one: no "on this PC", and no promise the chats stay here.
@@ -370,7 +379,7 @@ test('a Lemonade Server on another PC with two GPUs sets up and answers a first 
     await shot('remote-ready');
     await expectTestsPassed(page, journey.url, ['server', 'chat', 'embedding', 'agent']);
     expect(journey.pulls(), 'the models were already on that PC').toEqual([]);
-    // Setup's own chat load; the agent from the hub sends its own, from its bundled GAIA core.
+    // Setup checks the chat model before the native engine sends a test turn.
     const chatLoads = journey.requests().filter((r) => r.path.endsWith('/load') && r.model === 'Qwen3.5-4B-GGUF');
     expect(chatLoads.filter((r) => r.status >= 500).map((r) => r.llamacpp_args ?? ''), 'chat model loads the server refused').toEqual([]);
 
@@ -472,15 +481,17 @@ test('a PC with no Lemonade connects to a server on another PC and is offered it
     expect(journey.pulls(), "nothing downloaded to GAIA's own server").toEqual([]);
 });
 
-/** From an empty home to Customize, with gaiacpp picked as the agent. */
-async function pickGaiacpp(page: Page, say: Say): Promise<void> {
+// The plan names the single native agent. Customize changes models only.
+async function customizeModels(page: Page, say: Say, lang: Lang): Promise<void> {
     await pastChecks(page, say);
+    const agent = compose(lang, (t) => t('setup.plan.agent', { name: t('setup.agent.gaiacpp') }));
+    await expect(page.locator('.setup-agent-line')).toContainText(agent);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
-    const gaiacpp = page.getByRole('radio', { name: /gaiacpp/ });
-    await expect(gaiacpp).not.toHaveAttribute('aria-disabled', 'true');
-    await gaiacpp.click();
-    await expect(gaiacpp).toHaveAttribute('aria-checked', 'true');
+    const chat = page.locator('.mc-job').first();
+    await expect(chat.locator('li.mc-row', { has: page.locator(`[title="${CHAT_MODEL}"]`) }).getByRole('radio')).toBeChecked();
+    await expect(page.getByRole('radio', { name: /gaiacpp|gaiapy/i })).toHaveCount(0);
+    await expect(page.locator('.agent-choice')).toHaveCount(0);
 }
 
 // The gaiacpp the desktop app starts, through first-run setup. The model server is
@@ -500,11 +511,11 @@ test.describe('setup with gaiacpp as the agent', () => {
         const inventory = [{ name: 'pc_app', arguments: { operation: 'find', query: 'Slack' } }];
         journey.installAgent();
         writeFileSync(join(journey.home, '.gaia', 'config.json'), JSON.stringify({
-            ...journey.config(), flagship_agent: 'gaiacpp', default_model: model, harness_mode: 'full',
+            ...journey.config(), default_model: model, harness_mode: 'full',
         }));
         const script = join(journey.root, 'turns.json');
         const requests = [
-            { when: 'Open Notepad and Settings', rounds: [launch('Notepad'), launch('Settings')], then: 'First request complete.' },
+            { when: 'Open Notepad and Settings', tool_sequence: [...launch('Notepad'), ...launch('Settings')], then: 'First request complete.' },
             { when: 'Find Slack', tool_calls: inventory, then: 'Inventory complete.' },
             { when: 'Now open Slack', tool_calls: launch('Slack'), then: 'Last request complete.' },
         ];
@@ -561,7 +572,7 @@ test.describe('setup with gaiacpp as the agent', () => {
         await send(2);
         await expect(page.getByText('Last request complete.').first()).toBeVisible();
         expect(actions()).toEqual(['app:notepad', 'app:settings', 'app:slack']);
-        expect(journey.agentProgram()).toBe('gaiacpp');
+        expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
         await shot('desktop-complete');
     });
 
@@ -574,12 +585,12 @@ test.describe('setup with gaiacpp as the agent', () => {
             const when = 'Open Calculator and locate Clear without pressing it.';
             journey.installAgent();
             writeFileSync(join(journey.home, '.gaia', 'config.json'), JSON.stringify({
-                ...journey.config(), flagship_agent: 'gaiacpp', default_model: model, harness_mode: 'full',
+                ...journey.config(), default_model: model, harness_mode: 'full',
             }));
             writeFileSync(script, JSON.stringify([{
-                when, echo_results: true, then: 'Windows control results', rounds: [
-                    [{ name: 'pc_app', arguments: { operation: 'open', query: 'Calculator' } }],
-                    [{ name: 'pc_app', arguments: { operation: 'controls', app: 'Calculator', query: 'Clear' } }],
+                when, echo_results: true, then: 'Windows control results', tool_sequence: [
+                    { name: 'pc_app', arguments: { operation: 'open', query: 'Calculator' } },
+                    { name: 'pc_app', arguments: { operation: 'controls', app: 'Calculator', query: 'Clear' } },
                 ],
             }]));
             await journey.startFake({ models: [...ALL_MODELS, model], script });
@@ -593,43 +604,50 @@ test.describe('setup with gaiacpp as the agent', () => {
             const result = page.getByText(/Windows control results.*Clear entry/i).first();
             await expect(result).toBeVisible();
             await expect(result).toContainText(/calculatorapp/i);
-            expect(journey.agentProgram()).toBe('gaiacpp');
+            expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
             await shot('calculator-controls');
         });
     }
 
-    test('Customize picks gaiacpp, setup tests it, and the first chat answers', async ({ page, journey, say, shot, open }) => {
+    test('Customize keeps gaiacpp, setup tests it, and the first chat answers', async ({ page, journey, lang, say, shot, open }) => {
         await journey.startFake({ own: true, env: { FAKE_LEMONADE_PULL_SECONDS: '1' } });
         await journey.startBackend();
         await open();
-        await pickGaiacpp(page, say);
+        await customizeModels(page, say, lang);
         await shot('agent-gaiacpp');
         await page.getByRole('button', { name: say('setup.continue') }).click();
         await testToReady(page, say, shot);
         await shot('ready-gaiacpp');
         await expectTestsPassed(page, journey.url, ['server', 'chat', 'embedding', 'agent']);
-        // gaiacpp is the default here, so picking it may leave flagship_agent unset.
+        // A fresh home needs no explicit override to run the native agent.
         expect(journey.config().flagship_agent ?? 'gaiacpp').toBe('gaiacpp');
-        expect(journey.agentProgram(), 'the program that answered setup\'s test chat').toBe('gaiacpp');
+        expect(journey.agentExecutable(), 'the program that answered setup\'s test chat').toBe(realpathSync(GAIACPP));
 
+        const beforeChat = journey.requests().length;
         await page.getByRole('button', { name: say('setup.ready.start') }).click();
         await newChat(page, say).getByRole('textbox').fill('Hello');
         await page.keyboard.press('Enter');
         await expect(page.getByText('Hello from the fake model server').first()).toBeVisible({ timeout: 2 * 60_000 });
+        expect(journey.hasCompatibilityLauncher()).toBe(false);
         await shot('first-chat-gaiacpp');
-        expect(journey.agentProgram()).toBe('gaiacpp');
+        expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
+        expect(journey.requests().slice(beforeChat)).toContainEqual(expect.objectContaining({
+            method: 'POST', path: expect.stringMatching(/\/chat\/completions$/), status: 200, auth: 'ok',
+        }));
         expect(journey.requests().filter((r) => r.auth !== 'ok'), 'requests without the key of GAIA\'s own server').toEqual([]);
     });
 
-    test('a gaiacpp that cannot reach the model server fails the agent\'s row, with a reason', async ({ page, journey, say, shot, open }) => {
-        test.skip(process.platform === 'win32', 'stands a shell script in for gaiacpp, which Windows cannot start as one');
+    test('a gaiacpp that cannot reach the model server fails the agent\'s row, with a reason', async ({ page, journey, lang, say, shot, open }) => {
         await journey.startFake({ own: true, env: { FAKE_LEMONADE_PULL_SECONDS: '1' } });
-        await journey.startBackend({ GAIA_GAIACPP_PATH: journey.blindGaiacpp() });
+        // Only the native agent reads GAIA_BASE_URL. Keep setup's model checks on
+        // GAIA's own server, but give the real sidecar an unreachable endpoint.
+        const closed = await journey.closedPort();
+        await journey.startBackend({ GAIA_BASE_URL: `http://127.0.0.1:${closed}/v1` });
         await open();
-        await pickGaiacpp(page, say);
+        await customizeModels(page, say, lang);
         await page.getByRole('button', { name: say('setup.continue') }).click();
 
-        // The failure card, whatever it says: the wording is another change's to settle.
+        // The server and model must pass before setup can identify the agent as the cause.
         await expect(page.locator('.setup-failure[role="alert"]')).toBeVisible({ timeout: 5 * 60_000 });
         await shot('agent-failed-gaiacpp');
         await expect(page.locator('.setup-result.is-failed')).toHaveCount(1);
@@ -638,6 +656,8 @@ test.describe('setup with gaiacpp as the agent', () => {
             tests: Array<{ job: string; state: string; kind: string | null }>;
         };
         expect(status.tests.filter((t) => t.state === 'failed').map((t) => [t.job, t.kind])).toEqual([['agent', 'agent']]);
+        expect(status.tests.filter((t) => t.state === 'passed').map((t) => t.job)).toEqual(expect.arrayContaining(['server', 'chat', 'embedding']));
+        expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
         await expect(page.getByRole('button', { name: say('setup.ready.start') })).toHaveCount(0);
     });
 });

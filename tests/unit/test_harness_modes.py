@@ -186,27 +186,43 @@ def test_light_is_barebones_but_keeps_the_core():
 @pytest.mark.parametrize(
     "model, harness, limits",
     [
-        ("Qwen3.5-2B-GGUF", "gaiacpp", {"helpers": "all"}),
+        ("Qwen3.5-2B-GGUF", "gaiacpp", {"helpers": "all", "media": "pictures"}),
         ("user.Qwen3.5-2B-Text-GGUF", "gaiapy", {"media": "pictures"}),
-        ("Gemma-4-E4B-it-GGUF", "gaiacpp", {"helpers": "all"}),
+        ("Gemma-4-E4B-it-GGUF", "gaiacpp", {"helpers": "all", "media": "pictures"}),
         ("Qwen4-35B-A3B-GGUF", "gaiacpp", {}),
         ("Qwen4-35B-A3B-GGUF", "gaiapy", {}),
         # No saved model: agents run Gemma 4 E4B, a compact model.
-        (None, "gaiacpp", {"helpers": "all"}),
+        (None, "gaiacpp", {"helpers": "all", "media": "pictures"}),
     ],
 )
 def test_a_small_model_names_the_parts_it_never_gets(
     monkeypatch, model, harness, limits
 ):
     monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.delenv("GAIA_MAX_HELPERS", raising=False)
     assert hm.not_offered(model, harness) == limits
 
 
+@pytest.mark.parametrize("count", ["1", "64", "+2", "003", "0", "-1", "65", "1_0", ""])
+def test_compact_helper_limit_respects_the_native_override(monkeypatch, count):
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
+    monkeypatch.setenv("GAIA_MAX_HELPERS", count)
+    expected = {"media": "pictures"}
+    if count not in {"1", "64", "+2", "003"}:
+        expected["helpers"] = "all"
+    assert hm.not_offered("Gemma-4-E4B-it-GGUF", "gaiacpp") == expected
+    assert hm.MODEL_LIMITS["compact"]["helpers"] == "all"
+
+
 def test_a_forced_tier_decides_what_is_not_offered(monkeypatch):
+    monkeypatch.delenv("GAIA_MAX_HELPERS", raising=False)
     monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
     assert hm.not_offered("Qwen3.5-2B-GGUF", "gaiacpp") == {}
     monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
-    assert hm.not_offered("Qwen4-35B-A3B-GGUF", "gaiacpp") == {"helpers": "all"}
+    assert hm.not_offered("Qwen4-35B-A3B-GGUF", "gaiacpp") == {
+        "helpers": "all",
+        "media": "pictures",
+    }
 
 
 def test_model_limits_match_what_each_tier_withholds():
@@ -263,6 +279,7 @@ def test_gaiacpp_flags_for_light():
         "--no-documents",
         "--no-vision",
         "--no-skills",
+        "--no-media",
         "--max-helpers",
         "0",
         "--no-full-model-server",

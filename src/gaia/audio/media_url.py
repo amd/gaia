@@ -220,8 +220,10 @@ def _fetch_direct(url: str, directory: Path) -> Path:
 def _command(url: str, directory: Path) -> list:
     return [
         sys.executable,
+        *(["-I"] if sys.flags.isolated else []),
         "-m",
         "yt_dlp",
+        "--no-plugin-dirs",
         # A user's yt-dlp config can run commands and rewrite the output path.
         "--ignore-config",
         "--no-playlist",
@@ -275,6 +277,7 @@ def _run_download(url: str, directory: Path, progress: Callable[[str], None]) ->
             errors="replace",
             stdin=subprocess.DEVNULL,
             env=child_env(),
+            cwd=str(directory.resolve()),
         )
     except OSError as e:
         raise MediaUrlError(f"Could not start the downloader: {e}") from e
@@ -355,7 +358,11 @@ def _run_download(url: str, directory: Path, progress: Callable[[str], None]) ->
 
 
 def fetch_media(
-    url: str, root: os.PathLike | str, progress: Callable[[str], None]
+    url: str,
+    root: os.PathLike | str,
+    progress: Callable[[str], None],
+    *,
+    install_downloader: bool = True,
 ) -> DownloadedMedia:
     """Download a link's audio under *root*, or reuse an earlier download.
 
@@ -375,8 +382,14 @@ def fetch_media(
     if _is_direct_media(url):
         path = _fetch_direct(url, directory)
     else:
-        ensure_downloader(progress)
-        _run_download(url, directory, progress)
+        if install_downloader:
+            ensure_downloader(progress)
+        elif getattr(sys, "frozen", False) or not _package_installed():
+            raise MediaUrlError(
+                "This video site requires yt-dlp in an installed GAIA Python environment. "
+                "Use a direct media link or download the recording first."
+            )
+        _run_download(url, directory.absolute(), progress)
         files = [
             p
             for p in directory.iterdir()

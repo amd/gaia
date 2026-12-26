@@ -38,7 +38,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.convertors import PathConvertor, register_url_convertor
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
 from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
@@ -61,7 +60,6 @@ from ._chat_helpers import (
     WORKING_DIR_ENV,
     WorkingDirEnvError,
     env_working_dir,
-    writing_tool_registry,
 )
 from .agent_loop import agent_loop
 from .csp import content_security_policy
@@ -72,7 +70,6 @@ from .devices.access import DeviceAccess
 from .document_copies import move_library_files_out_of_shared_folder
 from .document_monitor import DocumentMonitor
 from .index_jobs import IndexJobs
-from .memory_settings import memory_enabled
 from .restart_recovery import (
     INTERRUPTED_INDEXING_ERROR,
     recover_interrupted_work,
@@ -243,8 +240,7 @@ def _run_scheduled_prompt(
 ) -> str:
     """Run one scheduled prompt through a fresh GAIA agent; returns the answer.
 
-    Uses the same agent a chat would: the daemon sidecar when the flagship is
-    installed as one (a desktop install), else the in-process package.
+    Scheduled runs use the same native sidecar as foreground chats.
 
     Setting *cancel_event* stops the agent at its next step; *console*
     (an ``SSEOutputHandler`` in background mode) reports whether a tool is
@@ -252,7 +248,6 @@ def _run_scheduled_prompt(
     """
     from gaia.ui._chat_helpers import (
         _agent_type_unknown,
-        _should_relay_to_sidecar,
         get_agent_registry,
     )
 
@@ -265,69 +260,12 @@ def _run_scheduled_prompt(
         )
     if _agent_type_unknown(_SCHEDULED_AGENT, registry):
         raise RuntimeError(_flagship_missing_message(registry))
-    if _should_relay_to_sidecar(_SCHEDULED_AGENT, registry):
-        return _relay_scheduled_prompt(db, prompt, cancel_event, console, allow_desktop)
-
-    if allow_desktop:
-        raise RuntimeError("Scheduled desktop control requires the gaiacpp sidecar.")
-
-    try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-    except ModuleNotFoundError as e:
-        if (e.name or "").partition(".")[0] != "gaiapy":
-            raise RuntimeError(_scheduled_import_error(e)) from e
-        raise RuntimeError(_flagship_missing_message(registry)) from e
-    except ImportError as e:
-        raise RuntimeError(_scheduled_import_error(e)) from e
-
-    # Nobody is watching a scheduled run, so confirmation-gated tools
-    # (shell, file writes) are denied here — same posture as an
-    # autonomous background tick (#2210).
-    config = GaiaAgentConfig(
-        model_id=_scheduled_model(db),
-        max_steps=_SCHEDULED_MAX_STEPS,
-        silent_mode=True,
-        debug=False,
-        memory_incognito=not memory_enabled(db),
-    )
-    with writing_tool_registry():
-        agent = GaiaAgent(config)
-    agent._incognito_reason = "memory_off"
-    agent._cancel_event = cancel_event
-    if console is not None:
-        agent.console = console
-    try:
-        result = agent.process_query(prompt)
-    finally:
-        from gaia.agents.base.memory import drain_memory_extraction
-
-        # Save the run's memories now: a queued save would keep the agent alive.
-        drain_memory_extraction(agent)
-        try:
-            agent.close()
-        except Exception as exc:  # noqa: BLE001 — logged; the run's own result stands
-            logger.warning("Scheduled run: closing its agent failed: %s", exc)
-    if isinstance(result, dict):
-        val = result.get("result")
-        answer = val if val is not None else result.get("answer", "")
-        if result.get("model_failed"):
-            raise RuntimeError(str(answer or "The GAIA agent's run failed."))
-        return answer
-    return str(result) if result else ""
+    return _relay_scheduled_prompt(db, prompt, cancel_event, console, allow_desktop)
 
 
 def _scheduled_model(db: ChatDatabase) -> Optional[str]:
     """The model a new chat would run: the user's pick, else the agent default."""
     return (db.get_setting("custom_model") or "").strip() or None
-
-
-def _scheduled_import_error(error: ImportError) -> str:
-    return agent_wheel_failed_message(
-        "The GAIA agent is not installed",
-        "gaia-agent-gaia",
-        error,
-        next_step="Then re-run the scheduled task.",
-    )
 
 
 def _relay_scheduled_prompt(
@@ -339,8 +277,7 @@ def _relay_scheduled_prompt(
 ) -> str:
     """Relay one scheduled prompt to the flagship's daemon sidecar.
 
-    The chat relay, run fresh each time (no history, no sidecar session) as
-    the in-process run is. Its events are read back off *console*: the answer
+    Each run starts fresh, without chat history or a sidecar session. Its events are read back off *console*: the answer
     is returned, and an error the relay reported is raised.
     """
     from gaia.ui._chat_helpers import _memory_mode, relay_one_prompt

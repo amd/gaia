@@ -28,7 +28,7 @@ import {
     type LucideIcon,
 } from 'lucide-react';
 import type { AgentStep } from '../types';
-import { isMessageKey } from '../i18n/registry';
+import { isMessageKey, type MessageKey } from '../i18n/registry';
 import { bareToolName, desktopVisualRead, getToolLabels, type ToolLabels } from '../utils/agentActivity.core';
 
 export interface ToolMeta extends ToolLabels {
@@ -36,6 +36,10 @@ export interface ToolMeta extends ToolLabels {
 }
 
 /** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
+type ActivityTool = {
+    [K in MessageKey]: K extends `tool.${infer Name}.done` ? (`tool.${Name}.active` extends MessageKey ? Name : never) : never;
+}[MessageKey];
+
 const TOOL_ICON: Record<string, LucideIcon> = {
     pc_app: MousePointer2,
     // File operations
@@ -61,6 +65,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_image: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
+    edit_image: ImageIcon,
+    upscale_image: ImageIcon,
+    generate_3d_model: ImageIcon,
     take_screenshot: ImageIcon,
     // RAG & documents
     query_documents: BookOpen,
@@ -120,7 +127,7 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     pause_automation: Clock,
     resume_automation: Clock,
     remove_automation: Clock,
-};
+} satisfies Partial<Record<ActivityTool, LucideIcon>>;
 
 // A tool added here without its labels would show a raw key; say so at load instead.
 for (const name of Object.keys(TOOL_ICON)) {

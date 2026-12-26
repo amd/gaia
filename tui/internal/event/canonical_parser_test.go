@@ -87,6 +87,15 @@ func TestParseCanonicalNeedsConfirmation(t *testing.T) {
 	}
 }
 
+func TestOnlyHTTPDecodesTheChangesGrant(t *testing.T) {
+	line := []byte(`{"type":"needs_confirmation","action":"file_write","always_scope":"new files in /out","changes_scope":"changes to files in /out"}`)
+	sidecar := ParseCanonicalEvent(line).(CanonicalNeedsConfirmationEvent)
+	child := ParseCanonicalStdioEvent(line).(CanonicalNeedsConfirmationEvent)
+	if sidecar.ChangesScope != "changes to files in /out" || child.ChangesScope != "" || child.AlwaysScope != "new files in /out" {
+		t.Fatalf("HTTP %+v, stdio %+v", sidecar, child)
+	}
+}
+
 func TestParseCanonicalFinalWithUsage(t *testing.T) {
 	e := ParseCanonicalEvent([]byte(`{"type":"final","answer":"3 urgent emails","usage":{"steps":4,"tools_used":2,"elapsed":8.5,"ttft":1.2}}`))
 	f, ok := e.(CanonicalFinalEvent)

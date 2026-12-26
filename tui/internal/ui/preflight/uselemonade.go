@@ -66,11 +66,11 @@ func detectLemonadeAt(ctx context.Context, bases []string, installed func() bool
 }
 
 // offersRunningLemonade reports whether this launch may offer the user's own
-// server: nobody chose, no LEMONADE_BASE_URL, and GAIA's own is not installed.
+// server. A live private server can run from outside the local distribution.
 func offersRunningLemonade(choice lemonade.Choice) bool {
 	return choice.Mode == "" &&
 		lemonade.EnvBaseURL() == "" &&
-		!lemonade.EmbeddedInstalled()
+		!lemonade.EmbeddedInstalled() && lemonade.ReadEmbedded() == nil
 }
 
 // offerRow is the Lemonade row asking which server to use. Unknown + Halt:

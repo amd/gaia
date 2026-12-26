@@ -297,7 +297,7 @@ class ExperimentalBackendsRequest(BaseModel):
 
 
 class WarmUpStatus(BaseModel):
-    """Whether a new chat's first turn will find its prompt already read."""
+    """Whether a new chat's local model is ready for its first turn."""
 
     state: str  # idle | warming | ready | failed | skipped
     elapsed_seconds: Optional[float] = None
@@ -398,7 +398,8 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it.
     developer_mode_locked: bool = False
     # Why it is not running for a new chat: "" (nothing), "model" (the chat
-    # model is not DeepSeek on Fireworks) or "harness" (the agent is not gaiapy).
+    # model is not DeepSeek on Fireworks) or "harness" (the native agent or
+    # its Python engineering service is unavailable).
     developer_mode_blocked_by: Literal["", "model", "harness"] = ""
     # The model a new chat starts on, which developer_mode_blocked_by judged.
     developer_mode_chat_model: Optional[str] = None
@@ -467,8 +468,8 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
-            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "The native GAIA agent (gaiacpp). The legacy gaiapy name is "
+            "accepted as an alias. Applies "
             "from the next message. Choosing gaiacpp where it is not installed "
             "is refused. Omit the field to leave the choice unchanged."
         ),
@@ -476,9 +477,10 @@ class SettingsUpdateRequest(BaseModel):
     developer_mode: Optional[bool] = Field(
         None,
         description=(
-            "Developer mode: GAIA can work on its own source through its "
-            "engineering skill and tools. Runs only when the chat model is a "
-            "DeepSeek model served by Fireworks and the agent is gaiapy. "
+            "Developer mode lets GAIA work on its own source through its "
+            "engineering skill and tools. It requires the native GAIA agent, "
+            "its Python engineering service and a DeepSeek chat model served "
+            "by Fireworks. "
             "Applies from the next message. GAIA_DEVELOPER_MODE overrides the "
             "saved value. Omit the field to leave it unchanged."
         ),
@@ -1016,7 +1018,7 @@ class MessageResponse(BaseModel):
     stopped: bool = False
     # A model failure ended this reply's turn; its content says why.
     failed: bool = False
-    # The flagship program that answered this turn (gaiapy or gaiacpp), if any.
+    # The native program that answered, or the recorded id on a historical turn.
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None

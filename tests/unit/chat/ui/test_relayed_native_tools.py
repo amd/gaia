@@ -135,6 +135,43 @@ def _prompt(action, args, summary=None, **extra):
 
 
 class TestApprovalCards:
+    @pytest.mark.parametrize(
+        "tool", ["list_inbox", "query_data", "bookmark", "run_skill_tool"]
+    )
+    def test_the_engine_says_which_calls_need_a_person(self, tool):
+        """No name list here: the same tool can read or change."""
+        [asked] = _relay(_prompt(tool, {}, needs_person=True)).events
+        assert asked["needs_person"] is True
+        [plain] = _relay(_prompt(tool, {})).events
+        assert "needs_person" not in plain
+
+    def test_a_saved_clipboard_yes_still_answers_the_native_card(
+        self, tmp_path, monkeypatch, listed
+    ):
+        from gaia.agents.base.tool_grants import grant_scope
+        from gaia.ui import saved_grants
+
+        monkeypatch.setenv(saved_grants.STORE_ENV, str(tmp_path / "always_allow.json"))
+        answered = []
+        monkeypatch.setattr(
+            _Handler,
+            "allow_relay_without_asking",
+            lambda self, confirm_id: answered.append(confirm_id) or True,
+            raising=False,
+        )
+        assert set(listed["always_words"]) == {
+            "read_clipboard",
+            "write_clipboard",
+            "list_windows",
+            "notify_desktop",
+        }
+        for tool, words in listed["always_words"].items():
+            # What the Python agent called it when it was saved.
+            assert grant_scope(tool, {}).label == words
+            saved_grants.save(tool, words, words)
+            assert not _relay(_prompt(tool, {}, always_scope=words)).events
+        assert len(answered) == 4
+
     def test_a_shell_command_is_asked_as_a_command(self):
         [card] = _relay(
             _prompt(
@@ -172,6 +209,59 @@ class TestApprovalCards:
             "new_content": "count = 2",
         }
         assert "file_edit" not in json.dumps(card)
+
+    def test_skill_review_preserves_the_complete_before_and_after(self):
+        note = (
+            "Replace "
+            + "old instruction " * 200
+            + "with "
+            + "new instruction " * 100
+            + "last step?"
+        )
+        [card] = _relay(
+            _prompt(
+                "review_skill_suggestion",
+                {"id": "delta"},
+                summary=note,
+                needs_person=True,
+            )
+        ).events
+        assert card["summary"] == note
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
+
+    def test_export_approval_keeps_source_and_overwrite_notice(self):
+        note = "Save all indexed text from sales.pdf to copy.md? This replaces any existing destination file."
+        [card] = _relay(
+            _prompt(
+                "file_write",
+                {"path": "copy.md", "from_document": "sales.pdf"},
+                summary=note,
+                needs_person=True,
+                prompt_context={"risk_note": note},
+            )
+        ).events
+        assert card["tool"] == "write_file"
+        assert card["args"]["file_path"] == "copy.md"
+        assert card["args"]["_risk_note"] == note
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
+
+    def test_watching_a_folder_requires_a_person_and_explains_future_access(self):
+        note = "New and changed files in this folder and its subfolders will be indexed before each turn."
+        [card] = _relay(
+            _prompt(
+                "add_watch_directory",
+                {"directory": "/reports", "path": "/reports"},
+                needs_person=True,
+                prompt_context={"risk_note": note},
+            )
+        ).events
+        assert card["tool"] == "add_watch_directory"
+        assert card["args"]["path"] == "/reports"
+        assert card["args"]["_risk_note"] == note
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
 
     def test_a_write_carries_what_will_be_saved(self):
         [card] = _relay(
@@ -214,6 +304,23 @@ class TestApprovalCards:
 
 
 class TestActivityLines:
+    def test_workspace_edit_is_not_reported_as_full_access(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "level": "warning",
+                "message": "Workspace access is on.",
+                "auto_approved": {
+                    "mode": "workspace_access",
+                    "action": "file_write",
+                    "args": {"path": "note.txt"},
+                },
+            }
+        )
+        event = handler.events[0]
+        assert event["auto_approved"]["mode"] == "workspace_access"
+        assert "Workspace" in event["message"] and "Full access" not in event["message"]
+
     def test_an_edit_step_reads_like_the_python_agents(self):
         handler = _relay(
             {
@@ -682,18 +789,8 @@ class TestEveryGaiacppToolHasWords:
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
         """A gated call writes or runs something, except those that only read."""
-        reads = {
-            "web_fetch",
-            "take_screenshot",
-            "open_url",
-            "git_status",
-            "git_diff",
-            "git_log",
-            "git_show",
-            "browser_open",
-            "browser_snapshot",
-            "browser_wait_for_login",
-        }
+        # Opening a page in the browser is an action, but it changes nothing of the user's.
+        reads = set(listed["reads"]) | {"open_url"}
         unmarked = [
             tool
             for tool in listed["gated"]
@@ -796,6 +893,25 @@ def test_relayed_index_documents_preserves_status_and_full_summary(
     assert result["summary"] == data["summary"]
 
 
+@pytest.mark.parametrize(
+    "mode, label",
+    [("keyword", "word search only"), ("hybrid", "word and semantic search")],
+)
+def test_index_documents_shows_search_mode_for_indexed_files(mode, label):
+    data = {
+        "status": "ok",
+        "indexed": [{"document": "memo.txt", "chunks": 1}],
+        "summary": "Indexed memo.txt (1 passage)",
+        "search_mode": mode,
+    }
+    event = {"type": "tool_result", "tool": "index_documents", "data": data}
+    result = _relay(event).events[-1]
+    assert result["summary"] == f"Indexed memo.txt (1 passage) ({label})"
+    assert result["data"]["search_mode"] == mode
+    data.update(status="error", indexed=[], summary="Could not read memo.txt")
+    assert _relay(event).events[-1]["summary"] == "Could not read memo.txt"
+
+
 def test_index_document_path_arg_is_mapped_to_file_path():
     assert as_flagship_call("index_document", {"path": "/docs/report.pdf"}) == (
         "index_document",
@@ -806,6 +922,19 @@ def test_index_document_path_arg_is_mapped_to_file_path():
         "index_document",
         python_call,
     )
+
+
+@pytest.mark.parametrize("kind", ["calculator", "guide"])
+def test_skill_tool_result_reaches_the_chat_as_a_card(kind):
+    data = {"kind": kind, "title": "Sample"}
+    handler = _relay(
+        {"type": "tool_call", "tool": "run_skill_tool", "args": {}},
+        {"type": "tool_result", "tool": "run_skill_tool", "render": kind, "data": data},
+    )
+    result = handler.events[-1]
+    assert result["tool"] == "run_skill_tool"
+    assert result["render"] == kind
+    assert result["data"] == data
 
 
 def test_relayed_generate_image_produces_inline_media_card_and_output(
@@ -855,6 +984,85 @@ def test_relayed_generate_image_produces_inline_media_card_and_output(
     assert summary["outputs"] == [
         {"kind": "image", "name": img.name, "path": str(img), "detail": "a cat"}
     ]
+
+
+@pytest.mark.parametrize("tool", ["edit_image", "upscale_image"])
+def test_image_changes_show_write_status_preview_and_all_outputs(
+    tmp_path, monkeypatch, tool
+):
+    import gaia.config as gaia_config
+    from gaia.ui.generated_media import media_card
+    from gaia.ui.turn_summary import TurnLedger
+
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_DIR", tmp_path)
+    folder = tmp_path / "cache" / "sd" / "images"
+    folder.mkdir(parents=True)
+    paths = [folder / "one.png"]
+    if tool == "edit_image":
+        paths.append(folder / "two.png")
+    for path in paths:
+        path.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+    args = {"image_path": "original.png"}
+    payload = {
+        "status": "success",
+        "source_image": "original.png",
+        "image_path": str(paths[0]),
+        "image_paths": [str(p) for p in paths],
+    }
+    handler = _relay(
+        {"type": "tool_call", "tool": tool, "args": args},
+        {"type": "tool_result", "tool": tool, "data": payload},
+    )
+    assert any(
+        event["type"] == "status" and tool in event["message"]
+        for event in handler.events
+    )
+    card = media_card(handler.events[-1], args)
+    assert card["data"]["path"] == str(paths[0].resolve())
+
+    ledger = TurnLedger()
+    ledger.tool_started(tool)
+    ledger.tool_args(args)
+    ledger.tool_result(payload, True)
+    outputs = ledger.summary(location=None)["outputs"]
+    assert [item["path"] for item in outputs] == [str(p) for p in paths]
+    assert all(item["kind"] == "image" for item in outputs)
+
+
+def test_generated_mesh_is_a_file_output_but_the_source_is_not(tmp_path):
+    from gaia.ui.turn_summary import TurnLedger
+
+    source = tmp_path / "source.png"
+    target = tmp_path / "result.glb"
+    source.write_bytes(b"input")
+    target.write_bytes(b"glTF")
+    tool = "generate_3d_model"
+    args = {"image_path": str(source)}
+    payload = {"status": "success", "model_path": str(target)}
+    events = _relay(
+        {"type": "tool_call", "tool": tool, "args": args},
+        {"type": "tool_result", "tool": tool, "data": payload},
+    ).events
+    assert any(
+        event["type"] == "status" and tool in event["message"] for event in events
+    )
+
+    ledger = TurnLedger()
+    for result, success in (
+        (dict(payload, status="error"), True),
+        (dict(payload, model_path=str(source)), True),
+        (dict(payload, model_path="result.glb"), True),
+        (payload, False),
+    ):
+        ledger.tool_started(tool)
+        ledger.tool_result(result, success)
+    assert ledger.written_files() == []
+    ledger.tool_started(tool)
+    ledger.tool_result(payload, True)
+    assert ledger.written_files() == [str(target)]
+    summary = ledger.summary(location=None)
+    assert [item["path"] for item in summary["files"]] == [str(target)]
+    assert not summary["outputs"]
 
 
 class TestDocumentDrafts:
@@ -1078,3 +1286,58 @@ class TestStepList:
         )
 
         assert handler.events == []
+
+
+def test_recording_progress_and_findings_survive_the_native_relay():
+    stage = {
+        "type": "status",
+        "phase": "recording",
+        "message": "Reading speech",
+        "stage": 5,
+        "state": 0,
+        "percent": 50,
+    }
+    found = {
+        "type": "status",
+        "phase": "recording_found",
+        "message": "Section 1 of 2",
+        "section": 1,
+        "sections": 2,
+        "start": "00:00",
+        "end": "04:32",
+        "items": [{"title": "Action", "start": "00:20", "seconds": 20}],
+    }
+    event = dict(
+        found, transcript="private", items=[dict(found["items"][0], text="private")]
+    )
+    assert _relay(stage, event).events == [stage, found]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"phase": "recording", "state": 0, "stage": 6},
+        {"phase": "recording", "state": 0, "stage": True},
+        {"phase": "recording", "state": False, "stage": 1},
+        {"phase": "recording", "state": 0, "stage": 1, "percent": True},
+        {"phase": "recording", "state": 0, "stage": 1, "eta_seconds": False},
+        {"phase": "recording", "state": 0, "stage": 1, "percent": 110},
+        {"phase": "recording_found", "section": True, "sections": 1, "items": []},
+        {"phase": "recording_found", "section": 1, "sections": True, "items": []},
+        {
+            "phase": "recording_found",
+            "section": 1,
+            "sections": 1,
+            "items": [{"title": "Action", "start": "00:00", "seconds": False}],
+        },
+        {
+            "phase": "recording_found",
+            "section": 1,
+            "sections": 1,
+            "items": [{"title": None}],
+        },
+    ],
+)
+def test_malformed_recording_progress_is_refused(bad):
+    with pytest.raises(TypeError):
+        _relay(dict(bad, type="status", message="Progress"))

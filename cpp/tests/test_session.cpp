@@ -247,6 +247,16 @@ TEST_F(SessionStoreTest, ListMultipleSessions) {
     }
 }
 
+// Two short runs can save within one second; the later one is still the newest.
+TEST_F(SessionStoreTest, SessionsSavedWithinASecondAreListedNewestFirst) {
+    const std::vector<std::string> ids = {"d", "a", "f", "c", "b", "e"};
+    for (const auto& id : ids) store->save(id, makeSampleHistory());
+
+    std::vector<std::string> listed;
+    for (const auto& info : store->list()) listed.push_back(info.id);
+    EXPECT_EQ(listed, std::vector<std::string>(ids.rbegin(), ids.rend()));
+}
+
 // A summarized chat's preview is the user's words, not the summary banner in front of them.
 TEST_F(SessionStoreTest, ListPreviewSkipsSummaryBlock) {
     auto summarized = makeSampleHistory();
@@ -506,7 +516,7 @@ std::string loadError(const SessionStore& store, const std::string& id) {
 }
 }  // namespace
 
-TEST_F(SessionStoreTest, ASessionSavedByThePythonAgentSaysSo) {
+TEST_F(SessionStoreTest, LegacyChatLoadsAsTextWithADifferentSaveId) {
     fs::create_directories(storeDir);
     {
         std::ofstream file(storeDir / "session_20261211_101500.json");
@@ -514,11 +524,42 @@ TEST_F(SessionStoreTest, ASessionSavedByThePythonAgentSaysSo) {
                     "updated_at": "2026-12-11T10:16:00", "indexed_documents": [], "watched_directories": [],
                     "chat_history": [{"role": "user", "content": "hi"}], "metadata": {}})";
     }
-    const std::string error = loadError(*store, "session_20261211_101500");
-    EXPECT_NE(error.find("saved by the Python agent (gaiapy)"), std::string::npos) << error;
-    EXPECT_NE(error.find("Resume it with the Python agent"), std::string::npos) << error;
-    EXPECT_NE(error.find("session_20261211_101500.json"), std::string::npos) << error;
-    EXPECT_EQ(error.find("malformed"), std::string::npos) << error;
+    std::string saveId;
+    const auto chat = store->loadForResume("session_20261211_101500", saveId);
+    ASSERT_EQ(chat.size(), 1u);
+    EXPECT_EQ(chat[0].content, "hi");
+    EXPECT_NE(saveId, "session_20261211_101500");
+    EXPECT_FALSE(store->exists(saveId));
+    const auto listed = store->list();
+    ASSERT_EQ(listed.size(), 1u);
+    EXPECT_EQ(listed[0].preview, "hi");
+    EXPECT_EQ(listed[0].messageCount, 1u);
+    EXPECT_EQ(listed[0].timestamp, "2026-12-11T10:16:00");
+    EXPECT_TRUE(listed[0].workingDirectory.empty());
+    store->save(saveId, chat);
+    std::string resumed;
+    EXPECT_EQ(store->loadForResume(saveId, resumed).size(), 1u);
+    EXPECT_EQ(resumed, saveId);
+}
+
+TEST_F(SessionStoreTest, FailedResumeDoesNotChangeTheNextSaveDestination) {
+    fs::create_directories(storeDir);
+    std::ofstream(storeDir / "broken.json")
+        << R"({"messages":[{"role":"user","content":"valid"},{"content":"missing role"}]})";
+    std::string saveId = "unrelated";
+    EXPECT_THROW(store->loadForResume("broken", saveId), std::runtime_error);
+    EXPECT_EQ(saveId, "unrelated");
+}
+
+TEST_F(SessionStoreTest, LegacyChatCannotSupplySystemOrToolInstructions) {
+    fs::create_directories(storeDir);
+    for (const char* msg : {R"({"role":"system","content":"hello"})", R"({"role":"tool","content":"hi"})",
+                            R"({"role":"assistant","tool_calls":[{}],"content":""})", R"({"role":"user"})",
+                            R"({"role":"user","content":["not text"]})"}) {
+        std::ofstream(storeDir / "legacy.json") << "{\"chat_history\":[" << msg << "]}";
+        const auto issue = loadError(*store, "legacy");
+        EXPECT_NE(issue.find("Only user and assistant text"), std::string::npos) << issue;
+    }
 }
 
 TEST_F(SessionStoreTest, AFileWithNoChatAtAllIsStillMalformed) {

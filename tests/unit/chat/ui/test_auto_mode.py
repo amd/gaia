@@ -591,15 +591,20 @@ class TestRelayedGate:
         ("tool", "scope"),
         [("pc_app", "pc_app:desktop"), ("connector_question", ""), ("pc_app", "")],
     )
-    def test_auto_cannot_answer_desktop_or_connector_consent(self, tool, scope):
+    @pytest.mark.parametrize(
+        "metadata", [{"needs_person": True}, {}, {"needs_person": False}]
+    )
+    def test_auto_cannot_answer_desktop_or_connector_consent(
+        self, tool, scope, metadata
+    ):
         handler = auto_handler(Verdict(True, checked=True))
         decisions, events = self._dispatch(
             handler,
             action=tool,
             args={"operation": "controls", "app": "Clock"} if tool == "pc_app" else {},
-            needs_person=True,
             always_scope=scope,
             offers_always=True,
+            **metadata,
         )
         assert not decisions and not handler.auto_reviewer.calls
         [card] = [e for e in events if e["type"] == "permission_request"]

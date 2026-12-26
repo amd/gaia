@@ -121,16 +121,20 @@ def tier_override() -> Tuple[str, bool]:
     from gaia.config import GaiaConfig
 
     saved = GaiaConfig.load().feature_tier
-    # A saved tier is a developer's experiment: it applies only in developer mode.
     if saved is None or not developer_mode.is_requested():
         return "", False
+    return saved_tier(saved), False
+
+
+def saved_tier(saved: str) -> str:
+    """Validate the selected profile's tier after checking developer mode."""
     if saved not in TIERS:
         raise ValueError(
             f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is {saved!r}, not a feature "
             f"tier; set it to one of {sorted(TIERS)} in Settings › Advanced, or "
             "remove it to follow the model."
         )
-    return saved, False
+    return saved
 
 
 def tier_for_model(model_id: Optional[str]) -> str:

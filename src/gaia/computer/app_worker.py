@@ -997,6 +997,14 @@ class AppSession:
             raise Refused(
                 "No managed window in this chat. Open Managed Chrome here before reading it."
             )
+        if op == "controls" and address not in self.apps:
+            # A user or a previous chat can supply the exact ID instead of a
+            # display name. Resolve it against this PC before reading. Never
+            # substitute a similarly named app or send a new action this way.
+            page = self.pc.find("app", address[4:])
+            exact = [row for row in page["results"] if row.get("address") == address]
+            if len(exact) == 1 and "more" not in page and "note" not in page:
+                self.apps.add(address)
         if address not in self.apps:
             raise Refused("Search for this app first with find.")
         owner = (

@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "gaia/local_only.h"
+#include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 #include "gaia_config.h"
@@ -1190,11 +1191,12 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
     HttpReplyLimits limits;
     limits.totalTimeoutSec = effectiveTimeout(timeoutSec);
     limits.maxBytes = maxReplyBytes_;
+    const auto encode = [](const json& body) {
+        return body.dump(-1, ' ', false, json::error_handler_t::replace);
+    };
+    const auto payload = baseUrl_ == kClaudeEndpoint ? encode(claudeRequest(requestBody)) : encode(requestBody);
     std::string responseBody =
-        http_.postWithLimits("/chat/completions",
-                             requestBody.dump(-1, ' ', false, json::error_handler_t::replace), limits, {},
-                             timeoutSec)
-            .body;
+        http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec).body;
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
@@ -1231,7 +1233,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     outToolCalls.clear();
     refuseCloudUnderLocalOnly(requestBody);
 
-    json body = requestBody;
+    json body = baseUrl_ == kClaudeEndpoint ? claudeRequest(requestBody) : requestBody;
     body["stream"] = true;
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};

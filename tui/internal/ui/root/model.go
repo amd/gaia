@@ -770,7 +770,7 @@ func (m FlagshipModel) logf(format string, args ...any) {
 // that has the mode. A trust list that can't be read trusts nothing.
 func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
 	// Only the flagship has the mode; another agent never hears of it.
-	if m.fullAccess || agent.Native || agent.ID != catalog.FlagshipID {
+	if m.fullAccess || agent.ID != catalog.FlagshipID {
 		return false
 	}
 	folder, err := os.Getwd()
@@ -795,14 +795,15 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if err == nil {
 		c, err = client.ForAgent(agent, client.ForAgentOptions{
 			Dev: m.dev, Logf: m.logf, Interactive: true,
-			Model:       m.launchModel(agent),
-			Trace:       m.trace,
-			FullAccess:  m.fullAccess,
-			Workspace:   m.launchWorkspace(agent),
-			UseClaude:   m.useClaude,
-			ClaudeModel: m.claudeModel,
-			HistoryFile: plan.file,
-			SessionKind: plan.kind,
+			DeveloperMode: preflight.ReadDeveloperMode().Enabled,
+			Model:         m.launchModel(agent),
+			Trace:         m.trace,
+			FullAccess:    m.fullAccess,
+			Workspace:     m.launchWorkspace(agent),
+			UseClaude:     m.useClaude,
+			ClaudeModel:   m.claudeModel,
+			HistoryFile:   plan.file,
+			SessionKind:   plan.kind,
 		})
 	}
 	if err != nil {

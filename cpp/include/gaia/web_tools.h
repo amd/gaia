@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -76,13 +77,45 @@ struct GAIA_API SearchPatience {
     std::function<void(const std::string& message)> progress;  // told what is being waited for
 };
 
+/// Limits for direct web_fetch and download_file transfers. A session may
+/// lower the native caps. Search providers have their own pacing policy.
+struct WebRequestLimits {
+    static constexpr int kMaxTimeoutSec = 30;
+    static constexpr size_t kMaxDownloadBytes = 100u * 1024u * 1024u;
+    static constexpr int kMaxIntervalMs = 30000;
+    std::chrono::milliseconds timeout{std::chrono::seconds(kMaxTimeoutSec)};
+    size_t maxDownloadBytes = kMaxDownloadBytes;
+    std::chrono::milliseconds interval{1000};
+};
+
+/// One schedule per chat, shared by both transfer tools. The sidecar keeps
+/// it across rebuilds of the agent when the chat's attachments change.
+class WebRequestSchedule {
+    friend class WebRequests;
+    std::mutex mutex_;
+    std::map<std::string, std::chrono::steady_clock::time_point> next_;
+};
+
+class GAIA_API WebRequests {
+public:
+    explicit WebRequests(WebRequestLimits limits = {}, std::shared_ptr<const std::atomic<bool>> internetOff = {},
+                         std::shared_ptr<WebRequestSchedule> schedule = {});
+    const WebRequestLimits limits;
+    const std::shared_ptr<const std::atomic<bool>> internetOff;
+    std::string waitForHost(std::string host, std::chrono::steady_clock::time_point deadline);
+
+private:
+    std::shared_ptr<WebRequestSchedule> schedule_;
+};
+
 class GAIA_API WebTools {
 public:
     /// With a cache, a page is fetched once until the cache is cleared.
     /// `userText` is passed to openUrl, `patience` to webSearch.
     static void registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache = nullptr,
                             std::function<std::string()> userText = nullptr,
-                            std::shared_ptr<SearchPatience> patience = nullptr);
+                            std::shared_ptr<SearchPatience> patience = nullptr,
+                            std::shared_ptr<WebRequests> requests = nullptr);
 
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
@@ -104,7 +137,12 @@ public:
     /// A URL that carries another site's address (forwardedUrl) asks first, every
     /// time and with no "always", since it hands that address to a third party.
     /// The agent refuses it beforehand when the internet is off.
-    static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
+    static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr,
+                             std::shared_ptr<WebRequests> requests = nullptr);
+
+    /// Save a direct HTTP(S) response to a new local file after approval.
+    static ToolInfo downloadFile(std::function<std::string(const std::string&)> checkDestination,
+                                 std::shared_ptr<WebRequests> requests = nullptr);
 
     /// The address of another site that `url` passes on in its path or query, as
     /// a reader, proxy or metadata service takes one: a URL with any scheme, a
@@ -156,7 +194,7 @@ public:
     static bool isDuckDuckGoChallenge(const std::string& html);
 
     /// Longest one web_fetch or web_search may take, redirects and fallbacks included.
-    static constexpr int kTimeLimitSec = 30;
+    static constexpr int kTimeLimitSec = WebRequestLimits::kMaxTimeoutSec;
 
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
@@ -214,7 +252,7 @@ public:
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);
 
 private:
-    static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
+    static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache, WebRequests& requests);
     static json doWebSearch(const json& args, SearchPatience& patience);
     static json doOpenUrl(const json& args, const UrlOpener& opener);
 };

@@ -98,6 +98,30 @@ No more digging through folders. Describe the file and GAIA finds it.
 
 **Try:** *"Show me the largest files on my Desktop."* · [Find anything](/guides/agent-ui/documents#find-anything-on-your-pc)
 
+### Compare rows from several documents
+
+GAIA can collect structured rows in temporary tables, then group and total
+them. Clearing or closing the conversation discards temporary tables.
+
+To reuse the rows in another chat, ask GAIA to save the table for future
+chats. With memory enabled, GAIA asks before each change to a saved table.
+Reading one doesn't ask. Clearing the chat leaves saved tables in place. To remove one, ask
+GAIA to delete the saved table by name.
+
+**Try** *“Collect the amounts from these invoices and total them by vendor.”*
+
+[How temporary and saved tables work](/reference/harnesses#temporary-tables)
+
+### Read connected mail
+
+Once you give GAIA read access to a mailbox, it reads mail without asking each
+time. What it reads goes to the chat model, which can run in the cloud. Sending
+still asks.
+
+**Try** *“Which messages in my inbox need a reply?”*
+
+[Reading connected mail](/reference/harnesses#reading-connected-mail)
+
 ### Watch a document being written
 
 When GAIA writes a document, it opens in a pane beside the chat and fills in as it's written. You can edit it right there.
@@ -118,7 +142,7 @@ GAIA can write and change files in the folders you allow. Every change shows as 
 
 ### Undo
 
-**Undo this turn** puts back the files GAIA edited, even after a restart. It tells you when a command changed something it couldn't track.
+**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original. **Undo all** does the same for the whole chat, and a copy of the other version is saved.
 
 **Good for:** letting GAIA try things without worrying. · [Undo a turn](/guides/agent-ui/documents#undo-a-turn)
 
@@ -144,7 +168,7 @@ One switch in the message box: **Local** keeps everything on this PC, **Cloud** 
 
 ### Choose your model
 
-Pick the model on this PC's graphics chip (GPU) or the AI chip in a Ryzen AI PC (NPU), or one of a cloud provider's models. The smaller models leave out mail, calendar, creating pictures and a few other features, and say so when you ask.
+Pick the model on this PC's graphics chip (GPU) or the AI chip in a Ryzen AI PC (NPU), or one of a cloud provider's models. The tools available for images, audio and skills depend on your model and settings.
 
 **Good for:** matching the model to the task and the PC. · [Choose a model](/guides/agent-ui/control#choose-a-model) · [What each model can do](/guides/agent-ui/control#what-each-model-can-do)
 

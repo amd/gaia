@@ -222,6 +222,9 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
     p_add.add_argument(
         "--yes", action="store_true", help="Skip the confirmation prompt"
     )
+    p_add.add_argument(
+        "--pin", help="Require the exact version reviewed with --list --json"
+    )
     p_add.add_argument("--json", action="store_true", dest="as_json")
 
     p_export = sub.add_parser(
@@ -877,6 +880,10 @@ def _handle_add(args: argparse.Namespace) -> int:
     from gaia.skills.link import SECURITY_WARNING, add_from_link, preview_link
 
     preview = preview_link(args.link, manager=_manager())
+    if args.pin is not None and (not args.pin or args.pin != preview.pin):
+        raise SkillError(
+            "This link changed after review. Preview it again before adding skills."
+        )
     if args.as_json and args.list_only:
         print(json.dumps(preview.to_dict(), indent=2))
         return EXIT_OK

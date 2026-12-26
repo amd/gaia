@@ -10,7 +10,7 @@
 //
 // Usage: mcp_hostile_server [log-file]
 // Every line the server reads is appended to the log file, flushed at once, and
-// its first line is "pid <n>".
+// its first line is "pid <n>" with the process creation time appended on Windows.
 // mcp_hostile_server --sleep <pid-file> writes its pid there and sleeps a minute:
 // the grandchild a `spawn_sleeper` step starts.
 
@@ -161,7 +161,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc > 1) logFile.open(argv[1], std::ios::app);
-    logLine("pid " + std::to_string(getpid()));
+    std::string identity = "pid " + std::to_string(getpid());
+#ifdef _WIN32
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 1;
+    identity += " " + std::to_string(created.dwHighDateTime) + " " + std::to_string(created.dwLowDateTime);
+#endif
+    logLine(identity);
 
     std::string line;
     while (readLine(line)) {

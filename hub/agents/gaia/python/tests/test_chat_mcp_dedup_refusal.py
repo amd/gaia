@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.base.memory import MemoryMixin
 from gaia.agents.base.tools import _TOOL_REGISTRY

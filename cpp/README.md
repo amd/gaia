@@ -198,12 +198,14 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_AGENT_CHILD` | library | - | Not read. gaiacpp sets it to `1` for every process a tool starts, except with full access, and `gaia skill`, `gaia trust` and `gaia project` refuse to run under it |
 | `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
 | `GAIA_AGENT_SHELL` | library | - | Not read by gaiacpp: set to `1` in every command and MCP server it starts, so a program can tell an agent started it |
+| `GAIA_AGENT_SURFACE` | gaiacpp | `tui` | The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, `cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging` |
 | `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. When it leaves a chat no folder, every shell command is refused and the reply says why. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
+| `GAIA_BROWSER_PYTHON` | gaiacpp | - | Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl` |
 | `GAIA_COMPUTER_BACKEND` | gaiacpp | platform default | Set to `sim` for tests with a simulated desktop. Leave unset for real apps |
 | `GAIA_COMPUTER_MCP` | gaiacpp | - | Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use server it starts, which will not serve without it |
@@ -213,22 +215,30 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
 | `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model; an online model with very cheap cached input waits until the window is full). Read at each turn's start |
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
+| `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
-| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` sets one, as the Python agent reads it. Wins over the size saved in Settings |
+| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` sets one. Takes precedence over the size saved in Settings |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
-| `GAIA_DYNAMIC_TOOLS` | gaiacpp | `dynamic_tools` setting (on by default) | Select native tools per turn. Set to `0` to disable selection or `1` to enable it |
+| `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
+| `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks |
+| `GAIA_DYNAMIC_SKILLS` | gaiacpp | configured local embedder | `0` keeps all skill-set bodies in the prompt. Always-on and user-pinned skills stay visible |
+| `GAIA_DYNAMIC_SKILLS_TAU` | gaiacpp | `0.20` | Minimum similarity to include a skill-set body on this turn |
+| `GAIA_DYNAMIC_TOOLS` | gaiacpp | on | Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable. |
+| `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
 | `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |
+| `GAIA_FAST` | gaiacpp | off | `1` starts a short conversational session with shell, CLI setup and optional search tools |
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
 | `GAIA_FINAL_CHECK` | gaiacpp | `1` | `0` takes a `-p` run's first answer as given, as `--no-final-check` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
 | `GAIA_GATEWAY_FILE` | gaiacpp | `$GAIA_HOME/gateway.json` | Where GAIA records which hosted models reason |
 | `GAIA_HISTORY_COMPACTION` | library | on | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run |
+| `GAIA_HISTORY_FILE` | gaiacpp | unset | The SQLite file a `--stdio` session keeps its conversation in, when `--history-file` is not passed |
 | `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
 | `GAIA_HOST_CUSTODY_SECRET` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_HOST_KEYCHAIN_SECRET_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the file at start and removes the variable from its shells' environment |
@@ -237,21 +247,38 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_LEARNING_IDLE_SECONDS` | gaiacpp | `60` | Daemon sidecar: quiet seconds before a skill-learning review starts |
 | `GAIA_LEMONADE_EMBEDDED` | library, gaiacpp | - | `1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so gaiacpp follows GAIA's saved server instead |
 | `GAIA_LLM_STREAM_IDLE_TIMEOUT` | library | `120` | Seconds a hosted model's streamed reply may send nothing, keep-alives included, before gaiacpp gives up on it. A local model is not held to it. The Python agent reads it too |
+| `GAIA_MAIL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA read-only mailbox service |
 | `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
 | `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
 | `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
-| `GAIA_MCP_IDLE_SECONDS` | gaiacpp | `900` | Daemon sidecar: seconds a chat goes unused before the MCP servers it started on this PC stop. The next call to one starts it again. The Python agent reads it too |
+| `GAIA_MCP_IDLE_SECONDS` | gaiacpp | `900` | Seconds an idle sidecar chat keeps its local MCP servers running. The next call restarts the server |
+| `GAIA_MEDIA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA audio decoder for long recordings and videos |
 | `GAIA_MEMORY_DB` | library | `$GAIA_HOME/memory.db` | Memory database path |
 | `GAIA_MEMORY_DISABLED` | gaiacpp | - | `1` turns memory off, as `--no-memory` |
 | `GAIA_MODEL_BROKER_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_MODEL_BROKER_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
+| `GAIA_NOTIFY_MESSAGE` | gaiacpp | - | Body passed only to the approved desktop notification command |
+| `GAIA_NOTIFY_MS` | gaiacpp | - | Duration requested from notify-send on Linux |
+| `GAIA_NOTIFY_TITLE` | gaiacpp | - | Title passed only to the approved desktop notification command |
+| `GAIA_NO_DOTENV` | gaiacpp | - | Set internally to `1` for isolated Python helpers so they do not load a local .env file |
 | `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
 | `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
+| `GAIA_PROJECT_CONTEXT` | gaiacpp | auto | Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply. |
+| `GAIA_PROJECT_MAP_AUTO_INDEX` | gaiacpp | 0 | Set `1` to start a local code index on the first turn in a trusted repository. The default waits for `search_code`. |
+| `GAIA_PROJECT_ROOT` | library | - | Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder. |
 | `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `32768`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off |
+| `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads strong, trusted skill matches before the turn |
+| `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | Minimum lead over unrelated skills for automatic loading |
+| `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Minimum similarity for automatic loading |
+| `GAIA_SKILL_DISCOVERY` | gaiacpp | on | `0` hides the skill catalogue and stops filtering, suggestions and automatic loading |
+| `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model |
+| `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
@@ -259,13 +286,14 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_TOOL_RESULT_SUMMARIES` | library | `on` | `off` keeps every large tool result clipped instead of summarizing it (over a quarter of the loaded window, hosted models only) or saving it to a file (over half, or over a quarter on a local model). Read at each turn's start |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
-| `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
+| `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine |
 | `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC and private network ranges; link-local addresses stay refused by the web tools, and a shell fetch of one still asks |
 | `GAIA_WEB_SEARCH_URL` | library | DuckDuckGo | Comma-separated search endpoints `web_search` uses instead |
+| `GAIA_WORKSPACE_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA workspace guard. Linux only. Commands ask without the guard or bubblewrap |
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
 | `LEMONADE_MODEL` | library | - | `LemonadeClient`'s model when its config names none |
-| `NO_COLOR` | library | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file, and never in a `-p` run whose stdout is not a terminal or that has `--output-format json`. The full-screen terminal UI keeps its own colours |
+| `NO_COLOR` | library, gaiacpp | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file, and never in a `-p` run whose stdout is not a terminal or that has `--output-format json`. The full-screen terminal UI keeps its own colours |
 <!-- END cpp-env-vars -->
 
 **Example — enable streaming for a single run:**
@@ -331,8 +359,10 @@ The public headers, and which ones are stable:
 | `gaia/api_server.h` | Experimental | OpenAI-compatible HTTP server that serves any gaia::Agent |
 | `gaia/approval_text.h` | Experimental | The words a person reads about a tool call: the approval card, the "always" label, and the one-line narration and preview of a call and its result |
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
+| `gaia/bookmark_tool.h` | Experimental | Saved file and folder bookmarks shared with the Python file index |
 | `gaia/browser_pane.h` | Experimental | Native client for GAIA desktop's browser-pane bridge (bridge-server.cjs) |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
+| `gaia/claude_compat.h` | Experimental | Claude model selection and request adaptation for Anthropic's OpenAI compatibility API |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
@@ -362,6 +392,7 @@ The public headers, and which ones are stable:
 | `gaia/process.h` | Experimental | Cross-platform process execution utility for the GAIA C++ agent framework |
 | `gaia/repl.h` | Experimental | Reusable interactive REPL runner for any GAIA agent |
 | `gaia/run_budget.h` | Experimental | One turn's run budget: a token limit and a deadline (AgentConfig::maxTurnTokens / maxTurnSeconds) |
+| `gaia/scratchpad_tools.h` | Experimental | Temporary chat tables and explicitly approved saved SQLite tables |
 | `gaia/secrets.h` | Experimental | Detects credential-shaped text, as the Python agent's memory does |
 | `gaia/secure_random.h` | Experimental | Random bytes from the operating system, for ids that must not be guessable |
 | `gaia/security.h` | Stable | Security utilities for the GAIA C++ agent framework |
@@ -374,6 +405,7 @@ The public headers, and which ones are stable:
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
+| `gaia/tool_access.h` | Experimental | The one place that says whether a native tool's call reads or changes something |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
 | `gaia/tool_result_summary.h` | Experimental | Fit a large tool result into the context as a summary, or as a searchable file |

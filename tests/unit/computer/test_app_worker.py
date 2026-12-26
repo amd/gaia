@@ -603,6 +603,56 @@ def test_admin_lock_during_chat(app, monkeypatch):
         app("toggle", control=row["address"])
 
 
+def test_controls_rediscovers_exact_app_in_a_fresh_session(monkeypatch):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    gate = Gate()
+    approval = PersonApproval("test")
+    gate.set_level(Level.APPS, approval, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    try:
+        AppSession(pc).dispatch({"operation": "open", "query": "Settings"}, approval)
+        session = AppSession(pc)
+        for operation in ("launch", "focus", "click"):
+            with pytest.raises(ComputerError):
+                session.dispatch(
+                    {"operation": operation, "app": "app:settings"}, approval
+                )
+        request = {
+            "operation": "controls",
+            "app": "app:settings",
+            "query": "night light",
+        }
+        page = session.dispatch(request, approval)
+        assert page["app"] == "app:settings"
+        assert "Night Light" in page["results"][0]["address"]
+        assert session.apps == {"app:settings"}
+        assert not gate.granted()
+    finally:
+        pc.close()
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"results": []},
+        {"results": [{"address": "app:settings2", "name": "settings"}]},
+        {"results": [{"address": "app:settings"}] * 2},
+        {"results": [{"address": "app:settings"}], "more": True},
+        {"results": [{"address": "app:settings"}], "note": "partial"},
+    ],
+)
+def test_explicit_app_id_does_not_guess_or_grant_access(app, monkeypatch, page):
+    def lookup(pc, kind, query):
+        assert (kind, query) == ("app", "settings")
+        return page
+
+    monkeypatch.setattr(Computer, "find", lookup)
+    with pytest.raises(ComputerError, match="Search for this app"):
+        app("controls")
+    with pytest.raises(ComputerError, match="Search for this app"):
+        app("launch")
+
+
 def test_bare_identifier_only_recovers_known_app_for_inspection(app, monkeypatch):
     original = Computer.find
 

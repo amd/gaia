@@ -21,6 +21,7 @@
 #include <string>
 
 #include "gaia/export.h"
+#include "gaia/types.h"
 
 namespace gaia {
 
@@ -28,7 +29,6 @@ enum class Setting : std::size_t {
     BaseUrl,
     CppBaseUrl,
     ModelId,
-    DynamicTools,
     FeatureTier,
     ReasoningEffort,
     ContextSize,
@@ -39,11 +39,24 @@ enum class Setting : std::size_t {
     MaxHelpers,
     GaiaCtxSize,
     MemoryDisabled,
+    ProjectContext,
+    ProjectMapAutoIndex,
+    ProjectRoot,
+    DynamicTools,
     TurnLog,
     StepLog,
     Learning,
     LearningIdleSeconds,
     McpIdleSeconds,
+    Fast,
+    SkillDiscovery,
+    DynamicSkills,
+    DynamicSkillsTau,
+    SkillSuggest,
+    SkillSuggestTau,
+    SkillAutoload,
+    SkillAutoloadTau,
+    SkillAutoloadMargin,
     NoLearnedSkills,
     ConfirmTimeoutMs,
     GaiacppConfig,
@@ -82,6 +95,9 @@ inline const char* settingName(Setting s) { return settingInfo(s).name; }
 
 /// @p s read from the environment now: its value, or its fallback when unset.
 GAIA_API std::string setting(Setting s);
+
+/// Read the shared preferences for a new session, honoring GAIA_CONFIG_FILE.
+GAIA_API json readGaiaConfig();
 
 /// Every setting that is not a secret, read from the environment once.
 class GAIA_API EnvSettings {

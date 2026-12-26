@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { useState } from 'react';
-import { Loader2, Minus } from 'lucide-react';
+import { Minus } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
-import { ref, type MessageKey, type Param, type Params } from '../../i18n/registry';
+import type { MessageKey, Params } from '../../i18n/registry';
 import { StatusRing } from '../StatusRing';
-import * as api from '../../services/api';
-import { requestErrorParam } from '../../utils/requestErrors';
 import { displayModelName } from '../../stores/modelStore';
 import type { SetupCatalogEntry, SetupRunStatus, SetupTest } from '../../types';
 import { AgentRecovery } from '../AgentRecovery';
@@ -112,38 +110,14 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
     const againSize = catalog.find((e) => e.id === again)?.full_size_gb;
     // The assistant never installed (no download server, or no internet): its test can't run.
     const agentNotInstalled = stopped && run.components?.agent === 'failed';
-    // No gaiacpp to download for this GAIA (a release without one, or a build of your own): the way on is the Python agent.
     const agentKind = run.component_kinds?.agent;
     const customBuild = agentNotInstalled && agentKind === 'custom_build';
     const noRelease = (agentNotInstalled && agentKind === 'no_release') || customBuild;
     // Only a model's own failure is helped by choosing another model; a missing assistant isn't one.
     const modelAtFault = required.some((r) => r.subject && r.kind !== 'missing' && !onNative(r));
-    // The model passed its own tests and the chat failed on gaiacpp: the way on is the other agent.
     const nativeFailed = stopped && run.state === 'failed' && required.some(onNative);
-    // gaiacpp is missing or damaged: the new-chat screen's two fixes, download it or use the Python agent.
     const recovery = nativeFailed ? required.find((r) => onNative(r) && r.agent_problem)?.agent_problem ?? null : null;
-    const [switching, setSwitching] = useState(false);
     const [recoveryBusy, setRecoveryBusy] = useState(false);
-    const [switchError, setSwitchError] = useState<Param | null>(null);
-    const finishOnPython = async () => {
-        setSwitching(true);
-        setSwitchError(null);
-        try {
-            // Checked before saving: a Python agent that can't start must not replace the gaiacpp choice.
-            const listing = await api.getAgentPrograms();
-            if (listing.programs.find((p) => p.id === 'gaiapy')?.installed !== true) {
-                setSwitchError(ref('newChat.agent.pythonMissing', { name: NATIVE }));
-                return;
-            }
-            await api.updateSettings({ flagship_agent: 'gaiapy' });
-            // The whole test runs again, now on the Python agent; setup is ready only if it passes.
-            onRetry();
-        } catch (err) {
-            setSwitchError(requestErrorParam(err));
-        } finally {
-            setSwitching(false);
-        }
-    };
     // Between two tests the run is still at work: the next one is starting, not waiting.
     const startingJob = run.state === 'verifying' && !rows.some((r) => r.state === 'running') ? waiting[0] : undefined;
     return (
@@ -234,19 +208,12 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
                             <button type="submit" className="btn-primary" disabled={busy || !adminKey.trim()}>{t('setup.test.useAdminKey')}</button>
                         </form>
                     )}
-                    {nativeFailed && <p className="setup-failure-hint">{t('setup.agent.hint')}</p>}
-                    {switchError && <p className="setup-result-error">{t('newChat.agent.switchFailed', { error: switchError })}</p>}
                     {/* The way on sits in the bar like every step's; a damaged file's fix is downloading it again. */}
                     <SetupFooter>
                         {modelAtFault && onChooseAnother && (
                             <button type="button" className="btn-secondary" onClick={onChooseAnother} disabled={busy}>{t('setup.test.chooseAnother')}</button>
                         )}
-                        <button type="button" className={broken.length || nativeFailed || noRelease ? 'btn-secondary' : 'btn-primary'} onClick={onRetry} disabled={busy || switching || (recovery !== null && recoveryBusy)}>{t('setup.test.tryAgain')}</button>
-                        {((nativeFailed && !recovery) || noRelease) && (
-                            <button type="button" className="btn-primary setup-wrap-btn" onClick={() => void finishOnPython()} disabled={busy || switching}>
-                                {switching && <Loader2 size={13} className="spin" aria-hidden="true" />} {t('setup.test.finishOnPython')}
-                            </button>
-                        )}
+                        <button type="button" className={broken.length ? 'btn-secondary' : 'btn-primary'} onClick={onRetry} disabled={busy || (recovery !== null && recoveryBusy)}>{t('setup.test.tryAgain')}</button>
                         {broken.map((id) => (
                             <button key={id} type="button" className="btn-primary setup-wrap-btn" onClick={() => setAgain(id)} disabled={busy}>
                                 {/* One damaged model is named on its row above; several need their names here. */}

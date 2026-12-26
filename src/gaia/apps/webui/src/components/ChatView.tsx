@@ -40,7 +40,6 @@ import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, Sys
 
 import { DesktopDock } from './DesktopDock';
 import './ChatView.css';
-import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
 import { ComposerVoice } from './ComposerVoice';
 import { RunModeChip } from './RunModeChip';
@@ -1926,7 +1925,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
         <>
             <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
             <RunModeChip />
-            <AgentChip />
             <div className="composer-meters">
                 <ContextMeter
                     usage={contextUsage}

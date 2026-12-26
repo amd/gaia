@@ -255,6 +255,14 @@ public:
     /// Clear conversation history (start a fresh topic).
     void clearHistory() {
         conversationHistory_.clear();
+        priorReasoning_.clear();
+        {
+            std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+            toolOutputs_.clear();
+            toolOutputSources_.clear();
+            documentSources_.clear();
+            callStamps_.clear();
+        }
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
@@ -536,10 +544,11 @@ public:
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
-    /// Changes take effect on the next processQuery() call.
+    /// Changes take effect on the next processQuery() call. A model, endpoint or credential
+    /// change during a turn throws std::runtime_error instead of redirecting the active request.
     void setConfig(const AgentConfig& newConfig);
 
-    /// Change the active model. The next request loads it.
+    /// Change the model between turns. A switch during a turn throws std::runtime_error.
     void setModel(const std::string& modelId);
 
     /// Convenience setters — take effect on the next processQuery() call.
@@ -550,10 +559,7 @@ public:
 
 protected:
     /// The time left before this turn's time limit, if it has one.
-    std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
-        if (!turnDeadline_) return std::nullopt;
-        return *turnDeadline_ - turnClock();
-    }
+    std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
 
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
@@ -638,6 +644,13 @@ protected:
         return std::nullopt;
     }
 
+    /// If a correction used tools, check the new work once before accepting
+    /// the revised answer. Uses the existing second review opportunity. A
+    /// note goes to the model only. It is never appended to the user reply.
+    virtual std::optional<std::string> reviewCorrection(const std::string& /*answer*/, size_t /*firstNewCall*/) {
+        return std::nullopt;
+    }
+
     /// What is still untrue in the answer given after a send-back, in words for the
     /// user. It is added under that answer; nullopt adds nothing.
     virtual std::optional<std::string> unresolvedClaims(const std::string& /*answer*/) {
@@ -684,6 +697,8 @@ protected:
     /// their clean user message and per-turn prompt state.
     virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
 
+    /// Refresh host-controlled context in the copy sent to the model, before adding the new request.
+    virtual void prepareTurnHistory(std::vector<Message>& /*history*/) {}
     /// The first half of connectMcpServer(): start the server and shake hands. Touches no tool or
     /// connection of this agent, so it may run on another thread while the agent is otherwise idle.
     /// `abandoned` returning true gives the handshake up. Null with the reason in `why` on failure.
@@ -697,6 +712,9 @@ protected:
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
+
+    /// A private session cannot carry reasoning into a later turn, even when explicitly requested.
+    virtual bool allowReasoningHistory() const { return true; }
 
     /// Called with each tool result once secrets are masked and before anything reads it, so a
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
@@ -767,7 +785,10 @@ protected:
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
     /// Keep text for read_tool_output and return its output_id.
-    int storeToolOutput(const std::string& text);
+    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {});
+
+    /// Between turns, invalidate every cached page derived from one of the named sources.
+    std::set<int> discardDocumentOutputs(const std::function<bool(const std::string&)>& stale);
 
     /// Write one line to the step log, if one is set. The caller serializes concurrent writers.
     void logStep(const json& line) {
@@ -877,14 +898,10 @@ private:
     /// Registers read_tool_output (every agent, as in Python), before any server thread can read the registry.
     void registerBuiltinTools();
 
-    /// Serialize a tool result for the conversation, keeping the full text in
-    /// the output store when it has to be clipped.
-    std::string recordToolOutput(const json& toolResult, int maxChars);
-
     /// `full`, stored as output `id`, cut to its head and tail with a marker naming the id.
     static std::string clippedOutput(const std::string& full, int maxChars, int id);
 
-    /// `toolResult` as the model sees it: recordToolOutput(), or, for a result too large for the
+    /// `toolResult` as the model sees it: verbatim or clipped, or, for a result too large for the
     /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
     /// logged, shown as a warning, and sent clipped with a notice naming why.
     std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
@@ -1084,10 +1101,14 @@ private:
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
+    // Indexed only against the retained history. Keep the text out of history(), transcripts,
+    // saved chats and exports. Cleared on any replacement of that history or model switch.
+    std::vector<std::pair<size_t, std::string>> priorReasoning_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
+    std::map<int, std::set<std::string>> documentSources_;
     /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
     struct FileStamp {
         std::string path;

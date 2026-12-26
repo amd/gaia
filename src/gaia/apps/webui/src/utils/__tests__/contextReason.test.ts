@@ -28,10 +28,10 @@ describe('contextReason', () => {
     });
 
     it('translates the not-reported case through the native unavailable note', () => {
-        expect(contextReason(tEn, { reason: NATIVE, code: 'not_reported' }))
-            .toBe("Not available yet: Fast and light doesn't report what fills its context.");
-        expect(stripIsolates(contextReason(translator('ar'), { reason: NATIVE, code: 'not_reported' })))
-            .toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.');
+        expect(contextReason(tEn, { reason: 'No context usage measurement was available for this turn.', code: 'not_reported' }))
+            .toBe("No context usage measurement was available for this turn.");
+        expect(stripIsolates(contextReason(translator('ar'), { reason: 'No context usage measurement was available for this turn.', code: 'not_reported' })))
+            .toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
     });
 
     it('keeps the could-not-measure wording for a failed measurement with no detail', () => {
@@ -67,7 +67,7 @@ describe('contextReason', () => {
 
     it('shows a reason with no code as sent, apart from the native case', () => {
         expect(contextReason(tEn, { reason: NATIVE }))
-            .toBe("Not available yet: Fast and light doesn't report what fills its context.");
+            .toBe("No context usage measurement was available for this turn.");
         expect(contextReason(translator('ar'), { reason: 'tokenizer exploded' })).toBe('tokenizer exploded');
     });
 });

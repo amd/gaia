@@ -66,11 +66,8 @@ export async function updateSettings(data: Partial<Settings>): Promise<Settings>
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
-/** The composer only needs the saved choice. Fetch release details when opening the picker. */
-export function getAgentPrograms(view: 'current'): Promise<Pick<AgentPrograms, 'current'>>;
-export function getAgentPrograms(): Promise<AgentPrograms>;
-export function getAgentPrograms(view?: 'current') {
-    if (view === 'current') return apiFetch<Pick<AgentPrograms, 'current'>>('GET', '/agent-programs?current_only=true');
+/** Native agent installation, size and any running download. */
+export async function getAgentPrograms(): Promise<AgentPrograms> {
     return apiFetch<AgentPrograms>('GET', '/agent-programs');
 }
 
@@ -1064,8 +1061,10 @@ export async function getTurnDiff(sessionId: string, turnId: string): Promise<{ 
     return apiFetch('GET', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/diff`);
 }
 
-export async function undoTurn(sessionId: string, turnId: string, force = false): Promise<UndoResult> {
-    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, { force });
+export async function undoTurn(sessionId: string, turnId: string, force = false, originalPaths: string[] = []): Promise<UndoResult> {
+    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, {
+        force, ...(originalPaths.length ? { original_paths: originalPaths } : {}),
+    });
 }
 
 export async function getUndoSettings(): Promise<UndoSettings> {

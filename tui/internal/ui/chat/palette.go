@@ -57,7 +57,7 @@ var paletteCommands = []paletteCommand{
 	{"/read-aloud", "Read the last reply aloud; again (or /read-aloud stop) stops it"},
 	{"/dictate", "Speak a draft or provide a WAV path. Enter stops recording, Esc cancels"},
 	{"/voice", "Pick the read-aloud voice and speed, or read every reply"},
-	{agentCommand, "See or switch the agent program: gaiacpp, or gaiapy"},
+	{agentCommand, "Show the GAIA engine"},
 	{featuresCommand, "Choose which parts of the agent run to save memory: Light, Balanced or Full"},
 	{computerUseCommand, "Let GAIA change this PC for you: off, system settings, or apps too"},
 	{retentionCommand, "Delete chats older than a number of days: /retention 30, /retention off"},
@@ -129,9 +129,8 @@ const agentPalettePrefix = agentCommand + " "
 // agentPaletteCommands is the agent-program picker's rows.
 func agentPaletteCommands() []paletteCommand {
 	return []paletteCommand{
-		{agentCommand, "Show both programs and which one is running"},
-		{agentPalettePrefix + "gaiacpp", catalog.HarnessLabel(catalog.NativeAgentBinary) + ": starts quickly, fewer tools"},
-		{agentPalettePrefix + "gaiapy", catalog.HarnessLabel(catalog.PythonAgentChoice) + ": every tool and feature, heavier"},
+		{agentCommand, "Show the GAIA engine"},
+		{agentPalettePrefix + "gaiacpp", catalog.HarnessLabel(catalog.NativeAgentBinary) + ": native engine"},
 	}
 }
 

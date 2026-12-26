@@ -35,6 +35,7 @@ from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
     _sse,
+    eval_provider_problem,
     model_context_messages,
     refuse_unstreamed_sidecar_chat,
     stuck_producer,
@@ -132,14 +133,15 @@ async def send_message(
     session = db.get_session(request.session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    request.agent_type = flagship_only(
-        http_request, request.agent_type, session.get("agent_type") or "chat"
-    )
+    stored = session.get("agent_type") or "chat"
+    request.agent_type = flagship_only(http_request, request.agent_type, stored)
+    if problem := eval_provider_problem(request.agent_type or stored):
+        raise HTTPException(status_code=400, detail=problem)
     from .computer_use import apply_pending_restart
 
     await apply_pending_restart()
     if not request.stream:
-        refuse_unstreamed_sidecar_chat(request.agent_type)
+        refuse_unstreamed_sidecar_chat(request.agent_type, stored=stored)
     if request.replace_from is not None:
         replaced = db.get_message_record(request.session_id, request.replace_from)
         if replaced is None or replaced["role"] != "user":
@@ -617,7 +619,11 @@ async def _confirm_relayed_tool(
 
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.sidecar import grants as relayed_grants
-    from gaia.ui.sidecar.native_tools import is_changes_scope, is_chat_only_scope
+    from gaia.ui.sidecar.native_tools import (
+        DESKTOP_CHAT_SCOPE,
+        is_changes_scope,
+        is_chat_only_scope,
+    )
 
     always = request.always and request.approved
     changes = always and request.changes
@@ -639,7 +645,9 @@ async def _confirm_relayed_tool(
         raise HTTPException(
             status_code=409,
             detail=(
-                "This answer opens a folder outside the chat's own, so it can be "
+                "Desktop control is available only for this chat."
+                if scope == DESKTOP_CHAT_SCOPE
+                else "This answer opens a folder outside the chat's own, so it can be "
                 "allowed for this chat but not kept for every chat."
             ),
         )
@@ -788,7 +796,9 @@ def _permissions_view(session_id: str) -> dict:
         from gaia.agents.base import workspace_sandbox
 
         view["workspace_folders"] = list(perms.workspace_roots)
-        view["commands_ask"] = workspace_sandbox.unavailable_code()
+        view["commands_ask"] = (
+            perms.workspace_commands_ask or workspace_sandbox.unavailable_code()
+        )
     return view
 
 
@@ -797,13 +807,14 @@ def _require_workspace_ready(db: ChatDatabase, session_id: str) -> List[str]:
 
     Raises:
         HTTPException: 409 for a chat with no folders, or one whose agent runs
-            as its own program and can't take the mode (too old, or the
-            native agent).
+            as its own program and cannot take the mode.
     """
     session = db.get_session(session_id) or {}
     if session_environment.relayed(session):
         try:
-            refusal = session_environment.workspace_refusal(session.get("agent_type"))
+            refusal = session_environment.workspace_refusal(
+                session.get("agent_type"), session_id=session_id
+            )
         except session_environment.EnvironmentChangeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if refusal is not None:

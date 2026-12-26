@@ -7,9 +7,15 @@
 //
 // The model picks which tool to set up, never what runs: the commands come from a fixed
 // table here, and the `command` argument of install_cli only shows the user what will run.
-// Sign-in (sign_in_cli) is not ported yet.
+// sign_in_cli only sends the device code to the host display, never to the model.
 
 #pragma once
+
+#include <gaia/scratchpad_tools.h>
+#include <gaia/media_tools.h>
+#include <gaia/tool_access.h>
+
+#include "skill_packages.h"
 
 #include <functional>
 #include <memory>
@@ -50,6 +56,8 @@ struct CliInstallLedger {
 struct CliSetupHost {
     std::function<bool(const std::string& program)> which;
     std::function<ProcessResult(const std::string& commandLine, int timeoutMs)> run;
+    std::function<void(const std::string&)> showDeviceCode;
+    std::function<bool()> cancelled;
     std::function<void()> refreshPath;  // after an install: pick up PATH entries it added
     std::string platform;               // "darwin", "win32" or "linux"
     std::function<std::string()> request;  // names the user request being served; the ledger resets when it changes
@@ -69,6 +77,7 @@ json installCli(const std::string& binary, const std::string& command, const Cli
 ToolInfo checkCliSetupTool(CliSetupHost host = realCliSetupHost());
 /// Policy CONFIRM with no "always allow": a person approves the exact command every time.
 ToolInfo installCliTool(CliSetupHost host = realCliSetupHost());
+ToolInfo signInCliTool(CliSetupHost host);
 
 /// Tools that change what the agent is told in every later chat: a person reads each change.
 inline bool changesLearnedSkills(const std::string& tool) {
@@ -76,10 +85,26 @@ inline bool changesLearnedSkills(const std::string& tool) {
            tool == "undo_skill_changes";
 }
 
+inline bool isDesktopTool(const std::string& tool) {
+    return tool == "read_clipboard" || tool == "write_clipboard" || tool == "list_windows" ||
+           tool == "notify_desktop";
+}
+
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
-inline bool needsPersonToApprove(const std::string& tool) {
-    // An MCP server's question is answered by the person it was put to, never on their behalf.
-    return tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) || tool == kMcpQuestionPrompt;
+inline bool needsPersonToApprove(const std::string& tool, const json& args = nullptr) {
+    if (tool == "add_watch_directory" || tool == "download_file" || (tool == "file_write" && args.contains("from_document"))) return true;
+    if (tool == "transcribe_media" && args.contains("file_path") && args["file_path"].is_string() &&
+        MediaTools::onlineRecording(args["file_path"].get<std::string>())) return true;
+    if (tool == kMcpQuestionPrompt) return true;
+    if (readsOnly(tool, args)) return false;
+    // A starter skill's own check says which of its calls only a person may answer.
+    if (tool == "run_skill_tool" && args.is_object() && args.contains("_shown"))
+        return args["_shown"].value("_needs_person", false);
+    return tool == "bookmark" || isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
+           tool == "install_cli" || tool == "sign_in_cli" || tool == "browser_upload" || changesLearnedSkills(tool) ||
+           tool == "share_engineering_context" || tool == "append_engineering_context" ||
+           tool == "approve_engineering_code" || tool == "start_gaia_fix" ||
+           tool == "revoke_engineering_context" || tool == "open_engineering_app";
 }
 
 }  // namespace gaia

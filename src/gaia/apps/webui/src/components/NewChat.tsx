@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight, FileText, X } from 'lucide-react';
-import { AgentChip } from './AgentChip';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
@@ -445,7 +444,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                                 <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
                             </>
                         )}
-                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><AgentChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
+                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
                         voice={!sending && !starting && <DictationButton
                                 onCommand={!text && !agentProblem && !researchMode && !attachments.attachments.length
                                     ? (spoken) => void send(spoken, spoken, true) : undefined}

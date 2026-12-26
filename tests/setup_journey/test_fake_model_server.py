@@ -539,7 +539,13 @@ class TestAsGaiasOwnServer:
         change = {"name": "change", "arguments": {"value": "on"}}
         script.write_text(
             json.dumps(
-                [{"when": "two-steps", "rounds": [[find], [change]], "then": "Done."}]
+                [
+                    {
+                        "when": "two-steps",
+                        "tool_sequence": [find, change],
+                        "then": "Done.",
+                    }
+                ]
             )
         )
         proc, url = _start(tmp_path, "--script", str(script))

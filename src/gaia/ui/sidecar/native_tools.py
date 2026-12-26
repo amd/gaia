@@ -21,6 +21,7 @@ WRITE_FILES_PROMPT = "write_files"
 #: What an "always" answer covers when it also opens a place outside the chat's
 #: folders. It ends with the chat, so it is never kept for every chat.
 _CHAT_ONLY_SCOPES = ("new files in ", "reading files in ")
+DESKTOP_CHAT_SCOPE = "pc_app:desktop"
 
 
 _CHANGES_SCOPE = "changes to files in "
@@ -33,7 +34,7 @@ def is_changes_scope(scope: Optional[str]) -> bool:
 
 def is_chat_only_scope(scope: str) -> bool:
     """Whether *scope* may be allowed for this chat but never for every chat."""
-    return scope.startswith(_CHAT_ONLY_SCOPES)
+    return scope == DESKTOP_CHAT_SCOPE or scope.startswith(_CHAT_ONLY_SCOPES)
 
 
 def changes_label(scope: str) -> str:
@@ -68,6 +69,10 @@ _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
 
 #: gaiacpp tools the Python agent has no twin for, in the profile's label style.
 NATIVE_TOOL_LABELS: Dict[str, str] = {
+    "review_skill_suggestion": "Reviewing a skill correction",
+    "dismiss_skill_suggestion": "Dismissing a skill correction",
+    "undo_skill_changes": "Undoing skill changes",
+    "list_skill_suggestions": "Checking pending skill corrections",
     "git_status": "Checking git status",
     "git_diff": "Reading changes",
     "git_log": "Reading git history",
@@ -98,6 +103,9 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
 NATIVE_MUTATING_TOOLS = frozenset(
     {
+        "review_skill_suggestion",
+        "dismiss_skill_suggestion",
+        "undo_skill_changes",
         "browser_browse",
         "create_automation",
         "edit_automation",
@@ -109,6 +117,7 @@ NATIVE_MUTATING_TOOLS = frozenset(
 
 #: Tools both agents name the same way, whose gaiacpp argument names differ.
 _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
+    "analyze_data_file": {"path": "file_path"},
     "index_document": {"path": "file_path"},
 }
 

@@ -252,6 +252,22 @@ TEST(ComputerUseAgentTest, SettingsLookupUsesStableSchemasAndResetsForOtherWork)
     EXPECT_TRUE(contains(schemas(2), "bash_execute"));
 }
 
+TEST(ComputerUseAgentTest, AsyncSettingsServerRespectsTheCombinedMcpLimit) {
+    Rig rig;
+    auto config = rig.config();
+    config.nativeToolCalls = NativeToolCalls::Always;
+    auto options = rig.options();
+    options.mcpToolLimit = 1;
+    GaiaAgent agent(config, options);
+    agent.applyLaunchConfig();
+    rig.mock.pushResponse(answer("Hello."));
+    agent.processQuery("Hello");
+    ASSERT_EQ(rig.mock.receivedBodies().size(), 1u);
+    EXPECT_FALSE(rig.starts().empty());
+    EXPECT_FALSE(agent.tools().hasTool(kFind));
+    EXPECT_FALSE(contains(json::parse(rig.wholeRequest(0)).at("tools").dump(), kSet));
+}
+
 TEST(ComputerUseAgentTest, LookupOffersControlsOnlyForTheRestOfTheTurn) {
     testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
     mode.set("yes");
