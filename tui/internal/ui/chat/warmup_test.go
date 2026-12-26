@@ -14,6 +14,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
 // warmClient is the flagship's stdio transport as the chat sees it: it takes
@@ -272,7 +273,7 @@ func TestAWrappedStatusStaysIndented(t *testing.T) {
 // The warm-up stage must not cover a question whose keys still answer it.
 func TestTheTrustQuestionShowsDuringTheWarmUp(t *testing.T) {
 	c := &warmClient{followUpClient: followUpClient{supported: true}}
-	m := NewChatModel(c, "gaia", "").AskingTrust("/work/notes")
+	m := NewChatModel(c, "gaia", "").AskingTrust(preflight.UntrustedProject{Folder: "/work/notes", Instructions: true})
 	m.width, m.height = 100, 30
 	m.resize()
 	updated, cmd := m.Update(startWarmUpMsg{})

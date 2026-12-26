@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/ui/components"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
@@ -250,6 +251,9 @@ func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 		m = m.StartInAcceptEdits()
 	}
 	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
+	if preflight.HasToolServers(folder) {
+		note += components.ToolServersNote + " "
+	}
 	switch mode := m.permissionMode(); mode {
 	case modeAsk:
 		note += "It still asks before saving files (Shift+Tab to change)."
@@ -263,8 +267,8 @@ func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 
 // AskingTrust puts the question about project up before the first message. The
 // session asks before saving until it is answered.
-func (m ChatModel) AskingTrust(project string) ChatModel {
-	m.trustAsk = project
+func (m ChatModel) AskingTrust(project preflight.UntrustedProject) ChatModel {
+	m.trustAsk = &project
 	return m
 }
 
@@ -275,7 +279,7 @@ func (m ChatModel) handleTrustKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Paste || (answer != "y" && answer != "n" && answer != "esc") {
 		return m, nil
 	}
-	m.trustAsk = ""
+	m.trustAsk = nil
 	if answer == "esc" {
 		return m.statusNote("Saving files asks first in this session. To trust this project, type /trust."), nil
 	}

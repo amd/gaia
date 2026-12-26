@@ -785,8 +785,8 @@ func startMode(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
 		return c.StartInAcceptEdits()
 	case !c.CanStartInAcceptEdits():
 		return c
-	case start.AskTrust != "":
-		return c.AskingTrust(start.AskTrust)
+	case start.AskTrust != nil:
+		return c.AskingTrust(*start.AskTrust)
 	case start.Note != "":
 		return c.WithNotice(start.Note)
 	}

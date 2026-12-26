@@ -25,6 +25,9 @@ var (
 	// guidance is a project's own instructions and skills for an agent, which the
 	// agent loads only from a trusted folder, whatever the permission mode.
 	guidance = []string{"CLAUDE.md", "AGENTS.md", ".claude"}
+	// toolServers starts programs of the project's choosing once it is trusted
+	// (_local_config_allowed in src/gaia/mcp/client/config.py).
+	toolServers = []string{"mcp_servers.json"}
 )
 
 // agentChildEnv marks a process an agent's tool started
@@ -37,9 +40,16 @@ type StartMode struct {
 	AcceptEdits bool
 	// Note says why it asks, where the person can change that from here.
 	Note string
-	// AskTrust is the project to ask the person about: it has guidance of its
-	// own and no saved answer.
-	AskTrust string
+	// AskTrust is the project to ask the person about, nil when there is
+	// nothing to ask or an answer is saved.
+	AskTrust *UntrustedProject
+}
+
+// UntrustedProject is a project that brings something only trust lets GAIA use.
+type UntrustedProject struct {
+	Folder       string
+	Instructions bool
+	ToolServers  bool
 }
 
 // ReadStartMode decides how a new session in folder starts. Anything that can't
@@ -49,17 +59,21 @@ func ReadStartMode(folder string) StartMode {
 	if TooBroadForWorkspace(folder) || asksByDefault(p) {
 		return StartMode{}
 	}
-	project := projectOf(canonicalFolder(folder))
+	start := canonicalFolder(folder)
+	project := projectOf(start)
 	decision, err := projectTrust(p, project)
 	if err != nil {
 		return StartMode{Note: fmt.Sprintf("Saving files asks first: GAIA can't read which folders you trust in %s. "+
 			"Fix that file, or delete it to forget every answer.", trustStore(configPath(p)))}
 	}
+	brings := UntrustedProject{
+		Folder: project, Instructions: hasAny(project, guidance), ToolServers: hasToolServers(start, project),
+	}
 	switch {
-	case decision == "trusted" || (decision == "" && !hasAny(project, guidance)):
+	case decision == "trusted" || (decision == "" && !brings.Instructions && !brings.ToolServers):
 		return StartMode{AcceptEdits: true}
 	case decision == "":
-		return StartMode{AskTrust: project}
+		return StartMode{AskTrust: &brings}
 	}
 	return StartMode{Note: "Saving files asks first here. If you trust this project and its instructions, type /trust."}
 }
@@ -99,6 +113,19 @@ func SaveProjectTrust(folder string, trusted bool) (string, error) {
 		return nil
 	})
 	return project, err
+}
+
+// HasToolServers reports whether trusting folder's project lets GAIA start tool
+// servers the project itself names.
+func HasToolServers(folder string) bool {
+	start := canonicalFolder(folder)
+	return hasToolServers(start, projectOf(start))
+}
+
+// hasToolServers looks where GAIA reads the file: in the folder it starts in,
+// which is the project's own folder or one below it.
+func hasToolServers(start, project string) bool {
+	return hasAny(start, toolServers) || hasAny(project, toolServers)
 }
 
 func trustStore(config string) string {

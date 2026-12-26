@@ -9,17 +9,30 @@ import (
 	"github.com/amd/gaia/tui/internal/textutil"
 )
 
-// TrustQuestion asks, once per project, whether the agent may use the
-// project's own instructions and save its files without asking.
-func TrustQuestion(project string, width int) string {
+// ToolServersNote says what else a yes allows where the project has its own
+// mcp_servers.json.
+const ToolServersNote = "It can also start this project's own tool servers."
+
+// TrustQuestion asks, once per project, whether the agent may use what the
+// project brings and save its files without asking.
+func TrustQuestion(project string, instructions, toolServers bool, width int) string {
 	inner := max(width-4, 16)
 	wrap := func(s string) string { return WrapText(s, inner) }
+	brings := "instructions for agents"
+	yes := "Yes: GAIA can use its instructions and skills, and saves files here without asking. "
+	if !instructions {
+		brings = "tool servers"
+	}
+	if toolServers {
+		yes += ToolServersNote + " "
+	}
+	yes += "Commands still ask."
 	lines := []string{
-		confirmationTitleStyle.Render(wrap("Trust this project? It has its own instructions for agents.")),
+		confirmationTitleStyle.Render(wrap("Trust this project? It has its own " + brings + ".")),
 		confirmationHintStyle.Render(wrap(textutil.SanitizeTerminal(project))),
 		"",
-		confirmationBodyStyle.Render(wrap("Yes: GAIA can use its instructions and skills, and saves files here without asking. Commands still ask.")),
-		confirmationBodyStyle.Render(wrap("No: GAIA doesn't load them, and asks before saving files.")),
+		confirmationBodyStyle.Render(wrap(yes)),
+		confirmationBodyStyle.Render(wrap("No: GAIA uses none of that, and asks before saving files.")),
 		"",
 		WrapText(ConfirmationModel{}.renderChoices([]confirmChoice{
 			{ConfirmationApproved, "y", "yes"}, {ConfirmationDenied, "n", "no"}, {ConfirmationTimedOut, "esc", "not now"},

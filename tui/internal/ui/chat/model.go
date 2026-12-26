@@ -273,8 +273,8 @@ type ChatModel struct {
 	// not to the composer.
 	question *components.QuestionModel
 
-	// trustAsk is the project the start-up trust question is about, or "".
-	trustAsk string
+	// trustAsk is the project the start-up trust question is about, if it is up.
+	trustAsk *preflight.UntrustedProject
 
 	// questionViewLine/questionViewLines/questionViewWidth locate m.question's
 	// rendered block within the viewport's CONTENT (not the screen) — the
@@ -1456,7 +1456,7 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.dismissMemoryView(), nil
 	}
 
-	if m.trustAsk != "" && m.confirmation == nil && msg.Type != tea.KeyCtrlC {
+	if m.trustAsk != nil && m.confirmation == nil && msg.Type != tea.KeyCtrlC {
 		return m.handleTrustKey(msg)
 	}
 
@@ -2859,8 +2859,8 @@ func (m *ChatModel) updateViewport() {
 	// user's seat: 442s of `● GAIA streaming` and no visible prompt,
 	// indistinguishable from a hang, ended only by Esc.
 
-	if m.trustAsk != "" {
-		sb.WriteString(components.TrustQuestion(m.trustAsk, m.cardWidth()))
+	if m.trustAsk != nil {
+		sb.WriteString(components.TrustQuestion(m.trustAsk.Folder, m.trustAsk.Instructions, m.trustAsk.ToolServers, m.cardWidth()))
 		sb.WriteString("\n")
 	}
 
@@ -3300,7 +3300,7 @@ func (m *ChatModel) liveRegionView() string {
 // awaitingUser reports whether the turn is blocked on a confirmation or a
 // question the user has not answered yet.
 func (m ChatModel) awaitingUser() bool {
-	return (m.confirmation != nil && m.confirmation.Pending()) || m.question != nil || m.trustAsk != ""
+	return (m.confirmation != nil && m.confirmation.Pending()) || m.question != nil || m.trustAsk != nil
 }
 
 // anyCompleted reports whether anything in the log has actually finished — the
@@ -3880,7 +3880,7 @@ func (m ChatModel) renderStatusBar() string {
 		AgentName:        m.agentLabel(),
 		Connected:        m.connected,
 		Streaming:        m.streaming,
-		AwaitingDecision: m.trustAsk != "" || (m.confirmation != nil && m.confirmation.Pending()),
+		AwaitingDecision: m.trustAsk != nil || (m.confirmation != nil && m.confirmation.Pending()),
 		Preparing:        m.warming || m.startup.inFlight,
 	}
 	barState.Hint = fitHints(m.statusHints(), m.hintBudget())

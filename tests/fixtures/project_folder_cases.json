@@ -12,6 +12,8 @@
     {"id": "package_inside_a_repository", "tree": ["repo/.git/", "repo/pkg/setup.py"], "start": "repo/pkg", "saved": "repo/pkg", "asks": false},
     {"id": "guidance_without_a_repository", "tree": ["plain/CLAUDE.md"], "start": "plain", "saved": "plain", "asks": true},
     {"id": "below_guidance_without_a_repository", "tree": ["plain/CLAUDE.md", "plain/sub/"], "start": "plain/sub", "saved": "plain/sub", "asks": false},
+    {"id": "repository_with_tool_servers", "tree": ["repo/.git/", "repo/mcp_servers.json", "repo/src/"], "start": "repo/src", "saved": "repo", "asks": true},
+    {"id": "tool_servers_in_the_start_folder", "tree": ["repo/.git/", "repo/tools/mcp_servers.json"], "start": "repo/tools", "saved": "repo", "asks": true},
     {"id": "worktree", "tree": ["tree/.git"], "start": "tree", "saved": "tree", "asks": false},
     {"id": "below_a_worktree_without_a_manifest", "tree": ["tree/.git", "tree/src/lib/"], "start": "tree/src/lib", "saved": "tree/src/lib", "asks": false},
     {"id": "worktree_with_guidance", "tree": ["tree/.git", "tree/CLAUDE.md"], "start": "tree", "saved": "tree", "asks": true},
