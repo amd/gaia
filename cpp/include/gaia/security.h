@@ -39,13 +39,14 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// run another program or write a file (rg --pre, sort -o), program + subcommand
 /// for tools whose subcommands differ in risk ("git status", "npm test") unless
 /// a build tool or runner (make, npm, cmake) is given a quoted argument, git is given
-/// --output, a brace list may give an option ({-o,a}), or a command that may run or save
-/// its input is given text there other than plain words (echo y | npm init), and
+/// --output, or a command that may run or save its input is given text there other than
+/// plain words (echo y | npm init), and
 /// the exact command for everything else: interpreters, wrappers, unknown
 /// programs, and anything that quotes, substitutes or redirects. A line joined
 /// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd
 /// or read filter (| head) only where isReadOnlyShellCommand() would run that
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
+/// A brace list is covered only as written, except for plain file commands inside the folder.
 /// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m http.server".
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 

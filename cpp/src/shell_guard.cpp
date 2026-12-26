@@ -2871,10 +2871,13 @@ private:
         simple(assigns, words, redirs, targets, st, pipedIn);
     }
 
-    // Whether a brace list in the word ({a,b}, {1..3}) may give a word that starts with "-".
-    static bool braceGivesOption(const Word& w) {
+    // Note a brace list in the word ({a,b}, {1..3}), and whether what it gives may be an option, a path
+    // outside the folder or a wildcard. Anything not settled at a glance counts.
+    static void noteBraces(const Word& w, ShellPart& part) {
         std::string text, marks;  // `marks` keeps the braces and commas bash reads as such
+        bool literal = true;
         for (const Part& p : w.parts) {
+            literal = literal && p.kind == Part::Lit;
             const bool plain = p.kind == Part::Lit && !p.quoted;
             for (const char c : p.kind == Part::Lit ? p.text : std::string("$")) {
                 text += c;
@@ -2882,14 +2885,23 @@ private:
             }
         }
         const size_t open = marks.find('{'), close = marks.rfind('}');
-        if (open == std::string::npos || close == std::string::npos || close < open) return false;
-        if (marks.find(',', open) >= close && text.find("..", open) >= close) return false;
-        if (open > 0) return text[0] == '-';
-        for (size_t i = 1; i < text.size(); ++i) {
-            // After } too: an empty choice leaves what follows as the start.
-            if (text[i] == '-' && (marks[i - 1] != ' ' || (i > 2 && text.compare(i - 2, 2, "..") == 0))) return true;
+        if (open == std::string::npos || close == std::string::npos || close < open) return;
+        if (marks.find(',', open) >= close && text.find("..", open) >= close) return;
+        part.braces = true;
+        // An empty choice ({,a}) lets what follows a list start the word.
+        const bool emptyChoice = marks.find("{,") != std::string::npos || marks.find(",,") != std::string::npos ||
+                                 marks.find(",}") != std::string::npos;
+        const auto leaves = [](char c) { return c == '-' || c == '/'; };
+        bool hides = !literal || leaves(text[0]) || text.find_first_of("~*?[:\\") != std::string::npos ||
+                     text.find("..") != std::string::npos;
+        bool dotStarts = false, dotEnds = false;  // two choices may join into `..`
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char before = i > 0 ? marks[i - 1] : ' ';
+            hides = hides || (open == 0 && leaves(text[i]) && (before == '{' || before == ',' || (before == '}' && emptyChoice)));
+            dotStarts = dotStarts || (text[i] == '.' && before != ' ');
+            dotEnds = dotEnds || (text[i] == '.' && i + 1 < text.size() && marks[i + 1] != ' ');
         }
-        return false;
+        part.bracesHide = part.bracesHide || hides || (dotStarts && dotEnds);
     }
 
     // Add this command to what the line runs.
@@ -2915,7 +2927,7 @@ private:
             part.words.push_back(text(w));
             part.text += (part.text.empty() ? "" : " ") + written(w);
             part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
-            part.braceOption = part.braceOption || braceGivesOption(w);
+            noteBraces(w, part);
             part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
         }
         for (size_t r = 0; r < redirs.size(); ++r) {

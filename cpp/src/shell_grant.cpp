@@ -56,6 +56,8 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
     static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
                                                   "git reset",   "git restore",   "git push",  "git branch",
                                                   "git stash",   "git checkout"};
+    // They may be given a brace list of plain names.
+    static const std::set<std::string> fileCommands = {"mkdir", "touch", "cp", "mv", "ls", "cat", "head", "tail", "wc", "rmdir"};
     // They change nothing and read nothing. None is built into cmd.exe, which would run a file by that name.
     static const std::set<std::string> idle = {"sleep", "true", "wait", ":"};
     std::vector<std::string> families, readers, asks;  // `asks` leaves out every part that only reads
@@ -64,9 +66,9 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
     // `plain`: every part has a name of its own.
     bool fed = false, fedCode = false, plain = true;
     for (const ShellPart& part : parts) {
-        // The checks below read options as written, and this one is not.
-        if (part.braceOption) return exact;
         const std::string program = part.words.empty() ? "" : part.words[0];
+        // The checks below read words as written, and a brace list ({a,b}) gives others.
+        if (part.braces && (part.bracesHide || !fileCommands.count(program))) return exact;
         const bool quiet = !part.redirects && ((posixShell && idle.count(program)) || (filters.count(program) && isReadOnlyShellCommand(part.text, posixShell)));
         if (quiet && oneCommandFamily(part, chatOnly).empty()) plain = false;
         if (quiet && program == "cd") continue;

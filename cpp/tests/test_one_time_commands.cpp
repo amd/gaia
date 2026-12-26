@@ -379,23 +379,37 @@ TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
     EXPECT_EQ(shellGrantScope("echo print | uv run python -", /*posixShell=*/false), "cmd:uv run");
 }
 
-TEST(CodeGrantTest, ABraceListThatMayGiveAnOptionIsCoveredOnlyAsWritten) {
+TEST(CodeGrantTest, ABraceListIsCoveredOnlyAsWrittenButForPlainFileCommands) {
     for (const char* line : {
              "sort {-o,a.txt} b.txt", "sort {a.txt,-o} b.txt", "sort -{o,r} a.txt", "sort {'-o',a.txt} b.txt", "sort {\"-o\",a.txt} b.txt",
              "sort {\\-o,a.txt} b.txt", "sort '-'{o,r} a.txt", "sort \"\"{-o,a.txt} b.txt", "sort {{-o,a.txt},b.txt}", "sort {a.txt,{b.txt,-o}}",
              "sort {,a.txt}-o", "sort {,{,a.txt}}-o", "sort {-1..3}", "sort {1..-3}", "git log --{output=a,stat}", "git log {--output=a,--stat}",
              "git log {--ext-diff,-1}", "git grep {-Oless,one}", "rg {--pre,x} y", "npm test | grep {-f,a.txt}", "npm test | sort {-o,a.txt}",
              "gcc {-wrapper,x} a.c", "python x.py {-a,b}", "mkdir a && git log -{1,p}",
+             // Any other program, whatever the list holds.
+             "git {status,log}", "git submodule {status,foreach} x", "git bisect {start,run} x", "git config {user.name,alias.x} y",
+             "git config user.{name,email} y", "git {config,user.name} y", "git add src/{a,b}-c.txt", "gh issue {view,list} 1",
+             "npm run {build,test}", "python {a,b}.py", "python x.py {a,b}", "find {a,b} -name x", "xargs {ls,x}", "sort {a,b}.txt",
+             "tar cf a.tar {a,b}", "grep -r x --include=*.{h,cpp}", "rg x {a,b}", "chmod 644 {a,b}", "{mkdir,a}", "mk{dir,x} a",
+             "mkdir src/{a,b} && git add {a,b}",
+             // A file command given an option, a path elsewhere or a wildcard.
+             "cp a {../b,c}", "cp a {b,..}/c", "cp a .{.,x}/b", "cp a {.,x}./b", "mkdir {~/x,b}", "mkdir ~/{a,b}", "mkdir {/tmp/a,b}",
+             "mkdir /tmp/{a,b}", "mkdir {,a}/b", "mkdir {\"\",a}/b", "mkdir {a,}{/b,c}", "cp {/*,a} b", "cp src/{*,a} b", "cp {C:/a,b} c",
+             "mkdir ../{a,b}", "cp {-t,a} b", "cp -{r,f} a b", "touch {a,-r}", "mkdir part-{1..3}", "cat {a,/etc/hosts}",
          }) {
         EXPECT_EQ(shellGrantScope(line), std::string("exact:") + line);
     }
     for (const auto& [line, scope] : std::vector<std::pair<std::string, std::string>>{
              {"mkdir src/{a,b}", "cmd:mkdir"},
              {"mkdir -p {my-app,other}/src", "cmd:mkdir"},
-             {"mkdir part-{1..3}", "cmd:mkdir"},
+             {"mkdir -p src/{a,b}", "cmd:mkdir"},
+             {"mkdir -p src/{a,b/{c,d}} docs", "cmd:mkdir"},
+             {"touch {a,b}.txt", "cmd:touch"},
+             {"mv a.{txt,md} dir", "cmd:mv"},
+             {"cat {a,b}.txt", "cmd:cat"},
+             {"mkdir src/{a,b} && npm test", "cmd:mkdir, npm test"},
              {"cp x.{h,cpp} dir", "cmd:cp"},
              {"cp a{,-old}.txt dir", "cmd:cp"},
-             {"git add src/{a,b}-c.txt", "cmd:git add"},
              {"git show HEAD@{1} --stat", "cmd:git show"},
              {"git commit -m '{-a,b}'", "cmd:git commit"},
              {"git commit -m \"{-a,b}\"", "cmd:git commit"},
