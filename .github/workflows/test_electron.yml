@@ -300,9 +300,19 @@ jobs:
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
-      - name: Install the Agent UI's Electron
+      - &install-electron
+        name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        run: npx -y npm@11 ci
+        shell: bash
+        run: |
+          npx -y npm@11 ci
+          # Electron fetches the runtime on first require. Retry that download
+          # here so a test failure can never be mistaken for a network retry.
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if node -p 'require("electron")'; then exit 0; fi
+          done
+          exit 1
 
       - name: Install xvfb
         if: runner.os == 'Linux'
@@ -366,9 +376,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
-      - name: Install the Agent UI's Electron
-        working-directory: src/gaia/apps/webui
-        run: npx -y npm@11 ci
+      - *install-electron
 
       - name: GAIA's clicks reach a page nobody can see
         run: node --test tests/electron/pane-asleep-electron.test.mjs
