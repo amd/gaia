@@ -1223,7 +1223,7 @@ def unmatched_scenario_errors(
     known = {
         data.get("id"): data for _path, data in find_scenarios(extra_dirs=extra_dirs)
     }
-    wanted_categories = parse_categories(category)
+    wanted_categories = parse_categories(category) or []
     errors = []
     for sid in missing:
         data = known.get(sid)
