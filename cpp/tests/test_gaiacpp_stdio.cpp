@@ -2344,6 +2344,43 @@ TEST_F(GaiacppStdio, WorkspaceCommandsRunOnlyWithAFenceOrApproval) {
     EXPECT_FALSE(logBuf_.contains("unknown control verb"));
 }
 
+// The same cases as the Python agent's lists_mcp_servers.
+TEST(GaiacppStdioEdits, ALinkedMcpServerListIsJudgedByWhatItLinksTo) {
+    testsupport::ScopedHome home;
+    const fs::path base = fs::canonical(home.path()) / "projects";
+    const auto check = [&](const std::string& name, const std::string& list, const std::string& target,
+                           const std::function<void(const fs::path&, const fs::path&)>& link) {
+        const fs::path root = base / name;
+        const fs::path real = root / target;
+        fs::create_directories((root / list).parent_path());
+        fs::create_directories(real.parent_path());
+        link(real, root / list);
+        const std::vector<std::string> roots = {root.u8string()};
+        const std::string other = (real.parent_path() / "other.json").u8string();
+        EXPECT_FALSE(editIsInside(real.u8string(), roots)) << name;
+        EXPECT_FALSE(FileIOTools::sharesCard(real.u8string())) << name;
+        EXPECT_TRUE(FileIOTools::changeScope(real.u8string()).empty()) << name;
+        EXPECT_TRUE(editIsInside(other, roots)) << name;
+        EXPECT_FALSE(FileIOTools::changeScope(other).empty()) << name;
+    };
+    const auto hard = [](const fs::path& real, const fs::path& list) {
+        std::ofstream(real) << "{}";
+        fs::create_hard_link(real, list);
+    };
+    check("top", "mcp_servers.json", "config/servers.json", hard);
+    check("subfolder", "services/api/mcp_servers.json", "services/api/config/servers.json", hard);
+#ifndef _WIN32
+    const auto soft = [](const fs::path& real, const fs::path& list) {
+        std::ofstream(real) << "{}";
+        fs::create_symlink(real, list);
+    };
+    const auto dangling = [](const fs::path& real, const fs::path& list) { fs::create_symlink(real, list); };
+    check("soft", "mcp_servers.json", "config/servers.json", soft);
+    check("soft-subfolder", "services/api/mcp_servers.json", "services/api/config/servers.json", soft);
+    check("not-there-yet", "mcp_servers.json", "config/servers.json", dangling);
+#endif
+}
+
 TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
     testsupport::ScopedHome home;
     fs::create_directories(home.path() / "project");
