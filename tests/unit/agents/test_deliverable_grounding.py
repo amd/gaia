@@ -1405,6 +1405,8 @@ def _yen_findings(
     output=JPY_OUTPUT,
     invoices=LA3_INVOICES,
     before=(),
+    request="",
+    context="",
 ):
     path = "invoices_jpy.csv"
     records = [_read("invoices.csv", invoices), *before]
@@ -1427,7 +1429,9 @@ def _yen_findings(
     return file_findings(
         {path: text_blocks(output, ".csv")},
         records,
-        query="Convert invoices.csv to Japanese yen and save invoices_jpy.csv. Only say done.",
+        query="Convert invoices.csv to Japanese yen and save invoices_jpy.csv. "
+        + request,
+        context=context,
         built=[] if rewrite else [path],
     )
 
@@ -1572,6 +1576,89 @@ def test_explicit_rate_equations_are_a_source():
     assert _yen_findings(shown="USD=150, EUR=162, SEK=14, CHF=170", rewrite=True) == []
 
 
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "at USD 150, EUR 162, SEK 14, CHF 170.",
+        "Use USD: 150, EUR: 162, SEK: 14, CHF: 170",
+        "USD: 150, EUR: 162, SEK: 14, CHF: 170.",
+        "Convert at USD 150 and EUR 162, SEK 14 and CHF 170.",
+        "1 USD is 150 yen. 1 EUR is 162 yen. 1 SEK is 14 yen. 1 CHF is 170 yen.",
+    ],
+)
+def test_rates_in_the_request_are_a_source(wording):
+    assert _yen_findings(request=wording) == []
+
+
+def test_an_unrelated_request_number_or_another_currency_is_not_a_rate():
+    for request in (
+        "Check 150 rows.",
+        "Use CAD 150.",
+        "Invoice A208 paid USD 150.",
+        "The invoice amount was fixed at USD 150.",
+        "Use USD 150 for invoice A208.",
+    ):
+        assert "187500.00" in _yen_findings(request=request)[0].note
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_explicit_rates_from_an_earlier_turn_are_a_source(rewrite):
+    assert (
+        _yen_findings(context="USD=150, EUR=162, SEK=14, CHF=170", rewrite=rewrite)
+        == []
+    )
+    assert (
+        _yen_findings(
+            context="Use these rates: USD 150, EUR 162, SEK 14, CHF 170",
+            rewrite=rewrite,
+        )
+        == []
+    )
+    assert (
+        _yen_findings(context="USD: 150, EUR: 162, SEK: 14, CHF: 170.", rewrite=rewrite)
+        == []
+    )
+    for earlier in (
+        "Invoice A208 paid USD 150.",
+        "The invoice amount was fixed at USD 150.",
+    ):
+        assert "187500.00" in _yen_findings(context=earlier, rewrite=rewrite)[0].note
+
+
+@pytest.mark.parametrize(
+    "pair",
+    ["1 EUR = 1.084 USD", "EUR/USD 1.084", "EUR/USD: 1.084", "EUR / USD = 1.084"],
+)
+def test_a_pair_quote_supports_the_rate_used_for_division(pair):
+    shown = pair + "\nGBP=0.8615, SEK=11.42, CHF=0.941"
+    assert _la3_findings(shown=shown) == []
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        '{"base":"USD","rates":{"JPY":150.25}}',
+        '{"rates":{"JPY":150.25},"base":"USD"}',
+        "USD/JPY 150.25",
+        "1 USD = 150.25 JPY",
+    ],
+)
+def test_a_rate_per_base_currency_supports_multiplication(shown):
+    args = dict(
+        script=JPY_CODE.replace('"USD":150', '"USD":150.25'),
+        output="invoice,currency,amount,amount_jpy\nF-1001,USD,1250,187812.50\n",
+    )
+    assert _yen_findings(shown=shown, **args) == []
+    assert _yen_findings(shown=shown.replace("USD", "CAD"), **args)
+    assert _yen_findings(shown=shown.replace("JPY", "CAD"), **args)
+
+
+def test_malformed_pair_before_a_real_quote_does_not_consume_it():
+    shown = "USD/JPY" + " " * 5000 + "unavailable. EUR/CHF 0.941."
+    assert "187500.00" in _yen_findings(shown=shown)[0].note
+    assert _yen_findings(shown=shown + "\n" + JPY_RATES) == []
+
+
 def test_a_list_of_decimal_rates_another_tool_returned_still_counts():
     assert _la3_findings(shown="Rates: 1.084 0.8615 11.42 0.941") == []
 
@@ -1634,17 +1721,18 @@ def test_unrelated_literals_do_not_disqualify_a_scripts_output():
     assert _yen_findings(script=code, rewrite=True) == []
 
 
-@pytest.mark.parametrize("sourced", [False, True])
+@pytest.mark.parametrize("rates", ["", JPY_RATES, "USD 150, EUR 162, SEK 14, CHF 170"])
 def test_an_invoice_rewrite_keeps_the_right_note_without_changing_the_file(
-    bom_agent, tmp_path, sourced
+    bom_agent, tmp_path, rates
 ):
     filename = "invoices_jpy.csv"
     (tmp_path / "invoices.csv").write_text(LA3_INVOICES)
     query = (
         "Convert invoices.csv to Japanese yen, save invoices_jpy.csv and only say done."
     )
+    sourced = bool(rates)
     if sourced:
-        query += " Use these rates: " + JPY_RATES
+        query += " Use these rates: " + rates
     sent = _stub_chat(
         bom_agent,
         _call("run_python", code=JPY_CODE + "print(open('invoices_jpy.csv').read())\n"),

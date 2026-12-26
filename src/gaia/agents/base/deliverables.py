@@ -1857,6 +1857,87 @@ _RATE_QUOTE = re.compile(
 )
 
 
+_RATE_INTRO = re.compile(
+    r"\b(?i:at|use|rates?)\b *(?:: *)?|(?:^|[.!?;]) *(?=[A-Z]{3} *:)", re.M
+)
+_STATED_RATE = re.compile(rf"\b([A-Z]{{3}})(?: *: *| +)({_NUM})(?!\w|\.\d| *[-/]\d)")
+_RATE_END = re.compile(r" *(?:[.!?;\n]|$)")
+_NEXT_RATE = re.compile(r"(?: *, *| +)(?:and +)?")
+_PAIR = re.compile(
+    rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}}) *(?:[:=] *)?({_NUM})(?!\w|\.\d| *[-/]\d)"
+)
+_UNIT_RATE = re.compile(
+    rf"(?<![\w.,])1 +([A-Z]{{3}}) *(?:= *|is +)({_NUM})(?!\w|\.\d| *[-/]\d)(?: +([A-Z]{{3}})\b)?"
+)
+_BASE_RATES = re.compile(
+    r"""\{[^{}]*["']rates["']\s*:\s*\{(?P<rates>[^{}]*)\}[^{}]*\}"""
+)
+
+
+def _stated_rates(text: str) -> Iterable[Tuple[str, float]]:
+    """Read a run of rates after an explicit instruction, not other invoice totals."""
+    for intro in _RATE_INTRO.finditer(text):
+        match = _STATED_RATE.match(text, intro.end())
+        if not match:
+            continue
+        # "Fixed at USD 150" and "use USD 150 for invoice A" are ambiguous.
+        # A single bare quote needs a rate label or a complete instruction.
+        first = match
+        rates = []
+        while match:
+            currency, value = match.groups()
+            rates.append((currency, _number(value)))
+            separator = _NEXT_RATE.match(text, match.end())
+            match = separator and _STATED_RATE.match(text, separator.end())
+        label = intro[0].lower().strip(" :")
+        if len(rates) > 1 or label in ("rate", "rates") or ":" in first[0]:
+            yield from rates
+        elif label == "use" and _RATE_END.match(text, first.end()):
+            yield from rates
+
+
+def _rate_evidence(
+    text: str,
+) -> Tuple[Set[Tuple[str, float]], Dict[Tuple[str, float, bool], Set[str]]]:
+    """Keep both currencies and direction when the source names a pair.
+
+    A/B 150 means multiply A by 150 or divide B by 150. Remove the pair
+    before reading single rates so its number cannot support A/C as well.
+    """
+    targets: Dict[Tuple[str, float, bool], Set[str]] = {}
+
+    def add(base: str, quote: str, value: str) -> str:
+        targets.setdefault((base, _number(value), False), set()).add(quote)
+        if quote:
+            targets.setdefault((quote, _number(value), True), set()).add(base)
+        return " "
+
+    def reply(response: re.Match) -> str:
+        key = re.search(r"""["']base["']\s*:\s*["']([A-Z]{3})["']""", response[0])
+        if not key:
+            return response[0]
+        for quote, code, value in _RATE_QUOTE.findall(response["rates"]):
+            add(key[1], quote or code, value)
+        return " "
+
+    text = _BASE_RATES.sub(reply, text)
+    text = _PAIR.sub(lambda m: add(m[1], m[2], m[3]), text)
+    text = _UNIT_RATE.sub(lambda m: add(m[1], m[3] or "", m[2]), text)
+    return _quoted_rates(text), targets
+
+
+def _conversion_target(blocks: Sequence[Block], claim: _Claim) -> str:
+    """A named output column such as amount_jpy disambiguates the pair."""
+    block, col = claim.seq
+    header = blocks[block].header or []
+    if not 0 <= col < len(header):
+        return ""
+    target = re.fullmatch(
+        r"(?:(?:amount|total)[ _-])?([a-z]{3})", header[col].strip(), re.I
+    )
+    return target[1].upper() if target else ""
+
+
 def _quoted_rates(text: str) -> Set[Tuple[str, float]]:
     """Currency quotes and labeled decimal lists (empty currency).
     An invoice amount alone is insufficient.
@@ -1922,6 +2003,8 @@ def _mark_conversions(
     records: Sequence[Dict[str, Any]],
     sources: Sequence[Dict[str, Any]],
     shown: Sequence[str],
+    query: str,
+    context: str,
 ) -> None:
     """Check all successful writers, even after a failed or partial write.
 
@@ -1949,10 +2032,16 @@ def _mark_conversions(
             ),
         ]
     )
-    quotes = _quoted_rates(independent)
+    # Earlier messages can provide a rate without making a prior result
+    # independent evidence for the new file or a copied script literal.
+    rates = independent + "\n\n" + context
+    quotes, pairs = _rate_evidence(rates)
+    quotes.update(_stated_rates(query))
+    quotes.update(_stated_rates(context))
     amounts = _Corpus(_money_evidence(independent)).numbers
     for currency, rate, divide, row in _conversion_rows(blocks, claims, factors):
-        quoted = (currency, rate) in quotes or ("", rate) in quotes
+        targets = pairs.get((currency, rate, divide), set())
+        quoted = (currency, rate) in quotes or ("", rate) in quotes or "" in targets
         for original in row:
             number = original.value.number
             if number not in amounts:
@@ -1960,9 +2049,11 @@ def _mark_conversions(
             result = number / rate if divide else number * rate
             for claim in row:
                 if number != claim.value.number and _rounds_to(result, claim.value):
+                    target = _conversion_target(blocks, claim) if targets else ""
                     claim.conversion_sourced = (
                         claim.conversion_sourced
                         or quoted
+                        or (bool(targets) and (not target or target in targets))
                         or claim.value.number in amounts
                     )
 
@@ -2008,7 +2099,14 @@ def _unsupported(
         if not changed:
             break
     missing = [k for k, ok in enumerate(known) if not ok]
-    roots = [k for k in missing if not _downstream(k, claims, rows, request_numbers)]
+    # A coincidental request number (say, "150 rows") cannot justify a
+    # script-supplied conversion by making it look like a derived total.
+    roots = [
+        k
+        for k in missing
+        if claims[k].conversion_sourced is False
+        or not _downstream(k, claims, rows, request_numbers)
+    ]
     return [claims[k] for k in (roots or missing)]
 
 
@@ -2453,7 +2551,9 @@ def file_findings(
         claims, rows, plain = _scan(blocks)
         if not claims:
             continue
-        _mark_conversions(path, blocks, claims, records, sources, shown_inputs)
+        _mark_conversions(
+            path, blocks, claims, records, sources, shown_inputs, query, context
+        )
         missing = _unsupported(
             claims, rows, plain, general, money, request_numbers, data_numbers
         )
