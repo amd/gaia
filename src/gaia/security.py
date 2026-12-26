@@ -1824,7 +1824,13 @@ class PathValidator:
                 when it must exist.
         """
         resolved = Path(path).resolve()
-        if not resolved.is_dir() and (must_exist or resolved.exists()):
+        # A peer can recreate a missing directory between is_dir() and exists().
+        # Decide from one observation so a fresh directory is never mistaken for a file.
+        try:
+            valid = stat.S_ISDIR(resolved.stat().st_mode)
+        except FileNotFoundError:
+            valid = not must_exist
+        if not valid:
             raise NotADirectoryError(
                 f"Scratch directory '{resolved}' does not exist. Create it "
                 f"(e.g. tempfile.mkdtemp()) before handing it to PathValidator."
