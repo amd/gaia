@@ -102,10 +102,8 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     };
     info.policy = ToolPolicy::CONFIRM;
     info.grantScope = [](const json& args) {
-        const std::string command = args.value("command", "");
-        const bool posix = !detectShell().empty();
         // No scope means no "always": none is offered, stored, or matched to an earlier one.
-        return approvedOneTimeOnly(command, posix) ? std::string() : shellCommandScope(command, posix);
+        return shellGrantScope(args.value("command", ""), !detectShell().empty());
     };
     info.needsConfirm = [session](const json& args) {
         const ShellSession& shell = session ? *session : defaultSession();

@@ -312,6 +312,9 @@ public:
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
 
+    /// Keep the model's running window. If absent, load it at its last working size without saving options.
+    void keepModelWindow(const std::string& modelName, int lastWorkingSize);
+
     /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
     bool wouldReload(int loadedCtx, int ctxSize) const;
 
@@ -432,6 +435,10 @@ public:
     }
 
 private:
+    enum class WindowPolicy { Configured, Temporary };
+    void ensureWithPolicy(const std::string& modelName, int ctxSize, WindowPolicy policy);
+    json loadWithPolicy(const std::string& modelName, int ctxSize, int timeoutSec, WindowPolicy policy);
+
     /// Throws CloudDisabledError when Local only is on and the chat could reach a cloud model.
     void refuseCloudUnderLocalOnly(const json& requestBody);
 

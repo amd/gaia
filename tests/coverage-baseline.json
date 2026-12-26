@@ -33,9 +33,9 @@
       "run_id": 51582023983,
       "areas": {
         "hub/agents/gaia/python": {
-          "percent": 58.45,
-          "lines": 8836,
-          "covered": 5165
+          "percent": 57.24,
+          "lines": 9090,
+          "covered": 5203
         },
         "src/gaia/agents": {
           "percent": 91.79,

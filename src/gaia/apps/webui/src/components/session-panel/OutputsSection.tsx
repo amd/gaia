@@ -9,13 +9,16 @@ import {
 } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
-import { requestErrorParam } from '../../utils/requestErrors';
+import { requestErrorParam, requestErrorText } from '../../utils/requestErrors';
 import { log } from '../../utils/logger';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { useUndoEvents } from '../../utils/undoEvents';
 import { PanelSection } from './PanelSection';
 import { useLatestRead } from '../../hooks/useLatestRead';
-import type { OutputItem, OutputKind } from '../../types/sessionPanel';
+import type { TurnSummaryFile } from '../../types/api.gen';
+import type { ChatFileChange, OutputItem, OutputKind } from '../../types/sessionPanel';
+import { fileKey } from './sessionFocus';
+import { ChangeDetails } from './ChangesSection';
 import { ref, type MessageKey, type Param, type Params } from '../../i18n/registry';
 import { dateLocale, tEn, useT, type Translate } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
@@ -60,15 +63,50 @@ function stateKey(item: OutputItem): MessageKey | null {
     return null;
 }
 
-interface OutputsSectionProps {
-    sessionId: string;
-    busy: boolean;
-    onJumpToMessage: (messageId: number) => boolean;
+/** How often listed files are re-checked, so a later delete or edit shows up. */
+export const FILE_RECHECK_MS = 4000;
+
+interface FileState {
+    exists?: boolean | null;
+    mtime?: number | null;
 }
 
-/** Shown once the chat has made something; an empty list is no section at all. */
-export function OutputsSection({ sessionId, busy, onJumpToMessage }: OutputsSectionProps) {
-    const t = useT();
+/** The current state of *paths*, re-read on show, on focus, and every few seconds. */
+function useFileStatus(files: TurnSummaryFile[]) {
+    const [status, setStatus] = useState<Map<string, FileState>>(() => new Map());
+    const [error, setError] = useState<string | null>(null);
+    useEffect(() => {
+        if (!files.length) return;
+        const paths = files.map((file) => file.path);
+        let cancelled = false;
+        const check = () => {
+            if (document.visibilityState === 'hidden') return;
+            api.getFileStatus(paths).then(
+                (res) => {
+                    if (cancelled) return;
+                    setStatus(new Map(res.files.map((f) => [f.path, f])));
+                    setError(null);
+                },
+                (err) => {
+                    if (cancelled) return;
+                    log.ui.warn('Could not re-check the files this turn wrote', err);
+                    setError(requestErrorText(err));
+                },
+            );
+        };
+        check();
+        const timer = window.setInterval(check, FILE_RECHECK_MS);
+        window.addEventListener('focus', check);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+            window.removeEventListener('focus', check);
+        };
+    }, [files]);
+    return { status, error: files.length ? error : null };
+}
+
+export function useOutputs(sessionId: string, busy: boolean) {
     const [items, setItems] = useState<OutputItem[] | null>(null);
     const [error, setError] = useState<Param | null>(null);
 
@@ -93,17 +131,36 @@ export function OutputsSection({ sessionId, busy, onJumpToMessage }: OutputsSect
     // Undo elsewhere (an answer's row, Undo all) changes what is on disk.
     useUndoEvents(sessionId, load);
 
+    return { items, error };
+}
+
+interface OutputsSectionProps {
+    sessionId: string;
+    outputs: ReturnType<typeof useOutputs>;
+    changes?: ReadonlyMap<string, ChatFileChange>;
+    latestFiles?: TurnSummaryFile[];
+    latestMessageId?: number;
+    onJumpToMessage: (messageId: number) => boolean;
+}
+
+/** Shown once the chat has made something; an empty list is no section at all. */
+export function OutputsSection(props: OutputsSectionProps) {
+    const t = useT();
+    const { items, error } = props.outputs;
     if (!error && (!items || items.length === 0)) return null;
     return (
         <PanelSection id="outputs" title={t('out.title')} summary={items && items.length > 0 ? String(items.length) : null}>
             {error
                 ? <p className="sp-error">{t('out.listError', { error })}</p>
-                : <OutputsList sessionId={sessionId} items={items ?? []} onJumpToMessage={onJumpToMessage} />}
+                : <OutputsList {...props} />}
         </PanelSection>
     );
 }
 
-function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string; items: OutputItem[]; onJumpToMessage: (messageId: number) => boolean }) {
+function OutputsList({ sessionId, outputs, changes, latestFiles = [], latestMessageId, onJumpToMessage }: OutputsSectionProps) {
+    const items = outputs.items ?? [];
+    const latest = new Map(latestFiles.map((f) => [fileKey(f.path), f]));
+    const { status, error: checkError } = useFileStatus(latestFiles);
     const t = useT();
     const [actionError, setActionError] = useState<string | null>(null);
     const [all, setAll] = useState(false);
@@ -119,7 +176,16 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
             <ul className="sp-list" aria-label={t('out.listLabel')}>
                 {shown.map((item) => {
                     const { label, Icon } = KIND[item.kind];
-                    const state = stateKey(item);
+                    const key = item.path && fileKey(item.path);
+                    const change = key ? changes?.get(key) : undefined;
+                    const file = key ? latest.get(key) : undefined;
+                    const now = file && status.get(file.path);
+                    const gone = now?.exists === false && item.change !== 'deleted';
+                    const changedSince = item.message_id === latestMessageId
+                        && now?.exists && typeof now.mtime === 'number'
+                        && typeof file?.mtime === 'number' && now.mtime !== file.mtime;
+                    const state = stateKey(item) ?? (gone ? 'sp.gone' : null);
+                    const canOpen = !state && item.change !== 'deleted';
                     const changed = item.change && item.kind !== 'document' ? CHANGE_LABEL[item.change] : undefined;
                     const when = whenMessage(item.created_at, Date.now(), dateLocale(t));
                     // A picture's or track's prompt, or the document read aloud; other kinds' details are internal.
@@ -129,9 +195,10 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
                         changed ? say('out.kindChanged', { kind: ref(label), change: ref(changed) }) : say(label),
                         when == null ? '' : typeof when === 'string' ? when : say(when.key, when.params),
                         state ? say(state) : '',
+                        !state && changedSince && !change?.changed_since ? say('rail.changedSince') : '',
                     ].filter(Boolean).join(' · '));
                     return (
-                        <li key={item.id} className={`sp-output${item.state !== 'present' ? ' is-inactive' : ''}`}>
+                        <li key={item.id} className={`sp-output${state ? ' is-inactive' : ''}`}>
                             <Icon size={13} className="sp-item-icon" aria-hidden="true" />
                             <div className="sp-item-text">
                                 <span className="sp-item-name" dir="ltr" title={visibleName(item.path ?? item.name)}>{visibleName(item.name)}</span>
@@ -139,6 +206,7 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
                                 <span className="sp-meta">
                                     {meta}
                                 </span>
+                                {change && <ChangeDetails file={change} showLabel={!changed || change.change !== item.change} />}
                                 <span className="sp-item-actions">
                                     {item.message_id != null && (
                                         <button
@@ -154,17 +222,17 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
                                             <CornerDownRight size={11} aria-hidden="true" /> {t('sp.goToTurn')}
                                         </button>
                                     )}
-                                    {item.kind === 'file' && item.state === 'present' && isDocumentPath(item.path) && (
+                                    {canOpen && item.kind === 'file' && isDocumentPath(item.path) && (
                                         <button type="button" className="sp-action" onClick={() => useArtifactStore.getState().show(sessionId, item.path as string)}>
                                             <PanelRight size={11} aria-hidden="true" /> {t('docPane.openHere')}
                                         </button>
                                     )}
-                                    {item.openable && item.path && (
+                                    {canOpen && item.openable && item.path && (
                                         <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string, sessionId), visibleName(item.name))}>
                                             {t('sp.open')}
                                         </button>
                                     )}
-                                    {item.revealable && item.path && (
+                                    {!state && item.revealable && item.path && (
                                         <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true, sessionId), visibleName(item.name))}>
                                             <FolderOpen size={11} aria-hidden="true" /> {t('sp.showInFolder')}
                                         </button>
@@ -181,6 +249,7 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
                 </button>
             )}
             {actionError && <p className="sp-error" role="alert">{actionError}</p>}
+            {checkError && <p className="sp-error">{t('rail.checkFailed', { error: checkError })}</p>}
         </>
     );
 }

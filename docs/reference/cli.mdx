@@ -382,7 +382,7 @@ $env:GAIA_ALLOWED_PATHS = "C:\evals\task-17"; gaia-cli
   scope instead, skipping any too broad to grant (a drive root, your home
   folder, a protected system folder).
 - **Every file tool honours it:** reading, writing, listing, `tree`, name and
-  content searches (including the Documents/Downloads sweep and deep search),
+  content searches in the selected folder,
   indexing a document, code search and its index, the project map, saving
   downloads, capturing a skill from a local folder, and the path checks on shell
   commands outside full access (under it the shell and Python tools run in any
@@ -553,7 +553,10 @@ has `id`, `roles` (`chat`, `vision`, `embedding`), `purpose`, `if_skipped`,
 `downloaded`, `recommended` (for this PC), `selected` (setup will download it),
 `skipped`, `chat_choice`, and `fits` (`null` when unknown) with `need_gb`,
 `capacity_gb` and `fit_reason` (decimal GB, converted from the GiB Lemonade reports, as
-the GPU memory API does). `setup_offer` says whether the setup screen lists it as a chat
+the GPU memory API does). Each entry's `capacity_gb` describes its device's memory
+pool. The plan's `capacity_gb` accounts for the RAM reserved for other apps.
+A model marked `tight` fits in the pool but exceeds that budget. An NPU model uses
+a separate pool. `setup_offer` says whether the setup screen lists it as a chat
 choice: not when it doesn't fit, never for Qwen3.8 Flash Next, always for your current
 chat model.
 `disk` is the model drive's `path` and `free_gb` (decimal GB, like every size);
@@ -644,10 +647,18 @@ discrete GPU is judged on its own memory.
 | A GPU with about 42 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~42 GB |
 | 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
 | An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
-| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
+| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB in Light |
 
-Each needs its weights, vision projector and a 64K context cache. A model's context
-window also grows only into memory other apps can spare. The Qwen3.5 models run with
+On shared-memory PCs with 8 or 12 GB of RAM, the reserve leaves 0 or 2 GB for
+models. GAIA still offers the 2B and warns that it could slow down the PC.
+To skip local downloads, run `gaia init --skip-models`. You can choose **Use a
+cloud model** in the Agent UI.
+
+[Features](/guides/features) affect the estimate. On an AMD integrated GPU,
+the full 2B vision server reached 5.5 GB in a long chat. A separate
+measurement put document search at 0.8 GB. Light uses a smaller server and
+turns off document search.
+A model's context window grows only into memory other apps can spare. The Qwen3.5 models run with
 thinking off (the 2B thinks on the first reply of each turn) and read images themselves, so on those PCs `gaia init` downloads them
 alone, without Gemma. Any model can still be chosen on a PC it fits, with
 `gaia config set default_model <id>` or in the model pickers; the pickers mark a model
