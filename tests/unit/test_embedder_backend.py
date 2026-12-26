@@ -125,23 +125,41 @@ def test_the_embedder_loads_on_lemonades_gpu_backend_and_saves_it(not_macos):
         {
             "model_name": DEFAULT_EMBEDDING_MODEL,
             "llamacpp_backend": "vulkan",
-            "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+            "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
             "save_options": True,
         }
     ]
 
 
-def test_the_cpu_fallback_drops_the_gpu_table_placement(not_macos):
+def test_the_cpu_fallback_drops_an_explicit_gpu_table_placement(not_macos):
     # The CPU backend has no Vulkan0 buffer; llama-server would refuse to start.
     calls = []
     client = _recording_client(calls, failing_backends=("vulkan",))
 
-    client.load_model(DEFAULT_EMBEDDING_MODEL, prompt=False)
+    client.load_model(
+        DEFAULT_EMBEDDING_MODEL,
+        prompt=False,
+        llamacpp_args=with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+    )
 
     loads = _loads(calls)
     assert loads[0]["llamacpp_args"] == with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
     assert loads[-1]["llamacpp_backend"] == "cpu"
     assert loads[-1]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
+
+
+def test_other_embedder_with_embedder_args_gets_no_vulkan0_override(not_macos):
+    """Explicit EMBEDDER_LLAMACPP_ARGS must never gain --override-tensor token_embd=Vulkan0."""
+    calls = []
+    client = _recording_client(calls)
+
+    client.load_model(
+        "nomic-embed-text-v2-moe-GGUF",
+        prompt=False,
+        llamacpp_args=EMBEDDER_LLAMACPP_ARGS,
+    )
+
+    assert _loads(calls)[0]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
 
 
 @pytest.mark.parametrize("devices", [{}, {"amd_igpu": {"available": False}}])
@@ -355,11 +373,7 @@ def test_without_rocm_the_embedder_request_is_unchanged(
         {
             "model_name": DEFAULT_EMBEDDING_MODEL,
             "llamacpp_backend": default_backend,
-            "llamacpp_args": (
-                with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
-                if default_backend == "vulkan"
-                else EMBEDDER_LLAMACPP_ARGS
-            ),
+            "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
             "save_options": True,
         }
     ]
@@ -495,16 +509,21 @@ def test_an_unreadable_options_file_fails_loudly(tmp_path, not_macos):
         manager.write_config()
 
 
-def test_embedded_lemonade_keeps_the_gpu_table_placement_with_vulkan(
-    tmp_path, not_macos
+@pytest.mark.parametrize("pattern", ["token_embd", "^token_embd"])
+def test_embedded_lemonade_strips_saved_gpu_table_placement_even_with_vulkan(
+    tmp_path, not_macos, pattern
 ):
+    """Upgrade cleanup: strip the placement in every form an earlier GAIA saved."""
     saved = {
         "llamacpp_backend": "vulkan",
-        "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+        "llamacpp_args": f"{EMBEDDER_LLAMACPP_ARGS} --override-tensor {pattern}=Vulkan0",
     }
     options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
 
-    assert options[DEFAULT_EMBEDDING_MODEL] == saved
+    assert options[DEFAULT_EMBEDDING_MODEL] == {
+        "llamacpp_backend": "vulkan",
+        "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
+    }
 
 
 @pytest.mark.parametrize("backend", ["cpu", "rocm", None])

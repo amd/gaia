@@ -106,6 +106,63 @@ describe('ContextPanel', () => {
         expect(screen.getByText('2 more tools load only when needed')).toBeInTheDocument();
     });
 
+    it("shows Lemonade's own count of the latest request as the total, not an estimate", async () => {
+        const measured = usage({
+            window: 1048576, used: 430000, thinking: 120000, other: 15000, estimated_used: 410000,
+            tokenizer: { exact: false, reason: 'Loom has no tokenizer.' },
+            categories: [...CATEGORIES, { key: 'thinking', label: 'Thinking', tokens: 120000 }, { key: 'other', label: 'Chat formatting and other', tokens: 15000 }],
+            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-Loom', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+        });
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...measured });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('41% used');
+        expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
+        expect(within(panel()).getByText('Chat formatting and other')).toBeInTheDocument();
+        expect(screen.getByText(/Lemonade's own count of the latest request: 429,000 tokens read and 1,000 written/)).toBeInTheDocument();
+        expect(screen.queryByText('approx.')).toBeNull();
+        expect(screen.queryByText(/The last request carried/)).toBeNull();
+    });
+
+    it("names the online provider, not Lemonade, as who counted an online model's request", async () => {
+        mockedApi.getContextUsage.mockResolvedValue({
+            available: true,
+            ...usage({
+                window: 200000, used: 58, history_budget: 0, history_used: 0,
+                measured: { source: 'provider', model: 'fireworks.deepseek', prompt_tokens: 32, completion_tokens: 26 },
+            }),
+        });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        expect(await screen.findByText(/online provider’s own count of the latest request: 32 tokens read and 26 written/)).toBeInTheDocument();
+        expect(screen.queryByText(/Lemonade/)).toBeNull();
+    });
+
+    it('follows the reports a running turn streams, not only the fetch at its end', async () => {
+        const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...fetched });
+        const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={fetched} />);
+        await screen.findByText('10% used');
+        const streamed = usage({
+            window: 1048576, used: 430000, thinking: 120000,
+            categories: [{ key: 'messages', label: 'Messages', tokens: 310000 }, { key: 'thinking', label: 'Thinking', tokens: 120000 }],
+            measured: { source: 'lemonade', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+        });
+        delete (streamed as Partial<ContextUsage>).model;
+        rerender(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={streamed} />);
+        await screen.findByText('41% used');
+        expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
+        // What only the fetched panel payload carries stays.
+        expect(screen.getByText('Qwen4-35B-A3B-Loom')).toBeInTheDocument();
+        expect(mockedApi.getContextUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps its rows for a streamed report that carries none', async () => {
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage({ window: 1000000, used: 100000 }) });
+        const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} />);
+        await screen.findByText('10% used');
+        rerender(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={usage({ window: 1000000, used: 400000, categories: undefined })} />);
+        expect(screen.getByText('10% used')).toBeInTheDocument();
+    });
+
     it('says approx. with the reason when the model tokenizer was not used', async () => {
         mockedApi.getContextUsage.mockResolvedValue({
             available: true,
@@ -125,7 +182,7 @@ describe('ContextPanel', () => {
         expect(screen.getByText('Waiting on you', { exact: false })).toBeInTheDocument();
         expect(screen.getByTitle('22.2 tokens per second')).toHaveTextContent('22 tokens/s');
         expect(screen.getByTitle('17,000 tokens').parentElement).toHaveTextContent('(93%)');
-        expect(screen.getByText('$0 · on this PC')).toBeInTheDocument();
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
     });
 
     it('does not rate prompt reading from a handful of new tokens, nor round 99.7% up to 100%', async () => {
@@ -165,6 +222,51 @@ describe('ContextPanel', () => {
         await screen.findByText('In the model');
         fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
         expect(screen.getByText('Turns measured').nextSibling).toHaveTextContent('1');
+    });
+
+    it('shows no amount of money for a chat that only ran on this PC', async () => {
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        expect(panel()).not.toHaveTextContent('$');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
+        expect(panel()).not.toHaveTextContent('$');
+        expect(screen.queryByText('Cost')).toBeNull();
+    });
+
+    it('keeps the chat cost once a turn ran on a cloud model, even when the last one was local', async () => {
+        const mixed = perf([{ ...TURN, message_id: 1, cost: { kind: 'estimate', usd: 0.04 } }, TURN]);
+        mixed.totals = { ...mixed.totals, usd: 0.04 };
+        mockedApi.getChatPerformance.mockResolvedValue(mixed);
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        expect((await screen.findByText('Where it ran')).nextSibling).toHaveTextContent('On this PC');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('about $0.04');
+    });
+
+    it('shows no amount of money for a chat on this PC with a turn that got no reply', async () => {
+        mockedApi.getChatPerformance.mockResolvedValue(perf([
+            { ...TURN, message_id: 1, cost: { kind: 'no_reply', usd: null } }, TURN,
+        ]));
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
+        expect(panel()).not.toHaveTextContent('$');
+        expect(screen.queryByText('Cost')).toBeNull();
+    });
+
+    it('does not call a cloud chat whose turns all got no reply local', async () => {
+        mockedApi.getChatPerformance.mockResolvedValue(perf([
+            { ...TURN, message_id: 1, cost: { kind: 'no_reply', usd: null } },
+            { ...TURN, cost: { kind: 'no_reply', usd: null } },
+        ]));
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('$0');
+        expect(screen.queryByText('Where it ran')).toBeNull();
+        expect(panel()).not.toHaveTextContent('On this PC');
     });
 
     it('shows an overflowed chat cost and tool-call count as unknown, without crashing', async () => {
@@ -361,11 +463,9 @@ describe('ContextPanel', () => {
 const full = (over: Partial<ContextUsage> = {}) => usage({ history: 29500, used: 40000, ...over });
 
 describe('ContextMeter entry point', () => {
-    it('stays out of the composer until the window is more than half full', () => {
-        const { container, rerender } = render(<ContextMeter usage={usage({ used: 13763 })} sessionId="s1" />);
-        expect(container).toBeEmptyDOMElement();
-        rerender(<ContextMeter usage={usage({ used: 32768 })} sessionId="s1" />);
-        expect(container).toBeEmptyDOMElement();
+    it('is in the composer however full the window is, with a word beside the number', () => {
+        const { rerender } = render(<ContextMeter usage={usage({ used: 13763 })} sessionId="s1" />);
+        expect(screen.getByRole('button', { name: /^Context 21% full/ })).toHaveTextContent('Context21%');
         rerender(<ContextMeter usage={usage({ used: 45875 })} sessionId="s1" />);
         expect(screen.getByRole('button', { name: /^Context 70% full/ })).toBeInTheDocument();
     });
@@ -381,6 +481,31 @@ describe('ContextMeter entry point', () => {
         const note = stripIsolates(document.querySelector('.context-meter-note')?.textContent ?? '');
         expect(note).toContain('2 earlier turns are in view; 3 older are summarized.');
         expect(note).not.toContain('out of view');
+    });
+
+    it('fills with the load Lemonade counted, thinking and formatting listed', () => {
+        render(
+            <ContextMeter
+                usage={usage({
+                    window: 1048576, used: 700000, thinking: 120000, other: 15000,
+                    measured: { source: 'lemonade', prompt_tokens: 699000, completion_tokens: 1000, window: 1048576 },
+                })}
+                sessionId="s1"
+            />,
+        );
+        const meter = screen.getByRole('button', { name: /^Context 67% full/ });
+        fireEvent.click(meter);
+        expect(screen.getByText('Thinking')).toBeInTheDocument();
+        expect(screen.getByText('Formatting and other')).toBeInTheDocument();
+        const note = stripIsolates(document.querySelector('.context-meter-note:not(.is-setup)')?.textContent ?? '');
+        expect(note).toContain('Total counted by Lemonade on the latest request; parts estimated.');
+    });
+
+    it('lists no thinking or formatting row when there is none', () => {
+        render(<ContextMeter usage={full()} sessionId="s1" />);
+        fireEvent.click(screen.getByRole('button', { name: /^Context \d+% full/ }));
+        expect(screen.queryByText('Thinking')).toBeNull();
+        expect(screen.queryByText('Formatting and other')).toBeNull();
     });
 
     it('shows nothing, not a dash, when the agent cannot report usage', () => {

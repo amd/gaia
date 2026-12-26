@@ -46,9 +46,11 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(GAIA_BUILD_TESTS    "Build gaia_core tests"   ON)
     option(GAIA_BUILD_EXAMPLES "Build gaia_core examples" ON)
+    option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 else()
     option(GAIA_BUILD_TESTS    "Build gaia_core tests"   OFF)
     option(GAIA_BUILD_EXAMPLES "Build gaia_core examples" OFF)
+    option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" OFF)
 endif()
 
 # Integration tests require a running Lemonade server -- always OFF by default.
@@ -250,6 +252,20 @@ target_compile_options(gaia_sqlite3 PRIVATE
     $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
 )
 
+# stb — vendored image decode/encode (third_party/stb), an OBJECT library for
+# the same reasons as SQLite. See cpp/third_party/stb/README.md.
+add_library(gaia_stb OBJECT third_party/stb/stb_impl.c)
+set(GAIA_STB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+target_include_directories(gaia_stb PRIVATE ${GAIA_STB_INCLUDE_DIR})
+set_target_properties(gaia_stb PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_STANDARD 99
+)
+target_compile_options(gaia_stb PRIVATE
+    $<$<C_COMPILER_ID:MSVC>:/W0>
+    $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
+)
+
 # Google Test (unit tests and/or integration tests)
 if(GAIA_BUILD_TESTS OR GAIA_BUILD_INTEGRATION_TESTS)
     find_package(GTest QUIET)
@@ -282,21 +298,31 @@ add_library(gaia_core
     src/visible_text.cpp
     src/json_utils.cpp
     src/http_client.cpp
+    src/hardware_facts.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
     src/planted_instructions.cpp
     src/agent.cpp
     src/context_eviction.cpp
+    src/context_load.cpp
     src/history_summary.cpp
+    src/tool_result_summary.cpp
     src/agent_events.cpp
     src/run_budget.cpp
     src/secure_random.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
+    src/shell_private_fetch.cpp
+    src/gh_policy.cpp
+    src/one_time_commands.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
+    src/null_redirects.cpp
     src/process.cpp
+    src/child_env.cpp
+    src/file_change_scope.cpp
+    src/file_changes.cpp
     src/file_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
@@ -315,6 +341,7 @@ add_library(gaia_core
     src/database.cpp
     src/api_server.cpp
     src/egress.cpp
+    src/browser_pane.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
@@ -323,19 +350,26 @@ add_library(gaia_core
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
+    src/user_folders.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp
+    src/shell_audit.cpp
 )
 
 # SQLite is compiled straight into gaia_core. Consuming the OBJECT library via
 # $<TARGET_OBJECTS:> rather than target_link_libraries keeps gaia_sqlite3 out of
 # gaia_core's link interface, so install(EXPORT) has nothing extra to resolve —
 # the same approach this file already takes for the fetched httplib/json.
-target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3>)
-target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR})
+target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3> $<TARGET_OBJECTS:gaia_stb>)
+target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR} ${GAIA_STB_INCLUDE_DIR})
 target_compile_definitions(gaia_core PRIVATE ${GAIA_SQLITE_DEFINITIONS})
+
+# GCC on MinGW runs thread_local destructors on freed memory; see the file.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_sources(gaia_core PRIVATE src/mingw_thread_exit.cpp)
+endif()
 
 # TUI sources (conditional on FTXUI availability)
 if(GAIA_BUILD_TUI)
@@ -413,7 +447,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32 cfgmgr32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -509,7 +543,6 @@ endif()
 # ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
-option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
     # GAIA's voice rules: the Python agent's always-on gaia-voice skill, compiled in.
     set(GAIA_VOICE_SKILL "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md")
@@ -532,14 +565,18 @@ if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
+        agents/gaiacpp/acp_server.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
+        agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -662,6 +699,7 @@ if(GAIA_BUILD_TESTS)
     enable_testing()
 
     add_executable(tests_mock
+        tests/support/private_temp.cpp
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
@@ -678,13 +716,16 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
+        tests/test_shell_audit.cpp
         tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp
+        tests/test_context_load.cpp
         tests/test_history_summary.cpp
+        tests/test_tool_result_summary.cpp
         tests/test_run_budget.cpp
         tests/test_secure_random.cpp
         tests/test_web_text.cpp
@@ -702,6 +743,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_gaia_agent.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
+        tests/test_browser_pane.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
@@ -712,12 +754,15 @@ if(GAIA_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
+        agents/gaiacpp/app_help.cpp
+        tests/test_app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
@@ -727,15 +772,20 @@ if(GAIA_BUILD_TESTS)
         tests/test_console.cpp
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
+        tests/test_hardware_facts.cpp
         tests/test_lemonade_client.cpp
         tests/test_clean_console.cpp
         tests/test_tool_integration.cpp
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_null_redirect_checks.cpp
+        tests/test_gh_policy.cpp
+        tests/test_one_time_commands.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp
+        tests/test_file_changes.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
@@ -757,6 +807,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_redteam4.cpp
         tests/test_web_fetch_limits.cpp
         tests/test_parity_guards.cpp
+        tests/test_thread_exit.cpp
     )
 
     if(NOT TARGET gaia_testing)
@@ -816,6 +867,13 @@ if(GAIA_BUILD_TESTS)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
 
+    # The repo's own MCP stdio server as a program, for the client round trip.
+    add_executable(mcp_roundtrip_server tests/support/mcp_roundtrip_server.cpp)
+    target_link_libraries(mcp_roundtrip_server PRIVATE gaia_core nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock mcp_roundtrip_server)
+    target_compile_definitions(tests_mock PRIVATE
+        MCP_ROUNDTRIP_SERVER_BIN="$<TARGET_FILE:mcp_roundtrip_server>")
+
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)
     add_dependencies(tests_mock check_sleeper)
@@ -829,6 +887,7 @@ if(GAIA_BUILD_TESTS)
                        tests/test_shell_confinement_windows.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaiacpp_acp.cpp agents/gaiacpp/acp_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
             GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"
             GAIA_MIN_LEMONADE_VERSION="${GAIA_MIN_LEMONADE_VERSION}")

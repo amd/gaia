@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from gaia import config as gaia_config
+from gaia.utils.file_lock import replace_retrying
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ class SessionManager:
                     json.dump(session.to_dict(), f, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp_name, session_file)
+                replace_retrying(tmp_name, session_file)
             except BaseException:
                 Path(tmp_name).unlink(missing_ok=True)
                 raise

@@ -40,8 +40,10 @@ from starlette.convertors import Convertor, register_url_convertor
 
 from gaia.api import local_http
 from gaia.daemon.errors import DaemonError
+from gaia.daemon.relay_headers import REQUEST_DROP, RESPONSE_DROP
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.tls import client_ssl_context
 from gaia.utils.background_tasks import spawn_background
 
 logger = get_logger(__name__)
@@ -100,32 +102,6 @@ class _RelaySubpathConvertor(Convertor):
 
 register_url_convertor("relayagent", _RelayAgentConvertor())
 register_url_convertor("relaysubpath", _RelaySubpathConvertor())
-
-# Hop-by-hop headers never forwarded in either direction (RFC 9110 §7.6.1).
-_HOP_BY_HOP = frozenset(
-    {
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailers",
-        "transfer-encoding",
-        "upgrade",
-    }
-)
-# Request headers the proxy owns: host (rewritten by httpx), authorization (the
-# API key is swapped for the daemon client token), content-length (recomputed),
-# accept-encoding (forced to identity so relayed SSE bytes stay uncompressed).
-_REQUEST_DROP = _HOP_BY_HOP | {
-    "host",
-    "authorization",
-    "content-length",
-    "accept-encoding",
-}
-# Response headers the proxy owns: length/encoding are recomputed for the
-# (decoded) body; date/server would duplicate uvicorn's own.
-_RESPONSE_DROP = _HOP_BY_HOP | {"content-length", "content-encoding", "date", "server"}
 
 
 def daemon_stream_dropped_detail(agent_id: str) -> str:
@@ -242,7 +218,7 @@ def build_agent_proxy_router() -> APIRouter:
         inst = await _acquire_daemon()
         body = await request.body()
         upstream_headers = {
-            k: v for k, v in request.headers.items() if k.lower() not in _REQUEST_DROP
+            k: v for k, v in request.headers.items() if k.lower() not in REQUEST_DROP
         }
         upstream_headers["Authorization"] = f"{AUTH_SCHEME} {inst.token}"
         upstream_headers["Accept-Encoding"] = "identity"
@@ -253,7 +229,8 @@ def build_agent_proxy_router() -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         client = httpx.AsyncClient(
-            timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT)
+            timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
+            verify=await client_ssl_context(),
         )
         try:
             upstream = await client.send(
@@ -280,7 +257,7 @@ def build_agent_proxy_router() -> APIRouter:
 
         content_type = upstream.headers.get("content-type", "")
         response_headers = {
-            k: v for k, v in upstream.headers.items() if k.lower() not in _RESPONSE_DROP
+            k: v for k, v in upstream.headers.items() if k.lower() not in RESPONSE_DROP
         }
 
         if not content_type.lower().startswith("text/event-stream"):

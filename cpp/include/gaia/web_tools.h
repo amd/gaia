@@ -58,17 +58,42 @@ private:
     size_t bytes_ = 0;
 };
 
+/// How long searches wait for a site that turned them away to answer again. The searches sharing
+/// one of these share its time, so many in one answer don't each wait the whole of it.
+struct GAIA_API SearchPatience {
+    static constexpr std::chrono::milliseconds kDefault{11 * 60 * 1000};  // tries after 1, 3, 6 and 10 minutes
+
+    explicit SearchPatience(std::chrono::milliseconds limit = kDefault,
+                            std::function<void(const std::string& message)> onWait = nullptr)
+        : total(limit), left(limit), progress(std::move(onWait)) {}
+
+    /// Start over with the whole time, for a new turn.
+    void refill() { left = total; }
+
+    std::chrono::milliseconds total;
+    std::chrono::milliseconds left;
+    bool eachSearch = false;  // every search gets the whole time: a host with no turns
+    std::function<void(const std::string& message)> progress;  // told what is being waited for
+};
+
 class GAIA_API WebTools {
 public:
     /// With a cache, a page is fetched once until the cache is cleared.
-    /// `userText` is passed to openUrl.
+    /// `userText` is passed to openUrl, `patience` to webSearch.
     static void registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache = nullptr,
-                            std::function<std::string()> userText = nullptr);
+                            std::function<std::string()> userText = nullptr,
+                            std::shared_ptr<SearchPatience> patience = nullptr);
 
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
-    /// to a loopback, private, link-local or metadata address is refused unless
-    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1. A host named in GAIA_WEB_ALLOWED_HOSTS
+    /// to a loopback, private, link-local, metadata, benchmarking or documentation
+    /// address is refused. Its result's `contacted_urls` lists each request that
+    /// actually began, in order; a rejected redirect target is not listed.
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and the private ranges only,
+    /// as the Python agent's opt-in does: link-local (cloud
+    /// metadata), multicast and reserved addresses stay refused. Ports 22, 23, 25,
+    /// 445, 3306, 5432, 6379 and 27017 are refused on every hop, with or without
+    /// that setting. A host named in GAIA_WEB_ALLOWED_HOSTS
     /// (comma-separated, matched exactly) may reach loopback only, as on the
     /// Python agent; its other addresses are still screened. Bodies past 8 MB
     /// are cut. The whole fetch, redirects included, gets kTimeLimitSec, and
@@ -92,22 +117,22 @@ public:
     /// count. "" if none.
     static std::string forwardedUrl(const std::string& url);
 
-    /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
-    /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Once DuckDuckGo
-    /// turns a search away, Tavily, Brave Search or SearXNG is asked only when the user set
-    /// its key or URL (TAVILY_API_KEY, BRAVE_API_KEY or their Settings > Connectors entry,
-    /// SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
+    /// web_search: query DuckDuckGo and return structured results ({title, url, snippet}). A
+    /// search turned away waits and asks again, a minute later and then less often, until it is answered, stopped or
+    /// out of `patience` (null: each search has its own). Searches are spaced
+    /// out, across every GAIA run on the PC. Before waiting out a refusal, Tavily, Brave
+    /// Search or SearXNG is asked, only when the user set its key or URL (TAVILY_API_KEY,
+    /// BRAVE_API_KEY or their Settings > Connectors entry, SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
     /// Full-featured search_web; still refused when internet-off or --no-web is active).
-    static ToolInfo webSearch();
+    static ToolInfo webSearch(std::shared_ptr<SearchPatience> patience = nullptr);
 
     /// Starts the default browser on a URL; false when none could be started.
     using UrlOpener = std::function<bool(const std::string& url)>;
 
     /// open_url: open a public http(s) URL in the default web browser, the
     /// Python agent's tool of the same name. The address gets web_fetch's
-    /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 lifts it, GAIA_WEB_ALLOWED_HOSTS
-    /// lets a named host reach loopback). Policy: CONFIRM: the page opens
+    /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and private ranges,
+    /// GAIA_WEB_ALLOWED_HOSTS lets a named host reach loopback). Policy: CONFIRM: the page opens
     /// signed in to the user's sites. A URL that appears whole in `userText()`
     /// (what the user typed this turn) opens without asking. `opener` replaces
     /// the browser launch (tests).
@@ -136,6 +161,17 @@ public:
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
 
+    /// Keep how long a search site is left alone after it turned a search away in this file, so the
+    /// next process waits too instead of asking again. "" (the default) keeps it in memory only.
+    static void setSearchStateFile(const std::string& path);
+
+    /// Tests: replace the seconds between two tries of a search that was turned away; -1 restores them.
+    static void setSearchRetryForTests(std::chrono::milliseconds gap);
+
+    /// Tests: space the searches of every site this far apart; below 0
+    /// restores the default, which spaces DuckDuckGo's only.
+    static void setSearchIntervalForTests(std::chrono::milliseconds interval);
+
     /// Tests: forget every search provider that turned a search away, and every search remembered.
     static void resetSearchCooldownsForTests();
 
@@ -145,8 +181,8 @@ public:
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {
         bool resolved = false;  ///< false: the name could not be looked up, or is a malformed number
-        std::string blocked;    ///< the loopback, private, link-local or metadata address found, or ""
-        std::string address;    ///< the address to connect to
+        std::string blocked;    ///< the address found that may not be reached, or ""
+        std::string address;    ///< the checked address to connect to; the request never looks the name up again
     };
 
     /// A host written as an address (IPv6, or IPv4 in decimal, octal, hex or
@@ -155,15 +191,31 @@ public:
     /// by the IPv4 address inside it. A name lookup stops waiting as soon as
     /// `giveUp` returns true (checked every 50 ms) and then returns unresolved.
     /// With `allowLoopback`, 127.0.0.0/8 and ::1 pass; every other local address is still blocked.
+    /// With `allowPrivate`, loopback and the private ranges pass (10/8, 172.16/12, 192.168/16,
+    /// 100.64/10, fc00::/7, benchmarking and documentation ranges); link-local, cloud metadata,
+    /// multicast, reserved and 0.0.0.0/8 addresses never do. Every address a name resolves to is checked.
     static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {},
-                               bool allowLoopback = false);
+                               bool allowLoopback = false, bool allowPrivate = false);
+
+    /// The address `host` names when it is written as an IP literal (IPv6, or
+    /// IPv4 in decimal, octal, hex or short form) and that address is local or
+    /// private, or "" when it is public, a name, or malformed. No name is
+    /// looked up. Honors the same settings as the web tools: with
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 loopback and the private ranges pass and
+    /// link-local, cloud metadata, multicast and reserved addresses don't, and
+    /// a loopback literal passes when GAIA_WEB_ALLOWED_HOSTS names `host` exactly.
+    static std::string blockedLiteralAddress(const std::string& host);
+
+    /// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the web
+    /// tools read it for a loopback host.
+    static bool loopbackAllowed(const std::string& host);
 
     /// Tests: called with each host name handed to the system resolver.
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);
 
 private:
     static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
-    static json doWebSearch(const json& args);
+    static json doWebSearch(const json& args, SearchPatience& patience);
     static json doOpenUrl(const json& args, const UrlOpener& opener);
 };
 

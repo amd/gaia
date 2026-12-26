@@ -48,6 +48,7 @@ beforeEach(() => {
 
     mockedApi.getMessages.mockResolvedValue({ messages: [], total: 0 });
     mockedApi.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
+    mockedApi.getStartScreen.mockResolvedValue({} as never);
     mockedApi.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' });
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'session', mode: 'ask', grants: [] });
     mockedApi.listDocuments.mockResolvedValue({
@@ -108,12 +109,12 @@ async function driveSend() {
     expect(capturedCallbacks).not.toBeNull();
 }
 
-/** A running tool is named once, on its own row, with no live line repeating it. */
+/** A running tool is named once, on the turn's live line, with no second live line repeating it. */
 async function runningRow(text: string) {
-    await waitFor(() => expect(document.querySelector('.flow-tool.active .flow-tool-label')?.textContent).toBe(text));
-    // The row is the one readout, and GAIA's eyes sit in its icon slot.
+    await waitFor(() => expect(document.querySelector('.flow-live-title')?.textContent).toBe(text));
+    // The line is the one readout, and GAIA's eyes sit in its icon slot.
     expect(document.querySelector('.thinking-indicator')).toBeNull();
-    expect(document.querySelector('.flow-tool.active .step-glyph .gaia-eyes')).not.toBeNull();
+    expect(document.querySelector('.flow-live-row .step-glyph .gaia-eyes')).not.toBeNull();
 }
 
 /** The live line at the end of the timeline, saying what the model is doing between steps. */
@@ -122,9 +123,9 @@ async function liveLine(text: string) {
 }
 
 describe('ChatView live status', () => {
-    it('says Thinking... until a phase event arrives, then shows the latest phase', async () => {
+    it('says Thinking until a phase event arrives, then shows the latest phase', async () => {
         await driveSend();
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
 
         act(() => {
             capturedCallbacks!.onAgentEvent({
@@ -135,11 +136,11 @@ describe('ChatView live status', () => {
 
         act(() => {
             capturedCallbacks!.onAgentEvent({
-                type: 'status', status: 'working', phase: 'reasoning', message: 'Reasoning — 38 words so far', words: 38,
+                type: 'status', status: 'working', phase: 'reasoning', message: 'Thinking it through — 38 words so far', words: 38,
             } as unknown as StreamEvent);
         });
-        await liveLine('Reasoning — 38 words so far');
-        expect(useChatStore.getState().liveStatus).toBe('Reasoning — 38 words so far');
+        await liveLine('Thinking it through — 38 words so far');
+        expect(useChatStore.getState().liveStatus).toBe('Thinking it through — 38 words so far');
     });
 
     it('words the tool-list re-read itself, so it reaches the user in their language', async () => {
@@ -185,7 +186,7 @@ describe('one progress readout per turn', () => {
             } as unknown as StreamEvent);
         });
 
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
         expect(useChatStore.getState().agentSteps).toEqual([]);
         expect(screen.queryByText(/Model is processing/)).toBeNull();
         expect(document.querySelector('.agent-timeline')).toBeNull();
@@ -223,7 +224,7 @@ describe('one progress readout per turn', () => {
             capturedCallbacks!.onAgentEvent({ type: 'tool_end', success: true } as unknown as StreamEvent);
         });
 
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
     });
 
     it('takes a narration that arrives with the arguments', async () => {
@@ -414,5 +415,42 @@ describe('mid-turn notes', () => {
             emit({ type: 'tool_start', tool: 'read_file', narration: 'Reading notes.md' });
         });
         expect(useChatStore.getState().skillUses).toBe(1);
+    });
+});
+
+describe('the thank-you after a long job', () => {
+    const finish = async (over: Partial<StreamEvent> = {}, minutes = 2) => {
+        await driveSend();
+        await act(async () => {
+            useChatStore.getState().setTurnStart(SESSION.id, Date.now() - minutes * 60_000);
+            capturedCallbacks!.onDone({ type: 'done', content: 'The report is in your folder.', message_id: 7, ...over } as StreamEvent);
+        });
+        return useChatStore.getState().gaiaMood?.mood ?? null;
+    };
+
+    it('plays when a long job finishes', async () => {
+        expect(await finish()).toBe('love');
+    });
+
+    it('does not count the time GAIA waited for you', async () => {
+        await driveSend();
+        const now = vi.spyOn(Date, 'now');
+        const start = useChatStore.getState().turnStarts[SESSION.id];
+        act(() => { now.mockReturnValue(start + 5_000); useChatStore.getState().setAwaitingUser(true); });
+        act(() => { now.mockReturnValue(start + 95_000); useChatStore.getState().setAwaitingUser(false); });
+        await act(async () => {
+            now.mockReturnValue(start + 100_000);
+            capturedCallbacks!.onDone({ type: 'done', content: 'The report is in your folder.', message_id: 7 } as StreamEvent);
+        });
+        now.mockRestore();
+        expect(useChatStore.getState().gaiaMood).toBeNull();
+    });
+
+    it.each<[string, Partial<StreamEvent>, number]>([
+        ['a quick answer', {}, 0.2],
+        ['a stopped job', { cancelled: true }, 2],
+        ['a failed job', { failed: true }, 2],
+    ])('stays away from %s', async (_, over, minutes) => {
+        expect(await finish(over, minutes)).toBeNull();
     });
 });

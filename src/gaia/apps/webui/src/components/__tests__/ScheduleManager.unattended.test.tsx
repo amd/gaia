@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// A schedule runs unattended, so the form says what it can't do and a failure reads once.
+// A schedule runs unattended: the form doesn't lecture, and a failed run says what stopped it, once.
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,10 +49,10 @@ beforeEach(() => {
 });
 
 describe('schedules run unattended', () => {
-    it('tells the user in the form that a schedule cannot write files or run commands', () => {
+    it('leaves the limit out of the form; the failed run names it', () => {
         render(<ScheduleManager />);
         fireEvent.click(screen.getByRole('button', { name: /New schedule/ }));
-        expect(screen.getByText(/can't write files or run commands/)).toBeInTheDocument();
+        expect(screen.queryByText(/can't write files or run commands/)).toBeNull();
     });
 
     it('shows a failed run once when the history is open', () => {

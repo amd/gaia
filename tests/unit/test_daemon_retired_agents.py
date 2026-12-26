@@ -148,7 +148,8 @@ def test_the_daemon_runs_the_cleanup_at_start():
 
     from gaia.daemon import server
 
-    source = inspect.getsource(server.run)
+    assert "_serve(host)" in inspect.getsource(server.run)
+    source = inspect.getsource(server._serve)
     assert source.index("clean_up_retired_agents()") < source.index(
         "_find_free_port(host)"
     )

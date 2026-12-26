@@ -42,6 +42,9 @@ func leafCertificateMatchesPin(_ certificateDER: Data, pin: Data) -> Bool {
   constantTimeEqual(Data(SHA256.hash(data: certificateDER)), pin)
 }
 
+/// How long a request may take to reach a pinned TLS session; the PC's listener allows a handshake 10 s too.
+let setupSecondsLimit: TimeInterval = 10
+
 /// One request over TLS pinned to a PC's certificate: the leaf's SHA-256 must match, and nothing
 /// else about the certificate is checked. Redirects are refused, and nothing is cached or stored.
 final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -53,6 +56,8 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
   private var onResponse: ((Result<HTTPURLResponse, Exception>) -> Void)?
   private var pinMismatch = false
   private var cancelled = false
+  private var connected = false
+  private var stalledAfter: TimeInterval?
   private var buffer = Data()
   private var ended = false
   private var failure: Exception?
@@ -64,10 +69,12 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
   }
 
   /// With `upload`, the body is sent from its file, and a temporary one is deleted when the request ends.
+  /// A request that reaches no pinned TLS session within `setupSeconds` is stopped as a network failure.
   func start(
     _ request: URLRequest,
     idleSeconds: TimeInterval,
     upload: UploadBody? = nil,
+    setupSeconds: TimeInterval = setupSecondsLimit,
     onResponse: @escaping (Result<HTTPURLResponse, Exception>) -> Void
   ) {
     let config = URLSessionConfiguration.ephemeral
@@ -97,6 +104,9 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
     }
     task.resume()
     if cancelledEarly { task.cancel() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + setupSeconds) { [weak self] in
+      self?.stopUnlessConnected(after: setupSeconds)
+    }
     // The session keeps its delegate until it is invalidated; this lets it go once the task ends.
     session.finishTasksAndInvalidate()
   }
@@ -104,6 +114,15 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
   func cancel() {
     let task = lock.withLock { () -> URLSessionDataTask? in
       cancelled = true
+      return self.task
+    }
+    task?.cancel()
+  }
+
+  private func stopUnlessConnected(after seconds: TimeInterval) {
+    let task = lock.withLock { () -> URLSessionDataTask? in
+      if connected || cancelled || ended || pinMismatch { return nil }
+      stalledAfter = seconds
       return self.task
     }
     task?.cancel()
@@ -164,6 +183,7 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
       completionHandler(.cancelAuthenticationChallenge, nil)
       return
     }
+    lock.withLock { connected = true }
     completionHandler(.useCredential, URLCredential(trust: trust))
   }
 
@@ -240,6 +260,12 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
       return transportError(
         "pin_mismatch",
         "The PC's certificate doesn't match the one this phone paired with. Pair the phone again from the PC."
+      )
+    }
+    if let stalledAfter, !cancelled {
+      return transportError(
+        "network",
+        "The PC didn't finish connecting within \(Int(stalledAfter)) s, so the request was stopped."
       )
     }
     if cancelled || (error as? URLError)?.code == .cancelled {

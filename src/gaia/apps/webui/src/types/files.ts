@@ -80,3 +80,40 @@ export interface FolderFailure {
     file: string;
     kind?: string | null;
 }
+
+export type IndexJobFileState = 'queued' | 'extracting' | 'embedding' | 'done' | 'failed' | 'cancelled';
+
+/** One file of a folder being added, and how far it has got. */
+export interface IndexJobFile {
+    /** The path relative to the folder, as shown to the user. */
+    file: string;
+    state: IndexJobFileState;
+    /** The library row, once the file is indexed. */
+    doc_id?: string | null;
+    chunk_count?: number;
+    /** While embedding: chunks embedded so far, and how many there are. */
+    chunks_done?: number | null;
+    chunks_total?: number | null;
+    /** While reading a PDF: pages read so far, and the page count. */
+    pages_done?: number | null;
+    pages_total?: number | null;
+    /** Why the file failed, in words, and the kind the UI translates. */
+    error?: string | null;
+    error_kind?: string | null;
+}
+
+/**
+ * A folder being added to the library as a background job. The counts of
+ * `IndexFolderResponse` are those so far; `documents` lists the files indexed
+ * so far, and the library lists each as it finishes.
+ */
+export interface IndexJob extends IndexFolderResponse {
+    job_id: string;
+    state: 'running' | 'done' | 'cancelled' | 'failed';
+    /** Why the job as a whole failed; each file's failure is in `errors`. */
+    error?: string | null;
+    folder: string;
+    recursive?: boolean;
+    files: IndexJobFile[];
+    total: number;
+}

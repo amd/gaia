@@ -78,6 +78,11 @@ on:
         required: false
         default: ''
         type: string
+      agent_ui_after_job:
+        description: "With agent_ui_artifact: the job of the caller's run that uploads it (e.g. 'Build windows installer'). The setup waits for that one job to succeed, so the caller need not wait for the whole workflow it belongs to."
+        required: false
+        default: ''
+        type: string
       artifact_prefix:
         description: 'Prefix for every artifact this uploads or reads, except the sidecar. Empty (the default) keeps today''s names.'
         required: false
@@ -154,6 +159,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The desktop app's Windows installer exists minutes before the rest of the
+  # workflow that builds it finishes its smoke tests; this waits for just it.
+  agent-ui-wait:
+    name: Wait for the desktop app's Windows installer
+    if: inputs.agent_ui_artifact != '' && inputs.agent_ui_after_job != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read   # this run's jobs
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            installer/tui
+            util
+      - name: Wait for ${{ inputs.agent_ui_after_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ inputs.agent_ui_after_job }}
+        run: |
+          python3 installer/tui/wait_for_run_job.py --repo "${GITHUB_REPOSITORY}" \
+            --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --job "${JOB}" --wait-minutes 60
+
   # The frozen gaia the terminal component ships beside gaia-cli.exe. A caller
   # whose run already froze this commit's win32-x64 core names it instead.
   core:
@@ -167,15 +197,17 @@ jobs:
 
   build:
     name: Build the Windows setup
-    needs: [agent-ui-setup, core]
+    needs: [agent-ui-setup, agent-ui-wait, core]
     if: >-
       !cancelled() &&
       (needs.core.result == 'success' ||
        (inputs.core_artifact != '' && needs.core.result == 'skipped')) &&
       (needs.agent-ui-setup.result == 'success' ||
-       (inputs.agent_ui_artifact != '' && needs.agent-ui-setup.result == 'skipped'))
+       (inputs.agent_ui_artifact != '' && needs.agent-ui-setup.result == 'skipped')) &&
+      (needs.agent-ui-wait.result == 'success' ||
+       (inputs.agent_ui_after_job == '' && needs.agent-ui-wait.result == 'skipped'))
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -208,7 +240,7 @@ jobs:
         if: inputs.agent_ui_artifact == ''
         id: download_try_2
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15
         with:
           name: ${{ inputs.artifact_prefix }}agent-ui-win-setup
           path: agent-ui
@@ -216,7 +248,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: (inputs.agent_ui_artifact == '') && steps.download_try_2.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 15
         with:
           name: ${{ inputs.artifact_prefix }}agent-ui-win-setup
           path: agent-ui
@@ -226,7 +258,7 @@ jobs:
         if: inputs.agent_ui_artifact != ''
         id: download_try_3
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15
         with:
           name: ${{ inputs.agent_ui_artifact }}
           path: agent-ui-artifact
@@ -234,7 +266,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: (inputs.agent_ui_artifact != '') && steps.download_try_3.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 15
         with:
           name: ${{ inputs.agent_ui_artifact }}
           path: agent-ui-artifact
@@ -271,7 +303,7 @@ jobs:
         if: inputs.sidecar == 'artifact'
         id: download_try_4
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: gaia-agent-win32-x64
           path: flagship
@@ -279,7 +311,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: (inputs.sidecar == 'artifact') && steps.download_try_4.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: gaia-agent-win32-x64
           path: flagship
@@ -295,7 +327,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_5
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: ${{ steps.core_name.outputs.name }}
           path: core-download
@@ -303,7 +335,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_5.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: ${{ steps.core_name.outputs.name }}
           path: core-download
@@ -449,7 +481,7 @@ jobs:
     # GitHub's implicit success().
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
 
@@ -461,7 +493,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_6
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 25
         with:
           name: ${{ inputs.artifact_prefix }}windows-setup
           path: dist
@@ -469,7 +501,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_6.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 25
         with:
           name: ${{ inputs.artifact_prefix }}windows-setup
           path: dist

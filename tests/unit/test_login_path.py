@@ -398,10 +398,10 @@ def test_cli_main_repairs_the_path_after_parsing_arguments(monkeypatch):
             order.append("parse")
             raise SystemExit(0)
 
-    monkeypatch.setattr(cli, "build_parser", lambda: Parser())
+    monkeypatch.setattr(cli, "build_parser", lambda _argv: Parser())
     with pytest.raises(SystemExit):
         cli.main()
-    assert order == ["tls", "parse"], "--version and -h exit before the shell runs"
+    assert order == ["parse"], "--version and -h exit before either runs"
 
 
 def test_cli_main_reaches_the_repair_for_a_real_command(monkeypatch):
@@ -423,7 +423,7 @@ def test_cli_main_reaches_the_repair_for_a_real_command(monkeypatch):
         def parse_args(self, args=None):
             return types.SimpleNamespace(action="chat")
 
-    monkeypatch.setattr(cli, "build_parser", lambda: Parser())
+    monkeypatch.setattr(cli, "build_parser", lambda _argv: Parser())
     with pytest.raises(Reached):
         cli.main()
 
@@ -435,4 +435,5 @@ def test_mcp_bridge_and_daemon_entry_points_repair_the_path():
     from gaia.mcp import mcp_bridge
 
     assert "apply_login_path()" in inspect.getsource(mcp_bridge.main)
-    assert "apply_login_path()" in inspect.getsource(server.run)
+    assert "_serve(host)" in inspect.getsource(server.run)
+    assert "apply_login_path()" in inspect.getsource(server._serve)

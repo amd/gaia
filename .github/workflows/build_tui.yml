@@ -52,6 +52,8 @@ on:
       - 'util/fetch_ci_gaiacpp.py'
       # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
       - 'util/gaiacpp_release_assets.py'
+      # installer/tui/wait_for_run_job.py imports it to retry gh calls.
+      - 'util/gh_retry.py'
       - 'installer/tui/**'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
@@ -118,6 +120,8 @@ on:
       - 'util/fetch_ci_gaiacpp.py'
       # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
       - 'util/gaiacpp_release_assets.py'
+      # installer/tui/wait_for_run_job.py imports it to retry gh calls.
+      - 'util/gh_retry.py'
       - 'installer/tui/**'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'

@@ -76,6 +76,20 @@ def test_the_cpp_think_first_reply_table_matches_python():
     )
 
 
+def test_the_cpp_download_sizes_match_python():
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[text.index("kDownloadGb = {") : text.index("for (const auto& [id, gb]")]
+    cpp = {
+        m["id"]: float(m["gb"])
+        for m in re.finditer(r'\{"(?P<id>[^"]+)",\s*(?P<gb>[\d.]+)\}', body)
+    }
+    python = {r.model_id: r.size_gb for r in MODELS.values() if r.ram_gb}
+    assert cpp == python, (
+        "kDownloadGb in cpp/src/model_registry.cpp and the size_gb of MODELS "
+        "entries that set ram_gb differ; mirror the change in the same commit"
+    )
+
+
 def test_the_cpp_smallest_windows_match_python():
     text = REGISTRY.read_text(encoding="utf-8")
     body = text[

@@ -293,7 +293,7 @@ def test_a_deny_is_final_for_the_turn_and_says_so(repo):
     )
 
     assert denied["status"] == "denied"
-    assert denied["hint"] == DECLINED_HINT
+    assert denied["hint"].startswith(DECLINED_HINT)
     assert "timed_out" not in denied
     assert rephrased["status"] == "denied"
     assert rephrased["executed"] is False

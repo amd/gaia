@@ -88,7 +88,7 @@ def test_the_engine_error_is_shown_once_as_the_failed_answer(ui_chat):
     assert shown.startswith("GAIA's AI engine couldn't start: ")
     assert "Agent error" not in shown
     assert shown.count(REASON) == 1
-    assert "Open Settings > Setup and press Run setup again" in shown
+    assert "Open Settings > Models > Setup and press Run setup again" in shown
 
     (stored,) = [m for m in db.get_messages(session["id"]) if m["role"] == "assistant"]
     assert stored["content"] == shown

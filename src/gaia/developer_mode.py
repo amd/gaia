@@ -34,9 +34,9 @@ _FIREWORKS_PATH = "accounts/fireworks/models/"
 #: The models developer mode runs on, by Fireworks name. A model joins this
 #: list when it passes the ``gaia-fixes`` eval; the terminal UI's gate.go
 #: carries the same names.
-DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash", "deepseek-v4-pro-0813"})
-#: What the apps offer to switch to; the top pick in ``recommended_models``.
-RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash"
+DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash-1214"})
+#: What the apps offer to switch to for developer mode, not the Cloud default.
+RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash-1214"
 REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 
 #: Why developer mode is not running, for the apps to word.
@@ -53,14 +53,14 @@ DEFAULT_CODER = CODER_GAIA
 CODER_MODEL_CONFIG_KEY = "developer_coder_model"
 #: Models offered for it: only those with a ``gaia-fixes`` result that clears
 #: the bar in ``docs/plans/developer-mode.mdx``. Full Lemonade ids.
-CODER_MODELS = ("fireworks.deepseek-v4p1-flash",)
+CODER_MODELS = ("fireworks.deepseek-v4p1-flash-1214",)
 
 
 def is_developer_model(model_id: Optional[str]) -> bool:
     """True for a model in ``DEVELOPER_MODELS``, in either id spelling.
 
-    Lemonade lists ``fireworks.deepseek-v4p1-flash`` and also accepts
-    ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash``. Another
+    Lemonade lists ``fireworks.deepseek-v4p1-flash-1214`` and also accepts
+    ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214``. Another
     account's deployment of the same name is a different model.
     """
     name = (model_id or "").strip().lower()
@@ -106,7 +106,7 @@ def check_coder(name: object) -> str:
     if name not in CODERS:
         raise ValueError(
             f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}, got {name!r}. "
-            "Choose one in Settings › Developer, or with "
+            "Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_CONFIG_KEY} {DEFAULT_CODER}`."
         )
     return str(name)
@@ -124,7 +124,7 @@ def check_coder_model(model_id: object) -> str:
     if model_id not in CODER_MODELS:
         raise ValueError(
             f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}, "
-            f"got {model_id!r}. Choose one in Settings › Developer, or with "
+            f"got {model_id!r}. Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_MODEL_CONFIG_KEY} {RECOMMENDED_MODEL}`."
         )
     return str(model_id)

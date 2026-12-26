@@ -67,7 +67,7 @@ class TurnRecording:
             logger.error("Could not apply the undo-history limits: %s", e)
             return (
                 f"Could not trim old undo history: {e}. Check Settings → "
-                "Privacy → Undo history."
+                "Safety and privacy → Undo history."
             )
         return None
 

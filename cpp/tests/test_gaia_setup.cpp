@@ -302,6 +302,26 @@ TEST_F(GaiaSetup, GaiasOwnExportFollowsTheLiveState) {
     EXPECT_TRUE(runningGaiaServer().envKeyForeign);
 }
 
+TEST_F(GaiaSetup, AnExportFromAnotherGaiaHomeSaysWhyItsUrlWasSetAside) {
+    env_.set("LEMONADE_BASE_URL", "http://127.0.0.1:1/api/v1");
+    env_.set("GAIA_LEMONADE_EMBEDDED", "1");
+    const GaiaServer s = resolveGaiaServer();
+    EXPECT_EQ(s.origin.source, ServerSource::Default);
+    EXPECT_TRUE(s.origin.envUrlOverridden);
+    LemonadeClient client("http://127.0.0.1:1/api/v1");
+    const std::string reason = serverDownReason(client, s.origin, Surface::Terminal);
+    EXPECT_NE(reason.find("LEMONADE_BASE_URL was not used"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("Unset GAIA_LEMONADE_EMBEDDED"), std::string::npos) << reason;
+    EXPECT_EQ(reason.find("or set LEMONADE_BASE_URL"), std::string::npos) << "it is already set: " << reason;
+
+    env_.set("GAIA_LEMONADE_EMBEDDED", std::nullopt);
+    env_.set("LEMONADE_BASE_URL", std::nullopt);
+    const GaiaServer plain = resolveGaiaServer();
+    EXPECT_FALSE(plain.origin.envUrlOverridden);
+    const std::string generic = serverDownReason(client, plain.origin, Surface::Terminal);
+    EXPECT_NE(generic.find("or set LEMONADE_BASE_URL"), std::string::npos) << generic;
+}
+
 TEST_F(GaiaSetup, AForeignEnvKeyIsDroppedAndAUsersKeyIsKept) {
     env_.set("LEMONADE_API_KEY", "some-key");
     GaiaServer s = runningGaiaServer();
@@ -354,6 +374,18 @@ TEST_F(GaiaSetup, OnlyTheSavedExternalServerIsTheUsers) {
     EXPECT_FALSE(isUsersServer("http://localhost:8000/api/v1"));
     writeConfig(json::object());
     EXPECT_FALSE(isUsersServer("http://localhost:13305/api/v1"));
+}
+
+TEST_F(GaiaSetup, OnlyGaiasRunningServerIsNotShared) {
+    GaiaServer running;
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305/api/v1", running)) << "GAIA runs no server";
+    running.runningPort = 41234;
+    EXPECT_FALSE(isSharedLemonade("http://127.0.0.1:41234/api/v1", running));
+    EXPECT_FALSE(isSharedLemonade("http://localhost:41234/api/v1/", running));
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305/api/v1", running)) << "another port";
+    EXPECT_TRUE(isSharedLemonade("http://10.0.0.2:41234/api/v1", running)) << "another host";
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305", running)) << "an address with no path is read as Lemonade's";
+    EXPECT_FALSE(isSharedLemonade("http://localhost:11434/v1", GaiaServer{})) << "not a Lemonade API";
 }
 
 TEST_F(GaiaSetup, ExternalWithoutUrlFailsLoudly) {
@@ -433,6 +465,19 @@ TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(ModelOrder::SavedDefaultFirst), "Qwen3.5-2B-GGUF") << "no default: the last pick";
     writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "fireworks.glm-5p3-flash"}});
     EXPECT_EQ(resolveGaiaModel(), "fireworks.glm-5p3-flash");
+}
+
+TEST_F(GaiaSetup, ARetiredSavedModelRunsItsReplacement) {
+    for (const char* saved :
+         {"fireworks.deepseek-v4p1-flash", "fireworks.accounts/fireworks/models/deepseek-v4p1-flash"}) {
+        writeConfig({{"last_model", saved}});
+        EXPECT_EQ(resolveGaiaModel(), "fireworks.deepseek-v4p1-flash-1214") << saved;
+        EXPECT_EQ(resolveFireworksModel(), "accounts/fireworks/models/deepseek-v4p1-flash-1214") << saved;
+    }
+    writeConfig({{"last_model", "hybrid"}, {"hybrid_cheap_model", "fireworks.deepseek-v4p1-flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "fireworks.deepseek-v4p1-flash-1214");
+    writeConfig({{"last_model", "amd.DeepSeek-V4.1-Flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "amd.DeepSeek-V4.1-Flash") << "the gateway's own copy stays";
 }
 
 TEST_F(GaiaSetup, FireworksIdsMapToFireworksOwn) {
@@ -588,6 +633,7 @@ const char* kCatalog = R"({"data":[
     {"id":"Have-GGUF","downloaded":true,"size":2.5},
     {"id":"Missing-GGUF","downloaded":false,"size":6.2},
     {"id":"Two-Part-GGUF","downloaded":false,"size":2.0},
+    {"id":"qwen4-35b-a3b-FLM","downloaded":false,"size":25.0},
     {"id":"amd.Cloud","recipe":"cloud","downloaded":false}]})";
 
 const char* kPullDone = "event: complete\ndata: {\"percent\":100}\n\n";
@@ -638,6 +684,12 @@ TEST_F(ModelCheck, NoTerminalRefusesAndNamesYes) {
     EXPECT_NE(e.find("Missing-GGUF is not downloaded (6.2 GB)"), std::string::npos) << e;
     EXPECT_NE(e.find("--yes"), std::string::npos) << e;
     EXPECT_EQ(mock_.loadRequestCount(), 0) << "nothing may load a missing model";
+}
+
+// Lemonade lists the 25 GB this model loads; the download is 45 GB.
+TEST_F(ModelCheck, AModelThatDownloadsMoreThanItLoadsShowsItsDownload) {
+    const std::string e = check("qwen4-35b-a3b-FLM", false, false);
+    EXPECT_NE(e.find("qwen4-35b-a3b-FLM is not downloaded (45.0 GB)"), std::string::npos) << e;
 }
 
 TEST_F(ModelCheck, TerminalAsksAndANoDownloadsNothing) {

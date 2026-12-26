@@ -407,6 +407,24 @@ def test_answer_check_status_matches_the_fixture():
     )
 
 
+def test_command_output_status_matches_the_fixture():
+    from gaia.ui.sse_translation import CanonicalTranslator
+
+    (event,) = CanonicalTranslator(run_id=None, agent_id="gaia").translate(
+        {
+            "type": "status",
+            "status": "working",
+            "phase": "command_output",
+            "message": "step 2",
+            "lines": ["step 1", "step 2"],
+        }
+    )
+
+    assert set(event) - {"type"} == set(EVENTS["status"]["fields"]) | {"phase"} | set(
+        EVENTS["status"]["command_output_extension"]
+    )
+
+
 def test_context_usage_matches_the_fixture(tmp_path):
     from gaia.agents.base.history import SessionHistory
 
@@ -422,3 +440,31 @@ def test_context_usage_matches_the_fixture(tmp_path):
     assert event["type"] == "context_usage"
     assert set(event) - {"type"} == set(EVENTS["context_usage"]["fields"])
     _Agent.conversation_history.close()
+
+
+def test_every_lemonade_status_is_in_the_shared_vocabulary():
+    """The values gaiapy and gaiacpp emit are listed once, in the wire fixture."""
+    import requests
+
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeClientError,
+        LemonadeServerDownError,
+        LemonadeUnresponsiveError,
+    )
+
+    refused = LemonadeClientError("Request failed: refused")
+    refused.__cause__ = requests.exceptions.ConnectionError("refused")
+
+    allowed = set(WIRE["lemonade_status_values"])
+    cases = [
+        None,
+        LemonadeAuthError("401"),
+        LemonadeServerDownError(message="down"),
+        LemonadeUnresponsiveError("slow"),
+        refused,
+    ]
+    assert "ok" in allowed
+    for exc in cases:
+        status = "ok" if exc is None else stdio._lemonade_failure_status(exc)
+        assert status in allowed, status

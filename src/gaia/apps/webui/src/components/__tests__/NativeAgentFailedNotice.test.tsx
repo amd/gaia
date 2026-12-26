@@ -92,9 +92,9 @@ describe('NativeAgentFailedNotice', () => {
         expect(alert).not.toContain('gaiacpp');
     });
 
-    it('opens Settings on Agent & model', async () => {
+    it('opens Settings on Agent', async () => {
         render(<NativeAgentFailedNotice />);
-        await userEvent.click(screen.getByRole('button', { name: /Open Settings › Agent & model/ }));
-        await waitFor(() => expect(useChatStore.getState().settingsSection).toBe('model'));
+        await userEvent.click(screen.getByRole('button', { name: 'Open Settings › Models' }));
+        await waitFor(() => expect(useChatStore.getState().settingsSection).toBe('agent'));
     });
 });

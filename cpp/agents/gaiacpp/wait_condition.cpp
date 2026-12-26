@@ -8,7 +8,11 @@
 #include <string>
 #include <thread>
 
+#include <gaia/security.h>
+#include <gaia/utf8.h>
+
 #include "bash_tools.h"
+#include "path_utils.h"
 
 namespace gaia {
 
@@ -53,8 +57,18 @@ bool intArg(const json& args, const char* key, int fallback, int* out) {
 std::string waitCommandAsRun(const json& args) {
     const std::string command = args.value("command", "");
     const auto dir = args.find("working_directory");
-    const std::string directory = dir != args.end() && dir->is_string() ? dir->get<std::string>() : "";
+    const std::string directory = dir != args.end() && dir->is_string() ? paths::expandUser(dir->get<std::string>()) : "";
     return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
+}
+
+std::string onceOnlyWaitRefusal(const json& args) {
+    const auto command = args.find("command");
+    if (command == args.end() || !command->is_string()) return "";
+    const std::string text = command->get<std::string>();
+    if (!approvedOneTimeOnly(text, !BashTools::detectShell().empty())) return "";
+    return "Not run: `" + utf8Clip(text, 200) + "` needs the user's approval each time it runs, so it "
+           "can't be polled. Run it once with bash_execute instead, or wait on a plain check such as "
+           "`test -f <file>` or `curl -sf <url>`.";
 }
 
 ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled) {
@@ -105,7 +119,7 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
                            ". The floor keeps a wait from hammering the machine with probes.");
         }
         std::string wrapped = command;
-        const std::string directory = args.value("working_directory", "");
+        const std::string directory = paths::expandUser(args.value("working_directory", ""));
         if (!directory.empty()) {
             if (BashTools::detectShell().empty()) {
                 return refusal("working_directory needs bash, and this PC runs commands in cmd.exe. Put a cd in "

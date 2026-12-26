@@ -38,8 +38,13 @@ EVENT_GATE = "github.event_name == 'pull_request_target'"
 
 # Remote actions allowed after a checkout. Anything else must be added here
 # deliberately, by someone who has checked it does not run the workspace.
+# setup-go only selects a Go toolchain (it reads go.mod, it never executes the
+# tree, and its cache is off in that step); the Go build steps it serves are
+# gated to same-repo PRs, so a fork's go.mod never reaches it either.
+# download-artifact only unpacks the native-build job's upload; it runs nothing.
 _ALLOWED_ACTIONS = re.compile(
-    r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/upload-artifact@\S+"
+    r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/setup-go@\S+"
+    r"|actions/upload-artifact@\S+|actions/download-artifact@\S+"
     r"|anthropics/claude-code-action@[0-9a-f]{40})$"
 )
 
@@ -288,7 +293,7 @@ def test_pr_review_runs_on_fork_prs():
     callers = {
         name for wf_name, name, _ in _fork_pr_callers() if wf_name == "claude.yml"
     }
-    assert {"pr-review", "pr-rereview"} <= callers
+    assert {"pr-review", "pr-rereview", "issue-handler"} <= callers
 
 
 # --- the guard catches violations (mutated copies, never the live file) -----

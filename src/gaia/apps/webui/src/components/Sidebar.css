@@ -8,7 +8,6 @@
     min-width: var(--sidebar-w);
     height: 100%;
     background: var(--bg-sidebar);
-    border-inline-end: 1px solid var(--border);
     transition: width var(--duration) var(--ease), min-width var(--duration) var(--ease), transform var(--duration) var(--ease);
     user-select: none;
     z-index: 30;
@@ -77,7 +76,7 @@
     gap: 8px;
     color: var(--text-primary);
     font-size: 15px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     letter-spacing: 0.02em;
 }
 
@@ -114,7 +113,7 @@
     background: var(--text-primary);
     color: var(--bg-primary);
     font-size: 9.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 15px;
     text-align: center;
 }
@@ -122,20 +121,21 @@
 .sb-actions {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     padding: 4px 8px 8px;
 }
 
 .sb-nav-item {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     width: 100%;
-    min-height: 34px;
-    padding: 6px 8px;
-    border-radius: var(--radius-md);
+    padding: 9px 12px;
+    border-radius: var(--radius-lg);
     color: var(--text-primary);
-    font-size: 13.5px;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-text);
+    line-height: 1.4;
     text-align: start;
 }
 
@@ -144,35 +144,24 @@
 }
 
 .sb-nav-item svg {
-    color: var(--text-secondary);
     flex-shrink: 0;
 }
 
-.sb-nav-item:hover,
+.sb-nav-item > svg:not(.duo) {
+    color: var(--text-secondary);
+}
+
+.sb-nav-item:hover {
+    background: var(--tint-hover);
+}
+
 .sb-nav-item.is-active {
-    background: var(--bg-hover);
+    background: var(--bg-selected);
 }
 
 .sb-nav-label {
     flex: 1;
     min-width: 0;
-}
-
-.sb-nav-kbd {
-    flex-shrink: 0;
-    padding: 1px 5px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-xs);
-    color: var(--text-muted);
-    font-family: var(--font-sans);
-    font-size: var(--fs-caption);
-    line-height: 1.3;
-    white-space: nowrap;
-}
-
-.sb-nav-item:hover .sb-nav-kbd {
-    border-color: var(--border);
-    color: var(--text-secondary);
 }
 
 .sb-search {
@@ -181,10 +170,10 @@
     gap: 8px;
     min-height: 34px;
     margin: 0 0 4px;
-    padding: 0 8px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-primary);
+    padding: 0 12px;
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-full);
+    background: transparent;
     color: var(--text-muted);
 }
 
@@ -215,50 +204,51 @@
 .sb-list {
     flex: 1;
     overflow-y: auto;
-    padding: 0 8px 8px;
+    padding: 16px 8px 8px;
 }
 
 .sb-group + .sb-group {
-    margin-top: 10px;
+    margin-top: 24px;
 }
 
 .sb-group-label {
-    padding: 6px 8px 4px;
+    padding: 0 12px 6px;
     color: var(--text-muted);
-    font-size: 11.5px;
-    font-weight: 500;
+    font-size: var(--fs-caption);
+    font-weight: var(--fw-title);
 }
 
 .sb-group ul {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     list-style: none;
 }
 
 .sb-row {
-    --sb-row-bg: var(--bg-sidebar);
     position: relative;
     display: flex;
     align-items: center;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
 }
 
 .sb-row:hover,
 .sb-row:focus-within,
-.sb-row.is-menu-open,
-.sb-row.is-active {
-    --sb-row-bg: var(--bg-hover);
-    background: var(--sb-row-bg);
+.sb-row.is-menu-open {
+    background: var(--tint-hover);
 }
 
 .sb-row.is-active {
-    --sb-row-bg: var(--bg-active);
+    background: var(--bg-selected);
 }
+.sb-row.is-active .sb-row-title { font-weight: var(--fw-title); }
 
-/* Hidden, they leave the title the whole row; shown, they take room from it rather
-   than cover it, since a Latin title in an Arabic row starts on their side. */
+/* Always out of the row's flow, on its first line, so showing them moves nothing. */
 .sb-row-actions {
     position: absolute;
-    inset-block: 0;
+    inset-block-start: 0;
     inset-inline-end: 0;
+    height: calc(1.4 * var(--fs-body) + 18px); /* .sb-row-main's line and padding */
     display: flex;
     flex: none;
     align-items: center;
@@ -267,11 +257,19 @@
 }
 
 .sb-row:hover .sb-row-actions,
-.sb-row:focus-within .sb-row-actions,
-.sb-row-actions:has(.is-confirm) {
-    position: static;
+.sb-row:focus-within .sb-row-actions {
     opacity: 1;
     pointer-events: auto;
+}
+
+/* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
+   the private mark), since a Latin title in an Arabic row starts on their side. The 100%
+   keeps this cap out of line breaking, so the time stays on its line. */
+.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-title {
+    max-width: min(100%, 100cqi - 77px);
+}
+.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-icon + .sb-row-title {
+    max-width: min(100%, 100cqi - 95px);
 }
 
 .sb-row-actions.is-editing {
@@ -281,13 +279,13 @@
 .sb-row-main {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 12px;
     flex: 1;
     min-width: 0;
-    min-height: 32px;
-    padding: 5px 8px;
+    padding: 9px 12px;
     color: var(--text-primary);
-    font-size: 13.5px;
+    font-size: var(--fs-body);
+    line-height: 1.4;
     text-align: start;
 }
 
@@ -302,7 +300,8 @@
     background: var(--bg-primary);
     color: var(--text-primary);
     font: inherit;
-    font-size: 13.5px;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-text);
     outline: none;
 }
 
@@ -318,6 +317,7 @@
 .sb-row-title {
     flex: 1;
     min-width: 0;
+    font-weight: var(--fw-text);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: clip;
@@ -335,49 +335,123 @@
     text-align: left;
 }
 
-/* ── Status dots and unread (#5221) ── */
-.sb-dot {
+/* The icon slot at the start of a row, under the nav icons so the titles line up
+   with the nav labels. A status shows its ring here. */
+.sb-row-lead {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: flex-start;
     flex-shrink: 0;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-muted);
+    width: 18px;
+    height: 1.4em;
 }
 
-.sb-dot.is-running,
-.sb-dot.is-queued {
-    background: var(--accent-green);
+.sb-group.is-old .sb-row:not(.is-active, :hover, :focus-within) .chat-icon {
+    opacity: 0.6;
 }
 
-.sb-dot.is-running {
-    animation: sb-dot-pulse var(--duration-pulse) var(--ease-in-out) infinite;
+/* The title settles with its icon. */
+.sb-row.is-arriving .sb-row-title {
+    animation: fade-cut-inline both, sb-title-in var(--duration-slow) var(--ease-in-out);
+    animation-timeline: scroll(self inline), auto;
 }
 
-.sb-dot.is-queued {
-    background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--accent-green);
+@keyframes sb-title-in { from { opacity: 0.2; } to { opacity: 1; } }
+
+.sb-row-text {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
 }
 
-.sb-dot.is-waiting {
-    background: var(--accent-yellow);
+/* The title comes first: a time that doesn't fit beside it moves under it. */
+.sb-row-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    min-width: 0;
 }
 
-.sb-dot.is-done {
-    background: var(--accent);
+.sb-row-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
 }
 
-.sb-dot.is-failed {
-    background: var(--danger);
+.sb-row-time {
+    color: var(--text-muted);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
 }
 
-@keyframes sb-dot-pulse {
-    50% { opacity: 0.35; }
+/* The row's buttons take the time's place. */
+.sb-row:hover .sb-row-time,
+.sb-row:focus-within .sb-row-time {
+    visibility: hidden;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .sb-dot.is-running { animation: none; }
+/* One coloured word, then what it is about, quietly. Only the middle gives way. */
+.sb-row-status {
+    display: flex;
+    min-width: 0;
+    font-size: var(--fs-label);
+    line-height: 1.4;
 }
 
+.sb-row-detail {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
+.sb-row-elapsed {
+    flex: none;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.sb-row-dot {
+    flex: none;
+    margin-inline: 5px;
+    color: var(--text-muted);
+}
+
+/* The eyes stand in the icon column, at the size of the chat's own icon. */
+.sb-row-lead .status-eyes {
+    margin-inline: 1px;
+}
+
+.sb-runs .status-eyes {
+    margin: 0;
+}
+
+/* ── Collapsed: one button for every chat at work ── */
+.sb-runs {
+    flex-direction: column;
+    gap: 2px;
+    width: auto;
+    margin: 6px 8px 0;
+}
+.sb-runs-count {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+}
 
 /* ── Search results ── */
 .sb-row.is-kbd-active {
@@ -385,17 +459,15 @@
     box-shadow: inset 0 0 0 1px var(--accent-ring);
 }
 
-.sb-row-text {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
+/* News carries more weight until it is read. */
+.sb-row.is-unread .sb-row-title {
+    font-weight: var(--fw-strong);
 }
 
 .sb-row-snippet {
     overflow: hidden;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: var(--fs-label);
     white-space: nowrap;
     text-overflow: clip;
     animation: fade-cut-inline both;
@@ -423,7 +495,7 @@
     column-gap: 8px;
     min-width: 0;
     color: var(--text-muted);
-    font-size: 11.5px;
+    font-size: var(--fs-label);
 }
 
 .sb-row-note {
@@ -442,10 +514,6 @@
 
 .sb-row-queue.is-failed .i18n-gloss.i18n-gloss {
     color: inherit;
-}
-
-.sb-group.is-needs-you .sb-group-label {
-    color: var(--accent-yellow);
 }
 
 .sb-filter {
@@ -489,8 +557,7 @@
 .sb-row:hover .sb-row-pin,
 .sb-row:focus-within .sb-row-pin,
 .sb-row:hover .sb-row-delete,
-.sb-row:focus-within .sb-row-delete,
-.sb-row-delete.is-confirm {
+.sb-row:focus-within .sb-row-delete {
     opacity: 1;
 }
 
@@ -501,15 +568,6 @@
 
 .sb-row-delete:hover {
     color: var(--danger);
-}
-
-.sb-row-delete.is-confirm {
-    color: var(--danger);
-}
-
-.sb-row-delete-label {
-    font-size: 11.5px;
-    font-weight: 500;
 }
 
 /* Phone: one ⋯ per row, sized to a 44px touch target. */
@@ -624,6 +682,31 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+.sb-delete-toast {
+    align-items: center;
+}
+
+.sb-delete-toast > span {
+    flex: 1;
+    min-width: 0;
+}
+
+.sb-delete-undo {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-weight: var(--fw-text);
+    white-space: nowrap;
+}
+
+.sb-delete-undo:hover {
+    background: var(--bg-secondary);
+}
+
 /* Phone rename: Save and Cancel, since a phone has no visible way to finish an edit. */
 .sb-row-edit-btn {
     display: inline-flex;
@@ -704,12 +787,17 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+.sb-location-place.is-warning {
+    color: var(--accent-yellow);
+}
+
+/* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
     overflow: hidden;
-    white-space: nowrap;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
+    overflow-wrap: anywhere;
 }
 
 .sb-location:hover {

@@ -567,6 +567,12 @@ export async function signIn(page: Page, base: string, tokenFile: string): Promi
 
 export const stepTitle = (page: Page) => page.locator('#setup-title');
 
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Exactly one of these texts, where `{name}` stands for any model. */
+export const oneOf = (texts: string[]) => new RegExp(`^(${texts.map((text) => literal(text).replaceAll('\\{name\\}', '\\S.*')).join('|')})$`);
+/** Your setup's title names the model it recommends, or the one the user picked. */
+const planTitle = (say: Say) => oneOf([say('setup.plan.title'), say('setup.plan.titleBest', { name: '{name}' }), say('setup.plan.titleYours', { name: '{name}' })]);
+
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {
     const found = page.getByRole('region', { name: say('setup.found.title') });
@@ -583,7 +589,7 @@ export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Pr
             most = Math.max(most, shown);
             // A click can land as the button goes; the next pass looks again.
             if (shown === 1 && (await next.isEnabled())) await next.click({ timeout: 1_000 }).catch(() => undefined);
-            await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
+            await expect(stepTitle(page)).toHaveText(planTitle(say), { timeout: 1_000 });
         }).toPass({ timeout });
     } catch (err) {
         onePlace();
@@ -625,10 +631,17 @@ export async function watchDownload(page: Page, say: Say, shot: (name: string) =
 /** The Test step runs for real, and Ready comes only when it passed. */
 export async function testToReady(page: Page, say: Say, shot: (name: string) => Promise<void>): Promise<void> {
     // The Download step stays up for as long as the models take.
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: STEP_TIMEOUT_MS });
-    await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').first()).toBeVisible();
-    await shot('testing');
+    const title = stepTitle(page);
+    const testing = say('setup.test.title');
+    await expect
+        .poll(async () => [testing, say('setup.ready.heading')].includes((await title.textContent()) ?? ''), { timeout: STEP_TIMEOUT_MS })
+        .toBe(true);
     const ready = page.getByRole('button', { name: say('setup.ready.start') });
+    // Quick tests can pass before the title is read: then Ready is already up.
+    if ((await title.textContent()) === testing) {
+        await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').or(ready).first()).toBeVisible();
+        await shot('testing');
+    }
     const failed = page.locator('.setup-failure');
     await expect(ready.or(failed)).toBeVisible({ timeout: STEP_TIMEOUT_MS });
     if (await failed.count()) {

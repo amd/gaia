@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -228,7 +229,7 @@ def set_policy(value: str) -> NetworkPolicy:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

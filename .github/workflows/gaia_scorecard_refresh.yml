@@ -249,7 +249,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the eval's scenario driver)
         uses: ./.github/actions/install-claude-cli
@@ -306,6 +306,8 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           Remove-Item -Recurse -Force eval-out -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path eval-out | Out-Null
+          # Without it first on PATH the agent runs the runner's real gh, not the fixture.
+          $env:PATH = (Join-Path $env:USERPROFILE ".gaia-eval-bin") + ";" + $env:PATH
 
           function Test-Backend {
             try { Invoke-RestMethod -Uri "$env:BACKEND_URL/api/health" -TimeoutSec 5 | Out-Null; return $true }
@@ -375,7 +377,7 @@ jobs:
               $global:LASTEXITCODE = 0
               & $env:VENV_GAIA eval agent --agent-type gaia --category $category `
                 --backend "$env:BACKEND_URL" --model "$env:EVAL_MODEL" --budget 5.00 `
-                --exclude-tag live --exclude-tag local_blocked_win_shim 2>&1 |
+                --exclude-tag live 2>&1 |
                 ForEach-Object { Write-Host "$_"; "$_" } |
                 Out-File -FilePath "eval-out\$category.log" -Encoding utf8
               $code = $LASTEXITCODE

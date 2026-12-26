@@ -169,6 +169,15 @@ async def test_oauth_pkce_disconnect_revokes_grants(
     # connector before writing (#915).
     register_ephemeral_spec(spec)
 
+    from gaia.connectors.store import save_connection
+
+    save_connection(
+        provider=spec.oauth_provider_ref or spec.id,
+        account_email="alice@example.com",
+        refresh_token="rt",
+        scopes=["scope.read"],
+        client_id_hash="h",
+    )
     grant_agent(spec.id, "agent-A", ["scope.read"])
     grant_agent(spec.id, "agent-B", ["scope.read"])
     assert sorted(list_agent_grants(spec.id).keys()) == ["agent-A", "agent-B"]

@@ -16,14 +16,27 @@ namespace {
 
 const char* const kResultPrefix = "[Result from ";
 
-// cached / uncached input price, by bare model id; mirrors gaia.llm.cache_pricing.
+// cached / uncached input price, by bare model id; mirrors gaia.llm.cache_pricing,
+// pinned by tests/unit/test_price_copies.py.
 double cachedInputPriceRatio(const std::string& modelId) {
     std::string bare = modelId;
     if (bare.rfind("fireworks.", 0) == 0) bare = bare.substr(10);
     static const std::pair<const char*, double> kRatios[] = {
-        {"kimi-k2p7-code", 0.20},       {"kimi-k3", 0.10},
-        {"glm-5p3-flash", 0.20},        {"glm-5p3", 0.19},
-        {"deepseek-v4p1-flash", 0.02},  {"deepseek-v4-pro-0813", 0.03},
+        {"deepseek-v4p1-flash-1214", 0.02},
+        {"deepseek-v4p1-flash", 0.02},
+        {"deepseek-v4-flash-0731", 0.02},
+        {"glm-5p3-flash", 0.2},
+        {"glm-5p3", 0.1857},
+        {"minimax-m3", 0.2},
+        {"nemotron-3-ultra-nvfp4", 0.2},
+        {"kimi-k3", 0.1},
+        {"qwen3p8-max", 0.125},
+        {"hy4-flash", 0.0429},
+        {"glm-5p3-fast", 0.1857},
+        {"kimi-k3-fast", 0.1},
+        {"accounts/fireworks/routers/glm-5p3-fast", 0.1857},
+        {"accounts/fireworks/routers/kimi-k3-fast", 0.1},
+        {"qwen3p8-2p4t-a95b", 0.125},
     };
     for (const auto& [id, ratio] : kRatios) {
         if (bare == id) return ratio;
@@ -32,6 +45,9 @@ double cachedInputPriceRatio(const std::string& modelId) {
 }
 
 constexpr double kAutoEvictionMinRatio = 0.1;
+
+// What a stub costs at most: its key lines, the call and the output id.
+constexpr long kStubTokens = 200;
 
 // Set-but-empty is malformed, as in Python; only an unset variable means "use the default".
 long positiveFromEnv(const char* name, long long most) {
@@ -92,6 +108,10 @@ bool resolveContextEviction(const std::string& mode, const std::string& modelId,
     if (m != "auto") return m == "on";
     if (!hosted) return true;
     return cachedInputPriceRatio(modelId) >= kAutoEvictionMinRatio;
+}
+
+long requestRoom(int window, int replyTokens) {
+    return window - (std::min)((std::max)(replyTokens, 0), window / 2);
 }
 
 void applyContextEvictionEnv(AgentConfig& cfg) {
@@ -186,16 +206,7 @@ ContextEvictor::ContextEvictor(int keepSteps, long thresholdTokens, long minBatc
     }
 }
 
-void ContextEvictor::beginTurn() { resultStep_.clear(); }
-
-std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages, int step, long liveTokens,
-                                           int window) {
-    const EvictionLimits limits = evictionLimits(window, thresholdTokens_, minBatchTokens_);
-    struct Live {
-        size_t index;
-        int age;
-        long tokens;
-    };
+std::vector<ContextEvictor::Live> ContextEvictor::evictable(const std::vector<Message>& messages, int step) {
     std::vector<Live> live;
     for (size_t i = 0; i < messages.size(); ++i) {
         const Message& m = messages[i];
@@ -209,6 +220,13 @@ std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages,
         if (neverEvicted(m) || isEvictedStub(body) || body.size() <= 400) continue;
         live.push_back({i, step - it->second, estimateTokens(body)});
     }
+    return live;
+}
+
+std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages, int step, long liveTokens,
+                                           int window) {
+    const EvictionLimits limits = evictionLimits(window, thresholdTokens_, minBatchTokens_);
+    const std::vector<Live> live = evictable(messages, step);
     if (liveTokens <= limits.threshold || live.empty()) return {};
     // Newest first, so recent steps claim the keep budget before older ones.
     std::vector<size_t> chosen;
@@ -223,6 +241,25 @@ std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages,
     }
     if (chosen.empty() || batch < limits.minBatch) return {};
     std::reverse(chosen.begin(), chosen.end());
+    return chosen;
+}
+
+std::vector<size_t> ContextEvictor::selectToFit(const std::vector<Message>& messages, int step, long requestTokens,
+                                                long roomTokens) {
+    const std::vector<Live> live = evictable(messages, step);
+    std::vector<size_t> chosen;
+    if (requestTokens <= roomTokens) return chosen;
+    const auto take = [&](const Live& r) {
+        if (r.tokens <= kStubTokens) return;
+        chosen.push_back(r.index);
+        requestTokens -= r.tokens - kStubTokens;
+    };
+    for (const Live& r : live) {
+        if (r.age > 1 && requestTokens > roomTokens / 2) take(r);
+    }
+    for (size_t i = 0; i + 1 < live.size(); ++i) {
+        if (live[i].age <= 1 && requestTokens > roomTokens) take(live[i]);
+    }
     return chosen;
 }
 

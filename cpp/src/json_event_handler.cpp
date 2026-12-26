@@ -64,6 +64,7 @@ struct JsonEventOutputHandler::State {
     std::function<std::string(const std::string&)> shellNote;
     std::function<std::string(const std::string&)> toolNote;
     std::function<ToolConfirmResult(const std::string&, const json&, const std::function<ToolConfirmResult()>&)> policy;
+    std::function<std::optional<std::string>(const std::string&)> grantOffer;
     std::function<void(const json&)> sink;
 
     std::mutex outMutex;
@@ -149,7 +150,10 @@ struct JsonEventOutputHandler::State {
         const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
         // A note's grant could not cover what a later call carries, so "always" isn't offered.
-        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
+        const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
+        const std::string key = offered                                   ? *offered
+                                : info && !chained && riskNote.empty()    ? grantKeyOf(*info, args)
+                                                                          : "";
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
@@ -278,6 +282,7 @@ JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
     state_->timeout = options_.confirmTimeout;
     state_->shellNote = options_.shellNote;
     state_->toolNote = options_.toolNote;
+    state_->grantOffer = options_.grantOffer;
     state_->policy = options_.confirmPolicy;
     state_->sink = options_.sink;
 }
@@ -389,6 +394,11 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     }
     flushTokens();
     resetStream();
+    // The text already streamed stands: a `final` would replace it with the reason it ends there.
+    if (status == "error" && result.contains("reply_cut")) {
+        emit({{"type", "error"}, {"detail", answer}});
+        return;
+    }
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         std::string baseUrl;
         {
@@ -411,7 +421,16 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         }
         if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
     }
-    if (result.value("tool_calls", 0) > 0) usage["tools_used"] = result["tool_calls"];
+    // The step list's own calls are bookkeeping, not tools the turn used.
+    long toolsUsed = result.value("tool_calls", 0L);
+    if (result.contains("telemetry") && result["telemetry"].is_object() &&
+        result["telemetry"].contains("tool_calls") && result["telemetry"]["tool_calls"].is_array()) {
+        const json& calls = result["telemetry"]["tool_calls"];
+        toolsUsed = static_cast<long>(std::count_if(calls.begin(), calls.end(), [](const json& c) {
+            return !(c.is_object() && c.value("name", "") == "update_plan");
+        }));
+    }
+    if (toolsUsed > 0) usage["tools_used"] = toolsUsed;
     if (result.value("cleared_tool_results", 0) > 0) {
         usage["cleared_tool_results"] = result["cleared_tool_results"];
         usage["cleared_tool_tokens"] = result.value("cleared_tool_tokens", 0L);
@@ -513,8 +532,29 @@ void JsonEventOutputHandler::printGoal(const std::string& goal) {
           {"message", goal}});
 }
 
+json planOnWire(const json& plan, int currentStep) {
+    json steps = json::array();
+    for (const auto& step : plan) {
+        if (step.is_string()) {
+            steps.push_back({{"description", step}});
+        } else if (step.is_object() && step.contains("tool") && step["tool"].is_string()) {
+            json s = {{"tool", step["tool"]}};
+            if (step.contains("tool_args") && step["tool_args"].is_object()) s["args"] = step["tool_args"];
+            if (step.contains("description") && step["description"].is_string()) s["description"] = step["description"];
+            steps.push_back(std::move(s));
+        }
+    }
+    return {{"steps", std::move(steps)}, {"current_step", currentStep}};
+}
+
 void JsonEventOutputHandler::printPlan(const json& plan, int currentStep) {
-    if (stdio()) return;
+    if (stdio()) {
+        // -1 is a plan the model only sketched in its JSON reply; the checklist it keeps has a step.
+        if (currentStep < 0 || !plan.is_array() || plan.empty()) return;
+        flushTokens();
+        emit({{"type", "status"}, {"message", ""}, {"plan", planOnWire(plan, currentStep)}});
+        return;
+    }
     emit({{"type", "plan"},
           {"steps", plan},
           {"current_step", currentStep}});
@@ -544,6 +584,8 @@ void JsonEventOutputHandler::printToolComplete() {
 void JsonEventOutputHandler::prettyPrintJson(const json& data,
                                               const std::string& title) {
     if (stdio()) {
+        // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
+        if (currentTool_ == "update_plan") return;
         if (title == "Tool Args") {
             json event = {{"type", "tool_call"}, {"tool", currentTool_},
                           {"args", data.is_object() ? data : json::object()}};
@@ -570,10 +612,11 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         if (data.is_object() && data.contains("status") && data["status"].is_string()) {
             status = data["status"].get<std::string>();
         }
+        const auto commandFailure = shellCommandFailure(currentTool_, data);
         json event = {
             {"type", "tool_result"},
             {"title", currentTool_},
-            {"success", status != "error" && status != "denied"}
+            {"success", status != "error" && status != "denied" && !commandFailure}
         };
 
         // Include command_output if the tool result has stdout/stderr.
@@ -588,6 +631,8 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         // Summary: prefer error message, then a short description.
         if (data.contains("error")) {
             event["summary"] = data["error"];
+        } else if (commandFailure) {
+            event["summary"] = *commandFailure;
         } else if (data.contains("stdout") && data["stdout"].is_string()) {
             const auto& out = data["stdout"].get_ref<const std::string&>();
             event["summary"] = out.size() > 200 ? out.substr(0, 200) + "..." : out;
@@ -613,10 +658,35 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
 }
 
+void JsonEventOutputHandler::printToolOutput(const std::vector<std::string>& lines) {
+    if (!stdio() || lines.empty()) return;
+    emit({{"type", "status"}, {"phase", "command_output"}, {"message", lines.back()}, {"lines", lines}});
+}
+
+void JsonEventOutputHandler::printHistoryCut(const std::string& message, int turns, long tokens, bool lost) {
+    if (!stdio()) {
+        OutputHandler::printHistoryCut(message, turns, tokens, lost);
+        return;
+    }
+    flushTokens();
+    emit({{"type", "status"}, {"message", message}, {"history_cut", {{"turns", turns}, {"tokens", tokens}}}});
+}
+
 void JsonEventOutputHandler::printReasoningProgress(size_t words) {
     if (!stdio()) return;
     emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
           {"message", "Reasoning - " + std::to_string(words) + " words so far"}});
+}
+
+void JsonEventOutputHandler::printReasoningDelta(const std::string& piece) {
+    std::lock_guard<std::mutex> lock(streamMutex_);
+    emitReasoningLocked(piece);
+}
+
+void JsonEventOutputHandler::emitReasoningLocked(const std::string& piece) {
+    if (!stdio() || !options_.reasoningDeltas || piece.empty()) return;
+    flushTokensLocked();  // answer text the model wrote before this thought goes first
+    emit({{"type", "reasoning"}, {"delta", piece}});
 }
 
 // ---------------------------------------------------------------------------
@@ -635,6 +705,13 @@ void JsonEventOutputHandler::printWarning(const std::string& message) {
     emit({{"type", "status"},
           {"status", "warning"},
           {"message", message}});
+}
+
+void JsonEventOutputHandler::printKeyedWarning(const std::string& message, const std::string& key,
+                                               const json& params) {
+    if (!stdio()) return printWarning(message);
+    flushTokens();
+    emit({{"type", "status"}, {"message", message}, {"level", "warning"}, {"key", key}, {"params", params}});
 }
 
 void JsonEventOutputHandler::printInfo(const std::string& message) {
@@ -699,7 +776,13 @@ void JsonEventOutputHandler::printStreamToken(const std::string& token) {
     // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
     // tag prefix is held back.
     // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
-    pending_ += detail::splitThinkTags(token, inThink_, held_).outside;
+    for (const auto& [inside, piece] : detail::splitThinkTags(token, inThink_, held_).pieces) {
+        if (inside) {
+            emitReasoningLocked(piece);
+        } else {
+            pending_ += piece;
+        }
+    }
     if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokensLocked();
 }
 

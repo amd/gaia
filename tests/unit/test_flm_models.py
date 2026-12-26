@@ -151,6 +151,35 @@ def test_the_reported_link_points_at_the_offered_model(web, config_file):
     assert "GGUF" not in report["error"]
 
 
+def test_a_qwen4_npu_link_does_not_claim_the_model_is_listed(web, config_file):
+    """The list shows it only where this PC and its Lemonade can run it."""
+    qwen4 = _flm(
+        "Qwen4-35B-A3B-NPU2", ["vision", "reasoning", "tool-calling"], 25.0, vlm=True
+    )
+    models = {**MODEL_LIST["models"], "qwen4": {"35b-a3b": qwen4}}
+    web["list"] = (200, {**MODEL_LIST, "models": models})
+    report = _inspect("https://huggingface.co/FastFlowLM/Qwen4-35B-A3B-NPU2")
+    assert not report["ok"]
+    assert report["model_id"] == lc.NPU_LARGE_MODEL_NAME
+    assert "one of GAIA's own models" in report["error"]
+    assert "already in your model list" not in report["error"]
+
+    # FastFlowLM's 25 GB is what it loads; GAIA checks the 45 GB it offers by.
+    small = _inspect(
+        "https://huggingface.co/FastFlowLM/Qwen4-35B-A3B-NPU2",
+        _system_info(**{"Physical Memory": "32.00 GB"}),
+    )
+    assert [c["id"] for c in _failed(small)] == ["fit"]
+    assert "45.0 GB" in small["error"]
+
+    # Just under what the picker needs once the KV cache is counted.
+    near = _inspect(
+        "https://huggingface.co/FastFlowLM/Qwen4-35B-A3B-NPU2",
+        _system_info(**{"Physical Memory": "49.50 GB"}),
+    )
+    assert [c["id"] for c in _failed(near)] == ["fit"]
+
+
 def test_e2b_is_not_offered_so_its_link_adds_it(web, config_file):
     report = _inspect("FastFlowLM/Gemma4-E2B-IT-NPU2")
     assert report["ok"], report["error"]
@@ -931,13 +960,25 @@ def _capacity(npu_gb, gpu_gb=8.0):
     return MachineCapacity(gpu_gb, "AMD iGPU", 500.0, npu_memory_gb=npu_gb)
 
 
-def test_gemma_on_the_npu_is_offered_where_it_fits():
-    assert lc.npu_chat_models_that_fit(_capacity(64.0)) == list(lc.NPU_MODEL_LADDER)
+def test_npu_models_are_offered_where_they_fit():
+    listed = list(lc.NPU_OFFERED_MODELS)
+    on = {"experimental": True}
+    assert lc.npu_chat_models_that_fit(_capacity(64.0), listed, **on) == listed
+    assert lc.npu_chat_models_that_fit(_capacity(64.0), **on) == list(
+        lc.NPU_MODEL_LADDER
+    )
+    assert lc.npu_chat_models_that_fit(_capacity(16.0), listed, **on) == list(
+        lc.NPU_MODEL_LADDER
+    )
+    # Untested NPU builds wait for the Experimental backends switch.
+    assert lc.npu_chat_models_that_fit(
+        _capacity(64.0), listed, experimental=False
+    ) == list(lc.NPU_MODEL_LADDER)
 
 
 @pytest.mark.parametrize("npu_gb", [None, 0.0, 1.0, 9.0])
 def test_no_npu_or_no_room_offers_none(npu_gb):
-    assert lc.npu_chat_models_that_fit(_capacity(npu_gb)) == []
+    assert lc.npu_chat_models_that_fit(_capacity(npu_gb), experimental=True) == []
 
 
 def test_the_npu_is_judged_on_system_ram_not_the_gpu_pool():
@@ -1027,7 +1068,7 @@ def test_a_load_reads_free_system_ram_not_free_gpu_memory():
 
 
 def test_every_offered_model_is_a_registered_requirement():
-    for model_id in lc.NPU_MODEL_LADDER:
+    for model_id in lc.NPU_OFFERED_MODELS:
         assert lc.find_model_requirement(model_id).pull_kwargs() == {}
 
 
@@ -1044,7 +1085,7 @@ def test_recommended_models_agree_with_the_requirements():
         ).read_text(encoding="utf-8")
     )
     rows = {m["id"]: m for m in doc["models"]}
-    for model_id in lc.NPU_MODEL_LADDER:
+    for model_id in lc.NPU_OFFERED_MODELS:
         assert rows[model_id]["device"] == "npu"
         assert rows[model_id]["size_gb"] == lc.find_model_requirement(model_id).size_gb
         assert (

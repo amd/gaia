@@ -19,6 +19,7 @@ from typing import Any, Optional
 from gaia.agents.base.history import select_history, text_tool_history
 from gaia.agents.base.turn_metrics import count_tokens
 from gaia.logger import get_logger
+from gaia.ui.turn_insights import long_enough_to_time
 
 logger = get_logger(__name__)
 
@@ -143,7 +144,7 @@ def _is_loaded(client: Any, model: str) -> bool:
         raise RetryError(
             503,
             f"Could not reach the model server at {client.base_url} to load "
-            f"{model}: {exc}. Check Settings → Agent & model.",
+            f"{model}: {exc}. Check Settings → Models → Model provider.",
         ) from exc
     return any((m.get("model_name") or "").lower() == model.lower() for m in loaded)
 
@@ -206,7 +207,7 @@ def answer_with(
             raise RetryError(
                 503,
                 f"{model} did not answer at {client.base_url}: {exc}. "
-                "Check Settings → Agent & model.",
+                "Check Settings → Models → Model provider.",
             ) from exc
         finished = time.monotonic()
         server: dict[str, Any] = {}
@@ -232,6 +233,9 @@ def answer_with(
             f"{RETRY_MAX_TOKENS:,}-token reply on thinking; try another model.",
         )
     usage = data.get("usage") or {}
+    speed = server.get("tokens_per_second", 0)
+    if not long_enough_to_time(usage.get("completion_tokens"), speed):
+        speed = 0
     stats: dict[str, Any] = {
         "model": model,
         "retried": True,
@@ -240,7 +244,7 @@ def answer_with(
         # Zero reads as "not reported", as on a chat turn's stats.
         "input_tokens": usage.get("prompt_tokens") or 0,
         "output_tokens": usage.get("completion_tokens") or 0,
-        "tokens_per_second": round(server.get("tokens_per_second", 0), 1),
+        "tokens_per_second": round(speed, 1),
         "time_to_first_token": round(server.get("time_to_first_token", 0), 3),
     }
     return {"content": content, "stats": stats}

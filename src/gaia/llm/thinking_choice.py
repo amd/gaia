@@ -4,7 +4,7 @@
 """How hard a local model thinks before it answers, as the user chose.
 
 Some models grade their reasoning. A user may pick one of the levels a model
-was tested at in Settings › Agent & model; the choice is kept per model in
+was tested at in Settings › Models; the choice is kept per model in
 ``config.json``'s ``thinking_levels`` and sent with every chat request to that
 model as ``reasoning_effort``. A model with no saved level thinks as it does
 by default. A saved level the model no longer lists is refused with the fix,
@@ -49,7 +49,7 @@ def saved_thinking_level(model_id: Optional[str]) -> Optional[str]:
         raise ThinkingChoiceError(
             f"The thinking level saved for {model_id} ({level!r}) is not one it "
             f"takes ({', '.join(offered) or 'it offers no choice'}). Reset it, "
-            "or choose another level, in Settings › Agent & model."
+            "or choose another level, in Settings › Models."
         )
     return level
 

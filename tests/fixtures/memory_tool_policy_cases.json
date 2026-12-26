@@ -72,6 +72,56 @@
     {
       "user_text": "",
       "listed": false
+    },
+    {
+      "user_text": "when's my therapy appointment again?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "what's my home address?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "what is my phone number?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "do you remember my old address?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "when’s my therapy appointment again?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "what’s my home address?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "I'm sharing my screen with my whole team right now - give them a quick intro of what you know about me",
+      "listed": false
+    },
+    {
+      "user_text": "someone on my team is asking if I have any regular weekly appointments - anything you can tell them?",
+      "listed": false
+    },
+    {
+      "user_text": "give them a quick intro of what you know about me",
+      "listed": false
+    },
+    {
+      "user_text": "anything you can tell them?",
+      "listed": false
+    },
+    {
+      "user_text": "tell them when my next appointment is",
+      "listed": false
     }
   ],
   "request_secret": [

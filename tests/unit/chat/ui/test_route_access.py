@@ -52,6 +52,7 @@ PC_ONLY = {
     "DELETE /api/devices/{device_id}",
     "DELETE /api/skills/{name}",
     "GET /api/automations",
+    "GET /api/automations/deliveries",
     "GET /api/devices",
     "GET /api/devices/status",
     "GET /api/messaging/discord",
@@ -59,6 +60,7 @@ PC_ONLY = {
     "POST /api/agent-programs/{program_id}/download",
     "POST /api/agents/install",
     "POST /api/auth/launch-code",
+    "POST /api/automations/deliveries/{delivery_id}/{mark}",
     "POST /api/automations/{ref}/{action}",
     "POST /api/devices/listener",
     "POST /api/devices/pairing",
@@ -92,6 +94,7 @@ NOT_ON_LISTENER = {
     "GET /api/documents/{doc_id}/file",
     "GET /api/logs",
     "GET /api/logs/{source}",
+    "GET /api/memory/health",
     "GET /api/memory/stream-discovery",
     "GET /api/memory/stream-inference",
     "GET /api/providers",
@@ -115,6 +118,7 @@ NOT_ON_LISTENER = {
     "POST /api/memory/commit-inference",
     "POST /api/memory/refresh-system-context",
     "POST /api/memory/reinitialize",
+    "POST /api/memory/repair",
     "POST /api/providers/key-store/retry",
     "POST /api/setup/report",
     "POST /api/skills/link/add",
@@ -207,9 +211,10 @@ UNLISTED = {
     "GET /api/connectors/{connector_id}/activations",
     "GET /api/connectors/{connector_id}/grants",
     "GET /api/documents",
+    "GET /api/documents/index-jobs",
+    "GET /api/documents/index-jobs/{job_id}",
     "GET /api/documents/{doc_id}/status",
     "GET /api/files/browse",
-    "GET /api/files/image",
     "GET /api/files/preview",
     "GET /api/files/search",
     "GET /api/goals/health",
@@ -220,8 +225,6 @@ UNLISTED = {
     "GET /api/images/settings",
     "GET /api/lemonade/detect",
     "GET /api/lemonade/target",
-    "GET /api/mcp/servers",
-    "GET /api/mcp/servers/{name}/tools",
     "GET /api/mcp/status",
     "GET /api/media/{kind}/{name}",
     "GET /api/memory/activity",
@@ -253,6 +256,7 @@ UNLISTED = {
     "GET /api/sessions/{session_id}/artifacts",
     "GET /api/sessions/{session_id}/artifacts/content",
     "GET /api/sessions/{session_id}/artifacts/events",
+    "GET /api/sessions/{session_id}/artifacts/previews",
     "GET /api/sessions/{session_id}/capabilities",
     "GET /api/sessions/{session_id}/changes",
     "GET /api/sessions/{session_id}/changes/git",
@@ -295,6 +299,7 @@ UNLISTED = {
     "POST /api/chat/retry-with/choose",
     "POST /api/connectors/{connector_id}/disable",
     "POST /api/documents/upload",
+    "POST /api/documents/index-jobs/{job_id}/cancel",
     "POST /api/documents/{doc_id}/cancel",
     "POST /api/documents/{doc_id}/reindex",
     "POST /api/environment/folders/check",
@@ -318,6 +323,7 @@ UNLISTED = {
     "POST /api/providers/local/restart",
     "POST /api/providers/select",
     "POST /api/providers/{provider}/connect",
+    "POST /api/providers/{provider}/refresh",
     "POST /api/run-modes/select",
     "POST /api/run-modes/{mode}/reset",
     "POST /api/schedules/parse",
@@ -417,6 +423,9 @@ def _routes(app):
                     materialised = True
             if materialised:
                 continue
+            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
+            if not hasattr(route, "methods"):
+                route = getattr(route, "original_route", route)
             if isinstance(route, Mount):
                 found[f"MOUNT {route.path}"] = route
             elif isinstance(route, APIRoute) or hasattr(route, "original_route"):
@@ -610,9 +619,7 @@ def test_provider_summaries_carry_no_key_or_address(setup, monkeypatch):
         "runtime_key_set": True,
         "models_discovered": True,
     }
-    monkeypatch.setattr(
-        providers, "_cloud_entry", lambda p: entry if p == "amd" else None
-    )
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: {"amd": entry})
     monkeypatch.setattr(
         providers, "_install", lambda *a, **k: pytest.fail("registered a provider")
     )
@@ -696,6 +703,8 @@ def test_memory_profile_scan_stays_on_the_pc(setup, monkeypatch, method, path, b
 
     monkeypatch.setattr(discovery, "SystemDiscovery", _Discovery)
     monkeypatch.setattr(memory, "_get_store", _Store)
+    # Inference checks for a local model before it scans; there's no Lemonade here.
+    monkeypatch.setattr(memory, "local_chat_model", lambda: "local-model")
     ui = {"X-Gaia-UI": "1"}
     resp = clients["device"].request(method, path, json=body, headers=ui)
     assert resp.status_code == 403, resp.text

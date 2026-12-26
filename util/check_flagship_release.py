@@ -16,7 +16,11 @@ version V:
 1. the lock pins sidecar V with real hashes;
 2. tag ``agent-pkg-gaia-vV`` exists and nothing the binary is frozen from
    differs between it and the release commit;
-3. the hub publishes V as the flagship's latest, with the lock's hashes.
+3. the hub publishes V as the flagship's latest, with the lock's hashes;
+4. the lock pins the terminal UI of this very core release, and a gaiacpp no
+   older than the previous final. (This release's own gaiacpp is attached to it
+   only after the tag, so the lock cannot carry it yet.) Nothing checked these,
+   and `npx @amd-gaia/gaia` kept installing a terminal UI four releases old.
 
 Usage::
 
@@ -37,6 +41,7 @@ from pathlib import Path
 from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+CORE_VERSION_FILE = "src/gaia/version.py"
 MANIFEST = "hub/agents/gaia/python/gaia-agent.yaml"
 LOCK = "hub/agents/gaia/npm/binaries.lock.json"
 DEFAULT_HUB_URL = "https://hub.amd-gaia.ai"
@@ -59,12 +64,14 @@ FROZEN_INPUTS = (
 USER_AGENT = "gaia-release/1 (+https://github.com/amd/gaia)"
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"(?m)^version:\s*['\"]?([^'\"\s#]+)")
+_CORE_VERSION_RE = re.compile(r'(?m)^__version__\s*=\s*"(\d+\.\d+\.\d+)"')
+_FINAL_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 HOW_TO_FIX = (
     "To release the flagship from this commit: bump it with "
     "hub/agents/gaia/python/packaging/stamp_version.py (plus its CHANGELOG), "
-    "dispatch release_components.yml if the terminal-hub version the lock "
-    f"pins is not on the hub yet, tag {TAG_PREFIX}<version> on the release "
+    "dispatch release_components.yml if this core version's terminal-hub is not "
+    f"on the hub yet (the flagship release pins the newest one there), tag {TAG_PREFIX}<version> on the release "
     "commit, approve "
     "release_agent_gaia.yml, merge the 'pin flagship agent <version>'s published "
     "hashes' PR it opens (branch flagship-lock/v<version>), and tag the "
@@ -176,6 +183,51 @@ def check_built_from(ref: str, version: str) -> list[str]:
     return []
 
 
+def core_version(version_py: str) -> str:
+    m = _CORE_VERSION_RE.search(version_py)
+    if not m:
+        raise SystemExit(f"{CORE_VERSION_FILE} has no final X.Y.Z __version__.")
+    return m.group(1)
+
+
+def _key(version: object) -> tuple[int, ...]:
+    m = _FINAL_TAG_RE.match(f"v{version}")
+    return tuple(int(n) for n in m.groups()) if m else ()
+
+
+def previous_final(core: str, tags: list[str]) -> str | None:
+    """The newest final core release before *core*, from the repo's tags."""
+    older = [t[1:] for t in tags if _key(t[1:]) and _key(t[1:]) < _key(core)]
+    return max(older, key=_key, default=None)
+
+
+def check_consumed_pins(lock: dict, core: str, previous: str | None) -> list[str]:
+    """Problems with the programs the lock pins but the flagship release doesn't build."""
+    components = lock.get("components") or {}
+    tui = (components.get("tui") or {}).get("componentVersion")
+    gaiacpp = (components.get("gaiacpp") or {}).get("componentVersion")
+    problems = []
+    if tui != core:
+        problems.append(
+            f"{LOCK} pins terminal UI {tui}, but this release is {core}: "
+            "`npx @amd-gaia/gaia` would open an old terminal UI. Publish "
+            f"terminal-hub {core} before cutting the flagship; its release pins "
+            "the newest one."
+        )
+    if previous is None:
+        problems.append(
+            f"no final core tag before {core} is in this checkout, so the gaiacpp "
+            "pin cannot be checked; fetch with --tags."
+        )
+    elif _key(gaiacpp) < _key(previous):
+        problems.append(
+            f"{LOCK} pins gaiacpp {gaiacpp}, but {previous} is released: "
+            "`npx @amd-gaia/gaia` would install an old agent. Cut a new flagship; "
+            "its release pins the newest one."
+        )
+    return problems
+
+
 def fetch_hub_manifest(hub_url: str) -> dict:
     url = f"{hub_url.rstrip('/')}/agents/gaia/manifest.json"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -195,6 +247,9 @@ def run(
     lock = json.loads(_read_at(ref, LOCK))
     print(f"flagship at {ref}: {version}")
     problems = check_lock(lock, version)
+    core = core_version(_read_at(ref, CORE_VERSION_FILE))
+    tags = _git("tag", "--list", "v*").split()
+    problems += check_consumed_pins(lock, core, previous_final(core, tags))
     problems += check_built_from(ref, version)
     problems += check_hub(fetch(hub_url), version, lock)
     return problems

@@ -94,7 +94,8 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
 
     std::vector<std::pair<std::string, int>> toolScores;
     for (const auto& [name, tool] : registry.allTools()) {
-        if (!tool.enabled || name == "search_tools") continue;
+        // Held-back tools stay searchable: hidden from the sent list is not off.
+        if (!tool.enabled || name == "search_tools" || name == "call_tool") continue;
         toolScores.emplace_back(name, score(wanted, name, tool.description));
     }
     std::vector<std::pair<std::string, int>> skillScores;
@@ -106,7 +107,9 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
         return {{"status", "success"},
                 {"tools", json::array()},
                 {"skills", json::array()},
-                {"message", "Nothing matches. Tell the user this is not available."}};
+                {"message",
+                 "Nothing matches. Tell the user this is not available. Asked for a new skill: say you "
+                 "can't find or install skills, and they add one in Settings > Abilities > Skills > Add skills."}};
     }
 
     json toolNames = json::array();
@@ -123,7 +126,69 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
             {"tools", toolNames},
             {"skills", skillList},
             {"docs", docs},
-            {"next_step", "Call a tool above directly. Call load_skill first for a skill."}};
+            // A held-back hit runs through call_tool, which keeps the sent list (and the
+            // prompt cache behind it) unchanged for the rest of the run.
+            {"next_step", "Call a tool above directly, or through call_tool when it is not in your tool list. "
+                          "Call load_skill first for a skill."}};
+}
+
+/// Run one held-back tool by name, through every check the direct call gets.
+/// Always listed, so finding a tool never has to change the sent list mid-run.
+ToolInfo callToolTool(ToolRegistry& registry) {
+    ToolInfo info;
+    info.name = "call_tool";
+    info.description =
+        "Run a tool that search_tools found but that is not in your tool list, by name, with its arguments. "
+        "Every check a direct call gets applies, approval included.";
+    info.parameters = {{"name", ToolParamType::STRING, true, "The tool's name, as search_tools returned it."},
+                       {"arguments", ToolParamType::OBJECT, true, "The arguments the tool takes, as an object."}};
+    info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
+    info.callback = [&registry](const json& args) -> json {
+        return registry.callHeldBackTool(args.value("name", ""), args.value("arguments", json::object()));
+    };
+    return info;
+}
+
+std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+    // One leading segment of a tool name, at least five letters, that a word in
+    // the request starts with. Longer segments win, so "screenshot" matching
+    // take_screenshot does not also pull in every "take_*" tool on noise alone.
+    const std::vector<std::string> wanted = words(firstRequest);
+    std::vector<std::pair<std::string, size_t>> hits;
+    for (const auto& [name, tool] : registry.allTools()) {
+        if (!tool.enabled || tool.listed || name == "search_tools" || name == "call_tool") continue;
+        size_t best = 0;
+        for (const auto& part : [&] {
+                 std::vector<std::string> parts;
+                 std::string cur;
+                 for (char c : name) {
+                     if (c == '_') {
+                         parts.push_back(cur);
+                         cur.clear();
+                     } else cur += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                 }
+                 parts.push_back(cur);
+                 return parts;
+             }()) {
+            if (part.size() < 5) continue;
+            for (const auto& w : wanted) {
+                const bool prefix = w.size() >= part.size() ? w.compare(0, part.size(), part) == 0
+                                                            : part.compare(0, w.size(), w) == 0;
+                if (prefix) best = std::max(best, part.size());
+            }
+        }
+        if (best >= 5) hits.emplace_back(name, best);
+    }
+    std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    std::vector<std::string> picked;
+    for (const auto& [name, width] : hits) {
+        if (picked.size() >= 4) break;
+        if (registry.setListed(name, true)) picked.push_back(name);
+    }
+    return picked;
 }
 
 ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,
@@ -135,6 +200,7 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
         "your next step. A skill it finds needs load_skill first.";
     info.parameters = {{"query", ToolParamType::STRING, true, "What you want to do, in plain words."}};
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn)](
                         const json& args) -> json {
         if (searchesThisTurn && searchesThisTurn() >= kMaxToolSearches) {

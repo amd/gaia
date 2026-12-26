@@ -44,7 +44,7 @@ AGENT_UI_OWN_SERVER_START_HINT = "GAIA starts its model server when it needs it"
 #: What an Agent UI user does about a model that isn't downloaded, or one that
 #: failed to load; a terminal gets the client or restart command instead.
 AGENT_UI_MODEL_DOWNLOAD_HINT = (
-    "Download it under Settings > Agent & model, or open Settings > Setup and press Run "
+    "Download it under Settings > Models > Model provider, or open Settings > Models > Setup and press Run "
     "setup again, then try again."
 )
 AGENT_UI_PRELOAD_RETRY_HINT = (
@@ -60,13 +60,13 @@ TUI_PROVIDER_AUTH_HINT = (
     "verify LEMONADE_API_KEY."
 )
 AGENT_UI_PROVIDER_AUTH_HINT = (
-    "Open Settings > Agent & model, paste the provider's API key and press Reconnect, "
+    "Open Settings > Models > Model provider, paste the provider's API key and press Reconnect, "
     "then send your message again. If the key is right, check that your "
     "account has access to this model."
 )
 CLI_PROVIDER_AUTH_HINT = (
     "Reconnect the provider with /provider in the TUI or under Settings > "
-    "Model in the Agent UI, then run the command again, and check your "
+    "Models > Model provider in the Agent UI, then run the command again, and check your "
     "account's model access. If Lemonade itself requires authentication, "
     "verify LEMONADE_API_KEY."
 )
@@ -78,10 +78,8 @@ SERVICE_PROVIDER_AUTH_HINT = (
 
 #: Where the TUI keeps provider connections, as the tail of a sentence.
 TUI_PROVIDER_SETTINGS = "in the TUI provider settings"
-AGENT_UI_PROVIDER_SETTINGS = "under Settings > Agent & model"
-CLI_PROVIDER_SETTINGS = (
-    "with /provider in the TUI or under Settings > Agent & model in the Agent UI"
-)
+AGENT_UI_PROVIDER_SETTINGS = "under Settings > Models > Model provider"
+CLI_PROVIDER_SETTINGS = "with /provider in the TUI or under Settings > Models > Model provider in the Agent UI"
 SERVICE_PROVIDER_SETTINGS = (
     "on the model server this GAIA host uses (LEMONADE_BASE_URL)"
 )
@@ -108,10 +106,22 @@ NATIVE_SERVER_START_HINT = "Open GAIA, or run `gaia daemon start`, then try agai
 
 #: How a user repairs GAIA's install (a missing or broken Lemonade Server).
 TUI_SETUP_HINT = "Run /setup in the TUI to repair GAIA's setup, then try again."
-AGENT_UI_SETUP_HINT = "Open Settings > Setup and press Run setup again, then try again."
+AGENT_UI_SETUP_HINT = (
+    "Open Settings > Models > Setup and press Run setup again, then try again."
+)
 CLI_SETUP_HINT = "Run `gaia init` to repair GAIA's setup, then try again."
 SERVICE_SETUP_HINT = (
     "Run `gaia init` on the GAIA host to repair its setup, then try again."
+)
+
+#: What a user does about a damaged ``memory.db``. gaiacpp words it the same.
+MEMORY_REPAIR_HINT = (
+    "Close GAIA, then run `gaia repair memory` to set it aside and keep the "
+    "memories that can still be read."
+)
+AGENT_UI_MEMORY_REPAIR_HINT = (
+    "Open Memory and press Repair memory to set it aside and keep the memories "
+    "that can still be read."
 )
 
 #: What a user does when the AMD LLM gateway rejects GAIA's key.
@@ -119,7 +129,7 @@ TUI_GATEWAY_KEY_HINT = (
     "Run /gateway in the TUI and enter a current AMD LLM gateway key."
 )
 AGENT_UI_GATEWAY_KEY_HINT = (
-    "Enter a current AMD LLM gateway key under Settings > Agent & model."
+    "Enter a current AMD LLM gateway key under Settings > Models > Model provider."
 )
 CLI_GATEWAY_KEY_HINT = "Run `gaia gateway auth` with a current AMD LLM gateway key."
 SERVICE_GATEWAY_KEY_HINT = (
@@ -132,9 +142,7 @@ SERVICE_GATEWAY_KEY_HINT = (
 TUI_GATEWAY_INSTALL_HINT = (
     "Open /gateway in the TUI to register the gateway, then try again."
 )
-AGENT_UI_GATEWAY_INSTALL_HINT = (
-    "Open Settings > Agent & model and connect the AMD gateway, then try again."
-)
+AGENT_UI_GATEWAY_INSTALL_HINT = "Open Settings > Models > Model provider and connect the AMD gateway, then try again."
 CLI_GATEWAY_INSTALL_HINT = (
     "Run `gaia gateway install` to register it, then run `gaia gateway auth` again."
 )
@@ -183,15 +191,15 @@ CLI_WEDGED_SERVER_HINT = (
 CLI_VISION_DOWNLOAD_HINT = (
     "To ask about images, download it (~6 GB) with `gaia download --agent vlm`."
 )
-AGENT_UI_VISION_DOWNLOAD_HINT = "To ask about images later, tick it under Settings > Agent & model (a ~6 GB download)."
+AGENT_UI_VISION_DOWNLOAD_HINT = "To ask about images later, tick it under Settings > Models > Model provider (a ~6 GB download)."
 
 #: How to download a vision model the image tools found missing.
 VISION_DOWNLOAD_HINT = (
-    "Download it under Settings > Agent & model in the Agent UI, or with /setup in the "
+    "Download it under Settings > Models > Model provider in the Agent UI, or with /setup in the "
     "TUI, then ask again."
 )
 AGENT_UI_VISION_DOWNLOAD_STEP = (
-    "Download it under Settings > Agent & model > Manage downloads and disk space, then "
+    "Download it under Settings > Models > Model provider > Manage downloads and disk space, then "
     "ask again."
 )
 
@@ -203,15 +211,13 @@ SPEECH_DOWNLOAD_HINT = (
 )
 #: What to do when the model server does not list the voice at all.
 SPEECH_SETUP_HINT = (
-    "Open Settings > Setup in the Agent UI and press Run setup again, or run "
+    "Open Settings > Models > Setup in the Agent UI and press Run setup again, or run "
     "/setup in the TUI, then ask again."
 )
 
 #: How an Agent UI user lets cloud models back in; the CLI's command is
 #: ``local_only.SETTINGS_HINT``.
-AGENT_UI_LOCAL_ONLY_HINT = (
-    "To allow cloud models again, turn off Local only under Settings > Privacy."
-)
+AGENT_UI_LOCAL_ONLY_HINT = "To allow cloud models again, turn off Local only under Settings > Safety and privacy."
 
 # Terminal remedies built around a command only known at run time.
 _AGENT_UI_COMMAND_REMEDIES = (
@@ -245,6 +251,7 @@ _SWAPS = {
         (TUI_PROVIDER_AUTH_HINT, AGENT_UI_PROVIDER_AUTH_HINT),
         (TUI_PROVIDER_SETTINGS, AGENT_UI_PROVIDER_SETTINGS),
         (TUI_SETUP_HINT, AGENT_UI_SETUP_HINT),
+        (MEMORY_REPAIR_HINT, AGENT_UI_MEMORY_REPAIR_HINT),
         (TUI_GATEWAY_KEY_HINT, AGENT_UI_GATEWAY_KEY_HINT),
         (TUI_GATEWAY_INSTALL_HINT, AGENT_UI_GATEWAY_INSTALL_HINT),
     ),

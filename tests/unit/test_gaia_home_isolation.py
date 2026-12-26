@@ -15,14 +15,19 @@ import pytest
 from gaia import security
 from gaia.config import gaia_home
 from gaia.logger import LOG_FILE_ENV, configure
-from tests.unit.real_home_guard import is_temporary_home
+from tests.unit.real_home_guard import (
+    is_temporary_home,
+    protected_gaia_home,
+    restore_environ,
+)
 
 # The owning process (the CLI) installs logging; under these unit tests this
 # module does the equivalent so the log-file location can be asserted.
 log_manager = configure()
 
-# Read at collection, before any test can patch the home.
-_REAL_GAIA_HOME = Path.home() / ".gaia"
+# Read at collection, before any test can patch the home. Under a test HOME it
+# is the account's own ``.gaia``; None when that can't be found.
+_REAL_GAIA_HOME = protected_gaia_home()
 
 
 def _under(path: Path, root: Path) -> bool:
@@ -39,7 +44,7 @@ def test_gaia_home_is_not_the_real_one(monkeypatch):
 
 #: A run started with a temporary ``HOME`` has no developer install to protect,
 #: so tests that hold out the *real* ``~/.gaia`` have no real home to hold out.
-_HOME_IS_TEMP = is_temporary_home(Path.home())
+_HOME_IS_TEMP = _REAL_GAIA_HOME is None or is_temporary_home(_REAL_GAIA_HOME.parent)
 
 
 @pytest.mark.skipif(
@@ -148,6 +153,45 @@ def test_a_temporary_folder_is_recognized_as_a_test_home():
     assert is_temporary_home(temp)
     assert is_temporary_home(temp / "some-test-home")
     assert not is_temporary_home(temp.parent)
+
+
+class _RecordingEnviron(dict):
+    """An environment that remembers every key it lost, even for a moment."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lost = []
+
+    def __delitem__(self, key):
+        self.lost.append(key)
+        super().__delitem__(key)
+
+    def clear(self):
+        self.lost.extend(self)
+        super().clear()
+
+    def pop(self, key, *default):
+        self.lost.append(key)
+        return super().pop(key, *default)
+
+
+def test_restoring_the_environment_never_drops_the_home_on_the_way():
+    """A worker thread reading USERPROFILE mid-restore must never find it gone,
+    or Windows resolves the real home from HOMEDRIVE/HOMEPATH."""
+    saved = {
+        "HOMEDRIVE": "C:",
+        "HOMEPATH": r"\Users\person",
+        "USERPROFILE": r"C:\test-home",
+        "CHANGED": "before",
+    }
+    environ = _RecordingEnviron(saved)
+    environ["CHANGED"] = "after"
+    environ["ADDED"] = "x"
+
+    restore_environ(environ, saved)
+
+    assert dict(environ) == saved
+    assert environ.lost == ["ADDED"]
 
 
 _ROOT_CONFTEST_PROBE = """

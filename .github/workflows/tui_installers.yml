@@ -332,9 +332,9 @@ jobs:
         run: echo "ok=true" >> "$GITHUB_OUTPUT"
 
   # One leg per packaging host, holding only the platforms asked for. Runs
-  # beside the core freeze, so it adds no time. An Intel-only leg packages and
-  # checks one .pkg in about two minutes, so its timeouts are short: it is the
-  # leg publish.yml builds beside the release.
+  # beside the core freeze, so it adds no time. Each leg downloads only its own
+  # platforms' artifacts, and its timeouts leave room for a slow download and one
+  # retry. An Intel-only leg packages one .pkg, so its timeouts are the shortest.
   plan:
     name: Plan the installers
     if: inputs.installers
@@ -364,12 +364,15 @@ jobs:
                   "label": "macos-intel" if intel_only else "macos",
                   "os": "macos-latest",
                   "platforms": " ".join(mac),
-                  "build_timeout": 15 if intel_only else 45,
-                  "smoke_timeout": 10 if intel_only else 30,
+                  "artifacts": "darwin-x64" if intel_only else "darwin-*",
+                  "build_timeout": 65 if intel_only else 75,
+                  "installer_download": 15,
+                  "smoke_timeout": 35 if intel_only else 50,
               })
           if "linux-x64" in wanted:
               legs.append({"label": "linux", "os": "ubuntu-latest", "platforms": "linux-x64",
-                           "build_timeout": 45, "smoke_timeout": 30})
+                           "artifacts": "linux-x64", "build_timeout": 75,
+                           "installer_download": 30, "smoke_timeout": 80})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               print(f"legs={json.dumps(legs)}", file=out)
           print(json.dumps(legs, indent=2))
@@ -426,35 +429,41 @@ jobs:
         if: inputs.sidecar == 'artifact'
         id: download_try_2
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 20
         with:
-          pattern: gaia-agent-*
+          pattern: gaia-agent-${{ matrix.artifacts }}
           path: flagship
+          merge-multiple: true
 
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: (inputs.sidecar == 'artifact') && steps.download_try_2.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 20
         with:
-          pattern: gaia-agent-*
+          pattern: gaia-agent-${{ matrix.artifacts }}
           path: flagship
+          merge-multiple: true
 
       # One bounded retry: a stalled download once cancelled a whole release.
+      # Merged, so the tarballs land in core-download/ however many match: a
+      # pattern matching one artifact otherwise skips its per-artifact folder.
       - uses: actions/download-artifact@v8
         id: download_try_3
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
-          pattern: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}gaia-core-*
+          pattern: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}gaia-core-${{ matrix.artifacts }}
           path: core-download
+          merge-multiple: true
 
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_3.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
-          pattern: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}gaia-core-*
+          pattern: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}gaia-core-${{ matrix.artifacts }}
           path: core-download
+          merge-multiple: true
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -486,13 +495,12 @@ jobs:
         env:
           PLATFORMS: ${{ matrix.platforms }}
           SIDECAR: ${{ inputs.sidecar }}
-          CORE_PREFIX: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}
           GAIACPP: ${{ inputs.gaiacpp }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           for p in ${PLATFORMS}; do
-            core="core-download/${CORE_PREFIX}gaia-core-${p}/gaia-core-${p}.tar.gz"
+            core="core-download/gaia-core-${p}.tar.gz"
             if [ ! -f "${core}" ]; then
               # Only the best-effort Intel Mac freeze may be missing.
               if python -c "import sys; sys.path.insert(0, 'util'); import gaiapy_rc_assets as f; sys.exit(0 if sys.argv[1] in f.OPTIONAL_PLATFORMS else 1)" "${p}"; then
@@ -520,7 +528,7 @@ jobs:
               # This run's own freeze, checked against the hash its leg recorded.
               # A best-effort platform whose leg did not upload gets no
               # installer, exactly as a lock with no entry for it does below.
-              if ! ls flagship/*/"sidecar-${p}.meta.json" >/dev/null 2>&1; then
+              if [ ! -f "flagship/sidecar-${p}.meta.json" ]; then
                 if python -c "import sys; sys.path.insert(0, 'util'); import gaiapy_rc_assets as f; sys.exit(0 if sys.argv[1] in f.OPTIONAL_PLATFORMS else 1)" "${p}"; then
                   echo "::warning::no installer will be built for ${p} — this run froze no gaia-agent sidecar for it (best-effort platform)."
                   rm -rf "stage/${p}"
@@ -659,7 +667,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_4
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: ${{ matrix.installer_download }}
         with:
           name: ${{ inputs.artifact_prefix }}tui-installers-${{ matrix.label }}
           path: dist
@@ -667,7 +675,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_4.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: ${{ matrix.installer_download }}
         with:
           name: ${{ inputs.artifact_prefix }}tui-installers-${{ matrix.label }}
           path: dist

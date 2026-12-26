@@ -11,7 +11,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-    AlertTriangle, Cloud, ExternalLink, FileText, FolderOpen,
+    AlertTriangle, Building2, Cloud, ExternalLink, FileText, FolderOpen,
     Globe,
 } from 'lucide-react';
 import * as api from '../services/api';
@@ -22,6 +22,7 @@ import type { Message, TurnSummary } from '../types';
 import { pluralKey, type Say } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import './SideRail.css';
+import { GATEWAY_PROVIDER } from '../utils/providerText';
 import { visibleName } from './CalendarApproval';
 
 /** What the rail shows: the latest answer's summary, a turn in progress, or nothing. */
@@ -57,7 +58,8 @@ function documentMeta(say: Say, pages: number[] | undefined, passages: number): 
     return parts.join(' · ');
 }
 
-function costText(summary: TurnSummary, t: Translate = tEn, stopped = false): string {
+/** The turn's cost, or null when GAIA doesn't know it, so no row is shown. */
+function costText(summary: TurnSummary, t: Translate = tEn, stopped = false): string | null {
     const { cost } = summary;
     if (cost.kind === 'local') return t('rail.costLocal');
     if (cost.kind === 'no_reply') return t('rail.costNoReply');
@@ -67,7 +69,7 @@ function costText(summary: TurnSummary, t: Translate = tEn, stopped = false): st
         // The "$" rides inside the value so the bidi isolate keeps it left of the digits in Arabic.
         return t('rail.costAbout', { usd: `$${usd}` });
     }
-    return t(summary.model ? 'rail.costUnknownModel' : 'rail.costUnknown');
+    return null;
 }
 
 function errorText(err: unknown): string {
@@ -300,7 +302,8 @@ function ThisTurnSection({ summary, stopped, alone }: { summary: TurnSummary; st
     const sites = summary.sites ?? [];
     const usedDocs = (summary.documents ?? []).length > 0;
     const remote = model?.remote === true;
-    const priced = summary.cost.kind !== 'local';
+    const cost = summary.cost.kind !== 'local' ? costText(summary, t, stopped) : null;
+    const priced = cost !== null;
     if (model && !remote && !usedDocs && sites.length === 0 && !priced) return null;
     const facts = (
         <dl className="side-rail-facts">
@@ -309,8 +312,11 @@ function ThisTurnSection({ summary, stopped, alone }: { summary: TurnSummary; st
                     <dt>{t('rail.model')}</dt>
                     <dd>
                         <span className="side-rail-where remote">
-                            <Cloud size={12} aria-hidden="true" />
-                            {t('rail.cloudModel', { name: model.provider_name })}
+                            {model.provider === GATEWAY_PROVIDER ? (
+                                <><Building2 size={12} aria-hidden="true" />{t('runMode.gateway')}</>
+                            ) : (
+                                <><Cloud size={12} aria-hidden="true" />{t('rail.cloudModel', { name: model.provider_name })}</>
+                            )}
                         </span>
                         {model.name && <span className="side-rail-meta" title={model.name} dir="ltr">{displayModelName(model.name)}</span>}
                     </dd>
@@ -341,7 +347,7 @@ function ThisTurnSection({ summary, stopped, alone }: { summary: TurnSummary; st
             {priced && (
                 <>
                     <dt>{t('rail.cost')}</dt>
-                    <dd>{costText(summary, t, stopped)}</dd>
+                    <dd>{cost}</dd>
                 </>
             )}
         </dl>

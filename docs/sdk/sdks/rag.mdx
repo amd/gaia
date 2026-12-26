@@ -304,6 +304,18 @@ WITH OVERLAP (100 tokens):
 - `chunk_size=256` → `chunk_overlap=25-50`
 - `chunk_size=500` → `chunk_overlap=50-100`
 
+### Tables and very long text
+
+CSV and TSV files are chunked by rows: each chunk holds whole consecutive rows
+up to `chunk_size`, starting with the file's `Columns: ...` line, with no
+overlap and no LLM chunking. A column list too wide to repeat (over a quarter of
+a chunk) is left off, since every row already names its columns. A row longer
+than a chunk is cut into pieces that each start with the column line.
+
+A paragraph with no sentence punctuation, or one over 200,000 characters, is cut
+on line breaks before it is split into sentences, so a huge block of text
+chunks in seconds.
+
 ---
 
 ## Configuration Deep Dive

@@ -9,6 +9,7 @@ import { ref, type Param } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { requestErrorParam } from '../utils/requestErrors';
+import { pageLabel } from './settings/settingsGroups';
 
 const NAME = 'gaiacpp';
 
@@ -68,8 +69,8 @@ export function NativeAgentFailedNotice() {
                 <button type="button" className="btn-secondary" disabled={switching} onClick={() => void usePython()}>
                     {switching && <Loader2 size={13} className="btn-spinner" aria-hidden="true" />} {t('newChat.agent.usePython')}
                 </button>
-                <button type="button" className="link-btn native-agent-notice__settings" disabled={switching} onClick={() => openSettings('model')}>
-                    <Settings size={12} aria-hidden="true" /> {t.compose((say) => say('failedTurn.openSettings', { tab: say('settings.section.model') }))}
+                <button type="button" className="link-btn native-agent-notice__settings" disabled={switching} onClick={() => openSettings('agent')}>
+                    <Settings size={12} aria-hidden="true" /> {t.compose((say) => say('failedTurn.openSettings', { tab: say(pageLabel('agent')) }))}
                 </button>
             </div>
         </div>

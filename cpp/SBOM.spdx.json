@@ -164,6 +164,23 @@
       "comment": "Vendored amalgamation in cpp/third_party/sqlite, compiled into gaia_core. Public domain (SQLite blessing)."
     },
     {
+      "name": "stb",
+      "SPDXID": "SPDXRef-Package-stb",
+      "versionInfo": "stb_image 2.34, stb_image_write 1.19 (nothings/stb 2186693)",
+      "downloadLocation": "https://github.com/nothings/stb/archive/21866938dc8288aec83f31bb02e655a0d3847cd7.zip",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "MIT OR Unlicense",
+      "copyrightText": "NOASSERTION",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "29989d2654989c2212bbecfe689c36f54a77b383d02fdf647c90ea6c1ebca396"
+        }
+      ],
+      "comment": "Vendored headers in cpp/third_party/stb (stb_image.h, stb_image_write.h), compiled into gaia_core through stb_impl.c. Public domain or MIT, at the author's choice."
+    },
+    {
       "name": "openssl",
       "SPDXID": "SPDXRef-Package-openssl",
       "versionInfo": "NOASSERTION",
@@ -245,6 +262,11 @@
       "spdxElementId": "SPDXRef-Package-zlib",
       "relationshipType": "OPTIONAL_DEPENDENCY_OF",
       "relatedSpdxElement": "SPDXRef-Package-gaia-cpp"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-gaia-cpp",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-stb"
     }
   ]
 }

@@ -13,6 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "util"))
 
@@ -697,6 +698,15 @@ def test_a_workflow_without_a_paths_filter_is_refused(tmp_path):
         st.workflow_trigger_paths(wf)
 
 
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_skill_changes_trigger_unit_workflow(event):
+    workflow = yaml.safe_load(UNIT_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    paths = st.path_filter(triggers[event]["paths"])
+    for source in (".claude", ".agents"):
+        assert paths.match(f"{source}/skills/demo/SKILL.md")
+
+
 def test_the_unit_workflow_filter_is_read_from_the_real_file():
     paths = st.workflow_trigger_paths(UNIT_WORKFLOW)
     assert "src/**" in paths and "conftest.py" in paths
@@ -744,10 +754,11 @@ def test_a_group_that_runs_keeps_every_file_it_changed(graph):
 
 
 # A doc-path test like test_ai_doc_paths_exist: it walks .claude/ and reads the
-# root instruction files, none of which test_unit.yml's paths filter lists.
+# root instruction files, including paths outside the workflow filter.
 DOC_PATH_TEST = "tests/unit/test_ai_doc_paths.py"
 DOC_FILES = {
     **FILES,
+    ".agents/skills/demo/SKILL.md": "# Generated entry",
     ".claude/skills/demo/SKILL.md": "---\nname: demo\n---\n",
     "CLAUDE.md": "# instructions",
     "AGENTS.md": "# agents",
@@ -799,7 +810,13 @@ def test_code_plus_a_doc_path_file_still_runs_the_doc_path_tests(doc_graph, doc)
 
 @pytest.mark.parametrize(
     "doc",
-    [".claude/skills/demo/SKILL.md", "CLAUDE.md", "AGENTS.md", "scripts/install.sh"],
+    [
+        ".claude/skills/demo/SKILL.md",
+        ".agents/skills/demo/SKILL.md",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "scripts/install.sh",
+    ],
 )
 def test_a_group_of_only_doc_path_files_runs_the_full_suite(doc_graph, doc):
     sel = st.select(
