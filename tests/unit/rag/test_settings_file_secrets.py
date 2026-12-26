@@ -3,6 +3,7 @@
 """Secret values in settings files never reach the document index (#11533)."""
 
 import json
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +38,42 @@ def _rag(tmp_path):
 @pytest.mark.parametrize("case", _FIXTURE["cases"], ids=lambda c: c["input"][:40])
 def test_a_secret_value_is_masked_and_its_name_kept(case):
     assert redact_config_secrets(case["input"]) == case["masked"]
+
+
+#: One-line and many-line files that once took minutes, or could.
+_SHAPES = {
+    "nested braces": "{a: ",
+    "nested secrets": "{token: ",
+    "nested templates": "{token: <",
+    "quotes": '"a=',
+    "unclosed quotes": ",a='",
+    "commas": ",a",
+    "minified": '{"a":"b"},',
+    "secret pairs": "{password: ab},",
+    "brackets": "token = [\n",
+    "triple quotes": 'token = """\n',
+    "blocks": "password:\n",
+    "blank lines": "password:\n\n\n\n\n",
+    "spaces": " ",
+    "continuations": "token=\\\n",
+}
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_a_megabyte_of_any_shape_is_read_in_one_pass(shape, monkeypatch):
+    # The generic file mask has its own tests; this times the settings mask.
+    monkeypatch.setattr("gaia.credential_shapes.redact_file_text", lambda text: text)
+    unit = _SHAPES[shape]
+    text = "x = " + unit * (1_000_000 // len(unit))
+    started = time.process_time()
+    redact_config_secrets(text)
+    # A few seconds on a slow PC; reading the rest again per setting takes minutes.
+    assert time.process_time() - started < 40
+
+
+def test_a_secret_at_the_end_of_a_long_line_is_masked():
+    line = "x = " + "{a: " * 50_000 + "{password: hunter2-x}"
+    assert "hunter2-x" not in redact_config_secrets(line)
 
 
 def test_every_settings_file_type_is_masked():

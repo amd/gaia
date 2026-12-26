@@ -351,8 +351,8 @@ _CONFIG_NAME = re.compile(
 #: ``name: value`` inside a line: an inline table, or "Server=x;Password=y".
 _INLINE_SETTING = re.compile(
     r"[{,;\"'][ \t]*[\"']?([\w.\-\[\]/]+)[\"']?[ \t]*[:=][ \t]*"
-    r"(\"[^\"]*\"|'[^']*'|[^,;}\"']*)"
 )
+_INLINE_VALUE = re.compile(r"\"[^\"]*\"|'[^']*'|[^,;}\"']*")
 
 _SECRET_NAME = re.compile(
     r"(?:password|passwd|passphrase|pwd|secret|token|credential|requirepass|masterauth"
@@ -399,8 +399,13 @@ def _config_setting(line: str) -> Optional[Tuple[str, int, bool]]:
     return match.group(2), len(line) - len(value), bool(match.group(1))
 
 
-def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
-    """How many lines, from *at*, the value that begins at *start* covers."""
+def _value_line_count(
+    lines: List[Tuple[str, str]], opened: List[int], at: int, start: int
+) -> int:
+    """How many lines, from *at*, the value that begins at *start* covers.
+
+    *opened* is how many more "[" than "]" each line holds.
+    """
     line = lines[at][0]
     value = line[start:]
     ahead = lines[at + 1 : at + _MAX_VALUE_LINES]
@@ -418,10 +423,8 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
         return 1
     if value[:1] == "[":
         depth = value.count("[") - value.count("]")
-        for count, (text, _) in enumerate(ahead, 2):
-            if depth <= 0:
-                break
-            depth += text.count("[") - text.count("]")
+        for count in range(2, len(ahead) + 2 if depth > 0 else 2):
+            depth += opened[at + count - 1]
             if depth <= 0:
                 return count
         return 1
@@ -447,10 +450,14 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
 def _mask_inline_settings(line: str) -> str:
     out, copied, at = [], 0, 0
     while match := _INLINE_SETTING.search(line, at):
-        at = match.start(2)
-        if _secret_name(match.group(1)) and _secret_value(*match.groups()):
+        at = match.end()
+        # Only a secret's value is read: other values can hold settings of their own.
+        if not _secret_name(match.group(1)):
+            continue
+        value = _INLINE_VALUE.match(line, at)
+        if _secret_value(match.group(1), value.group()):
             out += [line[copied:at], REDACTED]
-            copied = at = match.end(2)
+            copied = at = value.end()
     return "".join(out) + line[copied:]
 
 
@@ -462,6 +469,7 @@ def redact_config_secrets(text: str) -> str:
     The cases are in tests/fixtures/config_secret_cases.json.
     """
     lines = _CONFIG_LINE.findall(redact_file_text(text or ""))
+    opened = [line.count("[") - line.count("]") for line, _ in lines]
     out = []
     at = 0
     names_next_value = False  # after "- name: DB_PASSWORD" comes "value: ..."
@@ -480,7 +488,7 @@ def redact_config_secrets(text: str) -> str:
             out.append(_mask_inline_settings(line) + end)
             at += 1
             continue
-        count = 1 if commented else _value_line_count(lines, at, start)
+        count = 1 if commented else _value_line_count(lines, opened, at, start)
         if count == 1 and not _secret_value(name, value):
             out.append(line + end)
         else:
