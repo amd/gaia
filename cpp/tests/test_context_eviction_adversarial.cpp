@@ -694,7 +694,7 @@ TEST(ContextEvictionAdversarial, AResultThatEchoesAStubIsNotRestoredAsTheOrigina
     EXPECT_EQ(echo->content, echoed) << "the echo's own output was replaced";
 }
 
-TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeWholeResults) {
+TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeEvictionStubs) {
     CleanEvictionEnv clean;
     bench::MockLlmServer mock;
     for (int n = 1; n <= 20; ++n) mock.pushResponse(nativeCalls({{"r" + std::to_string(n), "emit", {{"n", n}}}}));
@@ -706,11 +706,18 @@ TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeWholeResults) {
     ASSERT_EQ(agent.processQuery("read twenty").value("status", ""), "success");
     EXPECT_FALSE(holdsStub(agent.history()));
     ASSERT_EQ(agent.processQuery("what did file 20 hold?").value("status", ""), "success");
-    // Two turns no longer fit: the first turn's results stay as key lines.
+    // Two turns no longer fit: the first turn's results become retrieval stubs.
     EXPECT_TRUE(holdsStub(agent.history()));
     const std::string secondTurn = mock.receivedBodies().back();
-    // Whatever of turn one the next request carries, it carries whole or as a stub it can read.
-    EXPECT_NE(secondTurn.find("SECRET-" + std::to_string(20 * 7919)), std::string::npos);
+    // Older results are stubs without answer-bearing excerpts; the newest result may stay whole.
+    const auto secondResults = sentResults(json::parse(secondTurn)["messages"]);
+    bool sawSecondStub = false;
+    for (const auto& result : secondResults) {
+        if (!stubOutputId(result.body)) continue;
+        sawSecondStub = true;
+        EXPECT_EQ(result.body.find("SECRET-"), std::string::npos) << result.body.substr(0, 300);
+    }
+    EXPECT_TRUE(sawSecondStub);
     EXPECT_LT(secondTurn.size() / 3, 16384u) << "the second turn's first request overflows the window";
 
     bench::MockLlmServer mock2;
@@ -720,7 +727,14 @@ TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeWholeResults) {
     resumed.initForTest();
     resumed.setHistory(agent.history());
     ASSERT_EQ(resumed.processQuery("and file 20?").value("status", ""), "success");
-    EXPECT_NE(mock2.receivedBodies().back().find("SECRET-" + std::to_string(20 * 7919)), std::string::npos);
+    const auto resumedResults = sentResults(json::parse(mock2.receivedBodies().back())["messages"]);
+    bool sawResumedStub = false;
+    for (const auto& result : resumedResults) {
+        if (!stubOutputId(result.body)) continue;
+        sawResumedStub = true;
+        EXPECT_EQ(result.body.find("SECRET-"), std::string::npos) << result.body.substr(0, 300);
+    }
+    EXPECT_TRUE(sawResumedStub);
 }
 
 TEST(ContextEvictionAdversarial, AResumedAgentNeverServesANewOutputForAnOldId) {

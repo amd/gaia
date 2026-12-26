@@ -648,7 +648,7 @@ const messages: Messages = {
     'untracked.warningChat.one': 'In diesem Chat hat GAIA {work} ausgeführt. „Alles rückgängig“ stellt nur Dateien wieder her, die GAIA selbst bearbeitet hat; alles, was dadurch geändert oder installiert wurde, bleibt.',
     'untracked.warningChat.other': 'In diesem Chat hat GAIA {work} ausgeführt. „Alles rückgängig“ stellt nur Dateien wieder her, die GAIA selbst bearbeitet hat; alles, was dadurch geändert oder installiert wurde, bleibt.',
     'untracked.work': 'Arbeit',
-    'untracked.chip': '{work} außerhalb von „Rückgängig“',
+    'untracked.chip': '„Rückgängig“ gilt nicht für {work}',
     'untracked.and': '{list} und {last}',
     'untracked.sep': ', ',
     'untracked.noDescription': 'Keine Beschreibung',

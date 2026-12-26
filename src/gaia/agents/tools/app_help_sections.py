@@ -528,7 +528,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › The timeline, step by step",
-        '  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same\n  card, with the notes and steps. A turn with stages opens to its stages, all\n  ticked off. Reopened chats show it folded too. A turn that failed, was\n  stopped or was cut off stays open, so you can see what happened, and a\n  stopped turn marks the stage it reached and shows its steps.\n  Reasoning folds to "Thought for 8s".',
+        '  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same\n  card, with the notes and steps. The line says what GAIA did for you: picking up\n  a skill, looking up a tool, or a web page another one replaced shows only in\n  the card. A turn with stages opens to its stages, all\n  ticked off. Reopened chats show it folded too. A turn that failed, was\n  stopped or was cut off stays open, so you can see what happened, and a\n  stopped turn marks the stage it reached and shows its steps.\n  Reasoning folds to "Thought for 8s".',
     ),
     (
         "agent_ui",
@@ -873,7 +873,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn",
-        "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. Changes made by shell commands, Python snippets or connected tools may not be tracked; the answer lists them.",
+        "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.",
     ),
     (
         "agent_ui",
@@ -883,7 +883,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Commands and code Undo can't reverse",
-        "Before running a simple shell command, GAIA can back up files it expects\nthe command to delete, move, rename, copy over or write with `>`. This can\ninclude wildcards and folders. The limits are 64 MB per named file and up to\n1,000 files or 128 MB across folders per command. On Windows, shell tracking\nrequires Git Bash.\n\nWhen a script names a folder by its full path, GAIA can save that folder’s\nfiles within the same limits. For example, if a script sorts your inbox into\nsubfolders, Undo can return the recorded files to their old locations. A\nfolder above the limit or with a file GAIA can’t copy may be left out.\n\nReview the list of actions outside Undo before restoring files. A script\ncan also write elsewhere. Installations, changes to connected services and\nother unrecorded effects remain after Undo.",
+        "Before running a simple shell command, GAIA can back up files it expects\nthe command to delete, move, rename, copy over or write with `>`. This can\ninclude wildcards and folders. The limits are 64 MB per named file and up to\n1,000 files or 128 MB across folders per command. On Windows, shell tracking\nrequires Git Bash.\n\nIf a command, script or connected tool may have changed files outside these\nbackups, the answer lists what Undo cannot cover. Click the notice to see\nthe actions and why they may need a separate check.\n\nWhen a script names a folder by its full path, GAIA can save that folder’s\nfiles within the same limits. For example, if a script sorts your inbox into\nsubfolders, Undo can return the recorded files to their old locations. A\nfolder above the limit or with a file GAIA can’t copy may be left out.\n\nReview the list of actions outside Undo before restoring files. A script\ncan also write elsewhere. Installations, changes to connected services and\nother unrecorded effects remain after Undo.",
     ),
     (
         "agent_ui",

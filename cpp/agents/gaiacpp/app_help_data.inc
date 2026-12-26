@@ -994,7 +994,9 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
      "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
-         "  card, with the notes and steps. A turn with stages opens to its stages, all\n"
+         "  card, with the notes and steps. The line says what GAIA did for you: picking up\n"
+         "  a skill, looking up a tool, or a web page another one replaced shows only in\n"
+         "  the card. A turn with stages opens to its stages, all\n"
          "  ticked off. Reopened chats show it folded too. A turn that failed, was\n"
          "  stopped or was cut off stays open, so you can see what happened, and a\n"
          "  stopped turn marks the stage it reached and shows its steps.\n"
@@ -1943,7 +1945,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn",
-     "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. Changes made by shell commands, Python snippets or connected tools may not be tracked; the answer lists them.",
+     "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.",
      "",
      ""},
     {"agent_ui",
@@ -1977,6 +1979,10 @@ constexpr SectionEntry kSections[] = {
          "include wildcards and folders. The limits are 64 MB per named file and up to\n"
          "1,000 files or 128 MB across folders per command. On Windows, shell tracking\n"
          "requires Git Bash.\n"
+         "\n"
+         "If a command, script or connected tool may have changed files outside these\n"
+         "backups, the answer lists what Undo cannot cover. Click the notice to see\n"
+         "the actions and why they may need a separate check.\n"
          "\n"
          "When a script names a folder by its full path, GAIA can save that folder\342\200\231s\n"
          "files within the same limits. For example, if a script sorts your inbox into\n"

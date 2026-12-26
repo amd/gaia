@@ -102,6 +102,33 @@ describe('the folded line', () => {
         expect(stepsSummary(two)).toBe('Read 2 web pages');
     });
 
+    it('says what was done, not how GAIA got ready for it', () => {
+        const ready = [
+            tool(1, 'load_skill', 'Loading skill: automations'),
+            tool(2, 'search_tools', 'Looking up tools: reminder'),
+        ];
+        expect(stepsSummary([...ready, tool(3, 'create_automation', 'Creating automation: Call dentist')], tEn, true)).toBe('Created automation');
+        // With nothing else done, or a skill that didn't load, it is still said.
+        expect(stepsSummary(ready)).toBe('Used automations skill, looked up tools');
+        const broken = { ...ready[0], success: false };
+        expect(stepsSummary([broken, tool(3, 'read_file', 'Reading file: a.md')], tEn, true)).toBe('Could not use automations skill, read 1 file');
+    });
+
+    it('leaves out a page another one replaced, once the turn answered', () => {
+        const site = (id: number, tool_: string, at: string, success = true) => tool(id, tool_, `Reading web page: ${at}`, { success });
+        const weather = [
+            tool(1, 'search_web', 'Searching web: Seattle weather'), site(2, 'fetch_page', 'a.example'),
+            site(3, 'fetch_page', 'b.example', false), site(4, 'fetch_page', 'c.example', false),
+        ];
+        expect(stepsSummary(weather, tEn, true)).toBe('Searched the web, read 1 web page');
+        expect(stepsSummary(weather)).toBe('Searched the web, read 3 web pages, 2 failed');
+        const shown = site(6, 'browser_open', 'localhost');
+        expect(stepsSummary([site(5, 'browser_open', 'file', false), shown], tEn, true)).toBe('Opened 1 page');
+        // The page it ended on is the one that failed, and a page that never opened at all: both are news.
+        expect(stepsSummary([shown, site(7, 'browser_open', 'file', false)], tEn, true)).toContain("1 didn't work");
+        expect(stepsSummary([weather[0], weather[2]], tEn, true)).toBe('Searched the web, tried reading web page');
+    });
+
     it('says a failure calmly once the turn went on and answered', () => {
         const rows = [tool(1, 'run_shell_command', 'Running tests', { success: false }), tool(2, 'run_shell_command', 'Listing files in src')];
         expect(stepsSummary(rows)).toBe('Ran 2 commands, 1 failed');
