@@ -11,16 +11,18 @@ description: "A redesigned desktop app, undo on Fast and light, a sooner first w
 - Fast and light can undo and review the file changes an answer made.
 - Fast and light's instructions are about 20% shorter, so the first word comes sooner on local models.
 - Fast and light can browse in the desktop app's side browser, and on macOS the GAIA Browser can bring in your existing sign-ins.
+- New desktop chats start in Auto: routine work runs, and GAIA still asks before risky steps.
 - A long task shows its stages as a checklist, with one live line for the current step.
 - Long Telegram answers arrive, and Slack and Discord recover after the agent crashes.
 - `gaia chat --device` runs the model setup picked for this PC.
-- 18 contributors merged 311 PRs and closed 156 issues since v0.28.1.
+- 18 contributors merged 319 PRs and closed 156 issues since v0.28.1.
 
 ## What's New
 
 - **The desktop app is redesigned** — clearer layers, colored places, chats that say what each one is doing, easier-to-read answers, and one permission question where there were many. (PR [#11317](https://github.com/amd/gaia/pull/11317))
 - **Settings has eight pages** — General, Models, Abilities, Connectors, Memory, Notifications, Safety and privacy, and Advanced. No option was removed, and search says which page a result is on. (PR [#11297](https://github.com/amd/gaia/pull/11297))
 - **First-run setup shows one idea per screen** — a failure says what went wrong, that your downloads are kept, and what to press. (PR [#11319](https://github.com/amd/gaia/pull/11319))
+- **New desktop chats start in Auto** — routine work inside the chat's folders runs without a question; GAIA still asks before anything risky. If you had picked Ask as the default, pick it again in Settings › Safety and privacy › Permissions. (PR [#11027](https://github.com/amd/gaia/pull/11027))
 - **Undo and review file changes on Fast and light** — **Undo this turn** and **Review changes** restore the exact files, also after an app restart. (PR [#11324](https://github.com/amd/gaia/pull/11324))
 - **Large tool results are summarized on Fast and light** — very large ones are saved to a private file the agent can search. (PR [#11226](https://github.com/amd/gaia/pull/11226))
 - **Use GAIA from editors that speak the Agent Client Protocol** — such as Zed, with `gaiacpp acp`. (PR [#11096](https://github.com/amd/gaia/pull/11096))
@@ -34,6 +36,8 @@ description: "A redesigned desktop app, undo on Fast and light, a sooner first w
 - **An edited document is read again** — Fast and light no longer answers from the old text of a document added by path or from GAIA's file browser. (PR [#11519](https://github.com/amd/gaia/pull/11519))
 - **Printing a sign-in always asks** — Fast and light no longer offers "always" for commands such as `gh auth token` or a push. (PR [#11503](https://github.com/amd/gaia/pull/11503))
 - **The context cap holds during a long task on a cloud model** — old file contents and tool results are cleared before a request would pass it. (PRs [#11498](https://github.com/amd/gaia/pull/11498), [#11522](https://github.com/amd/gaia/pull/11522))
+- **The folder you give a new chat stays in the message box** — it disappeared after the first message; **+1** shows when there are more. (PR [#11573](https://github.com/amd/gaia/pull/11573))
+- **Fast and light no longer hunts for another browser to see a page it built** — it reads the page in GAIA Browser and says when it has not seen it. (PR [#11574](https://github.com/amd/gaia/pull/11574))
 - **Local models continue sooner after a tool opens a file** — Fast and light no longer makes them read the whole prompt again. (PR [#11540](https://github.com/amd/gaia/pull/11540))
 - **Word files read correctly on Fast and light** — `555-0199` keeps its hyphen, line breaks no longer join words, and moved text and text boxes are read once. (PRs [#11549](https://github.com/amd/gaia/pull/11549), [#11551](https://github.com/amd/gaia/pull/11551))
 - **DeepSeek V4.1 Flash moves to its replacement** — Fireworks removes the old one on January 19, 2027. GAIA switches a saved choice and tells you once. (PR [#11416](https://github.com/amd/gaia/pull/11416))
@@ -81,6 +85,6 @@ Thanks to the community members who contributed to this release:
 
 ## Full Changelog
 
-**311 commits** since v0.28.1. The PR links above are the changelog.
+**319 commits** since v0.28.1. The PR links above are the changelog.
 
 Full Changelog: [v0.28.1...v0.28.2](https://github.com/amd/gaia/compare/v0.28.1...v0.28.2)
