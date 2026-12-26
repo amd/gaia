@@ -1963,7 +1963,22 @@ func TestATightDefaultWarnsInsteadOfPromisingRoom(t *testing.T) {
 	h.focusID(qwen2b)
 	h.expect(tightLine)
 	h.expectNot(fitLine(4.1, 10.7))
-	h.expectNot(markRecommended)
+	// The embedding model can still be recommended independently of chat.
+	var chatRow, embeddingRow string
+	for _, line := range strings.Split(h.screen(), "\n") {
+		switch {
+		case strings.Contains(line, "(•) "+shortName(qwen2b)):
+			chatRow = line
+		case strings.Contains(line, "[x] "+shortName(emb)):
+			embeddingRow = line
+		}
+	}
+	if !strings.Contains(chatRow, tightChip) || strings.Contains(chatRow, markRecommended) {
+		t.Fatalf("expected a tight chat model without a recommendation, got %q", chatRow)
+	}
+	if !strings.Contains(embeddingRow, markRecommended) {
+		t.Fatalf("expected the embedding recommendation, got %q", embeddingRow)
+	}
 	h.key("d")
 	h.expectNot(leftForAppsLine(13.1))
 }
