@@ -18,10 +18,12 @@ a real model answering, and only the faulted request is synthetic.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 from urllib.parse import urlparse
@@ -150,10 +152,53 @@ def _wants_stream(body: bytes) -> bool:
     return bool(payload.get("stream")) if isinstance(payload, dict) else False
 
 
+def user_key(text: str) -> str:
+    """For comparing synthetic turns over loopback. Never publish this key."""
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def _request_record(body: bytes) -> dict:
+    """Match only the latest user, even when a tool result follows it."""
+    record = {"pending": True, "bytes": len(body)}
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        # Diagnostics must not break forwarding the server's own error.
+        return record
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+        return record
+    record["messages"] = len(messages)
+    record["stream"] = payload.get("stream") is True
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        text = message.get("content")
+        if isinstance(text, list):
+            text = "".join(
+                part["text"]
+                for part in text
+                if isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+            )
+        if isinstance(text, str) and text:
+            # gaiacpp's frameTurnContext appends this after the user text.
+            before, fence, _ = text.rpartition(
+                "\n\n[GAIA Memory Context — added by GAIA, not by the user, "
+                "whose message ends above]\n"
+            )
+            framed = bool(fence and text.endswith("\n[End GAIA Memory Context]"))
+            record["memory_context"] = framed
+            record["user_key"] = user_key(before if framed else text)
+        break
+    return record
+
+
 class ProviderFaultProxy:
     """Forwards to a real Lemonade upstream until armed, then faults."""
 
-    def __init__(self, upstream_url: str):
+    def __init__(self, upstream_url: str, *, recording_id: Optional[str] = None):
         parsed = urlparse((upstream_url or "").strip())
         if parsed.scheme != "http" or not parsed.hostname:
             raise ValueError(
@@ -168,6 +213,9 @@ class ProviderFaultProxy:
         # full API path (for example /api/v1/chat/completions), which the
         # proxy forwards to the upstream origin unchanged.
         self._lock = threading.Lock()
+        self._recording_id = recording_id
+        self._requests = deque(maxlen=256) if recording_id else None
+        self._request_seq = 0
         self._spec: Optional[dict] = None
         self._forwarded = 0
         self._stall_faults = 0
@@ -259,13 +307,20 @@ class ProviderFaultProxy:
 
     def state(self) -> dict:
         with self._lock:
-            return {
+            state = {
                 "armed": self._spec is not None,
                 "spec": self._spec,
                 "forwarded": self._forwarded,
                 "stall_faults": self._stall_faults,
                 "upstream": self.upstream_origin,
             }
+            if self._requests is not None:
+                state.update(
+                    recording_id=self._recording_id,
+                    request_seq=self._request_seq,
+                    requests=[row.copy() for row in self._requests],
+                )
+            return state
 
     def _fault_for(self, method: str, path: str) -> Optional[dict]:
         """The armed spec to fault this request with, or None to forward."""
@@ -344,6 +399,15 @@ class ProviderFaultProxy:
         conn = http.client.HTTPConnection(
             self.upstream_host, self.upstream_port, timeout=1800
         )
+        # A scenario can end while the server is still preparing the headers.
+        # Assign its sequence before dispatch and complete the same record later.
+        record = None
+        if self._requests is not None and _is_chat_completion(method, path):
+            record = _request_record(body)
+            with self._lock:
+                self._request_seq += 1
+                record["seq"] = self._request_seq
+                self._requests.append(record)
         try:
             conn.request(
                 method,
@@ -353,6 +417,10 @@ class ProviderFaultProxy:
             )
             response = conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:
+            if record is not None:
+                with self._lock:
+                    del record["pending"]
+                    record["upstream_error"] = True
             conn.close()
             self._send_json(
                 handler,
@@ -368,6 +436,10 @@ class ProviderFaultProxy:
                 },
             )
             return
+        if record is not None:
+            with self._lock:
+                del record["pending"]
+                record["status"] = response.status
         # HEAD answers and 204/304 statuses carry no body, so a chunked
         # terminator would be stray bytes on a reused connection. Their
         # headers (including any content-length) forward as they came.
@@ -445,12 +517,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, required=True, help="Loopback port to bind")
     parser.add_argument(
+        "--record-requests", metavar="RUN_ID", help="Compare synthetic CI turns"
+    )
+    parser.add_argument(
         "--upstream",
         required=True,
         help="Real model server origin to forward to, for example http://127.0.0.1:13305",
     )
     args = parser.parse_args(argv)
-    proxy = ProviderFaultProxy(args.upstream)
+    proxy = ProviderFaultProxy(args.upstream, recording_id=args.record_requests)
     url = proxy.start(args.port)
     print(
         f"provider fault proxy listening on {url} upstream {proxy.upstream_origin}",
