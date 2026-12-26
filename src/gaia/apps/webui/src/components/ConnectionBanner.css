@@ -12,7 +12,6 @@
     font-family: var(--font-sans);
     line-height: 1.5;
     flex-shrink: 0;
-    animation: bannerIn var(--duration) var(--ease);
     z-index: 40;
 }
 
@@ -41,6 +40,8 @@
     flex-shrink: 0;
     display: flex;
     align-items: center;
+    align-self: flex-start;
+    block-size: 1lh;
 }
 
 .connection-banner__text {
@@ -155,11 +156,6 @@
     white-space: nowrap;
 }
 
-
-@keyframes bannerIn {
-    from { opacity: 0; transform: translateY(-100%); }
-    to { opacity: 1; transform: translateY(0); }
-}
 
 @media (max-width: 768px) {
     .connection-banner {

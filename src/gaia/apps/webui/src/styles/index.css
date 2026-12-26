@@ -461,6 +461,10 @@ a:hover { text-decoration: underline; }
 
 .main-content { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden; position: relative; }
 
+/* The page cross-fade (App.tsx) fills the main area like the page itself did. */
+.main-swap { flex: 1; min-height: 0; min-width: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.main-swap > .presence { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+
 /* ── View transitions ───────────────────────────────────────────── */
 
 /* ── Notification center trigger/popover ───────────────────────── */
@@ -838,6 +842,21 @@ textarea:focus-visible {
 
 .composer-chip-wrap { position: relative; }
 
+/* An icon, radio, checkbox, chevron or dot beside text that can wrap sits on the text's first
+   line, never on the whole block. Row: .first-line-row. Icon wrapper: .first-line-icon (1lh tall,
+   so it takes the line height of the text beside it). A bare svg, dot or input of known size:
+   .first-line-mark with --mark-size. Components with their own CSS use the same calc(). */
+.first-line-row {
+    display: flex;
+    align-items: flex-start;
+}
+.first-line-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    block-size: 1lh;
+}
+
 /* One-line notice at the top of the main area (restored model, setup check). */
 .app-notice {
     display: flex;
@@ -866,11 +885,12 @@ textarea:focus-visible {
 .app-notice.is-warning::before {
     content: '';
     flex: none;
+    align-self: flex-start;
     width: 16px;
-    height: 16px;
+    height: 1lh;
     background: var(--accent-yellow);
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / contain no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / contain no-repeat;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
 }
 
 /* Too narrow for the words beside the buttons, the buttons wrap under the words. */
@@ -1018,7 +1038,9 @@ textarea:focus-visible {
     padding-right: calc(var(--titlebar-controls-w) + 12px);
 }
 /* Notices above the chat header end before the controls, so their actions stay clickable. */
-:root[data-titlebar="overlay"]:not([dir="rtl"]) .main-content > :is(.app-notice, .connection-banner, .download-chip.is-main) {
+/* A notice may sit inside a Presence wrapper while it fades, so match it there too. */
+:root[data-titlebar="overlay"]:not([dir="rtl"]) .main-content > :is(.app-notice, .connection-banner, .download-chip.is-main),
+:root[data-titlebar="overlay"]:not([dir="rtl"]) .main-content > .presence :is(.app-notice, .connection-banner) {
     inline-size: auto;
     margin-right: calc(var(--titlebar-controls-w) + 8px);
 }

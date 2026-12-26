@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { Presence } from './motion';
 
 /** Holds the notification panel just above the bell and the model name, which grows the footer when it wraps. */
-export function NotificationPopover({ children }: { children: ReactNode }) {
+export function NotificationPopover({ show, children }: { show: boolean; children: ReactNode }) {
     const [gap, setGap] = useState<number | null>(null);
     useLayoutEffect(() => {
+        if (!show) return;
         const bell = document.querySelector('[data-notification-bell]');
         const footer = bell?.closest('.sb-bottom');
         if (!bell || !footer) return;
@@ -22,10 +24,10 @@ export function NotificationPopover({ children }: { children: ReactNode }) {
             sized?.disconnect();
             window.removeEventListener('resize', place);
         };
-    }, []);
+    }, [show]);
     return (
-        <div className="notification-center-popover" style={gap === null ? undefined : { '--bell-gap': `${gap}px` } as CSSProperties}>
+        <Presence show={show} kind="slideUp" className="notification-center-popover" style={gap === null ? undefined : { '--bell-gap': `${gap}px` } as CSSProperties}>
             {children}
-        </div>
+        </Presence>
     );
 }

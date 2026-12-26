@@ -162,7 +162,7 @@ describe('chat actions that fail say so', () => {
 
         rename('Trip plan');
         await waitFor(() => expect(useChatStore.getState().sessions[0].title).toBe('Trip plan'));
-        expect(screen.queryByText(/Couldn't rename/)).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByText(/Couldn't rename/)).not.toBeInTheDocument());
     });
 
     it('a private-mode toggle that works clears an earlier failure', async () => {
@@ -177,7 +177,7 @@ describe('chat actions that fail say so', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Turn on private chat' }));
         await waitFor(() => expect(useChatStore.getState().sessions[0].private).toBe(true));
-        expect(screen.queryByText(/Couldn't change private mode/)).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByText(/Couldn't change private mode/)).not.toBeInTheDocument());
     });
 
     it('a rename that works shows no error', async () => {

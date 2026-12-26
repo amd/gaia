@@ -310,7 +310,7 @@
 
 .error-banner {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     padding: 6px 12px;
     margin-bottom: 8px;

@@ -84,7 +84,7 @@ describe('HarnessNotice', () => {
         render(<HarnessNotice ready />);
         fireEvent.click(await screen.findByRole('button', { name: 'Use everything' }));
         await waitFor(() => expect(syncModelAfterSettingChange).toHaveBeenCalledWith('Qwen3.5-4B-GGUF'));
-        expect(notice()).toBeNull();
+        await waitFor(() => expect(notice()).toBeNull());
     });
 
     it('Keep marks the notice seen and goes away', async () => {

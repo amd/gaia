@@ -1,0 +1,50 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* ── Presence: what enters and what leaves ───────────────────────────
+ * Enter takes --duration, exit --duration-fast, slides move 8 px, and
+ * reduced motion turns every one into an opacity-only fade of
+ * --duration-fast (never an instant change). */
+
+.presence {
+    --presence-offset: 8px;
+    flex-shrink: 0;
+}
+
+.presence.is-entering { animation: presenceFadeIn var(--duration) var(--ease); }
+.presence.is-exiting { animation: presenceFadeOut var(--duration-fast) var(--ease) forwards; pointer-events: none; }
+
+.presence--slideUp.is-entering { animation-name: presenceSlideUpIn; }
+.presence--slideUp.is-exiting { animation-name: presenceSlideUpOut; }
+.presence--slideDown.is-entering { animation-name: presenceSlideDownIn; }
+.presence--slideDown.is-exiting { animation-name: presenceSlideDownOut; }
+
+/* Height grows and collapses with the fade, so what is below slides. */
+.presence--height { display: grid; }
+.presence--height.is-entering { animation-name: presenceHeightIn; }
+.presence--height.is-exiting { animation-name: presenceHeightOut; }
+.presence-inner { min-block-size: 0; overflow: hidden; }
+
+/* Two contents cross-fading sit on top of each other. */
+.swap { display: grid; }
+.swap > .presence { grid-area: 1 / 1; }
+
+@keyframes presenceFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes presenceFadeOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes presenceSlideUpIn { from { opacity: 0; transform: translateY(var(--presence-offset)); } to { opacity: 1; transform: none; } }
+@keyframes presenceSlideUpOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(var(--presence-offset)); } }
+@keyframes presenceSlideDownIn { from { opacity: 0; transform: translateY(calc(var(--presence-offset) * -1)); } to { opacity: 1; transform: none; } }
+@keyframes presenceSlideDownOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(calc(var(--presence-offset) * -1)); } }
+@keyframes presenceHeightIn { from { grid-template-rows: 0fr; opacity: 0; } to { grid-template-rows: 1fr; opacity: 1; } }
+@keyframes presenceHeightOut { from { grid-template-rows: 1fr; opacity: 1; } to { grid-template-rows: 0fr; opacity: 0; } }
+
+/* The global reduced-motion rule makes animations 0.01 ms; an enter or exit
+   keeps a short opacity-only cross-fade instead, so nothing pops. */
+@media (prefers-reduced-motion: reduce) {
+    .presence.is-entering,
+    .presence.is-exiting {
+        animation-duration: var(--duration-fast) !important;
+    }
+    .presence.is-entering { animation-name: presenceFadeIn !important; }
+    .presence.is-exiting { animation-name: presenceFadeOut !important; }
+}

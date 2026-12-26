@@ -551,6 +551,8 @@ const messages: Messages = {
     'msg.deleted': 'Mensagem excluída.',
     'msg.deleteFailed': "Não foi possível excluir a mensagem: {error}",
     'msg.error': 'Algo deu errado',
+    'undo.grantRemoved': "{name} removida",
+    'undo.grantsRemoved': "Todas removidas",
     'msg.tryAgain': 'Tentar novamente',
     'msg.earlierKept': 'Sua resposta anterior continua acima.',
     'failedTurn.modelUnavailable.title': 'Este modelo não está disponível',

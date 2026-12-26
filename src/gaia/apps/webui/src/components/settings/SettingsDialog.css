@@ -412,12 +412,17 @@
 
 .settings-key-status {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
+}
+
+.settings-key-status:not(:empty)::before {
+    margin-block-start: calc((1lh - 8px) / 2);
 }
 
 .settings-key-status::before {
     content: '';
+    flex: none;
     width: 8px;
     height: 8px;
     border-radius: 50%;
@@ -765,7 +770,7 @@
 
 .settings-disclosure > summary {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     min-height: 40px;
     padding: 8px 12px;
@@ -782,6 +787,10 @@
 
 .settings-disclosure > summary:hover {
     background: var(--bg-hover);
+}
+
+.settings-disclosure > summary > .settings-disclosure-chevron {
+    margin-block-start: calc((1lh - 13px) / 2);
 }
 
 .settings-disclosure-chevron {

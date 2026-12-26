@@ -578,6 +578,8 @@ const messages: Messages = {
     'msg.deleted': 'حُذفت الرسالة.',
     'msg.deleteFailed': "تعذّر حذف الرسالة: {error}",
     'msg.error': 'حدث خطأ ما',
+    'undo.grantRemoved': "تمت إزالة {name}",
+    'undo.grantsRemoved': "تمت إزالة الكل",
     'msg.tryAgain': 'حاول مجددًا',
     'msg.earlierKept': 'إجابتك السابقة لا تزال في الأعلى.',
     'failedTurn.modelUnavailable.title': 'هذا النموذج غير متاح',

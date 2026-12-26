@@ -20,6 +20,7 @@ import { findSkillCommand, namesASkill } from '../utils/skillCommand';
 import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
+import { Presence } from './motion';
 import './Composer.css';
 
 function attachmentIcon(attachment: Attachment) {
@@ -351,15 +352,15 @@ export function Composer({
             {tipAt && commandSkill && command && (
                 <SkillTip anchor={tipAt} name={commandSkill.name} description={commandSkill.description} />
             )}
-            {tooLong && (
+            <Presence show={tooLong} kind="height">
                 <p className="composer-limit-error" role="alert">
                     {t('composer.tooLong', { sent: sentLength.toLocaleString(), max: MAX_MESSAGE_CHARS.toLocaleString() })}
                     {' '}{t('composer.tooLongHint')}
                 </p>
-            )}
-            {refusedNames && hasContent && (
+            </Presence>
+            <Presence show={!!refusedNames && hasContent} kind="height">
                 <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refusedNames })}</p>
-            )}
+            </Presence>
             <div className="composer-row">
                 <div className="composer-row-left">
                     <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting} disabledReason={disabledReason ?? t('composer.starting')} onPicked={focusBox} />

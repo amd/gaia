@@ -579,6 +579,8 @@ export const enMessages = {
     'msg.deleted': 'Message deleted.',
     'msg.deleteFailed': "Couldn't delete the message: {error}",
     'msg.error': 'Something went wrong',
+    'undo.grantRemoved': "Removed {name}",
+    'undo.grantsRemoved': "Removed all of them",
     'msg.tryAgain': 'Try again',
     'msg.earlierKept': 'Your earlier answer is still above.',
     'failedTurn.modelUnavailable.title': 'This model isn\'t available',

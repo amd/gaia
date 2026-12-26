@@ -6416,6 +6416,27 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+test('Revoke all offers Undo in its chat, in view and clickable (en, dark)', async ({ page }) => {
+    await open(page, '', 'en', async (p) => {
+        await withSettingsPanes(p);
+        await p.route(`**/api/chat/permissions/${ANSWER_SESSION}/grants`, (route) =>
+            route.fulfill({ json: { session_id: ANSWER_SESSION, mode: 'full_access', grants: [] } }));
+    }, 'dark');
+    await page.getByRole('button', { name: /Settings/ }).first().click();
+    await openSection(page.getByRole('dialog'), 'permissions');
+    await page.locator('.permission-chat').first().getByRole('button', { name: 'Revoke all in this chat' }).click();
+    const bar = page.locator('.permission-chat').first().locator('.undo-bar');
+    await expect(bar).toContainText('Removed all of them');
+    const box = await bar.boundingBox();
+    expect(box && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height).toBe(true);
+    const onTop = await bar.locator('.undo-bar-btn').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    expect(onTop).toBe(true);
+    await shot(page, 'revoke-all-undo-en-dark');
+});
+
 // Settings › Advanced: one GPU row per card, memory only beside the one it was read for.
 for (const locale of ['ar', 'en']) {
     test(`settings advanced lists every GPU (${locale})`, async ({ page }) => {
@@ -9388,7 +9409,7 @@ for (const locale of ['ar', 'en']) {
         // Every notice the overlay margin covers, not only the first: a
         // setup-error notice can precede the flagship one in the DOM, and
         // each of them must keep its action clear.
-        const notice = page.locator('.main-content > .app-notice');
+        const notice = page.locator('.main-content > .app-notice, .main-content > .presence .app-notice');
         await expect(notice.first().getByRole('button')).toBeVisible();
         // The marker lands with the app's first module; measure only once it
         // is on the root, so the overlay margin above is in effect.

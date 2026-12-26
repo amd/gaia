@@ -20,7 +20,7 @@
 
 .email-connect-cta__text {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     flex: 1;
     min-width: 0;
@@ -44,6 +44,7 @@
 .email-connect-cta__icon {
     color: var(--accent);
     flex-shrink: 0;
+    margin-block-start: calc((1lh - 14px) / 2);
 }
 
 .email-connect-cta__button {
