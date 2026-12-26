@@ -159,7 +159,9 @@ describe("TrayManager without a tray host", () => {
     expect(message).toBe("GAIA is still running, minimized.");
     // Fedora's GNOME shows no dock outside the overview.
     expect(detail).toMatch(/dock or the Activities overview/);
-    expect(detail).toMatch(/right-click GAIA there and choose Quit/);
+    // Quit from the dock only minimizes a window that is showing.
+    expect(detail).toMatch(/press Ctrl\+Q, or choose Quit GAIA in Settings/);
+    expect(detail).not.toMatch(/right-click/);
     expect(`${message} ${detail}`).not.toMatch(/tray|AppIndicator/i);
   });
 

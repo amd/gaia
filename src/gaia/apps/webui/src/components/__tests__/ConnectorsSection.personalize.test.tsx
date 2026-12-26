@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ConnectorRow } from '../../types';
 
 vi.mock('../../services/api', () => ({
@@ -130,6 +130,7 @@ describe('Personalize GAIA offer', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
         expect(await screen.findByText(/^Want GAIA to read/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Personalize GAIA' })).toBeNull());
     });
 

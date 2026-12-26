@@ -101,7 +101,9 @@ def test_streaming_cache_hit_streams_after_a_non_streaming_turn(clean_cache):
     assert agent.seen == {"streaming": True}
 
 
-async def test_agent_loop_tick_cache_hit_gets_clear_cancel(clean_cache, monkeypatch):
+async def test_agent_loop_tick_uses_a_fresh_relay_cancel_event(
+    clean_cache, monkeypatch
+):
     db = ChatDatabase(":memory:")
     session = db.create_session(model="M-GGUF", agent_type="chat")
     agent = _RecordingAgent("M-GGUF")
@@ -113,9 +115,16 @@ async def test_agent_loop_tick_cache_hit_gets_clear_cancel(clean_cache, monkeypa
     monkeypatch.setattr(AgentLoop, "_get_actionable_goals", lambda self: [])
     monkeypatch.setattr(AgentLoop, "_settle_goal", staticmethod(lambda *a: None))
 
+    seen = {}
+
+    def relay(handler, prompt, **kwargs):
+        seen.update(memory=kwargs["memory"], cancelled=handler.cancelled.is_set())
+        return "ok"
+
+    monkeypatch.setattr(helpers, "relay_one_prompt", relay)
     await loop._execute_tick(session["id"], session, [goal])
 
-    assert agent.seen == {"cancel_set": False, "console_cancelled": False}
+    assert seen["cancelled"] is False
 
 
 async def test_agent_loop_tick_keeps_private_chat_incognito(clean_cache, monkeypatch):
@@ -132,7 +141,15 @@ async def test_agent_loop_tick_keeps_private_chat_incognito(clean_cache, monkeyp
     monkeypatch.setattr(AgentLoop, "_get_actionable_goals", lambda self: [])
     monkeypatch.setattr(AgentLoop, "_settle_goal", staticmethod(lambda *a: None))
 
+    seen = {}
+
+    def relay(handler, prompt, **kwargs):
+        seen.update(memory=kwargs["memory"], cancelled=handler.cancelled.is_set())
+        return "ok"
+
+    monkeypatch.setattr(helpers, "relay_one_prompt", relay)
     await loop._execute_tick(session["id"], session, [goal])
 
+    assert seen["memory"] == "private"
     assert agent._incognito is True
     assert agent._incognito_reason == "private"

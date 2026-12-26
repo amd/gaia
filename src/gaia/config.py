@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 # Re-exported: the resolver lives in a leaf module so gaia.logger can use it.
-from gaia.harnesses import HARNESSES
+from gaia.harnesses import HARNESSES, canonical_harness
 from gaia.home import (  # noqa: F401  pylint: disable=unused-import
     default_gaia_home,
     devices_dir,
@@ -343,12 +343,8 @@ class GaiaConfig:
             cover on such an engine (Qwen4 on Loom) is offered without it.
             Off shows only the tested ones; a backend or model already chosen
             keeps loading.
-        flagship_agent: which program is the GAIA agent in the Agent UI and
-            the terminal UI: ``gaiacpp`` (the native C++ agent) or ``gaiapy``
-            (the full-featured Python agent). ``None`` means the user has not
-            chosen, and both run the default: ``gaiacpp`` on a PC a release
-            builds it for, else ``gaiapy`` (``gaia.harnesses.default_harness``).
-            ``gaia init`` downloads ``gaiacpp`` when it is the agent.
+        flagship_agent: the native GAIA engine, ``gaiacpp``. The former
+            ``gaiapy`` setting resolves to the same engine on load.
         cloud_reasoning_effort: ``off`` (the default) sends cloud models no
             ``reasoning_effort``, leaving each at its provider's default.
             ``low``, ``medium`` or ``high`` turns on a one-time probe per cloud
@@ -760,7 +756,11 @@ class GaiaConfig:
         """
         if value is None:
             return None
-        word = value.strip().lower() if isinstance(value, str) else value
+        word = (
+            canonical_harness(value.strip().lower())
+            if isinstance(value, str)
+            else value
+        )
         if setting and word not in cls.FLAGSHIP_AGENT_CHOICES:
             raise GaiaConfigError(
                 f"{where}: 'flagship_agent' must be one of "

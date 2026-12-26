@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
 from .database import ChatDatabase
+from .utils import EMBEDDER_MISSING_HINT
 from .utils import compute_file_hash as _compute_file_hash
 
 logger = logging.getLogger(__name__)
@@ -250,8 +251,16 @@ class DocumentMonitor:
             else:
                 self._save_reindex(doc, new_hash, mtime, chunk_count, size)
         except Exception as e:
+            missing = getattr(e, "kind", None) == "embedder_missing"
             self._db.update_document_status(
-                doc_id, "failed", last_error=f"Re-indexing the edited file failed: {e}"
+                doc_id,
+                "failed",
+                error_kind="embedder_missing" if missing else None,
+                last_error=(
+                    EMBEDDER_MISSING_HINT
+                    if missing
+                    else f"Re-indexing the edited file failed: {e}"
+                ),
             )
             logger.exception("Re-indexing failed for %s", filepath)
         finally:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -221,3 +222,69 @@ def test_version_check_runs_before_any_publish_step(name):
                 )
                 for n in needs
             ), (job_id, needs)
+
+
+@pytest.mark.parametrize("sdk", ["working", "missing", "broken"])
+@pytest.mark.parametrize("published", ["1.2.2", "1.2.3", "1.2.4"])
+def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, sdk, published):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash not available")
+    (step,) = [
+        step
+        for _, step in _all_steps("release_agent_gaia.yml")
+        if step.get("name")
+        == "Verify the minimum core wheel contains the native Python client"
+    ]
+    manifest = tmp_path / "gaia-agent.yaml"
+    manifest.write_text('min_gaia_version: "1.2.3"\n', encoding="utf-8")
+    version = tmp_path / "src" / "gaia" / "version.py"
+    version.parent.mkdir(parents=True)
+    version.write_text('__version__ = "1.2.3"\n', encoding="utf-8")
+    # Exercise the workflow without installing a package or contacting PyPI.
+    stub = tmp_path / "python"
+    stub.write_text(
+        """#!/bin/bash
+set -eu
+if [[ "$1" == "-c" || "$1" == "-I" ]]; then exec "$TEST_PYTHON" "$@"; fi
+[[ "$*" == "-m pip install --only-binary=amd-gaia --target "* ]]
+[[ "$8" == "$PY_DIR" ]]
+if [[ "$PUBLISHED_CORE" == "1.2.2" ]]; then
+    [[ "$7" == "." ]]
+else
+    [[ "$7" == "amd-gaia==1.2.3" ]]
+fi
+mkdir -p "$6/amd_gaia-1.2.3.dist-info" "$6/gaiapy"
+echo "from gaia.gaiacpp_client import Session" > "$6/gaiapy/__init__.py"
+if [[ "$SDK" != missing ]]; then
+    mkdir -p "$6/gaia/gaiacpp_client"
+    touch "$6/gaia/gaiacpp_client/__init__.py"
+    if [[ "$SDK" == working ]]; then
+        echo "class Session: pass" > "$6/gaia/gaiacpp_client/__init__.py"
+    fi
+fi
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    result = subprocess.run(
+        [bash, "-c", step["run"]],
+        env={
+            **os.environ,
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "TMPDIR": str(tmp_path),
+            "MANIFEST": str(manifest),
+            "SDK": sdk,
+            "PY_DIR": "hub/agents/gaia/python",
+            "PUBLISHED_CORE": published,
+            "TEST_PYTHON": Path(sys.executable).as_posix(),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if sdk == "working" else 1), result.stderr
+    assert ("lacks gaia.gaiacpp_client" in result.stdout) == (sdk == "missing")
+    if sdk == "broken":
+        assert "ImportError" in result.stderr and "Session" in result.stderr

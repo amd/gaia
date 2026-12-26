@@ -5,15 +5,29 @@
  * sidecar: the port stays bound, so the next `serve` would fail unexplained.
  */
 
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const SHUTDOWN_ERROR =
   "the gaia sidecar (pid 4242) did not exit after a forced kill. Kill it manually — kill -9 -4242 — or port 8141 stays bound.";
 
 let stderr: string[];
+let home: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetModules();
+  // A missing mock must never install the pinned engine into a developer's home.
+  home = await mkdtemp(path.join(os.tmpdir(), "gaia-serve-"));
+  for (const key of ["GAIA_HOME", "HOME", "USERPROFILE"]) vi.stubEnv(key, home);
+  for (const key of ["GAIA_CONFIG_DIR", "GAIA_CONFIG_FILE", "GAIA_GAIACPP_PATH"]) {
+    vi.stubEnv(key, "");
+  }
+  vi.stubGlobal("fetch", () => {
+    throw new Error("serve lifecycle tests must never download a binary");
+  });
   stderr = [];
   vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
     stderr.push(String(chunk));
@@ -22,10 +36,13 @@ beforeEach(() => {
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.doUnmock("../src/fetch.js");
   vi.doUnmock("../src/lifecycle.js");
+  await rm(home, { recursive: true, force: true });
 });
 
 /** Wait for `serve` to install its SIGINT handler, then call it as a Ctrl+C would. */
@@ -49,9 +66,11 @@ async function runServe(shutdownImpl: () => Promise<void>): Promise<number> {
 
 async function startServe(
   shutdownImpl: () => Promise<void>,
+  args: string[] = [],
 ): Promise<{ running: Promise<number>; before: Function[] }> {
   vi.doMock("../src/fetch.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../src/fetch.js")>()),
+    fetchGaiacpp: vi.fn(async () => ({ binaryPath: "/fake/gaiacpp", cached: true })),
     fetchBinary: vi.fn(async () => ({ binaryPath: "/fake/gaia-agent", cached: true })),
   }));
   vi.doMock("../src/lifecycle.js", async (importOriginal) => ({
@@ -68,8 +87,30 @@ async function startServe(
   }));
   const { main } = await import("../src/cli.js");
   const before = process.listeners("SIGINT").slice();
-  return { running: main(["serve"]), before };
+  return { running: main(["serve", ...args]), before };
 }
+
+describe("gaia serve engine selection", () => {
+  it.each([false, true])("uses the verified engine (explicit wrapper: %s)", async (wrapper) => {
+    const args = wrapper ? ["--sidecar-dir", home] : [];
+    const { running, before } = await startServe(async () => undefined, args);
+    await pressCtrlC(before);
+    expect(await running).toBe(0);
+    const { fetchBinary, fetchGaiacpp } = await import("../src/fetch.js");
+    const { startSidecar } = await import("../src/lifecycle.js");
+    expect(fetchGaiacpp).toHaveBeenCalledOnce();
+    expect(fetchBinary).toHaveBeenCalledTimes(wrapper ? 1 : 0);
+    if (wrapper) {
+      expect(fetchBinary).toHaveBeenCalledWith(
+        expect.objectContaining({ component: "sidecar", outDir: home }),
+      );
+    }
+    expect(startSidecar).toHaveBeenCalledWith(expect.objectContaining({
+      binaryPath: wrapper ? "/fake/gaia-agent" : "/fake/gaiacpp",
+      env: { GAIA_GAIACPP_PATH: "/fake/gaiacpp" },
+    }));
+  });
+});
 
 describe("gaia serve on Ctrl+C", () => {
   it("exits 1 and prints the shutdown error when the sidecar survives", async () => {

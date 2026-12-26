@@ -2,7 +2,7 @@
 name: github-triage
 description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo — how or where its code does something, its PRs, issues, commits, CI runs or releases — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
 license: MIT
-version: 2.5.3
+version: 2.5.4
 metadata:
   gaia:
     security_tier: community
@@ -22,13 +22,15 @@ The bring-your-own-CLI example. This skill declares one permission —
 agent only, restricted to the commands in GAIA's policy table. There is no
 connector, no server to start, and no token to hand GAIA: `gh` owns its own auth.
 
-Run every GitHub command through `run_shell_command`.
+Use `bash_execute` (`run_shell_command` on older hosts) for `gh` commands.
+Call GAIA setup tools directly. Never put their names in a shell command.
 
 ## Setup
 
-Call `check_cli_setup("gh")` first. It is read-only, prompts nobody, and returns
-the one thing worth acting on — a `state`. Never infer setup from a `gh` command
-that failed, and never run `gh --version` to guess.
+First call the `check_cli_setup` tool with `{"binary":"gh"}`. If deferred,
+use `search_tools` and `call_tool`. This read-only tool returns a `state`.
+A shell syntax error gives no information about sign-in. Never infer setup
+from a failed `gh` command or run `gh --version` to guess.
 
 | `state` | Remedy |
 |---|---|
@@ -55,7 +57,7 @@ Any **other** `gh` failure is a bug in the command you sent, not a missing `gh`.
 Quote the error and fix the command. Never diagnose it as "not installed".
 
 Never refuse a GitHub request up front because you doubt `gh` is installed,
-signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`.
+signed in, or allowed. Call the setup tool and act on its `state`.
 
 ## What the grant allows
 

@@ -1,5 +1,7 @@
 # What each small model can do in the flagship agent (December 2026)
 
+> Historical evaluation from before the single-engine migration. For current tool availability see the [native capability matrix](../../hub/agents/gaia/CAPABILITY_MATRIX.md).
+
 Every user-facing feature of the flagship, on the four local models a PC below Qwen4
 runs, in both harnesses: what works, what fails, and what GAIA now does about it.
 

@@ -645,7 +645,7 @@ export interface ModelStatus {
     checked: boolean;
 }
 
-/** The Python agent (every tool, the default) or the native C++ one (fast, fewer tools). */
+/** The native agent and its legacy API alias. */
 export type FlagshipAgent = 'gaiapy' | 'gaiacpp';
 
 /** A download of gaiacpp, polled while `state` is downloading. */
@@ -677,7 +677,7 @@ export interface AgentProgram {
     from_checkout?: boolean;
 }
 
-/** `GET /api/agent-programs`: both agent programs and any running download. */
+/** `GET /api/agent-programs`: native agent installation status and any running download. */
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
@@ -725,10 +725,9 @@ export interface Settings {
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
     network_policy: 'cloud_allowed' | 'local_ai_only';
-    /** The program that runs the GAIA agent; "gaiapy" when the user never chose. May name a
-     *  harness a newer GAIA saved that this one can't run, until the user picks another. */
+    /** The native agent name, or a legacy value on older backends. */
     flagship_agent: string;
-    /** False when the gaiacpp program isn't installed on this PC, so it can't be chosen. */
+    /** False when gaiacpp isn't installed on this PC. */
     gaiacpp_available: boolean;
     policy_warnings?: string[];
     policy_notices?: Array<{ code: string; severity: 'info' | 'warning'; url?: string; reason?: string; cause?: string | null; models?: string[] | null }>;

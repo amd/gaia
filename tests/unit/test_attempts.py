@@ -19,12 +19,20 @@ from gaia import attempts
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
 
+@pytest.fixture(autouse=True)
+def native_engine(monkeypatch, tmp_path):
+    binary = tmp_path / "installed" / "gaiacpp"
+    monkeypatch.setattr(attempts.gaiacpp_client, "find_gaiacpp", lambda: binary)
+    return binary
+
+
 def _git(cwd, *args):
     return subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
         cwd=cwd,
+        env=attempts.clean_env(),
         check=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
     ).stdout.strip()
 
@@ -236,17 +244,15 @@ def test_untracked_files_too_big_to_snapshot_are_refused(repo, scratch, monkeypa
     assert not (scratch / "w").exists()
 
 
-def test_a_project_module_cannot_shadow_the_standard_library_in_attempts(tmp_path):
-    _write(tmp_path / "json.py", "raise SystemExit('project json.py was imported')\n")
-    probe = attempts._CHILD_MAIN.replace(
-        "from gaia.cli import main; sys.exit(main())",
-        "import json; print(json.__file__)",
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", probe], cwd=tmp_path, capture_output=True, text=True
-    )
-    assert done.returncode == 0, done.stderr
-    assert Path(done.stdout.strip()).parent != tmp_path
+def test_drafts_launch_the_resolved_engine_outside_the_project(native_engine):
+    assert attempts._child_argv(["--deny-gated"]) == [
+        str(native_engine),
+        "-p",
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--deny-gated",
+    ]
 
 
 def test_cleanup_that_cannot_delete_warns_instead_of_failing(
@@ -435,7 +441,7 @@ def _fake_runs(monkeypatch, behaviours):
     """Each attempt edits its workspace, then answers or fails, per *behaviours*."""
     calls = []
 
-    def fake(prompt, workdir, flags, stop=None):
+    def fake(prompt, workdir, flags, stop=None, piped=b""):
         k = len(calls)
         calls.append((prompt, workdir, list(flags)))
         _write(workdir / "pkg" / "a.py", f"x = {k + 10}\n")
@@ -576,16 +582,7 @@ def test_attempt_that_prints_no_result_is_an_error_record(tmp_path, monkeypatch)
     assert seen["input"].startswith("the task")
     assert "take no action outside this folder" in seen["input"]
     assert not any("the task" in a for a in seen["argv"])
-    # Attempts are the Python agent's; plain `gaia -p` would start gaiacpp.
-    assert seen["argv"][:7] == [
-        sys.executable,
-        "-c",
-        attempts._CHILD_MAIN,
-        "-p",
-        "--harness",
-        "gaiapy",
-        "--output-format",
-    ]
+    assert seen["argv"] == attempts._child_argv(["--full-access"])
     assert seen["argv"][-1] == "--full-access" and seen["cwd"] == tmp_path
     assert "GIT_DIR" not in seen["env"]
 
@@ -774,34 +771,16 @@ def test_ctrl_c_during_a_git_command_kills_its_tree(tmp_path, stub):
     assert not any(_alive(p) for p in pids)
 
 
-#: Put before ``_CHILD_MAIN``: the real child up to its prompt, which it prints
-#: as its result instead of running a turn.
-_ECHO_PROMPT = r"""
-import json, sys
-from gaia import print_mode
-_read = print_mode.read_prompt
-def _echo(prompt):
-    print(json.dumps({"result": _read(prompt)}))
-    sys.exit(0)
-print_mode.read_prompt = _echo
-"""
-
-_needs_windows = pytest.mark.skipif(
-    sys.platform != "win32", reason="the console code page is Windows-only"
+@pytest.mark.parametrize(
+    "prompt", ["fix the bug in a.py", "caf\u00e9 \u2013 \u65e5\u672c"]
 )
-
-
-@_needs_windows
-@pytest.mark.parametrize("prompt", ["fix the bug in a.py", "café – 日本"])
 def test_the_real_child_reads_the_exact_prompt(tmp_path, monkeypatch, prompt):
-    # Stdin is a file there: a console call that shared it once read it to EOF.
-    monkeypatch.setattr(attempts, "_CHILD_MAIN", _ECHO_PROMPT + attempts._CHILD_MAIN)
-    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
-    config = tmp_path / "config.json"
-    config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
-    monkeypatch.setenv("GAIA_CONFIG_FILE", str(config))
+    echo = "import json, sys; print(json.dumps({'result': sys.stdin.buffer.read().decode('utf8')}))"
+    monkeypatch.setattr(
+        attempts, "_child_argv", lambda flags: [sys.executable, "-I", "-c", echo]
+    )
     record = attempts._run_attempt(prompt, tmp_path, [])
-    assert record == {"result": (prompt + attempts.ATTEMPT_INSTRUCTIONS).strip()}
+    assert record == {"result": prompt + attempts.ATTEMPT_INSTRUCTIONS}
 
 
 _LINGER = r"""

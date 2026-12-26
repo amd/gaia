@@ -8,6 +8,9 @@ first turn — edited, created and deleted files alike, across turns that touch
 the same file — and must refuse, changing nothing, when it cannot.
 """
 
+import hashlib
+import json
+
 import pytest
 
 from gaia.agents.base import file_snapshots as fs
@@ -72,6 +75,32 @@ class TestUndoAll:
         )
         assert result["removed"] == [str(work / "new" / "a.py")]
         assert result["turn_ids"] == ["t001", "t002", "t003"]
+
+    def test_undo_all_stops_at_the_latest_reviewed_edit(self, root, work):
+        path = work / "notes.txt"
+        _turn(root, 1, {path: b"draft"}, 1)
+        path.write_bytes(b"user edit")
+        turn = _turn(root, 2, {path: b"new draft"}, 2)
+        folder = root / SID / turn
+        manifest = folder / fs.MANIFEST
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        (folder / "blobs" / "first").write_bytes(b"draft")
+        data["files"][0]["turn_start"] = {
+            "existed": True,
+            "before_blob": "first",
+            "before_sha256": hashlib.sha256(b"draft").hexdigest(),
+            "before_size": 5,
+            "mode": data["files"][0]["mode"],
+            "created_dirs": [],
+        }
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        _turn(root, 3, {path: b"final"}, 3)
+        (change,) = fs.session_changes(SID, root=root)["files"]
+        assert change["change"] == "edited"
+        assert "-user edit" in change["unified"]
+        assert "+final" in change["unified"]
+        fs.restore_session(SID, root=root)
+        assert path.read_bytes() == b"user edit"
 
     def test_marks_every_turn_undone_so_nothing_is_left(self, root, work):
         (work / "f.txt").write_bytes(b"a")

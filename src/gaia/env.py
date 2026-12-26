@@ -326,6 +326,38 @@ def _starts_with_bundle(path: str) -> bool:
     return bool(bundle) and path.split(":")[0] == bundle
 
 
+#: Set by git for hooks it runs; inherited, they would point every command
+#: here, and every attempt's, at the caller's real repository.
+_GIT_LOCAL_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+)
+
+
+def without_git_overrides(base: Mapping[str, str]) -> Dict[str, str]:
+    """Keep Git commands in a child workspace independent of the caller's repo."""
+    return {
+        name: value
+        for name, value in base.items()
+        if name.upper() not in _GIT_LOCAL_ENV
+        and not name.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+
+
 def child_env(
     extra: Optional[Mapping[str, str]] = None,
     deny: Iterable[str] = (),
