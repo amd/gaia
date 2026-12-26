@@ -127,6 +127,10 @@ function isAppServiceUrl(url, blockedPorts) {
   return isLoopbackHost(url.hostname) && blockedPorts.includes(portOf(url));
 }
 
+function appServiceMessage(url) {
+  return `The browser pane can't open GAIA's own service on port ${portOf(url)}. Use another port.`;
+}
+
 /** True for an IP address on this computer: 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms. */
 function isLoopbackAddress(address) {
   const ip = String(address).toLowerCase();
@@ -183,7 +187,7 @@ function classifyNavigation(rawUrl, { blockedPorts }) {
     };
   }
   if (isAppServiceUrl(url, blockedPorts)) {
-    return { allowed: false, message: "The browser pane can't open GAIA's own service." };
+    return { allowed: false, message: appServiceMessage(url) };
   }
   return { allowed: true };
 }
@@ -317,6 +321,7 @@ function attachTabPolicy(
 
 module.exports = {
   ALLOWED_PERMISSIONS,
+  appServiceMessage,
   attachTabPolicy,
   chromeUserAgent,
   classifyNavigation,

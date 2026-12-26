@@ -162,6 +162,19 @@ class TestDocxTextExtraction:
 # ---------------------------------------------------------------------------
 
 
+_MATH_NS = nsdecls("w") + (
+    ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+)
+
+
+def _run(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+def _arg(tag: str, text: str) -> str:
+    return f"<m:{tag}>{_run(text)}</m:{tag}>"
+
+
 class TestDocxRichContent:
     """Form/template documents put real data in content controls and nested
     tables — extracting them is the difference between indexing the labels
@@ -349,6 +362,74 @@ class TestDocxRichContent:
         doc.save(str(docx_path))
 
         assert rag._extract_text_from_docx(str(docx_path)) == "A.\nB. Pay 100."
+
+    @pytest.mark.parametrize(
+        "omml, expected",
+        [
+            (_run("D=5 mg"), "D=5 mg"),
+            (f"<m:f>{_arg('num', 'a+b')}{_arg('den', 'c')}</m:f>", "(a+b)/c"),
+            (f"<m:sSup>{_arg('e', 'x')}{_arg('sup', '2')}</m:sSup>", "x^2"),
+            (f"<m:sSup>{_arg('e', 'x')}{_arg('sup', '2a')}</m:sSup>", "x^(2a)"),
+            (f"<m:sSup>{_arg('e', '(a+b)')}{_arg('sup', '2')}</m:sSup>", "(a+b)^2"),
+            (
+                f"<m:sSup>{_arg('e', '(a)+(b)')}{_arg('sup', '2')}</m:sSup>",
+                "((a)+(b))^2",
+            ),
+            (
+                f"<m:func><m:fName><m:limLow>{_arg('e', 'lim')}{_arg('lim', 'x→0')}"
+                f"</m:limLow></m:fName>{_arg('e', 'f')}</m:func>",
+                "lim_(x→0)(f)",
+            ),
+            (f"<m:limUpp>{_arg('e', 'x')}{_arg('lim', 'n')}</m:limUpp>", "x^n"),
+            (f"<m:sSub>{_arg('e', 'x')}{_arg('sub', 'i+1')}</m:sSub>", "x_(i+1)"),
+            (f"<m:rad><m:deg/>{_arg('e', 'x')}</m:rad>", "√(x)"),
+            (f"<m:rad>{_arg('deg', '3')}{_arg('e', 'x')}</m:rad>", "root 3 of (x)"),
+            (
+                f"<m:nary><m:naryPr><m:chr m:val='∑'/></m:naryPr>{_arg('sub', 'i=1')}"
+                f"{_arg('sup', 'n')}{_arg('e', 'i')}</m:nary>",
+                "∑_(i=1)^n i",
+            ),
+            (f"<m:d>{_arg('e', 'a')}{_arg('e', 'b')}</m:d>", "(a|b)"),
+            (
+                f"<m:d><m:dPr><m:begChr m:val='['/><m:endChr m:val=''/></m:dPr>"
+                f"{_arg('e', 'a')}</m:d>",
+                "[a",
+            ),
+            (f"<m:func>{_arg('fName', 'sin')}{_arg('e', 'x')}</m:func>", "sin(x)"),
+            (
+                f"<m:m><m:mr>{_arg('e', '1')}{_arg('e', '2')}</m:mr>"
+                f"<m:mr>{_arg('e', '3')}{_arg('e', '4')}</m:mr></m:m>",
+                "[1, 2; 3, 4]",
+            ),
+            (f"<w:del w:id='1' w:author='me'>{_run('9')}</w:del>{_run('8')}", "8"),
+        ],
+    )
+    def test_equation_text_captured(self, rag, tmp_path, omml, expected):
+        """An equation is part of its sentence, not dropped from it."""
+        doc = Document()
+        para = doc.add_paragraph("Dose ")
+        para._p.append(parse_xml(f"<m:oMath {_MATH_NS}>{omml}</m:oMath>"))
+        para.add_run(" per day")
+        docx_path = tmp_path / "equation.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text == f"Dose {expected} per day"
+
+    def test_display_equations_captured(self, rag, tmp_path):
+        """Equations on lines of their own are kept, one per line."""
+        doc = Document()
+        doc.add_paragraph()._p.append(
+            parse_xml(
+                f"<m:oMathPara {_MATH_NS}><m:oMath>{_run('a=1')}</m:oMath>"
+                f"<m:oMath>{_run('b=2')}</m:oMath></m:oMathPara>"
+            )
+        )
+        docx_path = tmp_path / "display_equation.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "a=1\nb=2"
 
     def test_sdt_wrapped_table_row_captured(self, rag, tmp_path):
         """A row wrapped in a repeating-section content control is not dropped."""
