@@ -378,11 +378,14 @@ _INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
 #: What can quote a value; .env files also allow backticks.
 _VALUE_QUOTES = ('"', "'", "`")
 
-#: A TOML or INI section heading: plain words only, since a list opens with "[" too.
+#: A TOML or INI section heading such as ``[app:tokens]`` or ``[a."b.c"]``. Only
+#: quoted parts, or a comma, make a list.
 _CONFIG_SECTION = re.compile(
-    r"[ \t]*\[+([\w.\-\x80-\U0010ffff]+(?: [\w.\-\x80-\U0010ffff]+)*)\]+"
-    r"[ \t]*(?:[#;].*)?$"
+    r"[ \t]*\[+((?:[\w\x80-\U0010ffff./\\:\-@* \t]|(?<=[\w\x80-\U0010ffff])'"
+    r"|\"(?:[^\"\\]|\\.)*\"|(?<![\w\x80-\U0010ffff])'[^']*')+)\]+[ \t]*(?:[#;].*)?$"
 )
+_HEADING_BREAK = re.compile(r"[ \t:\"']")
+_QUOTED_PARTS = re.compile(r"(?:[ \t]|\"(?:[^\"\\]|\\.)*\"|'[^']*')*$")
 #: What comes before a setting's name in a list: ``- password: x``.
 _ITEM_START = re.compile(r"[ \t]*(?:-[ \t]+)*")
 #: A line below a name that is a setting of its own, not more of a value.
@@ -599,11 +602,41 @@ def _inline_value_end(
     return last, len(lines[last][0])
 
 
+def _section_name(line: str) -> str:
+    """The name in a section heading, or "" when *line* isn't one."""
+    section = _CONFIG_SECTION.match(line)
+    if not section or _QUOTED_PARTS.match(section.group(1)):
+        return ""
+    return section.group(1).strip(" \t\"'")
+
+
+def _heading_group(section: str) -> str:
+    """The kind of secret a heading holds, such as "tokens", or "".
+
+    Any part can name it: ``[app:tokens]``, ``[API Keys "prod"]``.
+    """
+    ends = [m.start() for m in _HEADING_BREAK.finditer(section)]
+    for end in [len(section), *reversed(ends)]:
+        part = section[max(0, end - 40) : end]
+        if _secret_group(part):
+            return part
+    return ""
+
+
+def _heading_secret(line: str) -> int:
+    """Where the value starts in a heading that reads as a setting too, or 0.
+
+    ``[password: x]`` could be either.
+    """
+    name, start, _ = _config_setting(line) or ("", 0, False)
+    return start if _secret_name(name) and ":" in line[:start] else 0
+
+
 def _starts_secret(line: str) -> bool:
     """True when *line* itself opens a secret, so no value runs on into it."""
-    section = _CONFIG_SECTION.match(line)
+    section = _section_name(line)
     if section:
-        return _secret_group(section.group(1))
+        return bool(_heading_group(section) or _heading_secret(line))
     if line.lstrip(" \t-")[:1] == "{":
         return any(
             _secret_name(m.group(1) or m.group(2))
@@ -634,6 +667,43 @@ def _quoted_value_end(lines: List[Tuple[str, str]], row: int, at: int) -> int:
     ):
         return last
     return len(lines) - 1
+
+
+def _closed_list_end(
+    lines: List[Tuple[str, str]], row: int, at: int
+) -> Tuple[int, int]:
+    """The row after the list that opens at *at*, and the last row looked at.
+
+    The first is 0 when a setting or the end of the text comes before the list closes.
+    """
+    quote, depth = "", 0
+    while True:
+        line = lines[row][0]
+        while at < len(line):
+            char = line[at]
+            if quote:
+                if char == "\\":
+                    at += 1
+                elif char == quote:
+                    quote = ""
+            elif char in "\"'":
+                quote = char
+            elif char == "#":
+                break
+            elif char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if not depth:
+                    return row + 1, row + 1
+            at += 1
+        row += 1
+        at = 0
+        if row == len(lines):
+            return 0, row
+        body = lines[row][0].strip(" \t")
+        if body and body[0] not in "[{\"'#" and _CHILD_SETTING.match(body):
+            return 0, row
 
 
 def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
@@ -681,6 +751,8 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
         if below < indent or (
             below == indent and not (level_list and body[:2] in ("-", "- "))
         ):
+            break
+        if _heading_group(_section_name(text)):
             break
         if below <= name_column and body[0] != "-" and _CHILD_SETTING.match(body):
             break  # the list item's next setting
@@ -754,6 +826,7 @@ def redact_config_secrets(text: str) -> str:
     # After "- name: DB_PASSWORD" comes "value: ...", maybe past other settings.
     names_next_value, label_column = False, 0
     group, group_indent, child_indent = "", 0, None  # the "api_keys:" it is below
+    list_end = list_tried = 0  # the rows before list_end are inside an open list
     while at < len(lines):
         line, end = lines[at]
         found = _config_setting(line)
@@ -762,25 +835,42 @@ def redact_config_secrets(text: str) -> str:
         body = line.lstrip(" \t")
         indent = len(line) - len(body)
         if body and not commented:
-            section = _CONFIG_SECTION.match(line)
+            section = _section_name(line) if at >= list_end else ""
             if section:
-                name = section.group(1)
-                group, group_indent = name if _secret_group(name) else "", -1
+                group, group_indent = _heading_group(section), -1
                 child_indent = None
                 names_next_value = False
-                out.append(line + end)
-                at += 1
+                holds = _heading_secret(line)
+                if holds:
+                    masked, at = line[:holds] + REDACTED + end, at + 1
+                else:
+                    masked, at = _mask_inline_settings(lines, at)
+                out.append(masked)
                 continue
+            opens = start if found and value else _ITEM_START.match(line).end()
+            if at >= max(list_end, list_tried) and line[opens : opens + 1] == "[":
+                list_end, list_tried = _closed_list_end(lines, at, opens)
             if indent <= group_indent:
                 group = ""
             elif child_indent is None:
                 child_indent = indent
+        # "- x" below a heading such as [tokens].
+        listed = bool(
+            group and group_indent == -1 and not commented and body[:2] in ("- ", "-\t")
+        )
+        if listed:
+            name, start = "", _ITEM_START.match(line).end()
+            value = line[start:]
         in_group = bool(
-            group and found and indent == child_indent and body[0] != "-"
+            group
+            and found
+            and (group_indent == -1 or indent == child_indent)
+            and body[0] != "-"
         ) and not (commented and " " in value.strip())
-        label = group if in_group else name
+        label = group if in_group or listed else name
         secret = (
             in_group
+            or listed
             or _secret_name(name)
             or (names_next_value and name.lower() == "value")
         )
@@ -790,7 +880,7 @@ def redact_config_secrets(text: str) -> str:
         label_line = name.lower() in ("name", "key")
         if label_line and _secret_name(value.strip(" \t\"';,")):
             names_next_value, label_column = True, _ITEM_START.match(line).end()
-        elif body and body[0] not in "#;!":
+        elif body and body[0] not in "#;![":
             # Another name, the next list item or the end of this one.
             if label_line or body[0] == "-" or indent < label_column:
                 names_next_value = False

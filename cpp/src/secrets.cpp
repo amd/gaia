@@ -1114,31 +1114,64 @@ size_t nameColumn(View line) {
     return pos;
 }
 
-// The name in an INI/TOML section heading, or empty. Plain words only, since a list
-// opens with "[" too. A trailing comment doesn't end it.
+// The name in an INI/TOML section heading such as [app:tokens] or [a."b.c"], or empty.
+// Only quoted parts, or a comma, make a list. A trailing comment doesn't end it.
 View sectionHeading(View line) {
-    const auto plain = [&](size_t i) {
-        return i < line.size() && (isWord(line[i]) || static_cast<unsigned char>(line[i]) >= 128 ||
-                                   line[i] == '.' || line[i] == '-');
-    };
+    const auto at = [&](size_t i) { return i < line.size() ? line[i] : '\0'; };
+    const auto word = [&](size_t i) { return isWord(at(i)) || static_cast<unsigned char>(at(i)) >= 128; };
     size_t pos = 0;
     skipSettingSpace(line, pos);
     const auto open = pos;
-    while (pos < line.size() && line[pos] == '[') ++pos;
+    while (at(pos) == '[') ++pos;
     const auto first = pos;
-    while (plain(pos) || (pos > first && pos < line.size() && line[pos] == ' ' && plain(pos + 1))) ++pos;
-    const auto end = pos;
-    while (pos < line.size() && line[pos] == ']') ++pos;
-    if (first == open || end == first || pos == end) return {};
+    if (first == open) return {};
+    bool named = false;
+    while (pos < line.size() && line[pos] != ']') {
+        const char c = line[pos];
+        const bool inWord = c == '\'' && pos > first && word(pos - 1);  // [Bob's tokens]
+        if (word(pos) || inWord || View("./\\:-@*").find(c) != View::npos) {
+            named = true;
+        } else if (settingQuote(c)) {
+            while (++pos < line.size() && line[pos] != c) {
+                if (c == '"' && line[pos] == '\\') ++pos;
+            }
+        } else if (!settingSpace(c)) {
+            return {};
+        }
+        ++pos;
+    }
+    if (!named || pos >= line.size()) return {};
+    const View name = trimSetting(line.substr(first, pos - first), " \t\"'");
+    while (at(pos) == ']') ++pos;
     skipSettingSpace(line, pos);
-    if (pos < line.size() && line[pos] != '#' && line[pos] != ';') return {};
-    return line.substr(first, end - first);
+    return pos == line.size() || line[pos] == '#' || line[pos] == ';' ? name : View{};
+}
+
+// The kind of secret a heading holds, such as "tokens", or empty. Any part can name it:
+// [app:tokens], [API Keys "prod"].
+std::string headingGroup(View heading) {
+    constexpr size_t longest = 40;
+    for (size_t end = heading.size(); end; end = heading.find_last_of(" \t:\"'", end - 1)) {
+        if (end == View::npos) break;
+        const auto from = end > longest ? end - longest : 0;
+        const auto lower = lowerCopy(std::string(heading.substr(from, end - from)));
+        if (secretGroup(lower)) return lower;
+    }
+    return "";
+}
+
+// True for a heading that reads as a setting too: [password: x].
+bool headingHoldsSecret(View line, const Setting& item) {
+    return secretSettingName(item.name) && line.substr(0, item.start).find(':') != View::npos;
 }
 
 // True when the line itself opens a secret, so no value runs on into it.
 bool startsSecret(View line) {
     const View section = sectionHeading(line);
-    if (!section.empty()) return secretGroup(lowerCopy(std::string(section)));
+    if (!section.empty()) {
+        const Setting item = readSetting(line);
+        return !headingGroup(section).empty() || headingHoldsSecret(line, item);
+    }
     const auto body = line.find_first_not_of(" \t-");
     if (body != View::npos && line[body] == '{') {
         for (auto found = nextInlineSetting(line, 0); !found.item.name.empty();
@@ -1364,6 +1397,37 @@ bool childSetting(View body) {
     return body[sep] == '=' && value != View::npos && body[value] != '=';
 }
 
+// Where the list that opens at pos ends: the start of the line after it. When a setting or
+// the end of the text comes first it never closed: 0, and stopped is set to that place.
+size_t closedListEnd(View input, SettingLine row, size_t pos, size_t& stopped) {
+    char quote = 0;
+    size_t depth = 0;
+    for (;;) {
+        const View line = row.text;
+        for (; pos < line.size(); ++pos) {
+            const char c = line[pos];
+            if (quote) {
+                if (c == '\\') ++pos;
+                else if (c == quote) quote = 0;
+            } else if (settingQuote(c)) {
+                quote = c;
+            } else if (c == '#') {
+                break;
+            } else if (c == '[') {
+                ++depth;
+            } else if (c == ']' && --depth == 0) {
+                return row.next;
+            }
+        }
+        stopped = row.next;
+        if (row.next == input.size()) return 0;
+        row = settingLine(input, row.next);
+        pos = 0;
+        const View body = trimSetting(row.text, " \t");
+        if (!body.empty() && View("[{\"'#").find(body.front()) == View::npos && childSetting(body)) return 0;
+    }
+}
+
 // True when the value starts a quoted string that doesn't end on its line. .env files
 // also allow backticks.
 bool opensQuote(View value) {
@@ -1421,6 +1485,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         const auto level = next.text.find_first_not_of(" \t");
         if (level == View::npos) continue;
         const View body = next.text.substr(level);
+        if (!headingGroup(sectionHeading(next.text)).empty()) break;
         const bool list = body == "-" || body.substr(0, 2) == "- ";
         if (level < indent || (level == indent && !(list && levelList))) break;
         if (level <= column && body.front() != '-' && childSetting(body)) break;  // the list item's next setting
@@ -1448,33 +1513,47 @@ std::string redactConfigSecrets(const std::string& text) {
     size_t labelColumn = 0;
     std::string group;
     size_t groupIndent = View::npos, childIndent = View::npos;
+    size_t listEnd = 0, listTried = 0;  // the lines before listEnd are inside an open list
     for (size_t offset = 0; offset < input.size();) {
         auto current = settingLine(input, offset);
         const View line = current.text;
-        const Setting item = readSetting(line);
-        const auto lower = lowerCopy(std::string(item.name));
-        const View value = line.substr(item.start);
+        Setting item = readSetting(line);
         const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {
-            const View heading = sectionHeading(line);
+            const View heading = offset < listEnd ? View{} : sectionHeading(line);
             if (!heading.empty()) {
-                const auto section = lowerCopy(std::string(heading));
-                group = secretGroup(section) ? section : "";
+                group = headingGroup(heading);
                 groupIndent = childIndent = View::npos;  // INI/TOML section
                 namesValue = false;
-                out += line;
+                if (headingHoldsSecret(line, item)) {
+                    out += line.substr(0, item.start);
+                    out += kRedacted;
+                } else {
+                    appendInlineSettings(out, input, current, 0);
+                }
                 out += current.ending;
                 offset = current.next;
                 continue;
             }
+            const size_t opens = item.start < line.size() && !item.name.empty() ? item.start : nameColumn(line);
+            if (offset >= std::max(listEnd, listTried) && opens < line.size() && line[opens] == '[') {
+                listEnd = closedListEnd(input, current, opens, listTried);
+            }
             if (groupIndent != View::npos && indent <= groupIndent) group.clear();
             else if (childIndent == View::npos) childIndent = indent;
         }
-        const bool inGroup = !group.empty() && !item.name.empty() && indent == childIndent && body.front() != '-' &&
+        // "- x" below a heading such as [tokens].
+        const bool listed = !group.empty() && groupIndent == View::npos && !item.commented &&
+                            (body.substr(0, 2) == "- " || body.substr(0, 2) == "-\t");
+        if (listed) item = {{}, nameColumn(line), false};
+        const auto lower = lowerCopy(std::string(item.name));
+        const View value = line.substr(item.start);
+        const bool below = groupIndent == View::npos || indent == childIndent;  // a heading's settings can sit anywhere
+        const bool inGroup = !group.empty() && !item.name.empty() && below && body.front() != '-' &&
                              !(item.commented && trimSetting(value).find(' ') != View::npos);
-        const std::string label = inGroup ? group : lower;
-        const bool secret = inGroup || secretSettingName(item.name) || (namesValue && lower == "value");
+        const std::string label = inGroup || listed ? group : lower;
+        const bool secret = inGroup || listed || secretSettingName(item.name) || (namesValue && lower == "value");
         const bool plural = secretGroup(lower);
         if (plural && !item.commented && (value.empty() || trimSetting(value, " \t") == "{")) {
             group = lower;
@@ -1485,7 +1564,7 @@ std::string redactConfigSecrets(const std::string& text) {
         if (labelLine && secretSettingName(trimSetting(value))) {
             namesValue = true;
             labelColumn = nameColumn(line);
-        } else if (!body.empty() && View("#;!").find(body.front()) == View::npos) {
+        } else if (!body.empty() && View("#;![").find(body.front()) == View::npos) {
             // Another name, the next list item or the end of this one.
             if (labelLine || body.front() == '-' || indent < labelColumn) namesValue = false;
         }
