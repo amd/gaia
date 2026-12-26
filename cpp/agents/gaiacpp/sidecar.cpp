@@ -650,7 +650,7 @@ constexpr const char* kReplyCut = "reply_cut";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
 
-// One file's failure as the person reads it: its name and a short reason, never a path or parser output.
+// One file's failure as the person reads it: its name and a short reason, never the file's path or parser output.
 std::string plainIndexFailure(const std::string& name, const std::string& path, std::string err) {
     const std::string prefix = "Can't index " + name + ": ";
     const std::string pdfPrefix = "Can't read PDF " + name + ": ";

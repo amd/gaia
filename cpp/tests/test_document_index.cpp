@@ -407,10 +407,12 @@ TEST(DocumentIndexTest, AReaderThatExitsSilentlyCannotIndexPartialText) {
     std::ofstream(d.path / "pdftotext.cmd")
         << "@echo off\necho partial\nexit /b " << static_cast<int>(0xC0000374u) << '\n';
     const std::string code = "exit code 0xC0000374";
+    const std::string advice = "Update or remove that program";
 #else
     std::ofstream(d.path / "pdftotext") << "#!/bin/sh\necho partial\nexit 17\n";
     fs::permissions(d.path / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
     const std::string code = "exit code 17";
+    const std::string advice = "save a new copy";
 #endif
     testsupport::EnvGuard path("PATH");
     path.set(d.path.u8string());
@@ -422,7 +424,7 @@ TEST(DocumentIndexTest, AReaderThatExitsSilentlyCannotIndexPartialText) {
     EXPECT_TRUE(idx.files().empty());
     const auto why = r.value("error", "");
     EXPECT_NE(why.find(code), std::string::npos) << why;
-    EXPECT_NE(why.find("save a new copy"), std::string::npos) << why;
+    EXPECT_NE(why.find(advice), std::string::npos) << why;
 }
 
 #ifndef _WIN32

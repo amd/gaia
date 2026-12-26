@@ -6505,6 +6505,46 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
     }
 }
 
+// A good PDF must not be called damaged when it is the PC's own reader that broke.
+TEST_F(GaiacppSidecar, ACrashedPdfReaderIsNamedInsteadOfBlamingThePdf) {
+    const fs::path uploads = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(uploads);
+    const fs::path pdf = uploads / "report.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf", pdf);
+    const fs::path bin = root_ / "bin";
+    fs::create_directories(bin);
+    std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+#ifdef _WIN32
+    path = bin.string() + ";" + path;
+    const fs::path reader = bin / "pdftotext.cmd";
+    std::ofstream(reader) << "@echo off\necho partial\necho Syntax Error: bad table>&2\nexit /b "
+                          << static_cast<int>(0xC0000374u) << '\n';
+#else
+    path = bin.string() + ":" + path;
+    const fs::path reader = bin / "pdftotext";
+    std::ofstream(reader) << "#!/bin/sh\necho partial\necho 'Syntax Error: bad table' >&2\nkill -SEGV $$\n";
+    fs::permissions(reader, fs::perms::owner_exec, fs::perm_options::add);
+#endif
+    mock().pushResponse(answerReply("Could not read the PDF."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", path}}));
+
+    Turn t(port_, queryBody("run-crash-pdf", "check the file",
+                            {{"session_id", "chat-crash-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_TRUE(data["indexed"].empty()) << data.dump();
+    const std::string summary = data.value("summary", "");
+    for (const std::string& part : {std::string("report.pdf"), reader.string(), std::string("crashed"), std::string("Update or remove")}) {
+        EXPECT_NE(summary.find(part), std::string::npos) << part << " in: " << summary;
+    }
+    EXPECT_EQ(summary.find("damaged"), std::string::npos) << summary;
+}
+
 #ifndef _WIN32
 TEST_F(GaiacppSidecar, StopInterruptsReadingAnAttachedPdfBeforeTheFirstModelCall) {
     const fs::path up = root_ / "home" / "chat" / "uploads";

@@ -1592,7 +1592,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
          "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
-         "and attach that copy.",
+         "and attach that copy. If GAIA says the reader crashed, update or remove the\n"
+         "program it names; without it GAIA reads PDFs itself.",
      "",
      ""},
     {"agent_ui",

@@ -125,10 +125,39 @@ TEST(PdfTextTest, AQuietReaderFailureHasAnExitCodeAndNextStep) {
     EXPECT_NE(quiet.find("save a new copy"), std::string::npos) << quiet;
     result.stderr_output = "unrecognized data at /private/report.pdf";
     EXPECT_EQ(pdfReaderError("pdftotext", result), quiet);
-    result.exitCode = static_cast<int>(0xC0000374u);
-    const auto crash = pdfReaderError("pdftotext", result);
-    EXPECT_NE(crash.find("crashed"), std::string::npos) << crash;
-    EXPECT_NE(crash.find("0xC0000374"), std::string::npos) << crash;
+}
+
+TEST(PdfTextTest, ACrashNamesTheReaderAndIsNeverBlamedOnThePdf) {
+    gaia::ProcessResult result;
+    result.stderr_output = "Syntax Error: Couldn't read xref table";  // also printed for files that read fine
+    const std::string program = "/opt/tools/pdftotext";
+#ifdef _WIN32
+    const std::vector<std::pair<int, int>> crashes = {{static_cast<int>(0xC0000374u), 0}, {static_cast<int>(0xC0000005u), 0}};
+    const std::string cause = "exit code 0xC0000";
+#else
+    const std::vector<std::pair<int, int>> crashes = {{-1, 11}, {139, 0}};
+    const std::string cause = "signal 11";
+#endif
+    for (const auto& [exitCode, signal] : crashes) {
+        result.exitCode = exitCode;
+        result.signal = signal;
+        const auto crash = pdfReaderError("pdftotext", result, program);
+        for (const std::string& part : {std::string("crashed"), cause, program, std::string("Update or remove")}) {
+            EXPECT_NE(crash.find(part), std::string::npos) << part << " in: " << crash;
+        }
+        for (const char* part : {"damaged", "new copy"}) EXPECT_EQ(crash.find(part), std::string::npos) << crash;
+        const auto system = pdfReaderError("the macOS PDF reader", result);
+        EXPECT_NE(system.find("crashed"), std::string::npos) << system;
+        EXPECT_EQ(system.find("remove"), std::string::npos) << system;
+    }
+}
+
+TEST(PdfTextTest, AReaderThatCannotStartIsNotCalledACrash) {
+    gaia::ProcessResult result;  // exit code -1 and no signal
+    result.stderr_output = "Fork failed: Resource temporarily unavailable";
+    const auto why = pdfReaderError("pdftotext", result, "/opt/tools/pdftotext");
+    EXPECT_NE(why.find("couldn't be started"), std::string::npos) << why;
+    EXPECT_EQ(why.find("crashed"), std::string::npos) << why;
 }
 
 TEST(PdfTextTest, APasswordAfterLongSyntaxWarningsStillWins) {
