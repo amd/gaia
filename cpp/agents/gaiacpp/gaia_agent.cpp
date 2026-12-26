@@ -732,14 +732,17 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confine(GitTools::gitShow(), ws, {"path"}));
         const std::shared_ptr<ShellSession> shell = options_.shell;
         shellFolder = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
-        shellScope = [ws, shell](const std::string& command, bool strict) -> std::shared_ptr<const Workspace> {
-            if (BashTools::detectShell().empty()) return ws;
+        shellScope = [this, ws, shell](const std::string& command, bool strict) -> std::shared_ptr<const Workspace> {
+            const bool listed = !outsideCommand_.places.empty() && command == outsideCommand_.command;
+            const std::shared_ptr<const Workspace> open = listed ? ws->with(outsideCommand_.places) : ws;
+            if (BashTools::detectShell().empty()) return open;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
-            std::shared_ptr<const Workspace> view = ws->forReading();
+            std::shared_ptr<const Workspace> view = open->forReading();
             const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), view.get());
             const bool followed = strict ? judged.inside() : judged.opaque.empty();
-            return followed ? view : std::shared_ptr<const Workspace>(ws);
+            return followed ? view : open;
         };
+        shellScope_ = shellScope;
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
@@ -771,7 +774,9 @@ void GaiaAgent::registerTools() {
             if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
+            if (!outsideCommand_.allowed) outsideCommand_ = {};
             json result = runShell(args);
+            outsideCommand_ = {};
             const std::string left = returnShellInside(*ws, session);
             if (!left.empty() && result.is_object()) {
                 result["cwd"] = session.cwd();
@@ -898,6 +903,7 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
+        outsideCommand_ = {};
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
@@ -1038,8 +1044,10 @@ void GaiaAgent::registerTools() {
             const std::string key = standingGrantKey(tool, {{"path", landsAt}});
             return !key.empty() && allowedToolsStore()->isAlwaysAllowed(key);
         };
+        // A command is asked about once, on a card that lists every place it reaches.
+        const bool oneCard = tool.name == "bash_execute" && cardsShown();
         // Asks the user about each outside place the call names; "" once it may run.
-        const auto openOutside = [this, &ws, &newFileGranted, isSameOrUnder, refusedText](
+        const auto openOutside = [this, &ws, &newFileGranted, oneCard, isSameOrUnder, refusedText](
                                      const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
             for (;;) {
@@ -1055,6 +1063,10 @@ void GaiaAgent::registerTools() {
                             return refusedText(asked, /*again=*/true);
                         }
                     }
+                }
+                if (oneCard) {
+                    outsideCommand_.places.push_back(asked);
+                    continue;
                 }
                 const bool opened = openGrantedPath_ && newFileGranted(asked) && openGrantedPath_(asked);
                 if (!opened && !askPathAccess_(asked)) {
@@ -1100,24 +1112,11 @@ void GaiaAgent::registerTools() {
             }
             if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
-                why = openOutside([&] {
-                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
-                                                                  shellFolder ? shellFolder() : "");
-                });
-                // What the command reaches once the shell has expanded and resolved its words.
+                outsideCommand_.command = asRun;
+                ShellJudgement judged;
+                why = openOutside([&] { return judgeOutside(asRun, judged); });
                 if (why.empty()) {
-                    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
-                    returnShellInside(*ws, session);
-                    ShellJudgement judged;
-                    why = openOutside([&] {
-                        const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
-                        judged = judgeShell(asRun, scope.get());
-                        if (judged.outsideWord.empty()) return Workspace::Outside{};
-                        if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
-                        return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
-                                                  judged.outsidePath};
-                    });
-                    if (why.empty() && !judged.opaque.empty() && options_.unattended &&
+                    if (!judged.opaque.empty() && options_.unattended &&
                         !options_.operatorApproved &&
                         (options_.uncheckedNeedsFullAccess || !preApprovalActive())) {
                         // The part that can't be checked: a leading cd is not what was refused.
@@ -1486,7 +1485,7 @@ std::string listed(const std::vector<std::string>& names) {
 }  // namespace
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
-    toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+    const auto gate = [this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
         if (std::string outside = outsideFileNote(tool.name); !outside.empty()) return outside;
         // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -1538,6 +1537,10 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
         if (before) egress_ = std::move(*before);
         asked->source = listed(sources);
         return asked->note(listed(destinations));
+    };
+    toolRegistry().setCallGate([this, gate](const ToolInfo& tool, const json& args) {
+        const std::string places = outsidePlacesNote(tool.name), why = gate(tool, args);
+        return places + (places.empty() || why.empty() ? "" : " ") + why;
     });
 }
 

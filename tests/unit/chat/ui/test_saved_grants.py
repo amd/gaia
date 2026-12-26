@@ -662,6 +662,39 @@ class TestConfirmEverywhereRelayed:
         assert self._answer(client, relayed).status_code == 200
         assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
 
+    @pytest.mark.parametrize("always", [False, True])
+    def test_a_commands_places_open_only_for_the_chats_yes(
+        self, client, relayed, monkeypatch, always
+    ):
+        from gaia.ui import session_environment
+
+        opened = []
+        monkeypatch.setattr(
+            session_environment, "note_approved_path", lambda _, p: opened.append(p)
+        )
+        places = ["/out/a.md", "/other"]
+        card = self._files_card(
+            relayed,
+            action="bash_execute",
+            args={"command": "cp /out/a.md /other"},
+            always_scope="these places",
+            changes_scope=None,
+            prompt_context={"places": places, "risk_note": "reaches outside"},
+        )
+        assert card["args"]["_places"] == places
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        answer = client.post(
+            "/api/chat/confirm-tool",
+            json={
+                "session_id": relayed.session_id,
+                "approved": True,
+                "always": always,
+                "confirm_id": "c-files",
+            },
+        )
+        assert answer.status_code == 200
+        assert opened == (places if always else [])
+
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(
             "/api/chat/confirm-tool",

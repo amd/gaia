@@ -9933,6 +9933,32 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
+// One card for a command and every place it reaches outside the chat's folders.
+const PLACES = ['C:\\Users\\me\\Documents\\Old Stuff\\a.txt', 'D:\\Harbor Coffee\\Third Place'];
+const PLACES_PROMPT = [{
+    type: 'permission_request', tool: 'run_shell_command', tool_label: 'running a shell command', confirm_id: 'c-places',
+    always_scope: 'these places', auto_reason: 'Auto mode always asks before this.', auto_reason_code: 'always_asked',
+    args: {
+        command: 'cp "C:/Users/me/Documents/Old Stuff/a.txt" "D:/Harbor Coffee/Third Place/" && python tidy.py', _places: PLACES,
+        _risk_note: `This command reaches outside this chat's folders: ${PLACES.map((p) => `\`${p}\``).join(', ')}. GAIA can't check where this command reads or writes: python runs a script file, which GAIA does not read. It can reach files outside the folders this chat may use.`,
+    },
+}];
+
+for (const locale of ['en', 'de', 'ar']) {
+    test(`a command's card lists the places it reaches and offers them for the chat (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, PLACES_PROMPT);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('tidy my files');
+        await page.keyboard.press('Enter');
+        await expect(page.getByTestId('perm-paths')).toContainText('Third Place');
+        await expect(page.locator('.perm-card')).not.toContainText('This command reaches outside');
+        await expect(page.locator('.perm-card-actions .perm-btn').first()).toHaveClass(/is-primary/);
+        if (locale !== 'en') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-places-${locale}`);
+    });
+}
+
 for (const [locale, left] of [['en', /^10:00 left$|^9:5\d left$/], ['de', /^noch (10:00|9:5\d)$/], ['ar', /^يتبقى (10:00|9:5\d)( \(.*\))?$/]] as const) {
     test(`a permission prompt's countdown says it is time left, not a clock time (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{ ...PYTHON_PROMPT[0], timeout_seconds: 600 }]);

@@ -527,6 +527,23 @@ Trusting a project folder asks once per folder: GAIA saves the answer, and
 
 </Accordion>
 
+<Accordion title="A command that reaches outside the chat's folders">
+
+GAIA asks once per command, not once per folder. The question shows the command,
+every place it reaches outside the chat's folders, and why it asks:
+
+- **Allow once** lets this command use those places, this time only. The next
+  command that needs them asks again
+- **Allow these places for this chat** also opens them for the rest of the chat.
+  It isn't offered when one of them is a system folder, a hidden or private one
+  such as `.ssh`, or a whole drive or your home folder
+- **Deny** refuses all of them, and GAIA doesn't ask about them again in that turn
+
+If the command would reach a different place by the time you answer, GAIA asks
+again with the new list.
+
+</Accordion>
+
 <Accordion title="Several files in one question">
 
 When GAIA saves files in a folder this chat can't use yet, one question covers

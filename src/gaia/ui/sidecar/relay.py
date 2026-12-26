@@ -68,6 +68,8 @@ from gaia.ui.event_narration import (
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
+    PLACES_ARG,
+    PLACES_SCOPE,
     as_flagship_call,
     grant_tool,
     is_chat_only_scope,
@@ -483,6 +485,11 @@ def _dispatch_one(
             if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
                 named = event_args.get("paths")
                 opens = named if isinstance(named, list) else [event_args.get("path")]
+            context = event.get("prompt_context")
+            places = context.get("places") if isinstance(context, dict) else None
+            places = places if isinstance(places, list) else []
+            if always_scope == PLACES_SCOPE:
+                opens = places
             handler.set_relay_confirmation(
                 confirm_id,
                 always_scope or None,
@@ -525,8 +532,9 @@ def _dispatch_one(
             # and resolved path from args, as in-process, so prompt_context goes
             # back there.
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
-            context = event.get("prompt_context")
             if isinstance(context, dict):
+                if places:
+                    args[PLACES_ARG] = places
                 if context.get("working_directory"):
                     args["working_directory"] = str(context["working_directory"])
                 if context.get("risk_note"):

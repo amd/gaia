@@ -433,8 +433,18 @@ def test_python_print_refuses_a_service_running_gaiacpp(world):
     assert not world.chats(since)
 
 
-def _auto_turn(world, folder: Path, call, decide=None) -> Turn:
-    """One turn of a chat in *folder* on Auto, whose model makes *call*."""
+def _auto_chat(world, folder: Path) -> str:
+    """A new chat in *folder* on Auto."""
+    made = world.api("POST", "/api/sessions", json={"folders": [str(folder)]})
+    assert made.status_code == 200, made.text
+    session = made.json()["id"]
+    mode = world.api("PUT", f"/api/chat/permissions/{session}", json={"mode": "auto"})
+    assert mode.status_code == 200, mode.text
+    return session
+
+
+def _auto_turn(world, folder: Path, call, decide=None, session=None) -> Turn:
+    """One turn of *session*, else a new chat in *folder* on Auto, whose model makes *call*."""
     said = _marker("auto-turn")
     world.play(
         [
@@ -442,11 +452,7 @@ def _auto_turn(world, folder: Path, call, decide=None) -> Turn:
             {"when": said, "tool_calls": [call], "then": "Done."},
         ]
     )
-    made = world.api("POST", "/api/sessions", json={"folders": [str(folder)]})
-    assert made.status_code == 200, made.text
-    session = made.json()["id"]
-    mode = world.api("PUT", f"/api/chat/permissions/{session}", json={"mode": "auto"})
-    assert mode.status_code == 200, mode.text
+    session = session or _auto_chat(world, folder)
     return ask_ui(world, f"{said} please", decide, session)
 
 
@@ -483,6 +489,90 @@ def test_auto_asks_once_about_a_place_outside_the_chat_folder(backend):
         assert len(turn.prompts) == 1, turn.prompts
         assert "Old Stuff" in str(turn.prompts[0]), turn.prompts
     assert list(outside.iterdir()) == []
+
+
+def test_a_command_gets_one_card_for_every_place_it_reaches(backend):
+    """Once opens the places for that run, "always" for the chat, a no for neither."""
+    world = backend
+    if world.harness != "gaiacpp":
+        pytest.skip("gaiapy asks about each place itself")
+    root = world.outside / _marker("places")
+    chat, one, two = root / "Harbor Coffee", root / "Old Stuff", root / "Third Place"
+    for folder in (chat, one, two):
+        folder.mkdir(parents=True)
+    (one / "a.txt").write_text("from one", encoding="utf-8")
+
+    def copy(name, extra=""):
+        line = f'cp "{one.as_posix()}/a.txt" "{two.as_posix()}/{name}"{extra}'
+        return shell_call(world.harness, line)
+
+    def answered(call, answer, session):
+        turn = _auto_turn(world, chat, call, lambda _: answer, session)
+        for prompt in turn.prompts:
+            assert prompt["tool"] == "run_shell_command", prompt
+            named = str(prompt["args"]["_places"])
+            assert "Old Stuff" in named and "Third Place" in named, prompt
+            # An app that predates the list still shows the places, and Auto still asks.
+            assert "Old Stuff" in prompt["args"]["_risk_note"], prompt
+            assert prompt["always_scope"] == "these places", prompt
+        return len(turn.prompts)
+
+    session = _auto_chat(world, chat)
+    local = " && curl -s http://127.0.0.1:9/"  # a second reason to ask
+    assert answered(copy("no.txt", local), False, session) == 1
+    assert answered(copy("once.txt"), True, session) == 1
+    assert answered(copy("again.txt"), True, session) == 1, "once opened it for good"
+    assert answered(copy("kept.txt"), "always", session) == 1
+    assert answered(copy("after.txt"), True, session) == 0, "the chat's yes was lost"
+    made = {p.name for p in two.iterdir()}
+    assert made == {"once.txt", "again.txt", "kept.txt", "after.txt"}
+    assert answered(copy("other.txt"), False, _auto_chat(world, chat)) == 1
+
+
+def test_a_commands_card_never_keeps_a_system_or_credential_folder(backend):
+    world = backend
+    if world.harness != "gaiacpp":
+        pytest.skip("gaiapy asks about each place itself")
+    root = world.outside / _marker("kept")
+    chat, plain = root / "Harbor Coffee", root / "Old Stuff"
+    chat.mkdir(parents=True)
+    plain.mkdir()
+    home = Path(world.env()["USERPROFILE" if os.name == "nt" else "HOME"])
+    system = "C:/Windows/gaia-x" if os.name == "nt" else "/opt/../root/gaia-x"
+    for place in (home / ".ssh" / "x", home, system):
+        at = Path(place).as_posix()
+        line = f'mkdir -p "{plain.as_posix()}/new" "{at}"'
+        turn = _auto_turn(world, chat, shell_call(world.harness, line), lambda _: False)
+        assert len(turn.prompts) <= 1, turn.prompts
+        for prompt in turn.prompts:
+            assert not prompt.get("always_scope"), prompt
+    assert list(plain.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a symlink needs admin on Windows")
+def test_a_yes_covers_only_the_places_its_card_listed(backend):
+    """A link pointed elsewhere while the card waits is asked about again."""
+    world = backend
+    if world.harness != "gaiacpp":
+        pytest.skip("gaiapy asks about each place itself")
+    root = world.outside / _marker("moved")
+    chat, one, two = root / "Harbor Coffee", root / "Old Stuff", root / "Third Place"
+    for folder in (chat, one, two):
+        folder.mkdir(parents=True)
+    link = chat / "link"
+    link.symlink_to(one, target_is_directory=True)
+
+    def decide(prompt):
+        if "Third Place" in str(prompt["args"]["_places"]):
+            return False
+        link.unlink()
+        link.symlink_to(two, target_is_directory=True)
+        return True
+
+    call = shell_call(world.harness, f'touch "{chat.as_posix()}/link/x.txt"')
+    turn = _auto_turn(world, chat, call, decide)
+    assert len(turn.prompts) == 2, turn.prompts
+    assert list(one.iterdir()) == list(two.iterdir()) == []
 
 
 @pytest.mark.parametrize("surface", SURFACES)

@@ -132,6 +132,7 @@ public:
         std::string grant;     // what "always" covers; "" when it isn't offered
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
         std::string landsAt;   // where a file_write or file_edit really lands, links followed; "" when that can't be told
+        std::vector<std::string> places;  // what a command reaches outside the folders
     };
     const FileCard& fileCard() const { return fileCard_; }
     /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
@@ -781,6 +782,17 @@ private:
     unsigned long long cardStep_ = 0;                // the step the two lists below belong to
     std::vector<json> listedYes_;                    // on a card the user allowed, not written yet
     std::vector<json> listedUnanswered_;             // on a card nobody answered
+    /// A command and the places it reaches outside the folders: listed on its card, open only while it runs.
+    struct OutsideCommand {
+        std::string command;
+        std::vector<std::string> places;
+        bool allowed = false;  // the user said yes to all of them; nothing opens without it
+    } outsideCommand_;
+    std::function<std::shared_ptr<const Workspace>(const std::string& command, bool strict)> shellScope_;
+    /// The first place `command` reaches outside the folders and outsideCommand_'s places, by both shell checks.
+    Workspace::Outside judgeOutside(const std::string& command, ShellJudgement& judged);
+    std::string outsidePlacesNote(const std::string& tool) const;
+    ToolConfirmResult putCommandCard(const json& args, const ToolConfirmCallback& ask);
     bool cardsShown() const;
     bool refusedThisTurn(const std::string& path) const;
     bool madeHere(const std::string& target) const;

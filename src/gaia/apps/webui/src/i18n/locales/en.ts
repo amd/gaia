@@ -2208,6 +2208,8 @@ export const enMessages = {
     // The permission prompt above the composer
     'prompt.allowOnce': 'Allow once',
     'prompt.allowForChat': 'Allow for this chat',
+    'prompt.allowPlaces': 'Allow these places for this chat',
+    'prompt.places': 'It reaches these places outside the chat\'s folders:',
     'prompt.alwaysAllow': 'Always allow {scope} in this chat',
     'prompt.alwaysAllowEverywhere': 'Always allow {scope} in every chat',
     'prompt.everywhere': 'Keep for every chat, even after GAIA restarts',

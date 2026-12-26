@@ -4326,7 +4326,7 @@ TEST_F(GaiacppSidecar, TheTurnLogMasksATokenInAToolsArguments) {
     EXPECT_NE(tool.value("args", "").find("path"), std::string::npos) << tool.dump();
 }
 
-TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
+TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderNamesItOnItsOwnCard) {
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {
         fs::path dir = fs::canonical(fs::current_path()) / ("gaiacpp-sidecar-out-" + std::to_string(std::random_device{}()));
@@ -4344,10 +4344,11 @@ TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
 
     Turn t(port_, queryBody("run-shell-out", "list it",
                             {{"session_id", "chat-shell-out"}, {"allowed_paths", json::array({work_.string()})}}));
-    auto card = t.waitEvent(isFolderCard);
-    ASSERT_TRUE(card) << "no folder card: " << t.describe();
-    EXPECT_EQ((*card)["args"].value("path", ""), outside.string()) << card->dump();
-    EXPECT_EQ((*card)["args"].value("kind", ""), "folder") << card->dump();
+    auto card = t.waitEvent([](const json& e) { return e.value("type", "") == "needs_confirmation"; });
+    ASSERT_TRUE(card) << "no card: " << t.describe();
+    EXPECT_EQ(card->value("action", ""), "bash_execute") << card->dump();
+    EXPECT_EQ((*card)["prompt_context"]["places"], json::array({outside.string()})) << card->dump();
+    EXPECT_EQ(card->value("always_scope", ""), "these places") << card->dump();
     auto allow = decide("run-shell-out", "allow", (*card)["confirm_id"].get<std::string>());
     ASSERT_TRUE(allow);
     ASSERT_EQ(allow->status, 200) << allow->body;

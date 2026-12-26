@@ -15,6 +15,7 @@
 
 #include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
+#include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 
@@ -141,6 +142,13 @@ bool GaiaAgent::holdsOnlyOurs(const std::string& folder) const {
 }
 
 namespace {
+// Never a system, credential, hidden or broad folder: those are allowed one command at a time.
+bool mayStayOpen(const std::string& place) {
+    const fs::path at = fs::u8path(place);
+    return credentialFileReason(place).empty() &&
+           !FileIOTools::offerableFolder(isFile(place) ? place : (at / "x").u8string()).empty();
+}
+
 // Whether `command` seems only to look at files. It decides where the model is pointed, never what may run.
 bool onlyLooks(const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
                const Workspace& ws) {
@@ -284,6 +292,68 @@ bool GaiaAgent::opensReads(const std::string& target) {
     return allowed;
 }
 
+Workspace::Outside GaiaAgent::judgeOutside(const std::string& command, ShellJudgement& judged) {
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    const Workspace::Outside named =
+        shellScope_(command, false)->judgeCommand(command, !BashTools::detectShell().empty(), session.cwd());
+    if (!named.refusal.empty()) return named;
+    // What the command reaches once the shell has expanded and resolved its words.
+    returnShellInside(*workspace_, session);
+    judged = judgeShell(command, shellScope_(command, false).get());
+    if (judged.outsideWord.empty()) return {};
+    if (!judged.refusal.empty()) return {judged.refusal, ""};
+    return {workspace_->outsideRefusal(judged.outsideWord, judged.outsideWhy), judged.outsidePath};
+}
+
+std::string GaiaAgent::outsidePlacesNote(const std::string& tool) const {
+    if (tool != "bash_execute" || outsideCommand_.places.empty()) return "";
+    std::string note = "This command reaches outside this chat's folders:";
+    for (const auto& place : outsideCommand_.places) note += (note.back() == ':' ? " `" : ", `") + nativePath(place) + "`";
+    return note + ".";
+}
+
+// One card for the command and every place it reaches: open for this run, or for the chat.
+ToolConfirmResult GaiaAgent::putCommandCard(const json& args, const ToolConfirmCallback& ask) {
+    const std::string note = argOf(args, "_risk_note"), others = note.substr(outsidePlacesNote("bash_execute").size());
+    std::vector<std::string>& places = outsideCommand_.places;
+    for (;;) {
+        const std::vector<std::string> listed = places;
+        fileCard_ = {};
+        fileCard_.outside = true;
+        if (std::all_of(listed.begin(), listed.end(), mayStayOpen)) fileCard_.grant = kPlacesGrant;
+        for (const auto& place : listed) fileCard_.places.push_back(nativePath(place));
+        json shown = args;
+        shown["_risk_note"] = outsidePlacesNote("bash_execute") + others;
+        const ToolConfirmResult answer = ask("bash_execute", shown);
+        if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) {
+            if (answer == ToolConfirmResult::DENY) {
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                for (const auto& place : listed) turnRefusedPaths_.insert(refusedPathKey(place));
+            }
+            outsideCommand_ = {};
+            return answer;
+        }
+        // A link can be pointed elsewhere while the card waits: the yes covers only what it listed.
+        places.clear();
+        bool more = false;
+        ShellJudgement judged;
+        for (;;) {
+            const std::string place = judgeOutside(outsideCommand_.command, judged).askPath;
+            if (place.empty() || std::find(places.begin(), places.end(), place) != places.end()) break;
+            more = more || std::find(listed.begin(), listed.end(), place) == listed.end();
+            places.push_back(place);
+        }
+        if (more) continue;
+        if (answer == ToolConfirmResult::ALWAYS_ALLOW && !fileCard_.grant.empty()) {
+            for (const auto& place : places) workspace_->addRoot(place);
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            openedFolders_.insert(openedFolders_.end(), places.begin(), places.end());
+        }
+        outsideCommand_.allowed = true;
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
+}
+
 ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
     if (outsideFile_ && outsideFile_->answered) return ToolConfirmResult::ALLOW_ONCE;
     const bool outside = outsideFile_.has_value();
@@ -294,6 +364,7 @@ ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args,
         ~Asking() { card = {}; }
     } asking{fileCard_};
     approvedTarget_ = target;  // the tool is held to it when it runs
+    if (!outsidePlacesNote(tool.name).empty()) return putCommandCard(args, ask);
     if (!workspace_ || tool.name != "file_write" || !plainWrite(args) || !(outside || cardsShown())) {
         fileCard_.landsAt = target;
         return ask(tool.name, args);

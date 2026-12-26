@@ -973,6 +973,18 @@ void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provi
     readOnly_ = std::move(provider);
 }
 
+std::shared_ptr<const Workspace> Workspace::with(const std::vector<std::string>& places) const {
+    auto view = std::make_shared<Workspace>(roots());
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        view->readOnly_ = readOnly_;
+        view->readOnlyRoots_ = readOnlyRoots_;
+        view->remedy_ = remedy_;
+    }
+    for (const auto& place : places) view->addRoot(place);
+    return view;
+}
+
 std::shared_ptr<const Workspace> Workspace::forReading() const {
     std::vector<std::string> roots;
     std::function<std::vector<std::string>()> provider;

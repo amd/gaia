@@ -1210,6 +1210,14 @@ private:
         }
     }
 
+    // A chat with no folder of its own works in the folder the user just allowed, as on the Python agent.
+    // Only one the user was asked about: full access opens places nobody chose to work in.
+    // Not when the model already moved the shell: it stays where it went.
+    static bool mayAdopt(const Session& s, const std::string& path) {
+        return !s.bypass.load() && s.adoptedFolder.empty() && isDefaultChatFolder(s.shellDir) && s.shell &&
+               samePlace(s.shell->cwd(), s.shellDir) && adoptableFolder(path);
+    }
+
     // The folder card: true when this chat may now use `path`. Runs on the turn's thread.
     bool askForPath(Session& s, const std::string& path) {
         // Full access opens outside paths without asking, as it does on the Python agent.
@@ -1227,11 +1235,7 @@ private:
             if (!granted) s.declined.insert(path);
         }
         if (granted) s.approved.insert(path);
-        // A chat with no folder of its own works in the folder the user just allowed, as on the Python agent.
-        // Only one the user was asked about: full access opens places nobody chose to work in.
-        // Not when the model already moved the shell: it stays where it went.
-        if (granted && !s.bypass.load() && s.adoptedFolder.empty() && isDefaultChatFolder(s.shellDir) &&
-            s.shell && samePlace(s.shell->cwd(), s.shellDir) && adoptableFolder(path)) {
+        if (granted && mayAdopt(s, path)) {
             std::error_code ec;
             fs::current_path(fs::u8path(path), ec);
             if (ec) {
@@ -1287,6 +1291,8 @@ private:
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
+        // One card covers the command and its places, so it gives both reasons.
+        if (!card.places.empty() && !unchecked.empty()) riskNote += " " + unchecked;
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
         if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !needsPersonToApprove(tool)) {
             return ToolConfirmResult::ALLOW_ONCE;
@@ -1403,6 +1409,7 @@ private:
         if (!card.landsAt.empty() && tool != kWriteFilesPrompt && card.landsAt != args.value("path", "")) {
             ev["prompt_context"]["file_path"] = card.landsAt;
         }
+        if (!card.places.empty()) ev["prompt_context"]["places"] = card.places;
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         if (tool == "web_fetch") {
             const std::string note = forwardingNote(args.value("url", ""));
@@ -1452,6 +1459,13 @@ private:
         if (d == "always_changes" && !card.changes.empty()) {
             s.agent->coverChanges();
             return ToolConfirmResult::ALWAYS_ALLOW;
+        }
+        if (d == "always" && !key.empty()) {
+            for (const auto& place : card.places) {
+                s.approved.insert(place);
+                // From the next turn: the command the card shows still runs where it says.
+                if (mayAdopt(s, place)) s.adoptedFolder = place;
+            }
         }
         if (d == "always" || d == "always_changes") {
             if (d == "always" && !key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;

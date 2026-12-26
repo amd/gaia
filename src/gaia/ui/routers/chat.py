@@ -614,7 +614,11 @@ async def _confirm_relayed_tool(
 
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.sidecar import grants as relayed_grants
-    from gaia.ui.sidecar.native_tools import is_changes_scope, is_chat_only_scope
+    from gaia.ui.sidecar.native_tools import (
+        PLACES_SCOPE,
+        is_changes_scope,
+        is_chat_only_scope,
+    )
 
     always = request.always and request.approved
     changes = always and request.changes
@@ -699,7 +703,8 @@ async def _confirm_relayed_tool(
     if run is not None:
         run.resolve_permission(request.confirm_id, approved=request.approved)
     # A lasting read answer is a grant the agent keeps; it opens no path of its own.
-    if request.approved and not always:
+    # A command's places are the reverse: only the lasting answer opens them.
+    if request.approved and always == (scope == PLACES_SCOPE):
         for path in path_access:
             session_environment.note_approved_path(request.session_id, path)
     if always:
