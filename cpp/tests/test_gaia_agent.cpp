@@ -6874,6 +6874,14 @@ struct ScopedSearchUrl {
 }  // namespace
 
 TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
     httplib::Server srv;
     std::string lastBody;
     std::atomic<int> hits{0};

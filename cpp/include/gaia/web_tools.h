@@ -168,6 +168,13 @@ public:
     /// Tests: replace the seconds between two tries of a search that was turned away; -1 restores them.
     static void setSearchRetryForTests(std::chrono::milliseconds gap);
 
+    /// Tests: jump the clock past each wait of a search instead of spending it. Either call starts
+    /// from no time skipped, so forget the cooldowns too.
+    static void skipSearchWaitsForTests(bool skip);
+
+    /// Tests: how much waiting was skipped.
+    static std::chrono::milliseconds searchWaitSkippedForTests();
+
     /// Tests: space the searches of every site this far apart; below 0
     /// restores the default, which spaces DuckDuckGo's only.
     static void setSearchIntervalForTests(std::chrono::milliseconds interval);
