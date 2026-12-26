@@ -66,15 +66,15 @@
 
 .settings-nav-item.is-active {
     background: var(--bg-card);
-    box-shadow: 0 1px 2px #180f041c, 0 4px 9px -5px #180f0426;
+    box-shadow: var(--shadow-sm);
     color: var(--text-primary);
     font-weight: var(--fw-title);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-    .settings-dialog { animation: settings-open 190ms cubic-bezier(.18,.78,.28,1); }
-    .settings-nav-item { transition: background-color 140ms ease, box-shadow 140ms ease; }
-    .settings-nav-item.is-active .settings-nav-icon { animation: settings-seat 220ms ease-out; }
+    .settings-dialog { animation: settings-open var(--duration) var(--ease); }
+    .settings-nav-item { transition: background-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease); }
+    .settings-nav-item.is-active .settings-nav-icon { animation: settings-seat var(--duration) var(--ease); }
 }
 
 @keyframes settings-open {

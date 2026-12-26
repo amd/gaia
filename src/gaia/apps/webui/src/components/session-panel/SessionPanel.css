@@ -702,9 +702,9 @@
     border: 1px solid var(--border);
     font-size: var(--fs-label);
 }
-.sd-slide { box-shadow: 0 1px 2px #160e0326, 0 6px 10px -7px #160e0345; }
+.sd-slide { box-shadow: var(--shadow-sm); }
 @media (prefers-reduced-motion: no-preference) {
-    .sd-slide:last-of-type { animation: slide-arrive 210ms ease-out; }
+    .sd-slide:last-of-type { animation: slide-arrive var(--duration) var(--ease); }
 }
 @keyframes slide-arrive {
     from { opacity: .6; translate: 0 -9px; }

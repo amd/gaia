@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useRef, useState, type PointerEvent } from 'react';
-import { prefersReducedMotion } from '../utils/motion';
+import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { ArrowUpRight, ChefHat, Code, FileText, History, ListChecks, Mail, Receipt, ScrollText, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import './StartCards.css';
@@ -140,7 +140,7 @@ export function TryChips({ cards = [], onPick, disabled, pending = false }: TryC
         });
         if (!cancelled && !prefersReducedMotion() && button.animate) {
             button.animate([{ translate: `${remaining}px -8px` }, { translate: '0 0' }],
-                { duration: 215, easing: 'cubic-bezier(.2,.9,.32,1.1)' });
+                { duration: durationMs('--duration'), easing: getComputedStyle(button).getPropertyValue('--ease-spring').trim() });
         }
     }
 

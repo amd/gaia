@@ -131,7 +131,7 @@
     overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: no-preference) {
-    .changes-review, .sp-git-dialog { animation: review-enter 180ms ease-out; }
+    .changes-review, .sp-git-dialog { animation: review-enter var(--duration) var(--ease); }
 }
 @keyframes review-enter {
     from { opacity: .5; translate: 0 7px; }

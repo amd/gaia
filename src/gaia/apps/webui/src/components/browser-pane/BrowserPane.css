@@ -107,8 +107,8 @@
 
 /* Animate only the chrome. WebContentsView remains at the measured bounds. */
 @media (prefers-reduced-motion: no-preference) {
-    .bp-toolbar { animation: reveal-tools 190ms ease-out; }
-    .bp-tab { transition: background-color 130ms ease, box-shadow 130ms ease; }
+    .bp-toolbar { animation: reveal-tools var(--duration) var(--ease); }
+    .bp-tab { transition: background-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease); }
 }
 
 @keyframes reveal-tools {
