@@ -4939,7 +4939,7 @@ constexpr SectionEntry kSections[] = {
          "Ask a question, or type /help for what else this can do.\n"
          "\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\n"
          "\342\224\203 Ask anything... (Enter to send, Ctrl+C to quit)\n"
-         "  \342\227\217 agent gaia v0.2.0 connected                                     Ctrl+C quit\n"
+         "  \342\227\217 agent gaia connected                \342\217\265\342\217\265 accept edits (shift+tab) \302\267 Ctrl+C quit\n"
          "```\n"
          "\n"
          "The first screen suggests up to four things to try, one per skill the agent\n"
@@ -5239,6 +5239,7 @@ constexpr SectionEntry kSections[] = {
          "| `/full-access off` | Turn full access off for this session |\n"
          "| `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |\n"
          "| `/full-access never` | Stop it coming back on future launches |\n"
+         "| `/trust` | Trust the project you started GAIA in: files are saved without asking, now and next time, and GAIA can use its instructions and skills. The same as `gaia trust add` |\n"
          "| `/workspace` | Turn workspace mode on for this session: allow eligible edits in the folder you started GAIA in |\n"
          "| `/workspace off` | Turn it off for this session |\n"
          "| `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |\n"
@@ -5486,31 +5487,35 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- the `ask_mode` setting is on (`gaia config set ask_mode true`)\n"
          "- you started it in your home folder or a drive root\n"
-         "- the folder is a code project you haven't trusted. `gaia trust add` trusts it,\n"
-         "  which also lets GAIA read the project's own instructions\n"
+         "- the folder is a code project you haven't trusted. Type `/trust` to trust it: the\n"
+         "  session switches to `accept edits` right away, later ones start in it, and GAIA\n"
+         "  can use the project's own instructions and skills. `gaia trust forget` undoes it\n"
          "- GAIA runs through the background service, which has no `accept edits`\n"
          "\n"
          "`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you\n"
-         "pick stays for the session, also when the agent restarts:\n"
-         "\n"
-         "| Mode | What asks first |\n"
-         "|---|---|\n"
-         "| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
-         "| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
-         "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
-         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |",
+         "pick stays for the session, also when the agent restarts:",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
+     "| Mode | What asks first |\n"
+         "|---|---|\n"
+         "| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
+         "| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
+         "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
+         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |\n"
+         "\n"
+         "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
          "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
          "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
          "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
          "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
-         "on every frame.\n"
-         "\n"
-         "Commands that are asked about every time, such as\n"
+         "on every frame.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
+     "Commands that are asked about every time, such as\n"
          "`gh auth token`, `git push` or a `git` option that hides a script, still ask in\n"
          "`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer\n"
          "covers them. An encoded PowerShell command, or\n"

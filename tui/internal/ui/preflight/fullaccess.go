@@ -101,7 +101,11 @@ func editConfigDoc(edit func(doc map[string]any) error) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("cannot locate ~/.gaia/config.json (no home directory)")
 	}
+	return editDoc(path, edit)
+}
 
+// editDoc is editConfigDoc for any JSON file GAIA's programs share.
+func editDoc(path string, edit func(doc map[string]any) error) (string, error) {
 	// Python's GaiaConfig.save_keys holds this same lock around its own
 	// read-modify-write, so the two writers take turns instead of each
 	// merging into a stale copy and dropping the other's keys.

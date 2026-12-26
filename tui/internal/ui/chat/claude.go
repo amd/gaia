@@ -52,6 +52,7 @@ func (m ChatModel) applyLaunchClaude() ChatModel {
 		Content: "Launched with --use-claude: " + m.agentName + " runs on " +
 			claudeLaunchName(m.launchClaudeModel) +
 			", not the local backend — this conversation is sent to Anthropic.",
+		Startup: true,
 	})
 	return m
 }
