@@ -595,6 +595,10 @@ def redirecting():
         other, refused = sites["other"].url, sites["refused"].url
         if path.startswith("/ahead/") or path.startswith("/rules-"):
             return _speculative_page(path.removeprefix("/ahead"), refused)
+        if path.startswith("/fetches-"):
+            url = "/to-refused" if path.endswith("redirected") else f"{refused}/page"
+            script = f'fetch("{url}", {{mode: "no-cors"}}).then(() => fetched = true)'
+            return 200, [], f'<a href="{url}">go</a><script>{script}</script>'
         if path.startswith("/count"):
             n = int(path[len("/count") :])
             if n:
@@ -802,12 +806,8 @@ def _speculative_page(path, refused):
     elif kind in ("prefetch", "prerender"):
         head = f'<script type="speculationrules">{rules}</script>'
     else:
-        rel = {
-            "link-prerender": 'rel="prerender"',
-            "link": 'rel="prefetch"',
-            "link-document": 'rel="prefetch" as="document"',
-        }[kind]
-        head = f'<link {rel} href="{url}">'
+        assert kind == "link-prerender"
+        head = f'<link rel="prerender" href="{url}">'
     return 200, headers, f'{head}<title>Ahead</title><a href="{url}">go</a>'
 
 
@@ -822,24 +822,24 @@ def test_a_page_cannot_have_a_refused_address_loaded_ahead(redirecting, name):
     assert refused.connections == 0
 
 
-@pytest.mark.parametrize("kind", ["link", "link-document"])
 @pytest.mark.parametrize("target", ["direct", "redirected"])
-def test_a_click_is_screened_when_the_answer_is_already_cached(
-    redirecting, kind, target
-):
+def test_a_click_is_screened_when_the_answer_is_already_cached(redirecting, target):
     driver, home, _other, refused = redirecting
-    snap = driver.goto(f"{home.url}/ahead/{kind}-{target}")
-    deadline = time.monotonic() + 30
-    while not refused.requests and time.monotonic() < deadline:
-        driver._submit(lambda: driver._page.wait_for_timeout(100))
-    driver._submit(lambda: driver._page.wait_for_timeout(1000))
-    assert [r["path"] for r in refused.requests] == ["/page"]  # now in the cache
+    # A page's own fetch, as a browser may skip a prefetch it is only hinted at.
+    snap = driver.goto(f"{home.url}/fetches-{target}")
+    driver._submit(lambda: driver._page.wait_for_function("window.fetched"))
+    assert [r["path"] for r in refused.requests] == ["/page"]
 
     driver._last_blocked = None
     after = _click_named(driver, snap, "go")
 
     assert driver._last_blocked == f"{refused.url}/page"
     assert "REFUSED-BODY" not in after["text"]
+
+    # Unscreened, the same click shows the page without asking for it again.
+    driver._allow_navigation = lambda url: True
+    snap = driver.goto(f"{home.url}/fetches-{target}")
+    assert "REFUSED-BODY" in _click_named(driver, snap, "go")["text"]
     assert len(refused.requests) == 1
 
 
