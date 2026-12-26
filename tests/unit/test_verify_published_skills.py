@@ -130,10 +130,15 @@ def test_an_unreachable_hub_fails_loudly(tmp_path, skills_dir):
     def unreachable(_url):
         raise ConnectionError("hub is down")
 
-    with pytest.raises(SkillHubError, match="Could not reach"):
+    with pytest.raises(SkillHubError) as exc:
         vps.run(
             skills_dir,
             "https://nope.test",
             fetcher=unreachable,
             cache_path=tmp_path / "absent-cache.json",
         )
+    message = str(exc.value)
+    assert "download server is unreachable" in message
+    assert "no offline copy" in message
+    assert "GAIA_HUB_URL" in message and "https://nope.test" in message
+    assert "hub is down" in message
