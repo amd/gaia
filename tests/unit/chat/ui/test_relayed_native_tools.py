@@ -81,6 +81,20 @@ def test_a_held_back_tool_reads_as_itself_not_as_its_wrapper():
     assert start["tool"] == result["tool"] == "create_automation"
     assert handler.started == ["create_automation"]
     assert result["summary"] == "Reminder set for tomorrow at 9:00"
+    # Its result is worded as if gaiacpp had run it directly.
+    offline = {"error": "Offline: didn't run web_fetch"}
+    call = {"name": "web_fetch", "arguments": {"url": "https://example.com"}}
+    handler = _relay(
+        {"type": "tool_call", "run_id": "r1", "tool": "call_tool", "args": call},
+        {
+            "type": "tool_result",
+            "run_id": "r1",
+            "tool": "call_tool",
+            "data": offline,
+        },
+    )
+    result = next(e for e in handler.events if e["type"] == "tool_result")
+    assert result["summary"] == native_result_summary("web_fetch", offline)
     # A name gaiacpp words differently, and wrappers that name no tool.
     inner = {"name": "file_read", "arguments": {"path": "a.txt"}}
     assert as_flagship_call("call_tool", inner) == ("read_file", {"file_path": "a.txt"})

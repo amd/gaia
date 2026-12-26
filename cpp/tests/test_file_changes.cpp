@@ -294,6 +294,7 @@ TEST(FilesPythonSaves, NamesWhatPlainCodeSavesAndGivesUpOnTheRest) {
     EXPECT_EQ(saves("python -c \"import importlib.util; print('OK' if importlib.util.find_spec('openpyxl') else 'MISSING')\""), none);
     EXPECT_EQ(saves("python -c \"\nimport openpyxl\nwb = openpyxl.load_workbook(r'C:\\Docs\\b.xlsx', data_only=True)\nfor ws in wb.worksheets:\n    print(ws.title)\n\""), none);
     EXPECT_EQ(saves("python -c \"import csv, json as j; print(len(list(csv.reader(open('a.csv', encoding='utf-8')))))\""), none);
+    EXPECT_EQ(saves("python -c \"from pypdf import PdfReader; print(len(PdfReader('a.pdf').pages))\""), none);
     EXPECT_EQ(saves("python << 'EOF'\nfrom openpyxl import Workbook\nfrom openpyxl.styles import Font\nwb = Workbook()\npath = r'C:\\Docs\\b.xlsx'\nwb.save(path)\nwb.save('copy.xlsx')\nEOF"),
               (std::vector<std::string>{"C:\\Docs\\b.xlsx", "copy.xlsx"}));
     for (const char* c : {"python -c \"import os; os.remove('a')\"", "python -c \"import json, shutil\"",
@@ -306,6 +307,11 @@ TEST(FilesPythonSaves, NamesWhatPlainCodeSavesAndGivesUpOnTheRest) {
                           "python -c \"import openpyxl as o; s = o.Workbook().save; s('a')\"",
                           "python -c \"import json; json.dump({}, f)\"", "python tidy.py", "node -e \"1\"",
                           "python -c \"import csv; csv.writer(f).writerow([1])\"", "python -c \"print($(rm a))\"",
+                          "python - <<'EOF'\nfrom pypdf import PdfWriter\nwith PdfWriter('merged.pdf') as w:\n    w.append('a.pdf')\nEOF",
+                          "python -c \"import pdfplumber; pdfplumber.repair('a.pdf', outfile='b.pdf')\"",
+                          "python - <<'EOF'\nimport openpyxl as o\np = 'a'\np += '.xlsx'\no.Workbook().save(p)\nEOF",
+                          "python - <<'EOF'\nimport openpyxl as o\np = 'a.xlsx'\nfor p in names:\n    o.Workbook().save(p)\nEOF",
+                          "python - <<'EOF'\nimport openpyxl as o\np = 'a.xlsx'\np, n = names\no.Workbook().save(p)\nEOF",
                           "python -c \"print('`rm a`')\"", "python -c \"import json, \\\n os; os.system(c)\"",
                           "python -c \"import importlib.util as u; u.spec_from_file_location('a', 'a.py').loader.exec_module(m)\""}) {
         EXPECT_FALSE(saves(c)) << c;

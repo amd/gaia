@@ -116,17 +116,18 @@ _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
 NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_search"}
 
 
-def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
-    """*tool* and *args* under the flagship's names; unchanged for any other tool.
-
-    A held-back tool run through ``call_tool`` is that tool, not the wrapper.
-    """
+def unwrap_call_tool(tool: str, args: Any) -> Tuple[str, Any]:
+    """The held-back tool gaiacpp's ``call_tool`` ran, with its arguments; any other call unchanged."""
     if tool == "call_tool" and isinstance(args, dict):
         inner, inner_args = args.get("name"), args.get("arguments")
         if isinstance(inner, str) and inner and inner != tool:
-            return as_flagship_call(
-                inner, inner_args if isinstance(inner_args, dict) else {}
-            )
+            return inner, inner_args if isinstance(inner_args, dict) else {}
+    return tool, args
+
+
+def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
+    """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    tool, args = unwrap_call_tool(tool, args)
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)

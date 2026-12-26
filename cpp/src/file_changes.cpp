@@ -346,7 +346,7 @@ std::optional<std::vector<std::string>> filesPythonSaves(const std::string& comm
         "calendar", "collections", "csv", "datetime", "decimal", "docx", "functools", "importlib", "itertools", "json",
         "math", "openpyxl", "pdfplumber", "pptx", "pypdf", "re", "statistics", "string", "sys", "textwrap", "time"};
     static const std::regex risky(
-        R"re(__|\$\(|`|\b(?:os|system|exec\w*|eval|compile|vars|globals|locals|getattr|import_module|load_module|modules|write\w*|dump|remove|unlink|rename|extract\w*)\b)re");
+        R"re(__|\$\(|`|\b(?:os|system|exec\w*|eval|compile|vars|globals|locals|getattr|import_module|load_module|modules|write\w*|dump|remove|unlink|rename|extract\w*|repair|outfile|\w*[Ww]riter|\w*[Mm]erger)\b)re");
     static const std::regex opens(R"re(\bopen\b)re");
     static const std::regex reads(
         R"re(\bopen\([^(),]{1,300}(?:,\s*['"][rbt]{1,2}['"])?(?:,\s*(?:encoding|newline|errors)\s*=\s*['"][^'"]{0,20}['"])*\s*\))re");
@@ -371,10 +371,16 @@ std::optional<std::vector<std::string>> filesPythonSaves(const std::string& comm
         std::string raw = (*m)[1].str(), file = (*m)[3].str();
         if ((*m)[4].matched) {
             // `path = r"C:\x.xlsx"`, then save(path): the name must be given its value once, in full.
-            const std::string name = "\\b" + (*m)[4].str() + "\\s*=";
+            const std::string word = "\\b" + (*m)[4].str(), name = word + "\\s*=";
             const std::regex given(name + R"re(\s*(r?)(['"])([^'"\n]{1,300})\2\s*(?:[;\n]|$))re");
             std::smatch value;
-            if (count(std::regex(name)) != 1 || !std::regex_search(command, value, given)) return std::nullopt;
+            // `for path in`, `as path`, `path += x` and `path, n = f()` would each make it name another file.
+            const std::regex rebound("\\b(?:for|as|global)\\s[^\\n:]*" + word + "\\b|" + word +
+                                     "\\s*(?:[-+*/%|&@:]+=|,[^\\n()=]*=[^=])");
+            if (count(std::regex(name)) != 1 || std::regex_search(command, rebound) ||
+                !std::regex_search(command, value, given)) {
+                return std::nullopt;
+            }
             raw = value[1].str();
             file = value[3].str();
         }
