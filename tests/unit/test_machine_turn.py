@@ -73,6 +73,29 @@ def test_waits_for_a_running_eval_then_takes_its_turn(turn, monkeypatch):
     assert waited >= 0.5
 
 
+@pytest.mark.parametrize("run", ["machine_turn", "eval"])
+def test_a_waiting_run_reading_the_holder_file_does_not_keep_the_lock(
+    turn, monkeypatch, run
+):
+    """Windows refuses to delete a file that another process is reading."""
+    monkeypatch.setattr(eval_lock, "stay_awake", lambda required=True: _null())
+    unlink = Path.unlink
+
+    def being_read(path, *args, **kwargs):
+        if path == turn.HOLDER_FILE:
+            raise PermissionError(32, "being used by another process", str(path))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", being_read)
+    if run == "machine_turn":
+        code = turn.main(["--", sys.executable, "-c", "import sys; sys.exit(7)"])
+        assert code == 7
+    else:
+        with eval_lock.exclusive_eval("this session's eval"):
+            pass
+    assert _lock_is_free(turn)
+
+
 def test_gives_up_after_the_timeout_naming_the_holder(turn, capsys):
     import os
 

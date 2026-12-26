@@ -48,6 +48,18 @@ def _holder_description() -> str:
     return f"PID {holder.get('pid')} (`{holder.get('command')}`, started {started})"
 
 
+def release_eval_lock(fd: int) -> None:
+    """Give up the lock held on *fd*, whatever happens to the holder file."""
+    try:
+        HOLDER_FILE.unlink(missing_ok=True)
+    except PermissionError:
+        # Windows won't delete it while a waiting run reads it; the next holder overwrites it.
+        pass
+    finally:
+        unlock(fd)
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def _sleep_watch(command: str):
     """Fail the run if the machine was suspended while it ran.
@@ -125,6 +137,4 @@ def exclusive_eval(command: str):
         with stay_awake(required=True), _sleep_watch(command):
             yield
     finally:
-        HOLDER_FILE.unlink(missing_ok=True)
-        unlock(fd)
-        os.close(fd)
+        release_eval_lock(fd)

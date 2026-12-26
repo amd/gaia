@@ -32,12 +32,13 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
-from gaia.daemon.lock import try_lock, unlock  # noqa: E402
+from gaia.daemon.lock import try_lock  # noqa: E402
 from gaia.eval.eval_lock import (  # noqa: E402
     BYPASS_ENV,
     HOLDER_FILE,
     LOCK_FILE,
     _holder_description,
+    release_eval_lock,
 )
 
 TIMED_OUT = 124
@@ -167,9 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         env = {**os.environ, BYPASS_ENV: "1"}
         return _run_to_completion(command, env)
     finally:
-        HOLDER_FILE.unlink(missing_ok=True)
-        unlock(fd)
-        os.close(fd)
+        release_eval_lock(fd)
 
 
 if __name__ == "__main__":
