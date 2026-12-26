@@ -1880,6 +1880,18 @@ _BASE_RATES = re.compile(
 )
 
 
+def _has_rate_label(prefix: str) -> bool:
+    """A heading can give the target or instructions after the word 'rates'."""
+    if _RATE_LABEL.search(prefix):
+        return True
+    heading, colon, gap = prefix.rpartition(":")
+    if not colon or not _NEXT_RATE_LINE.fullmatch(gap):
+        return False
+    # Don't carry "find rates" over to a separate "Invoice totals:" heading.
+    title = re.split(r"[.!?;:\r\n]", heading)[-1]
+    return bool(re.search(r"\brates?\b", title, re.I))
+
+
 def _rate_instruction(
     prefix: str, first: str, many: bool, request: bool, ends: bool
 ) -> bool:
@@ -1917,7 +1929,7 @@ def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, fl
         prefix = text[previous_end : first.start()]
         # Only an explicit rate label extends over consecutive lines. A blank
         # line or a new heading ends the list before any invoice amounts.
-        labelled = _RATE_LABEL.search(prefix)
+        labelled = _has_rate_label(prefix)
         while following and (
             _NEXT_RATE.fullmatch(text, last.end(), following.start())
             or (
