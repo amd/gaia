@@ -1106,12 +1106,33 @@ size_t delimitedSettingEnd(View input, SettingLine& row, size_t pos, bool oneLin
     }
 }
 
-// The body of an INI/TOML section heading, or empty. A trailing comment doesn't end it.
+// Where a line's text starts, past the "- " of a list item.
+size_t nameColumn(View line) {
+    size_t pos = 0;
+    skipSettingSpace(line, pos);
+    while (pos + 1 < line.size() && line[pos] == '-' && settingSpace(line[pos + 1])) skipSettingSpace(line, ++pos);
+    return pos;
+}
+
+// The name in an INI/TOML section heading, or empty. Plain words only, since a list
+// opens with "[" too. A trailing comment doesn't end it.
 View sectionHeading(View line) {
-    const View body = trimSetting(line, " \t");
-    const View header = trimSetting(body.substr(0, body.find_first_of("#;")), " \t");
-    if (header.empty() || header.front() != '[' || header.back() != ']') return {};
-    return trimSetting(header, "[]");
+    const auto plain = [&](size_t i) {
+        return i < line.size() && (isWord(line[i]) || static_cast<unsigned char>(line[i]) >= 128 ||
+                                   line[i] == '.' || line[i] == '-');
+    };
+    size_t pos = 0;
+    skipSettingSpace(line, pos);
+    const auto open = pos;
+    while (pos < line.size() && line[pos] == '[') ++pos;
+    const auto first = pos;
+    while (plain(pos) || (pos > first && pos < line.size() && line[pos] == ' ' && plain(pos + 1))) ++pos;
+    const auto end = pos;
+    while (pos < line.size() && line[pos] == ']') ++pos;
+    if (first == open || end == first || pos == end) return {};
+    skipSettingSpace(line, pos);
+    if (pos < line.size() && line[pos] != '#' && line[pos] != ';') return {};
+    return line.substr(first, end - first);
 }
 
 // True when the line itself opens a secret, so no value runs on into it.
@@ -1392,6 +1413,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         return last;
     }
     const auto indent = first.text.find_first_not_of(" \t");
+    const auto column = nameColumn(first.text);
     const bool levelList = first.text[indent] != '-' && (value.empty() || value.substr(0, 2) == "# ");
     for (size_t pos = first.next; pos < input.size();) {
         const auto next = settingLine(input, pos);
@@ -1401,6 +1423,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         const View body = next.text.substr(level);
         const bool list = body == "-" || body.substr(0, 2) == "- ";
         if (level < indent || (level == indent && !(list && levelList))) break;
+        if (level <= column && body.front() != '-' && childSetting(body)) break;  // the list item's next setting
         if (last.next == first.next && trimSetting(value, " \t\"'").empty() && childSetting(body)) break;
         last = next;
         const Setting found = readSetting(next.text);
@@ -1420,7 +1443,9 @@ std::string redactConfigSecrets(const std::string& text) {
     const View input(masked);
     std::string out;
     out.reserve(input.size());
+    // After "- name: DB_PASSWORD" comes "value: ...", maybe past other settings.
     bool namesValue = false;
+    size_t labelColumn = 0;
     std::string group;
     size_t groupIndent = View::npos, childIndent = View::npos;
     for (size_t offset = 0; offset < input.size();) {
@@ -1437,6 +1462,7 @@ std::string redactConfigSecrets(const std::string& text) {
                 const auto section = lowerCopy(std::string(heading));
                 group = secretGroup(section) ? section : "";
                 groupIndent = childIndent = View::npos;  // INI/TOML section
+                namesValue = false;
                 out += line;
                 out += current.ending;
                 offset = current.next;
@@ -1455,8 +1481,13 @@ std::string redactConfigSecrets(const std::string& text) {
             groupIndent = line.find_first_not_of(" \t-");
             childIndent = View::npos;
         }
-        if (line.find_first_not_of(" \t") != View::npos) {
-            namesValue = (lower == "name" || lower == "key") && secretSettingName(trimSetting(value));
+        const bool labelLine = lower == "name" || lower == "key";
+        if (labelLine && secretSettingName(trimSetting(value))) {
+            namesValue = true;
+            labelColumn = nameColumn(line);
+        } else if (!body.empty() && View("#;!").find(body.front()) == View::npos) {
+            // Another name, the next list item or the end of this one.
+            if (labelLine || body.front() == '-' || indent < labelColumn) namesValue = false;
         }
         const bool present = !trimSetting(value).empty();
         if (secret && opensSettingMap(value)) {

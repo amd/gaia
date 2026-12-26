@@ -378,8 +378,17 @@ _INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
 #: What can quote a value; .env files also allow backticks.
 _VALUE_QUOTES = ('"', "'", "`")
 
-#: A TOML or INI section heading.
-_CONFIG_SECTION = re.compile(r"[ \t]*\[+([\w.\-]+)\]+[ \t]*(?:[#;].*)?$")
+#: A TOML or INI section heading: plain words only, since a list opens with "[" too.
+_CONFIG_SECTION = re.compile(
+    r"[ \t]*\[+([\w.\-\x80-\U0010ffff]+(?: [\w.\-\x80-\U0010ffff]+)*)\]+"
+    r"[ \t]*(?:[#;].*)?$"
+)
+#: What comes before a setting's name in a list: ``- password: x``.
+_ITEM_START = re.compile(r"[ \t]*(?:-[ \t]+)*")
+#: A line below a name that is a setting of its own, not more of a value.
+_CHILD_SETTING = re.compile(
+    r"(?:-[ \t]+)?[^ \t:=]+[ \t]*(?::(?:[ \t]|$)|=[ \t]*[^= \t])"
+)
 
 _SECRET_NAME = re.compile(
     r"(?:password|passwd|passphrase|pwd|secret|token|credential|requirepass|masterauth"
@@ -659,6 +668,7 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
     # A value goes on over the lines indented below its name, and YAML lets a
     # list start level with it.
     indent = len(line) - len(line.lstrip(" \t"))
+    name_column = _ITEM_START.match(line).end()  # past "- "
     level_list = value[:2] in ("", "# ") and line[indent : indent + 1] != "-"
     count, offset = 1, at
     while offset + 1 < len(lines):
@@ -672,10 +682,10 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
             below == indent and not (level_list and body[:2] in ("-", "- "))
         ):
             break
+        if below <= name_column and body[0] != "-" and _CHILD_SETTING.match(body):
+            break  # the list item's next setting
         if count == 1 and not value.strip(" \t\"'"):
-            if re.match(
-                r"(?:-[ \t]+)?[^ \t:=]+[ \t]*(?::(?:[ \t]|$)|=[ \t]*[^= \t])", body
-            ):
+            if _CHILD_SETTING.match(body):
                 return 1  # settings of their own, each judged by its name
         found = _config_setting(text)
         opened = found[1] if found else len(text) - len(body.lstrip("- \t"))
@@ -741,7 +751,8 @@ def redact_config_secrets(text: str) -> str:
         lines.pop()  # The regex also matches an empty string at EOF.
     out = []
     at = 0
-    names_next_value = False  # after "- name: DB_PASSWORD" comes "value: ..."
+    # After "- name: DB_PASSWORD" comes "value: ...", maybe past other settings.
+    names_next_value, label_column = False, 0
     group, group_indent, child_indent = "", 0, None  # the "api_keys:" it is below
     while at < len(lines):
         line, end = lines[at]
@@ -756,6 +767,7 @@ def redact_config_secrets(text: str) -> str:
                 name = section.group(1)
                 group, group_indent = name if _secret_group(name) else "", -1
                 child_indent = None
+                names_next_value = False
                 out.append(line + end)
                 at += 1
                 continue
@@ -775,10 +787,13 @@ def redact_config_secrets(text: str) -> str:
         if _secret_group(name) and not commented and value.strip(" \t") in ("", "{"):
             group, child_indent = name, None
             group_indent = len(line) - len(line.lstrip(" \t-"))
-        if line.strip(" \t"):
-            names_next_value = name.lower() in ("name", "key") and _secret_name(
-                value.strip(" \t\"',")
-            )
+        label_line = name.lower() in ("name", "key")
+        if label_line and _secret_name(value.strip(" \t\"';,")):
+            names_next_value, label_column = True, _ITEM_START.match(line).end()
+        elif body and body[0] not in "#;!":
+            # Another name, the next list item or the end of this one.
+            if label_line or body[0] == "-" or indent < label_column:
+                names_next_value = False
         present = value.strip(" \t\"';,") != ""
         plain = (
             present

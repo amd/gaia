@@ -1531,9 +1531,11 @@ constexpr SectionEntry kSections[] = {
          "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |\n"
          "\n"
          "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
-         "the values of settings named like a password, token or key before it indexes them.\n"
-         "The setting's name stays searchable. A secret under another name isn't recognized,\n"
-         "so keep files that hold real secrets out of the library.",
+         "the values of settings whose names end in a word such as `password`, `secret`,\n"
+         "`token` or `credential`, or in a key such as `api_key` or `private_key`, before it\n"
+         "indexes them. The setting's name stays searchable. A secret under another name, such\n"
+         "as `license_key`, isn't recognized, so keep files that hold real secrets out of the\n"
+         "library.",
      "",
      ""},
     {"agent_ui",
