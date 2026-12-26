@@ -379,3 +379,41 @@ def test_shards_must_be_complete_and_have_distinct_tensors(hub):
         cpu_placements(files)
     last.write_bytes(_gguf([("blk.1.helper.weight", (1024, 64), F16)]))
     assert cpu_placements(files) == ["^blk[.][0-9]+[.]helper[.]weight$=CPU"]
+
+
+@pytest.mark.parametrize(
+    "requested, listed", [("user.Foo", "Foo"), ("Foo", "user.Foo")]
+)
+def test_short_prompt_probe_uses_the_requested_checkpoint(
+    requested, listed, monkeypatch
+):
+    from tests.hardware import test_short_prompt_sizes as probe
+
+    monkeypatch.setenv("GAIA_SIZES_MODEL", requested)
+    with (
+        patch.object(probe, "LemonadeClient") as constructor,
+        patch.object(probe, "_models_dir", return_value="fixture"),
+        patch.object(probe, "model_files", return_value=["fake.gguf"]) as files,
+        patch.object(probe, "cpu_placements", return_value=[]),
+        patch.object(probe.requests, "post") as post,
+    ):
+        client = constructor.return_value
+        client.list_models.return_value = {
+            "data": [
+                {"id": "Other-" + requested, "checkpoint": "wrong"},
+                {"id": listed, "checkpoint": "right"},
+            ]
+        }
+        client.health_check.return_value = {
+            "all_models_loaded": [
+                {
+                    "model_name": "user.Foo",
+                    "recipe_options": {"llamacpp_args": ""},
+                    "backend_url": "http://127.0.0.1:1/v1",
+                },
+            ]
+        }
+        post.return_value.status_code = 200
+        probe.test_every_short_prompt_size_is_answered(True)
+        files.assert_called_once_with("right", "fixture")
+        assert post.call_count == len(probe.SIZES)

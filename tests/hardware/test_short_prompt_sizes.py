@@ -18,7 +18,12 @@ import pytest
 import requests
 
 from gaia.llm.cpu_matrices import cpu_placements, model_files
-from gaia.llm.lemonade_client import SMALL_DEFAULT_MODEL_NAME, LemonadeClient
+from gaia.llm.lemonade_client import (
+    SMALL_DEFAULT_MODEL_NAME,
+    LemonadeClient,
+    _find_catalog_entry,
+    _model_ids_match,
+)
 from gaia.llm.lemonade_embedded import _models_dir
 
 # The server reads a prompt's last four tokens on their own: 44 gives pieces of 1 to 40.
@@ -29,7 +34,7 @@ def _loaded(client: LemonadeClient, model: str) -> dict:
     """Lemonade's entry for the running *model*: its address and flags."""
     health = client.health_check()
     for entry in health.get("all_models_loaded") or []:
-        if entry.get("model_name", "").removeprefix("user.") == model:
+        if _model_ids_match(entry.get("model_name"), model):
             return entry
     raise AssertionError(f"{model} isn't loaded: {health}")
 
@@ -42,8 +47,9 @@ def test_every_short_prompt_size_is_answered(require_lemonade):
     client.pull_model(model, timeout=1200)
     client.load_model(model, ctx_size=65536, prompt=False)
     listed = client.list_models(show_all=True)["data"]
-    checkpoint = next(m["checkpoint"] for m in listed if m["id"].endswith(model))
-    files = model_files(checkpoint, _models_dir())
+    entry = _find_catalog_entry(listed, model)
+    assert entry and entry.get("checkpoint"), f"No checkpoint listed for {model}"
+    files = model_files(entry["checkpoint"], _models_dir())
     assert files, (
         f"GAIA can't find {model}'s file in {_models_dir() or 'the default folder'}, so "
         "this would test a load without its fix. Set HF_HUB_CACHE to Lemonade's folder."
@@ -52,7 +58,7 @@ def test_every_short_prompt_size_is_answered(require_lemonade):
     if sys.platform == "win32":
         flags = loaded["recipe_options"]["llamacpp_args"]
         expected = cpu_placements(files)
-        if model == SMALL_DEFAULT_MODEL_NAME:
+        if _model_ids_match(model, SMALL_DEFAULT_MODEL_NAME):
             assert expected, f"{model} has no CPU placements to verify"
         missing = [p for p in expected if p not in flags]
         assert not missing, f"{model} was loaded without {missing}: {flags}"
