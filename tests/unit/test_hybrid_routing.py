@@ -293,6 +293,7 @@ def test_classifier_call_shape():
         ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}, 200),
         ("Qwen3.5-2B-GGUF", {"enable_thinking": False}, 200),
         ("gpt-oss-20b-GGUF", {"reasoning_effort": "low"}, 272),
+        ("Muse-Glimmer-30B-GGUF", {"reasoning_strength": "low"}, 560),
         (DEFAULT_CHEAP_MODEL, {"enable_thinking": False}, 200),
         ("my-own-model", None, 200),
         (CHEAP, None, 200),
@@ -1156,6 +1157,20 @@ def test_json_mode_rejected_retries_once_in_plain_text(error):
     assert "response_format" not in second
     assert second["messages"] == first["messages"]
     assert "tools" not in second
+
+
+def test_plain_text_retry_keeps_the_model_specific_reasoning_budget():
+    client = _JsonModeRejected(_label(), _http_error(400))
+    settings = HybridSettings(classifier_model="Muse-Glimmer-30B-GGUF")
+    router = HybridRouter(settings, client_factory=lambda model, base_url: client)
+    route = router.decide("Summarise this note.")
+    assert route.classified and route.classifier_format == "plain"
+    first, second = client.calls
+    assert first["response_format"] == {"type": "json_object"}
+    assert "response_format" not in second
+    for call in client.calls:
+        assert call["chat_template_kwargs"] == {"reasoning_strength": "low"}
+        assert call["max_tokens"] == 560
 
 
 def test_the_working_format_is_remembered_for_the_process():
