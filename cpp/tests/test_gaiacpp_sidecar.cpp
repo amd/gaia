@@ -2473,10 +2473,10 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
 TEST_F(GaiacppSidecar, AutoRunsWhatItsCheckAllowsAndAsksWithTheReasonOtherwise) {
     mock().pushResponse(toolReply("file_write", {{"path", (work_ / "a.txt").string()}, {"content", "1"}}));
     mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
-    mock().pushResponse(answerReply("ALLOW"));
+    mock().pushResponse(reply("ALLOW"));
     mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".npmrc").string()}, {"content", "1"}}));
-    mock().pushResponse(answerReply("CHECK"));
-    mock().pushResponse(answerReply(R"({"decision": "ask", "reason": "It changes npm."})"));
+    mock().pushResponse(reply("CHECK"));
+    mock().pushResponse(reply(R"({"decision": "ask", "reason": "It changes npm."})"));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const json folders = json::array({work_.string()});
@@ -2530,7 +2530,7 @@ TEST_F(GaiacppSidecar, AChatPutBackInAskDoesNotKeepAuto) {
 TEST_F(GaiacppSidecar, AnAllowThatArrivesAfterAutoWasTurnedOffStillAsks) {
     std::promise<void> release;
     mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
-    mock().holdNextResponse(release.get_future().share(), answerReply("ALLOW"));
+    mock().holdNextResponse(release.get_future().share(), reply("ALLOW"));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const json folders = json::array({work_.string()});
