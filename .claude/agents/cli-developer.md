@@ -5,7 +5,7 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 model: opus
 ---
 
-You own the GAIA CLI. The entire user surface for `gaia <subcommand>` lives in `src/gaia/cli.py` — a single large argparse setup with nested subparsers.
+You own the GAIA CLI. Start with `build_parser()` and `main()` in `src/gaia/cli.py`. Some commands register their own subparsers and dispatch in separate modules.
 
 ## Output style
 
@@ -29,7 +29,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
 | File | Purpose |
 |------|---------|
-| `src/gaia/cli.py` | Single entry point — `main()`, `async_main()`, parent parser, all subparsers |
+| `src/gaia/cli.py` | Single entry point — `main()`, `async_main()`, shared parsers and command registration |
 | `setup.py` | `console_scripts` entries (main entry + standalone binaries) |
 | `docs/reference/cli.mdx` | User-facing CLI reference (MUST be updated for new commands) |
 | `tests/unit/cli/test_cli_smoke.py` | Smoke-tests every subcommand + standalone binary with `--help` |
@@ -41,42 +41,29 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 | `gaia` | `gaia.cli:main` | Main dispatcher |
 | `gaia-mcp` | `gaia.mcp.mcp_bridge:main` | Standalone MCP bridge |
 
-**Hub-package binaries** (NOT core `setup.py` entries — they ship from their own hub wheels under `hub/agents/<id>/python/`). None ship today: per-task agents were collapsed into skills, so a new capability is a `SKILL.md`, not a new binary.
+**Python harness** — [the flagship wheel](../../hub/agents/gaia/python/pyproject.toml) registers `gaiapy` and `gaia-agent` for the same `gaiapy.entry:main` function. Add per-task capabilities as skills under `hub/skills/`.
 
 ## Current top-level subcommands
 
 Don't hand-maintain a copy here — it rots (some of `browse`, `analyze`, `blender`,
 `sd`, `jira`, `docker` were once listed and are gone). CLAUDE.md's "CLI Commands"
 section is the maintained list; `gaia -h` and `build_parser()` in `src/gaia/cli.py`
-are the source of truth. Three subcommands are registered from outside
-`build_parser()`'s own `subparsers.add_parser()` calls — `connectors`
-(`gaia.connectors.cli.add_subparser`), `skill` (`gaia.skills.cli.add_subparser`),
-and `uninstall` (`gaia.installer.uninstall_command.register_subparser`) — grep
-those modules too if a command seems to be missing.
+are the source of truth. Follow calls to `add_subparser` and `register_subparser` into the command modules, including `src/gaia/cache_cli.py`.
 
 ## Parent-parser pattern (shared flags)
 
-Every subcommand inherits via `parents=[parent_parser]`. Shared flags include: `--logging-level`, `--use-claude`, `--base-url`, `--model`, `--trace`, `--max-steps`, `--list-tools`, `--stats` (`--show-stats`).
+Only inherit flags the handler consumes. In `build_parser()`:
 
-```python
-# src/gaia/cli.py — parent parser shape
-parent_parser = argparse.ArgumentParser(add_help=False)
-parent_parser.add_argument("--logging-level", choices=[...], default="INFO")
-parent_parser.add_argument("--use-claude", action="store_true")
-parent_parser.add_argument("--base-url", default=None)
-parent_parser.add_argument("--model", default=None)
-parent_parser.add_argument("--trace", action="store_true")
-parent_parser.add_argument("--max-steps", type=int, default=100)
-parent_parser.add_argument("--list-tools", action="store_true")
-parent_parser.add_argument("--stats", "--show-stats", dest="show_stats", action="store_true")
-```
+- `parent_parser` includes logging, `--no-lemonade-check` and `--stats` / `--show-stats`.
+- `*llm_backend_parents` adds the model, base URL and provider flags. For only the server address, use `base_url_parser`. Keep its suppressed default so an explicit top-level URL survives parsing.
+- `agent_loop_parser` supplies `--max-steps`, `--list-tools` and `--stream`. Tracing and the config path have separate parsers.
 
 ## Adding a new command — checklist
 
 0. **A command with its own subcommands goes in its own module.** Give the module an
    `add_subparser(subparsers)` and a `handle(args)`, then in `cli.py` import it lazily
    where the parser is built and where `main()` dispatches on `args.action`. `src/gaia/cache_cli.py`
-   and `src/gaia/knowledge_cli.py` are the pattern; `cli.py` is already 11,000 lines.
+   and `src/gaia/knowledge_cli.py` show this pattern.
 1. **Define subparser** (a single command without its own module) next to existing ones, inheriting `parent_parser`:
    ```python
    widget_parser = subparsers.add_parser(
@@ -87,11 +74,11 @@ parent_parser.add_argument("--stats", "--show-stats", dest="show_stats", action=
    widget_parser.add_argument("input_file", help="Path to input")
    widget_parser.add_argument("--format", default="json", choices=["json", "yaml"])
    ```
-2. **Dispatch in `async_main`** — add an `elif action == "widget":` branch
+2. **Dispatch in `main()`** — handle `args.action == "widget"` and return after the handler runs. Follow the `async_main()` path for asynchronous agent commands.
 3. **Update `docs/reference/cli.mdx`** — new section, example usage, flag table
 4. **Update `CLAUDE.md`** CLI list if it's a user-facing addition
 5. **Add a test** — `tests/unit/cli/` with a subprocess call to `gaia widget` (the `test_cli_smoke.py` discovery walk picks up the new subparser automatically)
-6. **Lint** — `python util/lint.py --all --fix`
+6. **Lint** — `python util/lint.py --all`
 
 ## Nested subcommand pattern
 
@@ -100,9 +87,9 @@ parent_parser.add_argument("--stats", "--show-stats", dest="show_stats", action=
 ```python
 mcp_parser = subparsers.add_parser("mcp", parents=[parent_parser])
 mcp_sub = mcp_parser.add_subparsers(dest="mcp_action")
-start = mcp_sub.add_parser("start", parents=[parent_parser])
+start = mcp_sub.add_parser("start", parents=[parent_parser, base_url_parser])
 start.add_argument("--host", default="localhost")
-start.add_argument("--port", type=int, default=8765)
+start.add_argument("--port", type=int, default=MCP_BRIDGE_PORT)
 ```
 
 ## Testing the CLI
@@ -116,7 +103,7 @@ python -m pytest tests/unit/cli/ -xvs
 
 ## Common pitfalls
 
-- **Forgetting `parents=[parent_parser]`** — your command ignores shared flags like `--model` / `--use-claude`
+- **Missing backend flags** — check whether the command needs `*llm_backend_parents`
 - **Hardcoded defaults that should come from env** — e.g. `--base-url` should fall through to `LEMONADE_BASE_URL`
 - **Silent fallback** on bad args (per CLAUDE.md) — raise a clear error and exit non-zero
 - **Missing `docs/reference/cli.mdx` update** — command works but users can't find it

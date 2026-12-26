@@ -40,7 +40,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
   # SPDX-License-Identifier: MIT
   ```
 - **Logger** — `from gaia.logger import get_logger`, not stdlib `logging`
-- **Agent pattern** — inherits `gaia.agents.base.agent.Agent`; tools registered inside `_register_tools` after `_TOOL_REGISTRY.clear()`
+- **Agent pattern** — inherits `gaia.agents.base.agent.Agent`; check `_TOOL_REGISTRY.clear()` before global registration in `_register_tools`. For agents with isolated snapshots, verify the snapshot excludes tools belonging to other instances. See [the convention check](../../util/check_agent_conventions.py).
 - **Mixin reuse** — if similar logic already exists in `agents/base/` or `agents/tools/`, use it instead of reimplementing
 - **Docs** — new user-facing feature has `docs/guides/<x>.mdx` AND a `docs.json` entry
 - **Tests** — new tool/agent has a test using `mock_lemonade_client` or `require_lemonade` fixtures
@@ -51,7 +51,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 - No `print()` in library code — use `log.info/debug/error`
 - Type hints on public function signatures (Python 3.10+)
 - No `except Exception: pass` — handle or re-raise with context
-- No hardcoded `http://localhost:13305` — read `os.getenv("LEMONADE_BASE_URL", ...)`
+- Use `resolve_lemonade_base_url()` from `gaia.llm.lemonade_client` for API URLs. A fixed port or a direct environment lookup misses the embedded server and saved server choice.
 - Subprocess calls use a list, not a shell string, or `shlex.quote` if unavoidable
 - Async functions are actually awaited (no fire-and-forget without a reason)
 - Paths built with `pathlib.Path`, not string concatenation

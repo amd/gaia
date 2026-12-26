@@ -15,8 +15,8 @@ Test the way that catches regressions `pytest` misses: **unit → integration �
 
 ## Roles — the strongest model plans & judges, a faster model executes
 
-- **Plan + judge on the strongest available model** (currently Opus): scope the work, and *judge the evidence* — read every screenshot's pixels, cross-check the executor's claims against source at the tested ref, confirm planted facts. The executor's report is a claim, never trusted on its face.
-- **Execute on a faster model** (currently Sonnet): setup, install, drive the UI/CLI, capture artifacts. Where the harness supports model selection, dispatch with the `Agent` tool's `model` parameter and keep judging in the main loop; otherwise run inline.
+- **Plan + judge on the strongest available model**: scope the work, and *judge the evidence* — read every screenshot's pixels, cross-check the executor's claims against source at the tested ref, confirm planted facts. The executor's report is a claim, never trusted on its face.
+- **Execute on a faster model**: setup, install, drive the UI/CLI, capture artifacts. Delegate only when authorized and supported by the current runtime. Otherwise run inline and independently inspect the captured evidence.
 
 ## Testing tools — know these are available, and use them
 
@@ -33,7 +33,7 @@ Availability-awareness here is about *mechanics* — a remote UI may need on-mac
 
 | Change touches | Drive it live with | Evidence on the PR |
 |---|---|---|
-| **An agent / behaviour exposed in the Agent UI** (Chat, Email, …) | **Playwright** against `gaia chat --ui` (a real browser) | **Required: Agent UI screenshot(s)** — before→after, at each meaningful step; text from the API/CLI/Agent UI MCP does **not** substitute |
+| **An agent / behaviour exposed in the Agent UI** (chat, document search, …) | **Playwright** against `gaia chat --ui` (a real browser) | **Required: Agent UI screenshot(s)** — before→after, at each meaningful step; text from the API/CLI/Agent UI MCP does **not** substitute |
 | **MCP tools / servers** | a live MCP client against the server under test — for the Agent UI's own tools/agents, **GAIA's Agent UI MCP** (`gaia mcp serve`, `:8766`/`--stdio` → `:4200` backend) | The actual tool call and its returned response (text) |
 | **CLI** — a command, flag, or output | the real `gaia <subcommand>` a user runs | The command and its real output, as a code block (text) |
 | **HTTP API / REST** — an endpoint | a real request to the running server | The real request and the response, status + body, as a code block (text) |
@@ -56,7 +56,7 @@ Tiers that are impossible on this machine are decided in Phase 0 and **excluded 
 
 - **Evidence > summaries > source.** Before reporting a pass, the judge reads the screenshot pixels and, for any behaviour/wiring claim, checks the code at the exact ref under test. This is the rule that catches shipped-but-broken features — do not treat the executor's prose as truth.
 - **Proof of a fix or implementation is a visual artifact, never a prose claim.** "It works" is proven by a screenshot or a live browser representation — drive the real UI in a browser (Chrome / Chromium via the browser tooling) and capture it, step by step; for a CLI/API surface, capture the terminal output or the raw response. A change reported as working with no captured artifact has not been proven, and the artifact must be surfaced to the user (and, on a PR, attached to it).
-- **Evidence matches the surface, and it is shown on the PR** — the surface→driver→evidence mapping is *The real-world contract* above. **For an agent exposed in the Agent UI (Chat, Email, …), that proof is an Agent UI screenshot — API/CLI/MCP text never substitutes.** Green unit tests never substitute for the real-surface proof; a touched surface with no matching evidence on the PR is an incomplete test, not a pass.
+- **Evidence matches the surface, and it is shown on the PR** — the surface→driver→evidence mapping is *The real-world contract* above. **For an agent exposed in the Agent UI (chat, document search, …), that proof is an Agent UI screenshot — API/CLI/MCP text never substitutes.** Green unit tests never substitute for the real-surface proof; a touched surface with no matching evidence on the PR is an incomplete test, not a pass.
 - **Verify against the ref under test, not `main`** — a fix on `main` may not be in the branch, and vice versa.
 - **Prove retrieval/behaviour with planted, unguessable facts.** For RAG / search / data flows, inject values a model cannot guess (e.g. mascot `Zephyr`, passphrase `violet-otter-92`, table cell `APAC 8610`, speaker-note `desk 17C`) and require the output to echo them. If the feature has no retrieval/data surface, say so in the plan — planted facts are N/A and the judge verifies by source inspection instead. Never silently skip.
 - **No silent fallbacks / degrade loudly.** An impossible tier is excluded up front; a tier that *fails during execution* stops with an actionable error — it never quietly becomes a partial "pass".
@@ -71,7 +71,7 @@ Tiers that are impossible on this machine are decided in Phase 0 and **excluded 
 1. Determine **what changed** (`git diff <base>... --stat`); the diff is ground truth, any description of it is a claim.
 2. Pick candidate tiers from the table.
 3. **Pre-flight what is actually possible here, before planning:** is this a git repo? can the local OS/hardware run the real-world tier (GPU/NPU present, Lemonade reachable)? is a real-world target available (a declared machine, or a capable local machine)? Exclude impossible tiers from the plan now and say why — e.g. *"no local GPU and no machine declared → real-world tier excluded; running unit + integration only."*
-4. **LLM-affecting change?** (agent prompts, tool registration/docstrings, the agent loop, error classification, default model, tool-call parsing) → an eval is **mandatory and is a Phase 4 step, never a Phase 5 step** (see CLAUDE.md "Run agent evals…").
+4. **LLM-affecting change?** (agent prompts, tool registration/docstrings, the agent loop, error classification, default model, tool-call parsing) → plan eval coverage in Phase 4. Follow CLAUDE.md "Run agent evals…" for the local run or, without suitable hardware, name the categories for the next RC in the PR. Report that coverage as pending.
 
 ## Phase 1 — Machine discovery (real-world tier only)
 
@@ -116,21 +116,14 @@ RED in both = pre-existing (report, don't block); GREEN-base → RED-patch = a r
 
 ## Phase 4 — Tier 2: Integration (local)
 
-Exercise cross-component behaviour through the **real CLI a user runs** — never by importing modules (CLAUDE.md "Testing Philosophy"). If Phase 0 flagged an LLM-affecting change, run the eval here:
+Exercise cross-component behaviour through the **real CLI a user runs** — never by importing modules (CLAUDE.md "Testing Philosophy"). For local eval coverage of an LLM-affecting change, follow these steps.
 
-1. **Start the eval backend first** — `python -m gaia.ui.server --port 4200 --host 127.0.0.1` (background) — and confirm it answers before running the eval. `gaia eval agent` targets `localhost:4200`; with nothing listening, every scenario returns `INFRA_ERROR` and looks (wrongly) like a model failure.
-2. Run the eval, then diff its scorecard against the committed baseline. If another session's eval holds the machine, `gaia eval` refuses to start: queue it with `python util/machine_turn.py -- gaia eval agent …` (Phase 6b) rather than waiting by hand. `--compare` takes two explicit paths — `BASELINE` then `CURRENT` — and runs no eval itself (the eval prints an **absolute** `Output:` path; append `/scorecard.json` to it for the CURRENT arg):
+1. **Choose the setup by category.** For `gaia_*`, use `python util/run_eval_lane.py --harness gaiacpp --harness-binary <path> --category <cat> --agent-model <model>`. For the Python harness use `--harness gaiapy` and omit `--harness-binary`. It manages its own backend, staged fixtures, local services and mock commands. Skip the manual backend and category run below. A bare run misses the fixtures and cannot be compared with CI.
 
-   ```bash
-   gaia eval agent --category <cat>   # prints an absolute path, e.g. Output: /…/gaia/eval/results/<run-id>/
-   gaia eval agent --compare \
-     tests/fixtures/eval_baselines/gaia-flagship/scorecard_<cat>.json \
-     <printed-output-path>/scorecard.json
-   ```
-
-   The baseline is a single nightly run (59%, target 80%), so re-run a lone PASS→FAIL before calling it a regression, and report FAIL→PASS flips as progress. Never hand-author or edit a baseline number; replace it from a newer real CI run.
-3. **Regression rule:** a category dropping materially below baseline (beyond run-to-run noise) blocks; an *intentional* capability removal is called out in the report, and that category's baseline is replaced from the next RC's run on the Strix Halo pool — never from a local `--save-baseline` run. An invalid run (concurrent eval, wrong ctx, mid-run model swap) is "invalid — re-run", not a result.
-4. **Stop this backend before Phase 5** (kill the :4200 process) so the real-world tier brings up its own clean instance rather than inheriting integration-tier state.
+   For a manual run of another category, **start the eval backend first** — `python -m gaia.ui.server --port 4200 --host 127.0.0.1` (background) — and confirm it answers before running the eval. `gaia eval agent` targets `localhost:4200`; with nothing listening, every scenario returns `INFRA_ERROR` and looks (wrongly) like a model failure.
+2. Follow the [evaluation baseline guidance](../../../CLAUDE.md#choosing-an-evaluation-baseline) to compare the run. If another session holds the machine, queue the eval with `python util/machine_turn.py -- gaia eval agent …` (Phase 6b).
+3. Re-run invalid measurements, including concurrent evals, the wrong context size or a mid-run model swap.
+4. **Stop only the backend you started manually before Phase 5** so the real-world tier brings up its own clean instance rather than inheriting integration-tier state.
 
 ## Phase 5 — Tier 3: Real-world (on the chosen machine)
 

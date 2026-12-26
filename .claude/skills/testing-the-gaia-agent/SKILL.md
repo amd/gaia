@@ -473,17 +473,17 @@ or a second TUI, per the two machine rules above. Confirm the backend is actuall
 and on the right port:
 
 ```bash
-curl -s http://127.0.0.1:13305/api/v1/health    # note: 13305, NOT 8000
+gaia lemonade status
+python -c "from gaia.llm.lemonade_client import LemonadeClient; print(LemonadeClient().health_check(timeout=5))"
 ```
 
-Lemonade has died on its own mid-session more than once. Check it before blaming a
-change. Restarting it is **not** `lemonade-server serve` — that binary may not exist,
-and `lemonade.exe` is the *client* and rejects `serve`:
+Status identifies the configured server. The health check tests reachability.
+The embedded server uses a dynamic port. For startup instructions on this
+machine and a warm-up request with the model under test, run
 
 ```bash
-powershell.exe -NoProfile -Command "Start-Process 'C:\Users\<you>\AppData\Local\lemonade_server\bin\LemonadeServer.exe' -WindowStyle Minimized"
-curl -s -X POST http://127.0.0.1:13305/api/v1/load -H "Content-Type: application/json" \
-     -d '{"model_name":"Qwen4-35B-A3B-GGUF"}'       # pre-warm, or turn 1 pays the model load
+python -c "from gaia.llm.lemonade_launcher import describe_start_hint; print(describe_start_hint().instruction)"
+gaia llm "Reply with OK" --model Qwen4-35B-A3B-GGUF
 ```
 
 A cold first turn is **~240s** (ttft ~228s) while both the LLM and the embedding model

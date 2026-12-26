@@ -193,7 +193,7 @@ This self-review step is mandatory - never skip verification of your output.
 **Every new feature must be documented.** Before completing any feature work:
 
 1. **Update [`docs/docs.json`](docs/docs.json)** - Add new pages to the appropriate navigation section
-2. **Create documentation in `.mdx` format** - All docs use MDX (Markdown + JSX for Mintlify)
+2. **Create documentation in `.mdx` format** - Published Mintlify pages use MDX
 3. **Follow the docs structure:**
    - User-facing features → `docs/guides/`
    - SDK/API features → `docs/sdk/`
@@ -201,8 +201,8 @@ This self-review step is mandatory - never skip verification of your output.
    - CLI commands → update `docs/reference/cli.mdx`
 
 ```bash
-# Verify docs build locally before committing
-# Check that new .mdx files are referenced in docs/docs.json
+python util/check_doc_links.py --internal-only
+# Also preview the site and check new pages appear in docs/docs.json
 ```
 
 **`amd-gaia.ai` links in `src/gaia/` MUST keep the `/docs/` path prefix.** Use
@@ -339,18 +339,20 @@ tests/
 | API endpoints | API tests (see `test_api.py`) |
 | Agent implementations | Agent tests with mocked/real LLM |
 
-**Testing patterns** (see `tests/conftest.py` for shared fixtures):
-```python
-# Unit test with mocked LLM
-@pytest.fixture
-def mock_lemonade_client(mocker):
-    return mocker.patch("gaia.llm.lemonade_client.LemonadeClient")
+Reuse the fixtures in [tests/conftest.py](tests/conftest.py). For unit tests,
+request `mock_lemonade_client` when the code looks up `LemonadeClient` in
+`gaia.llm.lemonade_client`. For real inference, add `require_lemonade` to the
+test signature. Request validation needs only the API server and client.
+The client is a `requests.Session`, so pass the full URL as in
+[tests/test_api.py](tests/test_api.py).
 
-# Integration test (uses require_lemonade fixture from conftest.py)
-def test_real_inference(require_lemonade, api_client):
-    # Test skips automatically if Lemonade server not running
-    response = api_client.post("/v1/chat/completions", json={...})
-    ...
+```python
+def test_missing_messages_returns_422(api_server, api_client):
+    response = api_client.post(
+        f"{api_server}/v1/chat/completions",
+        json={"model": "gaia", "stream": False},
+    )
+    assert response.status_code == 422
 ```
 
 ## Testing Philosophy
@@ -422,7 +424,7 @@ skill: run `npm run test:rtl`, then open the screenshots and read them.
   failed, long content, and with a modal open. English is the primary language: it
   gets the screenshots and the closest look.
 - **The other languages come second, all at the same priority.** The UI also ships
-  German, Spanish, Brazilian Portuguese and Arabic (`src/i18n/locales/`). Arabic is
+  German, Spanish, Brazilian Portuguese and Arabic (`src/gaia/apps/webui/src/i18n/locales/`). Arabic is
   not special beyond being the one right-to-left language, which `npm run test:rtl`
   checks in CI. A fix needs no screenshots in any of them; look by hand only when the
   change is about translation or layout direction, and then pick the language the
@@ -447,10 +449,13 @@ end, all visible at a glance. The audit only looked for overflow and leftover En
 
 ### Tests always run against THIS checkout
 
-The root `conftest.py` puts this repo's `src/` and `hub/agents/*/python` at the
-front of `sys.path` before collection, and fails the session if `gaia` still
-resolves somewhere else. You do **not** need `PYTHONPATH=$(pwd)/src` — running
-`pytest` from the repo root is enough, in any clone or worktree.
+Run `python -m pytest` from the repository root. [conftest.py](conftest.py)
+prepends this checkout's `src/` and redirects **already importable** hub
+packages to their local `hub/agents/*/python` roots. It also passes those paths
+to child processes and rejects imports of `gaia` or `gaiapy` from another checkout.
+It cannot make a missing agent importable. Install the [Python harness](#setup)
+in this worktree's virtual environment before running tests that require `gaiapy`.
+Standalone CLI commands run outside pytest, so verify their environment separately.
 
 This exists because `gaia` is normally editable-installed, and on a machine with
 several worktrees that install points at whichever one ran `pip install -e` last.
@@ -465,7 +470,8 @@ want to test an installed wheel.
 
 **Every scenario scores the flagship `gaia` agent.** That is the `--agent-type` default and scenarios no longer pin their own, so a scorecard names one agent and two scorecards are comparable. Pass `--agent-type` only to measure a different agent — and never compare that result to a scorecard captured under another one, because `compare_scorecards` keys on `scenario_id` alone and will happily report "improved/regressed" across two different agents.
 
-**Each model under test has its own flagship baseline**, mapped in [`eval/ci_tiers.json`](eval/ci_tiers.json): `tests/fixtures/eval_baselines/gaia-flagship/` for Gemma-4-E4B and `gaia-flagship-qwen/` for Qwen4-35B-A3B, which the Strix Halo pool now scores (empty until a real full sweep fills it; until then runs report "no baseline yet", and a dispatch other than a full sweep fails). A run never compares against another model's baseline. The Gemma one holds one `scorecard_<category>.json` per category in [`eval/ci_lanes.json`](eval/ci_lanes.json), copied unedited from a real CI run on the self-hosted Strix Halo pool. Its `meta.json` records the run, the agent model, and the Claude model that drove and judged it. It is a single run (128/218, 59%), so a lone PASS→FAIL against it can be noise; re-run before calling it a regression. The target is **80%**. It is a goal, not a gate, so falling short of it doesn't fail CI. **Never hand-author, estimate, or edit a baseline number** — replace the files from a newer real run. A fabricated baseline is worse than none, because it looks like a verdict. Comparing against it is only valid under the same Claude model (`eval_model` in the baseline's `meta.json`, which `eval_flagship.yml` reads as `EVAL_MODEL` unless a dispatch overrides it), because that model drives the scenarios as well as judging them; changing it means re-capturing the baseline.
+Use [the evaluation baseline for this run](#choosing-an-evaluation-baseline).
+The flagship target of **80%** is a goal. Falling short alone does not fail CI.
 
 **Most dev machines can't run the evals; CI runs them on release tags.** The scenario lanes need the memory and hardware of the self-hosted Strix Halo pool, which is too scarce for per-PR runs. `eval_flagship.yml` runs a 30-scenario smoke tier on every RC tag, the full sweep on the RC nominated for promotion (`[full eval]` in its annotated tag message), a weekly backlog lane, the memory benchmark (a nightly subset and a weekly full run, on gaiacpp, which fail on a drop past `eval/ci_tiers.json`'s `memory` margin), and manual dispatch — never on PRs, and nothing else nightly. A final tag does not re-run it; it checks a full sweep measured that commit or one of its RCs. Without that hardware, list in the PR the categories to watch; the next RC's eval covers them. Dispatch `eval_flagship.yml` on your branch only when the change can't wait for the RC. A baseline must come from that same pool. An RC can skip the eval with `[skip eval]` in an annotated tag message (`git tag -a v0.25.0-rc16 -m "rc16 [skip eval]"`). Details: [`docs/reference/eval.mdx`](docs/reference/eval.mdx).
 
@@ -488,16 +494,18 @@ fails **Default Model Eval Gate** ([`default_model_eval_gate.yml`](.github/workf
 The job summary prints the exact command. A later push that leaves the default models
 alone keeps the evidence.
 
-**Claude access is almost always already available** when you are running from a Claude Code session — it comes from the user's Claude Code subscription, **not** from an exported `ANTHROPIC_API_KEY`. An empty `ANTHROPIC_API_KEY` therefore does **not** mean you lack Claude access, and is never a reason to skip the eval. Check access in this order:
-
-1. **Confirm subscription auth first.** If you are running inside a Claude Code session, the subscription is active — that *is* your Claude access. The env var being unset is expected and fine. `ANTHROPIC_API_KEY` is rarely needed.
-2. **Only then consider the key.** `gaia eval` uses the subscription first (`CLAUDE_CODE_OAUTH_TOKEN` or the `claude` CLI login), then `ANTHROPIC_API_KEY` from the environment, then from a `.env` ([`src/gaia/eval/claude_credential.py`](src/gaia/eval/claude_credential.py)), and prints which one it uses. The key is the *fallback* path for when there is no login. Check it only when you actually need that path:
+**Check the eval credential independently of your coding assistant.** The resolver
+uses a subscription first (`CLAUDE_CODE_OAUTH_TOKEN` or CLI login, both requiring
+`claude` on PATH), then `ANTHROPIC_API_KEY` from the environment or a dotenv file.
+An empty environment variable alone is no reason to skip an eval. Verify the
+[source](src/gaia/eval/claude_credential.py) without printing any credential.
 
 ```bash
-echo "${ANTHROPIC_API_KEY:0:8}"   # prints the first 8 chars if set; empty is normal
+python -c "from gaia.eval.claude_credential import announce, resolve_claude_credential; announce(resolve_claude_credential())"
 ```
 
-Only if the eval genuinely requires the key (it errors with `No Claude credential for the eval`) and it is absent, ask the user to export it. "I didn't run the eval because the env var looked empty" is not acceptable — verify auth access first.
+If the resolver reports `No Claude credential for the eval`, ask the user to
+sign in or configure a key locally. Never paste a credential into the chat.
 
 **How to run:**
 
@@ -505,25 +513,39 @@ Only if the eval genuinely requires the key (it errors with `No Claude credentia
 # Terminal 1 — backend (needed by gaia eval agent)
 python -m gaia.ui.server --port 4200 --host 127.0.0.1
 
-# Terminal 2 — run the eval. Scores the flagship; no --agent-type needed.
-gaia eval agent --category rag_quality
-# → prints an ABSOLUTE path, e.g.  Output: /…/gaia/eval/results/<run-id>/   ← use it as printed, + /scorecard.json
+# Terminal 2 — verify that the backend runs Qwen4 for each scenario.
+gaia eval agent --category rag_quality --agent-model Qwen4-35B-A3B-GGUF
+```
 
-# Compare to the committed baseline of the model you ran (same agent, same
-# EVAL_MODEL). `--compare` only DIFFS scorecards (BASELINE CURRENT) — it does NOT
-# run an eval. A local Qwen4 run uses gaia-flagship-qwen/; that baseline is empty
-# until a full sweep fills it, so until then a local Qwen4 run has nothing to compare
-# against. gaia-flagship/ is for a Gemma-4-E4B run only.
+Here `--agent-model` checks the model each session ran. Configure the backend's
+`default_model` before starting it. The separate `--model` option selects the judge.
+
+#### Choosing an evaluation baseline
+
+Use the actual harness and agent model as keys in `harness_baselines` in
+[`eval/ci_tiers.json`](eval/ci_tiers.json). In the selected directory, verify
+that `meta.json` names the same judge (`eval_model`) and that the category's
+`scorecard_<category>.json` exists. The judge also drives the scenarios.
+If any check fails, report that no comparable baseline is available. Never
+substitute another model, estimate a score or hand-edit a baseline. Capture
+a replacement from a real CI run on the Strix Halo pool.
+
+Set `BASELINE_DIR` to that directory and `RUN_DIR` to the output directory
+printed by the run. `--compare` only compares two existing scorecards.
+
+```bash
+# Set BASELINE_DIR and RUN_DIR to those two directories. Baseline goes first.
 gaia eval agent --compare \
-  tests/fixtures/eval_baselines/gaia-flagship-qwen/scorecard_rag_quality.json \
-  <printed-output-path>/scorecard.json
+  "${BASELINE_DIR:?}/scorecard_rag_quality.json" "${RUN_DIR:?}/scorecard.json"
 ```
 
 The two-terminal recipe fits non-`gaia_*` categories. A `gaia_*` category scored
 that way is not comparable to CI: those scenarios read staged fixtures, a fixture
 web server and hub, and a fake `gh` that must be first on PATH because their tool
-calls are auto-approved. `python util/run_eval_lane.py --lane <lane>
---harness-binary <path-to-gaiacpp>` (or `--category <name>`) reproduces a CI lane's setup on this machine.
+calls are auto-approved. Use `python util/run_eval_lane.py --lane <lane>
+--harness gaiacpp --harness-binary <path-to-gaiacpp> --agent-model Qwen4-35B-A3B-GGUF`
+to reproduce a CI lane locally. Substitute `--category <name>` for `--lane <lane>`
+to run one category. The lane runner writes the model into each isolated home.
 
 **Interpreting regressions:** if a category drops, fix the prompt in the same session and re-run before you commit. If the regression is intentional (e.g. you deliberately removed a capability), call it out explicitly in the PR description and replace that category's `scorecard_<category>.json` from the next RC's run on the Strix Halo pool — never from a local `--save-baseline` run, which writes elsewhere and measures a different machine. The reviewer needs to see the diff between baselines, not just the new score.
 
@@ -552,13 +574,16 @@ This applies to every `gaia eval agent` run — including `--fix` auto-fix runs 
 
 **See [`docs/reference/dev.mdx`](docs/reference/dev.mdx)** for complete setup (using uv for fast installs), testing, and linting instructions.
 
-**Feature documentation:** All documentation is in MDX format in `docs/` directory. See external site https://amd-gaia.ai for rendered version.
+**Feature documentation:** Published pages live in `docs/` as MDX alongside internal Markdown notes. See external site https://amd-gaia.ai for rendered version.
 
 ## Common Development Commands
 
 ### Setup
 ```bash
-uv venv && uv pip install -e ".[dev]"
+uv venv
+source .venv/bin/activate         # PowerShell: .\.venv\Scripts\Activate.ps1
+uv pip install -e ".[dev]"
+uv pip install -e hub/agents/gaia/python  # Separate gaiapy harness for source runs
 uv pip install -e ".[ui]"    # For Agent UI development
 ```
 
@@ -583,7 +608,7 @@ gaia daemon start                  # Starts and supervises the LLM backend
 gaia llm "Hello"                   # Test LLM (starts the backend on its own)
 gaia chat                          # Interactive chat
 gaia chat --ui                     # Agent UI (browser-based)
-gaia -p "Hello" --model <id>       # One-shot headless run on gaiacpp (like claude -p)
+gaia -p "Hello" --model Qwen4-35B-A3B-GGUF       # One-shot headless run on gaiacpp (like claude -p)
 gaiapy -p "Review this" --attempts 2  # Python agent: two attempts, then a combining turn
 ```
 
@@ -602,14 +627,14 @@ host lacks.
 ### Agent UI Development
 ```bash
 # Build frontend (required before gaia chat --ui)
-cd src/gaia/apps/webui && npm install && npm run build
+(cd src/gaia/apps/webui && npm install && npm run build)
 
 # Development with hot reload (two terminals)
-uv run python -m gaia.ui.server --debug   # Terminal 1: backend (port 4200)
-cd src/gaia/apps/webui && npm run dev      # Terminal 2: frontend (port 5174)
+python -m gaia.ui.server --debug   # Terminal 1: backend (port 4200)
+(cd src/gaia/apps/webui && npm run dev)      # Terminal 2: frontend (port 5174)
 
 # Checks to run before calling a UI change done
-cd src/gaia/apps/webui && npm test && npm run test:rtl
+(cd src/gaia/apps/webui && npm test && npm run test:rtl)
 ```
 
 ## Project Structure
@@ -627,6 +652,7 @@ gaia/
 │   ├── api/            # OpenAI-compatible REST API server
 │   ├── apps/           # Standalone applications
 │   │   ├── webui/      # Agent UI frontend (React/Vite/Electron)
+│   │   ├── mobile/     # Expo mobile app
 │   │   └── llm/        # LLM standalone app
 │   ├── automations/    # Reminders, alerts, triggers, summaries (gaia automation)
 │   ├── audio/          # Audio: Lemonade ASR, speaker diarization, TTS, media decode
@@ -743,7 +769,8 @@ Defined in [`setup.py`](setup.py) under `console_scripts`:
 | `gaia` | `gaia.cli:main` | Main CLI — all `gaia <subcommand>` |
 | `gaia-mcp` | `gaia.mcp.mcp_bridge:main` | Standalone MCP bridge binary |
 
-`gaia` and `gaia-mcp` are the only console scripts the core wheel ships.
+The core wheel ships those two scripts. The [Python harness wheel](hub/agents/gaia/python/pyproject.toml)
+registers both `gaiapy` and `gaia-agent` for `gaiapy.entry:main`.
 
 ## Architecture
 
@@ -772,9 +799,8 @@ Defined in [`setup.py`](setup.py) under `console_scripts`:
 ### Agent Implementations
 
 The flagship is the only packaged agent; it ships as a standalone hub package under
-`hub/agents/gaia/python/`, and `src/gaia/agents/` holds only the framework. The authoritative registry is
-[`src/gaia/agents/registry.py`](src/gaia/agents/registry.py); each agent's default model
-is set in its own `agent.py` (see [Default Models](#default-models)).
+`hub/agents/gaia/python/`, and `src/gaia/agents/` holds only the framework. See the [agent registry](src/gaia/agents/registry.py) for discovery and
+[Default Models](#default-models) for shared model resolution.
 
 | Agent | Description |
 |-------|-------------|
@@ -834,7 +860,7 @@ When adding a new tool mixin, register it in `KNOWN_TOOLS` so other agents can c
 - NPU: `gemma4-it-e4b-FLM` (`NPU_DEFAULT_MODEL_NAME`, 9.1 GB) is Gemma-4-E4B's FastFlowLM twin (`NPU_TWINS`) — native tool calls at a 64K–128K window, and it reads images itself (it is in `VISION_CHAT_MODELS`, and setup's vision test runs on it). No second model ever loads beside an NPU chat model: one that reads no images turns reading images off, and setup and chat say so (`VISION_OFF_ON_NPU`). It is judged against the NPU's memory (installed RAM less the GPU carve-out, `model_fit.npu_capacity`), never the GPU pool. It is the only entry in `NPU_MODEL_LADDER`: only models whose agent evals ran on the NPU go there (Qwen3.6's FLM build was too slow per turn). `gaia init --profile npu` picks it and records it as `default_model` and `last_model` (the model the Agent UI and TUI reopen on); the pickers offer it only on a PC with an available NPU (`npu_chat_models_that_fit`). Plain `gaia init` installs the FLM backend on any PC with an NPU so the pickers offer it; only `--profile npu` replaces a GPU `default_model`. `qwen4-35b-a3b-FLM` (`NPU_LARGE_MODEL_NAME`, in `NPU_OPTIONAL_CHAT_MODELS`) is unproven, so it is offered only with `experimental_backends` on, tagged Untested backend (`npu_build_untested` in `backend_support.py`, `untested` in `recommended_models.json` for the TUI), and never picked; even then only when Lemonade lists it and the NPU's memory holds its 45 GB download (a 64 GB PC). With the switch off, setup and the model switch refuse it unless it is already the saved `default_model` or `last_model`, which keeps loading. It loads against the 25 GB it holds in RAM (`ram_gb`).
 - Lemonade lists no FLM model and refuses to pull one until its `flm:npu` backend is installed, so a download installs the backend first (`ensure_npu_backend`, and `Client.Pull` in the TUI). A pasted FastFlowLM link (`-NPU2` repo) resolves through that FastFlowLM release's `model_list.json` to the built-in, pulled by name.
 - Feature tier: each `MODELS` entry sets `feature_tier`. Gemma E4B (GPU and FLM) and Qwen3.5 4B/2B are `compact`, which withholds the scratchpad, email, image-generation and skill-hub tools and the skills that need them; everything else is `full`. One table, [`src/gaia/agents/base/model_features.py`](src/gaia/agents/base/model_features.py); `GAIA_FEATURE_TIER` forces a tier. Give a compact model a feature back only once it passes that feature's evals.
-- Agents that leave `model_id` unset call `resolve_default_chat_model()` — `default_model`, else `DEFAULT_MODEL_NAME`. That covers GaiaAgent and ChatAgent. Sharing one model id is what keeps switching agents from evicting and cold-reloading the resident model.
+- Agents that leave `model_id` unset call `resolve_default_chat_model()` — `default_model`, else `DEFAULT_MODEL_NAME`. That covers GaiaAgent and ChatAgent. A `hybrid` default resolves to the cheap model for one-shot calls. The flagship routes it per turn (see [hybrid.py](src/gaia/llm/hybrid.py)).
 - Context window: a model that declares `max_ctx_size` and `kv_bytes_per_token` in `MODELS` ([`src/gaia/llm/lemonade_client.py`](src/gaia/llm/lemonade_client.py)) gets the largest window that fits the GPU memory Lemonade reports, less the RAM kept for other apps where the model shares it (`largest_context` in [`src/gaia/llm/model_fit.py`](src/gaia/llm/model_fit.py), after `with_app_headroom`), and the fit check charges the KV cache at that same window. Every other model gets its `min_ctx_size`, else `GPU_CTX_SIZE` (65536). FLM models size the same way, against system RAM (`gemma4-it-e4b-FLM` reaches 128K); `NPU_CTX_SIZE` (32768, FastFlowLM's default) is only the starting window for an FLM build with no memory figures, never a limit. Settings › Agent & model (`context_sizes`) and `GAIA_CTX_SIZE` override it on any device, up to the model's `max_context_window`. Every chat model's `max_ctx_size` is its native window (Gemma-4-E4B 128K, the Qwen3.5 models 256K), so a PC with the memory runs it at full size; `max_context_tokens` in `~/.gaia/config.json` caps every window, local and cloud, and history over it is compacted. Before every load, free memory is checked too (`check_free_memory` in `model_fit.py`): when it is short, the window drops in 8K steps to a 32K floor, and below that the load is refused with how much is needed and free.
 - Cloud window: a hosted model gets the window its provider sets, the `max_context_window` in Lemonade's `/api/v1/models` entry (`cloud_context_window` in [`src/gaia/llm/context_choice.py`](src/gaia/llm/context_choice.py)), capped by `max_context_tokens`. `CLOUD_DEFAULT_CTX` (131,072) is only for a model whose entry lists no window. Never use it as a floor (`max(window, 131072)`), and never as a flat value for every cloud model: a 32K model must not be sent 131K, nor a 1M model cut to it. gaiacpp and gaiapy must both follow it.
 - Vision: `Gemma-4-E4B-it-GGUF` is the default VLM where no vision-capable chat model is the default (`vlm/mixin.py`, `llm/vlm_client.py`, `vlm/structured_extraction.py`); `Qwen3-VL-4B-Instruct-GGUF` also supported. The RAG SDK and the image tools (`analyze_image`, `answer_question_about_image`) read scans and images with the chat model when Lemonade labels it `vision` and no `vision_model` is set, else a vision model already loaded (any local one labelled `vision`), else the default chat model when it has vision, else Gemma; while chat runs on the NPU, the NPU model itself when it is a tested vision model, else none (`resident_vision_model`, `resolve_default_vision_model`). When that pick isn't downloaded and the user chose no `vision_model`, the image tools and RAG read with a downloaded `VISION_CHAT_MODELS` entry, a loaded one first (`downloaded_vision_model`, from the VLM client's `check_availability` and `_refuse_missing_vlm`); with none on disk they ask for the download
@@ -877,7 +903,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia chat` - Interactive chat with RAG
 - `gaia chat --ui` - Launch Agent UI (browser-based, requires `[ui]` extras)
 - `gaia chat --ui --ui-port 8080` - Agent UI on custom port
-- `gaia -p "<prompt>"` - One headless agent run on gaiacpp (`--harness gaiapy` or `gaiapy -p` for the Python agent): answer (or `--output-format json`) on stdout, exit 0/1; gaiacpp runs with full access (every tool, any path, no prompts; `--allow-dir` and `--accept-edits` narrow it), while the Python agent denies gated tools on the Python agent without `--dangerously-skip-permissions`
+- `gaia -p "<prompt>"` - One headless agent run on gaiacpp (`--harness gaiapy` or `gaiapy -p` for the Python agent): answer (or `--output-format json`) on stdout, exit 0/1; gaiacpp runs with full access (every tool, any path, no prompts; `--allow-dir` and `--accept-edits` narrow it), while the Python agent denies gated tools without `--dangerously-skip-permissions`
 - `gaia talk` - Voice interaction
 - `gaia prompt "<text>"` - Single prompt to LLM (with system-prompt support)
 - `gaia llm "<text>"` - Simple LLM queries
@@ -906,7 +932,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia skill` - Author and manage agent skills (`SKILL.md` capabilities)
 - `gaia download` - Download a model
 - `gaia model {check|add|remove|list}` - Add a chat model from a Hugging Face link
-- `gaia engineering {setup|connect|share|status|revoke|approve-code|open|append}` - Developer-only bridge to a coding app
+- `gaia engineering {setup|connect|share|fix|status|revoke|approve-code|open|append}` - Developer-only bridge to a coding app
 - `gaia kill` - Kill stray GAIA / Lemonade processes
 - `gaia test` - Smoke tests
 - `gaia youtube --download-transcript <url>` - YouTube utilities (transcript download)
@@ -916,8 +942,9 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia diagnostics` - Bundle logs + system info into a tarball for bug reports
 - `gaia agent {test|configure|health|status|export|import|install}` - Manage agents
 
-`gaia hub` and `gaia agent {init|version|pack|publish|login}` still work for scripts
-and release tooling but are hidden from `gaia -h`. **There is no user-facing Agent
+`gaia hub` and `gaia agent-program {status|download}` are hidden from `gaia -h`.
+`gaia agent -h` hides `init`, `version`, `pack`, `publish` and `login`.
+Frozen builds also omit the source-only `youtube` and `perf-vis` commands. **There is no user-facing Agent
 Hub:** GAIA is one agent (the flagship) reached through two apps, the TUI and the
 Agent UI. Don't propose catalog, browse or publish-your-agent features, and don't
 name `gaia hub` in user-facing fix hints — a missing flagship is fixed by `gaia init`.
@@ -935,7 +962,7 @@ the installers. **Skills are the one exception:** each final release publishes
 
 ## Documentation Index
 
-All docs are `.mdx` (Mintlify). [`docs/docs.json`](docs/docs.json) is the authoritative
+Published Mintlify pages use `.mdx`. [`docs/docs.json`](docs/docs.json) is the authoritative
 navigation — consult it rather than a hand-maintained copy here. Where things live:
 
 - **Guides** (`docs/guides/`) — one per feature: chat, agent-ui, email, talk, memory, install, custom-agent, hardware-advisor, npu.
@@ -956,7 +983,7 @@ Browse the directory rather than a partial list here.
 - Voice-first is P0 enabling technology (#702)
 - Context compaction folds a long chat's older turns into a summary instead of dropping them (`src/gaia/agents/base/history_compaction.py`, and `cpp/src/history_summary.cpp` for gaiacpp); memory + RAG still carry facts across chats
 - Configuration dashboard + Observability dashboard as separate Agent UI panels
-- MCP servers primary for email/calendar (not browser automation)
+- Mail and calendar actions live in the [send-email](hub/skills/send-email/) and [calendar](hub/skills/calendar/) skills.
 
 ## Issue Response Guidelines
 
@@ -1034,13 +1061,15 @@ The repo declares two plugins in [`.claude/settings.json`](.claude/settings.json
 
 These are **not auto-installed silently**. First time a contributor opens the repo in Claude Code (v2.1.0+), they'll be prompted to install them. Accept once — see [`docs/reference/dev.mdx`](docs/reference/dev.mdx) "Step 6: Claude Code Plugins (Optional)" for details and the opt-out.
 
-When a task fits a Superpowers skill (e.g. `superpowers:brainstorming`, `superpowers:writing-plans`, `superpowers:test-driven-development`, `superpowers:systematic-debugging`, `superpowers:verification-before-completion`), **use it** — these skills enforce the dev practices this repo expects.
+In Claude Code with the plugin installed, when a task fits a Superpowers skill (e.g. `superpowers:brainstorming`, `superpowers:writing-plans`, `superpowers:test-driven-development`, `superpowers:systematic-debugging`, `superpowers:verification-before-completion`), **use it** — these skills enforce the dev practices this repo expects.
 
 ## Learned Skills
 
 **Read the matching skill before starting related work.** Every skill under
-`.claude/skills/<name>/SKILL.md` is auto-discovered by its `description` and invoked with
-the `Skill` tool — run `ls .claude/skills/` to see the current set. They cover releases,
+`.claude/skills/<name>/SKILL.md` is discoverable in Claude Code by its `description`.
+Use the `Skill` tool there. In Codex or another client, follow [AGENTS.md](AGENTS.md)
+and open the matching file directly if the client lacks that tool.
+Run `git ls-files ".claude/skills/*/SKILL.md"` to see the current set. They cover releases,
 testing, hub-agent integration, eval scorecards, the proactive audit rotation,
 LemonadeClient changes, GitHub responses, and presentations.
 

@@ -66,7 +66,7 @@ Fastest path to a package: `gaia agent init <id> -o hub/agents/ --layout hub` sc
 - [ ] That class inherits from `Agent`, `*Agent`, or a `*Mixin` chain
 - [ ] Implements `_get_system_prompt(self) -> str` (or inherits it and overrides behaviour)
 - [ ] Implements `_register_tools(self)` (or inherits it)
-- [ ] When `_register_tools` is defined locally, it calls `_TOOL_REGISTRY.clear()` (or `.pop()`) so tools don't leak between agent instances
+- [ ] For global registration, call `_TOOL_REGISTRY.clear()` or remove stale entries with `.pop()`. For an isolated instance, verify the snapshot contains only the intended tools. See the [RAG example](rag-specialist.md#using-rag-from-an-agent).
 
 **Conventions** (not lint-enforced, but every in-tree agent does this):
 - [ ] `from gaia.logger import get_logger`
@@ -147,7 +147,7 @@ That's the full `KNOWN_TOOLS` set — re-read `registry.py` rather than trusting
 
 - Leave `model_id` unset and your agent calls `resolve_default_chat_model()` — the `default_model` saved in `~/.gaia/config.json` (which `gaia init` picks from the hardware), else `DEFAULT_MODEL_NAME` (`Gemma-4-E4B-it-GGUF`). Every agent resolving the same way is what keeps switching agents from evicting and cold-reloading the resident model
 - Vision: same default (`Qwen3-VL-4B-Instruct-GGUF` also supported)
-- Summarization: `Qwen3-4B-Instruct-2507-GGUF`
+- Document summaries use `self.rag.chat` in `RAGToolsMixin`. `RAGConfig.model` defaults to `resolve_local_chat_model()`.
 
 Pin an override via the agent's `@dataclass` config default — never hardcode inside `__init__`. This lets CLI `--model` and the eval harness override it. Picking a *different* model than the shared default needs a reason: it forces a model swap on the user's box.
 
@@ -162,7 +162,7 @@ Surface failures with: what failed, which resource, what the user should do.
 
 ## Common pitfalls
 
-- **Forgot `_TOOL_REGISTRY.clear()`** at the top of `_register_tools` — tools from a prior agent leak in
+- **Global registry mutations** can affect another agent. Filter the instance snapshot and test both construction orders.
 - **`@tool` at module top-level** — decorator needs `self` in closure; silently drops `self` binding
 - **MRO departure from convention** — put TOOL mixins after `Agent` (`class X(Agent, MyToolMixin)`); a STATE mixin like `MemoryMixin` may precede `Agent` (`class ChatAgent(MemoryMixin, Agent, …)`). Don't flip a tool mixin ahead of `Agent` "for textbook Python MRO reasons." This works because `Agent.__init__` doesn't `super().__init__()` and mixins lazy-init (see the MRO note above). If your mixin must run custom init, make it lazy or override `__init__` on the concrete class.
 - **New tool mixin not added to `KNOWN_TOOLS`** — other agents can't compose it by name

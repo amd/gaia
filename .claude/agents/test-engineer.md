@@ -95,7 +95,7 @@ Run CLI tests in CI via `gaia <cmd>`, not `python -m gaia.cli`.
 ```bash
 python -m pytest tests/unit/ -xvs
 python -m pytest tests/ -xvs
-python -m pytest tests/test_rag.py::test_index_pdf -xvs
+python -m pytest tests/test_rag.py::TestRAGSDK::test_document_indexing -xvs
 python -m pytest tests/ --hybrid        # Includes cloud-model tests
 ```
 

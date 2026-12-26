@@ -21,7 +21,7 @@ This is a **phased checklist with a hard gate at the real-eval step** — the sc
 3. **doc-root** = the directory holding that canonical README. The scorecard lives at `<doc-root>/SCORECARD.md` — a **single file updated in place**, versioned via the publish snapshot (same as README.md). **There is no `scorecards/` directory.**
 4. **Eval vehicle**: what existing harness produces this agent's accuracy metric? (flagship → `gaia eval agent` over `eval/scenarios/gaia_*`.) If none exists, STOP and surface that — propose the minimal harness before building; do not invent numbers.
 
-   **Expect none.** The flagship is the only agent with a corpus + harness; for any other agent this step is the long pole, not a lookup. Two traps: an `agent_type` in the scenario corpus may name a **ChatAgent prompt profile** rather than your package (so a green scenario is measuring something else), and the ground truth itself is human judgment the factory does not automate. Build the corpus + deterministic fixture harness first, then return here for the adapter and gate.
+   **Expect none.** The flagship is the only agent with a corpus + harness; for any other agent this step is the long pole, not a lookup. The default `gaia eval agent` run scores the flagship. Verify which agent actually answers before trusting a green result. Build the corpus + deterministic fixture harness first, then return here for the adapter and gate.
 
 ## Phase 2 — Write the adapter (harness → payload)
 
@@ -40,17 +40,12 @@ Add an offline unit test against a committed sample harness-output fixture (see 
 
 ## Phase 3 — Run the REAL eval (hard gate — no hand-authored numbers)
 
-The accuracy number must come from an actual run. For the flagship:
+The accuracy number must come from an actual run. For a flagship release, use
+[the scorecard refresh workflow](../../../.github/workflows/gaia_scorecard_refresh.yml).
+Check the selected categories, model, context and hardware before comparing results.
+An example for generating a card from a completed Gemma run on the pool follows.
 
 ```bash
-# Real eval needs Lemonade + the model. Prefer AMD hardware (Strix Halo / Ryzen AI);
-# the self-hosted pool is the canonical environment.
-python -m gaia.ui.server --port 4200 --host 127.0.0.1      # terminal 1
-
-for c in gaia_core gaia_memory gaia_rag; do                 # terminal 2, serially
-  gaia eval agent --category $c --backend http://127.0.0.1:4200
-done
-
 python hub/agents/gaia/python/packaging/gen_scorecard.py \
     --run-dir <dir-holding-the-run-scorecards> \
     --model Gemma-4-E4B-it-GGUF --ctx-size 65536 \
@@ -58,7 +53,7 @@ python hub/agents/gaia/python/packaging/gen_scorecard.py \
 # → writes hub/agents/gaia/npm/SCORECARD.md in place
 ```
 
-The committed card's reproduction section lists the full category loop; match it.
+Read the committed card's environment and category breakdown. A harness-validation card may cover only a subset. Changing the comparison basis requires an explicit rebaseline and reason in the refresh workflow.
 
 ⚠️ **Run evals SERIALLY — never two at once** (CLAUDE.md). A scorecard refresh loop is the
 most likely thing to violate this: chain runs with `&&`, never background them with `&`.
@@ -81,7 +76,7 @@ regression. Before each run: `ps aux | grep "gaia eval" | grep -v grep | wc -l` 
 
 1. **Link + surface** from the canonical README: a one-line `Eval scorecard (vX.Y.Z): aggregate N/100 … ([./SCORECARD.md](./SCORECARD.md))`. The relative link must resolve in-repo.
 2. **npm `files`**: if the agent publishes on npm, add `SCORECARD.md` to `package.json` `files`. **Do not** add a `scorecards/` directory — only the single current file ships.
-3. **Hub display**: a published scorecard surfaces on the agent's hub page / Agent UI detail view (see `workers/agent-hub` + `AgentDetailModal.tsx`); ensure the publish step passes `--eval-scorecard <doc-root>/SCORECARD.md` to `publish_to_r2.py`.
+3. **Hub display**: the Hub catalog can render an optional scorecard (see `workers/agent-hub/src/catalog.ts`). To publish it, explicitly pass `--eval-scorecard <doc-root>/SCORECARD.md` to `publish_to_r2.py`. Running the release gate alone does not publish a Hub tab.
 4. **Release gate**: add a `scorecard-gate` job to `release_agent_<id>.yml` and list it in `publish.needs`. The job runs on a GitHub-hosted runner (it only parses committed files — no eval):
    ```bash
    # Presence-only (no previous tag yet):
@@ -89,7 +84,8 @@ regression. Before each run: `ps aux | grep "gaia eval" | grep -v grep | wc -l` 
      --scorecard <doc-root>/SCORECARD.md
 
    # With best-effort previous-release baseline (recommended for CI):
-   PREV="$(git describe --tags --abbrev=0 --match 'agent-pkg-<id>-*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+   PREV="$(git tag --merged "${GITHUB_REF_NAME}^" --list 'agent-pkg-<id>-*' --sort=-version:refname)"
+   PREV="${PREV%%$'\n'*}"
    if [ -n "$PREV" ]; then
      python -m gaia.eval.scorecard_gate \
        --scorecard <doc-root>/SCORECARD.md --baseline-ref "$PREV"
@@ -98,7 +94,7 @@ regression. Before each run: `ps aux | grep "gaia eval" | grep -v grep | wc -l` 
        --scorecard <doc-root>/SCORECARD.md
    fi
    ```
-   The job must NOT have `continue-on-error`, an `environment:`, or a `permissions:` override (inherits `contents: read`; needs no secrets). Fetch full history (`fetch-depth: 0`) so `git describe` resolves.
+   The job must NOT have `continue-on-error`, an `environment:`, or a `permissions:` override (inherits `contents: read`; needs no secrets). Fetch full history (`fetch-depth: 0`) so the previous tag is available.
 5. **Auto-update/reject loop**: for re-running on agent changes and refreshing the committed scorecard, see `eval-scorecard.mdx` "Keeping the scorecard current" and the self-hosted refresh workflow — reject-on-worse is the gate; better-or-equal refreshes the committed `SCORECARD.md`.
 
 ## Phase 5 — Verify (evidence before "done")

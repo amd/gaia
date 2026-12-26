@@ -68,7 +68,8 @@ Misconfigured reverse proxies can reflect the `Authorization` header back in a 4
 - OpenAI SDK sites use `api_key=self.api_key or "lemonade"` placeholder when unauthenticated — the SDK rejects `None`/`""` with `OpenAIError`; Lemonade ignores the placeholder value
 - Auth headers: `{"Authorization": f"Bearer {api_key}"}` — omit the header entirely when key is None (don't send `Bearer `)
 - Log key presence at DEBUG level only: `self.log.debug("Lemonade API key configured")` — NEVER log the value
-- Lemonade reports every backend this PC *can* run (`/system-info` `recipes`); GAIA offers only the ones it has proven, `GaiaConfig.TESTED_LLAMACPP_BACKENDS` (Vulkan) plus FastFlowLM for the NPU. Never surface a Lemonade-reported backend in a list, setting, API or error remedy without adding it there first, except through `experimental_backends` (`gaia.llm.backend_support`), which tags it Untested backend — see [Offer users only what GAIA has proven](../../../CLAUDE.md#important-offer-users-only-what-gaia-has-proven)
+- Check [backend_support.py](../../../src/gaia/llm/backend_support.py) before offering a model, backend or remedy. `GaiaConfig.TESTED_LLAMACPP_BACKENDS` covers only llama.cpp. Use `recipe_untested` for local model entries, including optional NPU builds even on a tested engine. Gate those untested choices behind `experimental_backends` and label them **Untested backend**.
+- Check `model_experimental` separately. Qwen4 on Loom carries the **Experimental** label and setup never picks it automatically. See [Offer users only what GAIA has proven](../../../CLAUDE.md#important-offer-users-only-what-gaia-has-proven).
 
 ## Gotchas & Learned the Hard Way
 

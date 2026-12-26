@@ -100,22 +100,12 @@ def search_file(file_pattern: str, search_all_drives: bool = True) -> dict:
 
 A prompt change passes every unit test and still breaks the agent. CLAUDE.md makes the eval a hard gate for exactly the surfaces you touch: system prompts, prompt-assembly order, tool docstrings, and the JSON tool schema.
 
-```bash
-# Backend must be up: python -m gaia.ui.server --port 4200 --host 127.0.0.1
-gaia eval agent --category <category>
-# → prints the run dir; scorecard lands at <run-dir>/scorecard.json
-
-gaia eval agent --compare \
-  tests/fixtures/eval_baselines/gaia-flagship/scorecard_<category>.json \
-  <run-dir>/scorecard.json          # --compare only DIFFS; it does not run an eval
-```
-
-The baseline is a single nightly run (59%, target 80%), so re-run a lone PASS→FAIL before calling it a regression, and report FAIL→PASS flips as progress. Never hand-author or edit a baseline number; replace it from a newer real CI run.
+Follow the [evaluation baseline guidance](../../CLAUDE.md#choosing-an-evaluation-baseline) for the run and comparison.
 
 - **Run evals serially.** Never two `gaia eval agent` processes at once — they race-evict each other's models. Precheck: `ps aux | grep "gaia eval" | grep -v grep | wc -l` must print `0`.
 - **A regression gets fixed before you commit.** Re-run after the fix.
 - **Intentional regression?** Call it out explicitly in the PR, then replace that category's baseline from the next RC's run on the Strix Halo pool — never from a local `--save-baseline` run.
-- Claude access comes from the Claude Code subscription; an empty `ANTHROPIC_API_KEY` is normal and is never a reason to skip the eval.
+- Check the eval credential using the resolver in [CLAUDE.md](../../CLAUDE.md).
 
 ## Common pitfalls
 
