@@ -19,9 +19,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   native contract reports `apiVersion: "2.27"`. Check `/version` capabilities
   before opting into one-shot flags, workspace grants or complete history.
 - **Intel Mac release target.** Native locks now include
-  `gaiacpp-darwin-x64` on releases that supply it. The pre-release checkout
-  still pins core 0.28.1, before that asset existed. Use a release that
-  contains the asset or set `GAIA_GAIACPP_PATH` to a local build.
+  `gaiacpp-darwin-x64` on releases that supply it, first built for GAIA 0.28.3.
+  Use a release that contains the asset or set `GAIA_GAIACPP_PATH` to a local
+  build.
 - **`gaia fetch` installs the native agent for terminal sessions.** Its JSON
   reports `gaiacpp`, with `kept` when an installed binary was left in place.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.

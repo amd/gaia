@@ -103,9 +103,9 @@ checkout. Inspect `npx @amd-gaia/gaia version` for the installed lock.
 | `linux-arm64`  |  **no**   | **no**  | yes |
 | `win32-arm64`  |  **no**   | **no**  | yes |
 
-Intel macOS needs `gaiacpp-darwin-x64`. The pre-release checkout pins
-core 0.28.1, before the Intel asset existed. Use a release with that
-artifact or supply a trusted local build. The wrapper requires a native
+Intel macOS needs `gaiacpp-darwin-x64`, first built for GAIA 0.28.3. Check
+`gaia version` for the engines this package pins. If it is missing, use a release
+with that artifact or supply a trusted local build. The wrapper requires a native
 engine on every host. Its Linux x64 build requires glibc 2.34 or newer.
 
 ## 5. Prerequisites — the `gaia` CLI and a local Lemonade server

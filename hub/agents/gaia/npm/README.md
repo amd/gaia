@@ -52,9 +52,8 @@ however you arrive at the terminal UI, it behaves identically.
 
 ## Supported platforms
 
-These are release targets. On Intel Macs, chat requires a release with
-`gaiacpp-darwin-x64`. The pre-release checkout still pins core 0.28.1,
-which predates that asset. If your lock lacks an engine for this host,
+On an Intel Mac, chat needs `gaiacpp-darwin-x64`, first built for GAIA 0.28.3.
+`gaia version` lists the engines this package pins. If yours is missing,
 upgrade to a release that includes it or point `GAIA_GAIACPP_PATH` at
 a trusted local build. The Python wrapper also requires this engine.
 

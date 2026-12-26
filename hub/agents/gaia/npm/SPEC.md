@@ -45,8 +45,8 @@ of truth for what is downloaded and what it must hash to.
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
-      "componentVersion": "0.28.1",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/terminal-hub/0.28.1",
+      "componentVersion": "0.28.2",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/terminal-hub/0.28.2",
       "platforms": { "<platformKey>": { /* entry */ } }
     }
   }
@@ -148,10 +148,9 @@ failure anywhere: it is a 404 on a user's first run.
 | `linux-arm64`  |  **no**   |  **no**   |  yes  |
 | `win32-arm64`  |  **no**   |  **no**   |  yes  |
 
-These are release targets. `GAIACPP_ARTIFACT_NAMES` maps Intel macOS
-to `gaiacpp-darwin-x64`. The pre-release checkout pins the older 0.28.1
-engine, which lacks this artifact. Check `gaia version` for the actual
-entries in the installed lock. For a missing native pin, use a release
+`GAIACPP_ARTIFACT_NAMES` maps Intel macOS to `gaiacpp-darwin-x64`, first
+built for GAIA 0.28.3. Check `gaia version` for the actual entries in the
+installed lock. For a missing native pin, use a release
 that includes the asset or set `GAIA_GAIACPP_PATH` to a trusted local
 build. Without either, a native fetch raises `PlatformError`.
 
