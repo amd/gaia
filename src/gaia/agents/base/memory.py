@@ -7062,7 +7062,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             are refused. Allergies and dietary restrictions are ordinary
             facts, not private. When the user corrects a stored fact, remember
             the corrected statement in full, naming what it is about: an entry
-            it clearly replaces is retired and named in the result.
+            it replaces is retired and named in the result.
 
             Args:
                 fact: The statement to store, in the user's own words.
