@@ -81,6 +81,14 @@ describe('Everything coming to this PC', () => {
         expect(within(row("Model server")).queryByRole('button')).not.toBeInTheDocument();
     });
 
+    it('shows the Fedora command on a failed server row in a full setup run', () => {
+        const run = runStatus([], { state: 'failed', components: { server: 'failed' }, component_kinds: { server: 'fedora_openssl3' } });
+        render(<DownloadContents plan={P()} run={run} onRetry={() => {}} />);
+        const server = within(row('Model server'));
+        expect(server.getByText('sudo dnf install openssl3-libs')).toBeVisible();
+        expect(server.getByRole('button', { name: 'Retry Model server' })).toBeInTheDocument();
+    });
+
     it('a failure that is not the network still says which piece and how to see why', () => {
         const run = runStatus([], { state: 'failed', error: 'sha256 mismatch', components: { agent: 'failed' } });
         render(<DownloadContents plan={P()} run={run} onRetry={() => {}} />);

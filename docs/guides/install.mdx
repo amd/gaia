@@ -10,7 +10,8 @@ This is the page to start from if you want to **use** GAIA. GAIA runs AI agents 
 
 ## What you'll need
 
-- A computer running **Windows 10/11**, **macOS 14+** (Apple Silicon), or **Linux** with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, or a current Arch). Ubuntu 22.04, Debian 12 and RHEL 9 are too old for GAIA's AI engine
+- A computer running **Windows 10/11**, **macOS 14+** (Apple Silicon), or **Linux** with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, or a current Arch). Ubuntu 22.04, Debian 12 and RHEL 9 are too old for GAIA's AI engine
+- On **Fedora 45**, run `sudo dnf install openssl3-libs` before first launch. This adds the OpenSSL 3 libraries alongside OpenSSL 4. Installing the terminal RPM with DNF normally brings them in automatically.
 - About **1 GB** of free disk space for the app. A model that runs on this PC needs more: about 2.5 GB on a PC with 16 GB of RAM or less, about 6 GB for Gemma 4 E4B, or about 44 GB on PCs that get Qwen4. A cloud model (Fireworks AI or the AMD LLM Gateway) downloads under 1 GB
 - **8 GB** of RAM or more to run a model on this PC. GAIA keeps at least 10 GB for your other apps where it can, so a PC with 16 GB or less gets Qwen3.5 2B, which needs about 4 GB; 24 GB and up gets Gemma 4 E4B (see [Choosing models](/reference/cli#choosing-models) and [Not enough free memory](/reference/troubleshooting#not-enough-free-memory))
 - An **internet connection** for setup, which downloads GAIA's model server, the GAIA agent, and the model you pick

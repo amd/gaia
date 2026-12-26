@@ -208,6 +208,10 @@ class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
     """lemond quit during start, not over its port: often damaged files."""
 
 
+class FedoraOpenSSL3Missing(EmbeddedLemonadeError):
+    """Reinstalling lemond cannot supply Fedora's missing system libraries."""
+
+
 class _PortTaken(Exception):
     """lemond exited because another program holds the port it was given."""
 
@@ -463,6 +467,21 @@ _STARTUP_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _STARTUP_WARNING_RE = re.compile(r"\b(?:error|failed|cannot|denied|abort)", re.I)
+
+
+def _missing_fedora_openssl3(message: str) -> bool:
+    if not re.search(
+        r"error while loading shared libraries: lib(?:ssl|crypto)\.so\.3: "
+        r"cannot open shared object file: No such file or directory",
+        message,
+    ):
+        return False
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError as exc:
+        log.warning("Could not identify the Linux distribution: %s", exc)
+        return False
+    return release.get("ID") == "fedora" and release.get("VERSION_ID") == "45"
 
 
 def _startup_output(log_path: Path, offset: int, known: Tuple[str, ...]) -> str:
@@ -2350,9 +2369,13 @@ class EmbeddedLemonade:
                     taken = False
                 if taken:
                     raise _PortTaken(port)
-                raise EmbeddedLemonadeExitedError(
-                    self._exit_message(process, port, api_key)
-                )
+                message = self._exit_message(process, port, api_key)
+                if _missing_fedora_openssl3(message):
+                    raise FedoraOpenSSL3Missing(
+                        "GAIA needs OpenSSL 3. Run `sudo dnf install openssl3-libs` "
+                        f"on Fedora 45, then try again.\n{message}"
+                    )
+                raise EmbeddedLemonadeExitedError(message)
             if self._health(port, api_key) is not None:
                 return
             time.sleep(0.25)

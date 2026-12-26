@@ -429,6 +429,19 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         };
         afterEach(() => { vi.unstubAllGlobals(); });
 
+        it('shows the Fedora package fix before Details and keeps Try again', async () => {
+            mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+            mockedApi.startSetup.mockResolvedValue({
+                ...ENGINE_FAILED, component_kinds: { server: 'fedora_openssl3' }, error: 'libssl.so.3 missing',
+            });
+            renderSetup();
+            const command = await screen.findByText('sudo dnf install openssl3-libs');
+            expect(command.closest('details')).toBeNull();
+            expect(screen.getByText('libssl.so.3 missing').closest('details')).toBeInTheDocument();
+            expect(screen.queryByText(/Check your internet connection/)).toBeNull();
+            expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+        });
+
         it('offers the version setup last finished on, beside Try again', async () => {
             const bridge = updater({ version: '0.26.0-rc.12', at: '2026-11-02T09:30:00.000Z' });
             vi.stubGlobal('gaiaUpdater', bridge);

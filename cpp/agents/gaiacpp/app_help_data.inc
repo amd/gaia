@@ -324,7 +324,11 @@ constexpr SectionEntry kSections[] = {
          "**Use a cloud model** downloads no chat model, needs an API key and sends each message to the provider.\n"
          "**Download and start** takes the local setup; with the cloud or gateway card picked,\n"
          "**Continue** opens that card's connect screen. Each step's main action is at the\n"
-         "bottom right, and the language can be changed from the first screen.",
+         "bottom right, and the language can be changed from the first screen.\n"
+         "\n"
+         "**Fedora 45** ships OpenSSL 4. If **Check this PC** asks for OpenSSL 3,\n"
+         "install the `openssl3-libs` compatibility package using the command shown,\n"
+         "then select **Try again**. Both versions can stay installed.",
      "",
      ""},
     {"agent_ui",

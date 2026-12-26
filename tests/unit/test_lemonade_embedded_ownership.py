@@ -786,6 +786,50 @@ class TestStartupExitMessage:
         assert "GLIBCXX_3.4.32' not found" in str(err.value)
         assert "0 errors" not in str(err.value)
 
+    @pytest.mark.parametrize("library", ["libssl.so.3", "libcrypto.so.3"])
+    def test_fedora_45_names_the_missing_package(self, manager, monkeypatch, library):
+        monkeypatch.setattr(
+            embedded_mod.platform,
+            "freedesktop_os_release",
+            lambda: {"ID": "fedora", "VERSION_ID": "45"},
+        )
+        loader = (
+            f"/opt/lemond: error while loading shared libraries: {library}: "
+            "cannot open shared object file: No such file or directory"
+        )
+        self._exits_writing(manager, monkeypatch, loader.encode())
+        with pytest.raises(EmbeddedLemonadeError) as err:
+            manager.start(port=50559)
+        assert "sudo dnf install openssl3-libs" in str(err.value).splitlines()[0]
+        assert loader in str(err.value)
+        assert str(manager.log_path) in str(err.value)
+
+    @pytest.mark.parametrize(
+        "distro,version,library",
+        [
+            ("fedora", "44", "libssl.so.3"),
+            ("ubuntu", "24.04", "libcrypto.so.3"),
+            ("fedora", "45", "libssl.so.4"),
+        ],
+    )
+    def test_other_loader_failures_keep_their_own_error(
+        self, manager, monkeypatch, distro, version, library
+    ):
+        monkeypatch.setattr(
+            embedded_mod.platform,
+            "freedesktop_os_release",
+            lambda: {"ID": distro, "VERSION_ID": version},
+        )
+        loader = (
+            f"lemond: error while loading shared libraries: {library}: "
+            "cannot open shared object file: No such file or directory"
+        )
+        self._exits_writing(manager, monkeypatch, loader.encode())
+        with pytest.raises(embedded_mod.EmbeddedLemonadeExitedError) as err:
+            manager.start(port=50559)
+        assert loader in str(err.value)
+        assert "dnf" not in str(err.value)
+
     def test_a_frozen_linux_gaia_starts_lemond_without_its_bundle(
         self, manager, monkeypatch
     ):

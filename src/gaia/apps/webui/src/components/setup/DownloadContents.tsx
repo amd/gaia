@@ -37,17 +37,35 @@ interface Props {
     retryDisabled?: boolean;
 }
 
+export function FedoraOpenSSLHelp() {
+    const t = useT();
+    return (
+        <>
+            <p>{t('setup.server.fedoraOpenSSL')}</p>
+            <CopyPre text="sudo dnf install openssl3-libs" />
+        </>
+    );
+}
+
 /** Why a piece failed, in a plain sentence, the run's own words behind Details. */
-function FailedReason({ id, error, transient, onRetry, disabled }: { id: SetupComponent['id']; error: string | null | undefined; transient: boolean; onRetry?: () => void; disabled?: boolean }) {
+function FailedReason({ id, run, onRetry, disabled }: {
+    id: SetupComponent['id'];
+    run: SetupRunStatus;
+    onRetry?: () => void;
+    disabled?: boolean;
+}) {
     const t = useT();
     const name = t(`setup.component.${id}`);
+    const kind = run.component_kinds?.[id];
     return (
         <div className="setup-content-failure" role="alert">
-            <p>{t(transient ? 'setup.contents.failedNetwork' : 'setup.contents.failedOther', { name })}</p>
-            {error && (
+            {id === 'server' && kind === 'fedora_openssl3'
+                ? <FedoraOpenSSLHelp />
+                : <p>{t(kind === 'transient' ? 'setup.contents.failedNetwork' : 'setup.contents.failedOther', { name })}</p>}
+            {run.error && (
                 <details className="dl-details">
                     <summary>{t('setup.progress.details')}</summary>
-                    <CopyPre text={error} />
+                    <CopyPre text={run.error} />
                 </details>
             )}
             {onRetry && (
@@ -82,7 +100,7 @@ export function DownloadContents({ plan, run, models = [], onRetry, retryDisable
                             <bdi dir="ltr">{sizeText(c.size_gb)}</bdi>
                             <span>{stateText(c, state, t, (run?.models ?? []).some((m) => m.state === 'failed'))}</span>
                         </span>
-                        {state === 'failed' && ended && !run?.problem && <FailedReason id={c.id} error={run?.error} transient={run?.component_kinds?.[c.id] === 'transient'} onRetry={onRetry} disabled={retryDisabled} />}
+                        {state === 'failed' && ended && !run.problem && <FailedReason id={c.id} run={run} onRetry={onRetry} disabled={retryDisabled} />}
                     </li>
                 );
             })}
