@@ -80,10 +80,33 @@ describe('TurnChanges', () => {
         fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
         expect(undo).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-        await waitFor(() => expect(undo).toHaveBeenCalledWith('s1', 't1', false));
+        await waitFor(() => expect(undo).toHaveBeenCalledWith('s1', 't1', false, []));
         expect(await screen.findByRole('status')).toHaveTextContent('restored 1 file, removed 1 new file');
         expect(await screen.findByText('Changed 2 files · undone')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Undo this turn/ })).not.toBeInTheDocument();
+    });
+
+    it('keeps re-read versions by default and retries only the selected originals after a conflict', async () => {
+        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn({ files: [
+            { path: 'a.txt', change: 'edited', tool: 'file_edit', turn_start: 'restore' },
+            { path: 'b.txt', change: 'edited', tool: 'file_edit', turn_start: 'remove' },
+        ] })] });
+        const undo = vi.spyOn(api, 'undoTurn')
+            .mockRejectedValueOnce(new api.ApiError('x', 409, 'Later edit', 'conflict'))
+            .mockResolvedValueOnce({
+                turn_id: 't1', restored: ['a.txt'], removed: ['b.txt'], kept_folders: [], untracked: [], incomplete: false,
+            });
+        render(<TurnChanges sessionId="s1" messageId={7} />);
+        fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
+        const remove = screen.getByRole('checkbox', { name: /Remove this new file.*b.txt/ });
+        expect(remove).not.toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /Restore the original file.*a.txt/ })).not.toBeChecked();
+        fireEvent.click(remove);
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        expect(undo).toHaveBeenCalledWith('s1', 't1', false, ['b.txt']);
+        fireEvent.click(await screen.findByRole('button', { name: /Undo anyway/ }));
+        expect(undo).toHaveBeenLastCalledWith('s1', 't1', true, ['b.txt']);
+        expect(await screen.findByRole('status')).toHaveTextContent('restored 1 file');
     });
 
     it('on a conflict names the problem and offers to undo anyway', async () => {
@@ -102,7 +125,7 @@ describe('TurnChanges', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was restored');
         fireEvent.click(screen.getByRole('button', { name: /Undo anyway/ }));
-        await waitFor(() => expect(undo).toHaveBeenLastCalledWith('s1', 't1', true));
+        await waitFor(() => expect(undo).toHaveBeenLastCalledWith('s1', 't1', true, []));
     });
 
     it('says when undo may be incomplete as a quiet chip, with the full why one click away', async () => {

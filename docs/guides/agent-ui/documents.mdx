@@ -107,6 +107,11 @@ got: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each
 with a percent. Formats without a page count show a moving bar and the count
 so far.
 
+If the row says the document search model isn't downloaded, open **Settings ›
+Models › Model provider › Manage downloads and disk space**. Select the
+search model (normally **EmbeddingGemma 300M**) and press **Apply**. When the
+download finishes, press **Retry** on each failed row.
+
 When an answer names a document from your library, the name is a link that
 opens the document. For a PDF, each page it cites ("pages 175 and 205",
 "الصفحتان 6–7") opens that page; other formats open at the start. In the
@@ -474,14 +479,21 @@ Before GAIA changes a file, it saves a copy. When a turn changed files, its answ
 <Accordion title="What Undo does, and when it refuses">
 
 - **Review changes** shows what the turn did to each file, as a diff.
-- **Undo this turn** puts the files GAIA edited back as they were before the
-  turn, after you confirm: edited and deleted files get their old contents,
-  new files are removed. It works after GAIA restarts too.
+- **Undo this turn** asks you to confirm. It restores edited or deleted files
+  and removes new files, even after you restart GAIA.
 
-Undo is all or nothing. If you, or a later turn, changed one of those files
-since, GAIA names it and changes nothing; you can then undo anyway and lose
-that later change. Undo the later turn first to keep it. To undo every turn at once, use
-**Undo all** in the session panel's Changes section.
+If a file changed while GAIA was working, GAIA may have read it again before
+the next edit. A script could have changed it, or you could have saved it yourself.
+By default, Undo keeps the version GAIA read again, including a deletion.
+To go back further, check **Restore the original file** next to its path.
+If the file did not exist at the start, the choice is **Remove this new file**.
+These choices can discard your own changes from that turn. Leave a box
+unchecked to keep the later version.
+
+Undo is all or nothing. If a file changed after the turn, GAIA names it and
+changes nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to
+discard the later change. **Undo all** in the session panel uses the default
+versions. Use **Undo this turn** to choose individual originals.
 
 GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares
 the current file with the bytes the agent wrote. Even an edit you made before

@@ -559,10 +559,13 @@ void TurnRecorder::noteRead(const std::string& path, const std::string& hash) {
 void TurnRecorder::reviewedBase(json& entry, const std::string& hash, const std::string& blob) {
     const auto path = entry.at("path").get<std::string>();
     const auto target = fs::u8path(path);
-    // A command may have rewritten this file in a way we could not attribute.
-    // Keep the original copy for recovery even when Undo must use the re-read
-    // version to protect a possible user edit. The host expires the whole turn.
-    if (!entry.contains("original_blob")) entry["original_blob"] = entry["before_blob"];
+    // A formatter and a concurrent user edit can produce the same bytes.
+    // Keep the first version (including absence) as a separate Undo choice.
+    if (!entry.contains("turn_start")) {
+        auto& first = entry["turn_start"];
+        for (const auto* field : {"existed", "before_blob", "before_sha256", "before_size", "mode", "created_dirs"})
+            first[field] = entry.value(field, json(nullptr));
+    }
     if (hash.empty()) {
         std::error_code ec;
         if (fs::symlink_status(target, ec).type() != fs::file_type::not_found)
@@ -658,7 +661,7 @@ std::string TurnRecorder::write(const std::string& path, const std::string& tool
         std::error_code ec;
         if (prior["after_blob"].is_string())
             fs::remove(blobs / prior["after_blob"].get<std::string>(), ec);
-        if (reviewed && prior["before_blob"].is_string() && prior["before_blob"] != (*it)["original_blob"])
+        if (reviewed && prior["before_blob"].is_string() && prior["before_blob"] != (*it)["turn_start"]["before_blob"])
             fs::remove(blobs / prior["before_blob"].get<std::string>(), ec);
     }
     return error;
@@ -866,7 +869,8 @@ void TurnRecorder::dropUnchangedWatched() {
     json kept = json::array();
     for (auto& entry : manifest_["files"]) {
         // Compare the states bracketing the command, never a later user edit.
-        if (entry.contains("watched") && entry["existed"] == true && entry["after_exists"] == true &&
+        if (entry.contains("watched") && !entry.contains("turn_start") && entry["existed"] == true &&
+            entry["after_exists"] == true &&
             entry["before_sha256"] == entry["after_sha256"]) {
             for (const char* key : {"before_blob", "after_blob"}) {
                 std::error_code ec;

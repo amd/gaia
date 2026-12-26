@@ -751,7 +751,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Undo",
-     "**Undo this turn** puts back the files GAIA edited, even after a restart. It tells you when a command changed something it couldn't track.\n"
+     "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original.\n"
          "\n"
          "**Good for:** letting GAIA try things without worrying. \302\267 Undo a turn",
      "",
@@ -1588,6 +1588,11 @@ constexpr SectionEntry kSections[] = {
          "with a percent. Formats without a page count show a moving bar and the count\n"
          "so far.\n"
          "\n"
+         "If the row says the document search model isn't downloaded, open **Settings \342\200\272\n"
+         "Models \342\200\272 Model provider \342\200\272 Manage downloads and disk space**. Select the\n"
+         "search model (normally **EmbeddingGemma 300M**) and press **Apply**. When the\n"
+         "download finishes, press **Retry** on each failed row.\n"
+         "\n"
          "When an answer names a document from your library, the name is a link that\n"
          "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"
          "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. In the\n"
@@ -1596,7 +1601,7 @@ constexpr SectionEntry kSections[] = {
          "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
          "opening the wrong one.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
      "Type or paste a folder's path into the library's path box and GAIA adds the\n"
@@ -1952,21 +1957,31 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
      "- **Review changes** shows what the turn did to each file, as a diff.\n"
-         "- **Undo this turn** puts the files GAIA edited back as they were before the\n"
-         "  turn, after you confirm: edited and deleted files get their old contents,\n"
-         "  new files are removed. It works after GAIA restarts too.\n"
+         "- **Undo this turn** asks you to confirm. It restores edited or deleted files\n"
+         "  and removes new files, even after you restart GAIA.\n"
          "\n"
-         "Undo is all or nothing. If you, or a later turn, changed one of those files\n"
-         "since, GAIA names it and changes nothing; you can then undo anyway and lose\n"
-         "that later change. Undo the later turn first to keep it. To undo every turn at once, use\n"
-         "**Undo all** in the session panel's Changes section.\n"
+         "If a file changed while GAIA was working, GAIA may have read it again before\n"
+         "the next edit. A script could have changed it, or you could have saved it yourself.\n"
+         "By default, Undo keeps the version GAIA read again, including a deletion.\n"
+         "To go back further, check **Restore the original file** next to its path.\n"
+         "If the file did not exist at the start, the choice is **Remove this new file**.\n"
+         "These choices can discard your own changes from that turn. Leave a box\n"
+         "unchecked to keep the later version.\n"
+         "\n"
+         "Undo is all or nothing. If a file changed after the turn, GAIA names it and\n"
+         "changes nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to\n"
+         "discard the later change. **Undo all** in the session panel uses the default\n"
+         "versions. Use **Undo this turn** to choose individual originals.\n"
          "\n"
          "GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\n"
          "the current file with the bytes the agent wrote. Even an edit you made before\n"
          "the answer appeared can trigger a conflict. For shell commands, GAIA checks\n"
-         "the state of the recorded files at the end of the turn.\n"
-         "\n"
-         "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
+         "the state of the recorded files at the end of the turn.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
+     "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
          "is asking, Undo says so: answer the dialog, then undo again. If access was\n"
          "denied, allow GAIA in **System Settings > Privacy & Security > Files and\n"
@@ -4221,16 +4236,22 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 First-run network egress to huggingface.co",
-     "The first time you index a document, Lemonade Server pulls the embedding\n"
-         "model (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,\n"
-         "cached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.\n"
+     "Setup downloads the default document search model, **EmbeddingGemma 300M**\n"
+         "(`user.embeddinggemma-300m-GGUF`, about 334 MB), from `huggingface.co`.\n"
+         "Lemonade caches it under `~/.cache/huggingface/hub/`. Indexing a document\n"
+         "doesn't download the model.\n"
+         "\n"
+         "If you skipped it, open **Settings \342\200\272 Models \342\200\272 Model provider \342\200\272 Manage\n"
+         "downloads and disk space**, select **EmbeddingGemma 300M** and press\n"
+         "**Apply**. In a terminal, the equivalent for the default model is\n"
+         "`gaia init --download-model user.embeddinggemma-300m-GGUF`.\n"
          "\n"
          "If your environment blocks `huggingface.co`, pre-seed the cache on a\n"
          "machine with internet access and copy it to the target machine, or set\n"
          "`HF_HOME` to point at a pre-populated cache directory before launching\n"
          "the UI.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Frontend shows JSON instead of the UI",
      "The Agent UI frontend has not been built.\n"
@@ -5127,7 +5148,13 @@ constexpr SectionEntry kSections[] = {
          "dragging past the top or bottom of the conversation doesn't scroll it. To select\n"
          "something longer, press `Ctrl+T` to hand the mouse to GAIA, or copy without the\n"
          "mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the\n"
-         "`Ctrl+T` hint either way.",
+         "`Ctrl+T` hint either way.\n"
+         "\n"
+         "For a multi-line draft, use a terminal that supports **bracketed paste**, such\n"
+         "as Windows Terminal. GAIA keeps the lines together until you press `Enter`.\n"
+         "If the terminal sends plain keystrokes, each line break can send a message.\n"
+         "In that case, remove the terminal's binding for `Ctrl+V` so GAIA can read\n"
+         "the clipboard directly.",
      "",
      ""},
     {"tui",

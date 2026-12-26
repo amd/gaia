@@ -857,6 +857,24 @@ for (const locale of ['en', 'ar']) {
     }
 }
 
+test('with reduced motion, a box that asks for no transition changes size at once', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await open(page, '', 'en', withSkillList);
+    await page.locator('.new-chat textarea').first().fill('/');
+    const menu = page.locator('.skill-menu');
+    await expect(menu.getByRole('option')).toHaveCount(3);
+    await nextFrames(page);
+    const height = await menu.evaluate((el: HTMLElement) => {
+        const before = el.offsetHeight;
+        el.style.maxHeight = '40px';
+        return { before, after: el.offsetHeight };
+    });
+    expect(height.before).toBeGreaterThan(40);
+    expect(height.after, 'the list is drawn at its old height for a frame, past the edge of a short window').toBe(40);
+    // A control that does ask for one keeps it, so whatever waits for its end still hears it.
+    expect(await page.locator('.composer').first().evaluate((el) => getComputedStyle(el, '::before').transitionProperty)).toBe('box-shadow');
+});
+
 async function withSkillList(p: Page): Promise<void> {
     await p.route((url) => url.pathname === '/api/skills', (route) => route.fulfill({ json: { skills: SKILL_LIST, invalid: {} } }));
 }
@@ -1945,7 +1963,7 @@ async function withFullAccessWrite(page: Page): Promise<void> {
     await withRecordedWrite(page);
 }
 
-async function withRecordedWrite(page: Page): Promise<void> {
+async function withRecordedWrite(page: Page, reread = false): Promise<void> {
     let restored = false;
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) =>
         route.fulfill({
@@ -1953,7 +1971,10 @@ async function withRecordedWrite(page: Page): Promise<void> {
                 turns: [{
                     turn_id: 't1', session_id: ANSWER_SESSION, message_id: 2, started_at: NOW.toISOString(),
                     finished_at: NOW.toISOString(), restored_at: restored ? NOW.toISOString() : null, incomplete: false, untracked: [],
-                    files: [{ path: 'C:\\Users\\me\\notes.txt', change: 'created', tool: 'write_file' }],
+                    files: [{
+                        path: 'C:\\Users\\me\\notes.txt', tool: 'write_file',
+                        change: reread ? 'edited' : 'created', turn_start: reread ? 'remove' : undefined,
+                    }],
                 }],
             },
         }),
@@ -2012,6 +2033,24 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
+    test(`a re-read file offers its original only on request (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withNativeWrite(p);
+            await withRecordedWrite(p, true);
+        });
+        const answer = page.locator('.msg-assistant');
+        await answer.locator('.turn-changes-btn', { hasText: translateBare(locale, 'turnChanges.undo') }).click();
+        const confirm = answer.locator('.turn-changes-confirm');
+        const choice = confirm.getByRole('checkbox');
+        await expect(choice).not.toBeChecked();
+        await expect(confirm).toContainText(translateBare(locale, 'turnChanges.removeNew'));
+        await choice.check();
+        expect(await audit(page)).toEqual([]);
+        const undo = page.waitForRequest(`**/api/sessions/${ANSWER_SESSION}/changes/t1/undo`);
+        await confirm.locator('.is-primary').click();
+        expect((await undo).postDataJSON()).toEqual({ force: false, original_paths: ['C:\\Users\\me\\notes.txt'] });
+    });
+
     test(`a gaiacpp write with a snapshot can be undone after confirmation (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await withNativeWrite(p);

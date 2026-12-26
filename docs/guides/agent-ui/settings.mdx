@@ -568,9 +568,15 @@ Two limits worth knowing before you set this:
 
 <Accordion title="First-run network egress to huggingface.co">
 
-The first time you index a document, Lemonade Server pulls the embedding
-model (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,
-cached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.
+Setup downloads the default document search model, **EmbeddingGemma 300M**
+(`user.embeddinggemma-300m-GGUF`, about 334 MB), from `huggingface.co`.
+Lemonade caches it under `~/.cache/huggingface/hub/`. Indexing a document
+doesn't download the model.
+
+If you skipped it, open **Settings › Models › Model provider › Manage
+downloads and disk space**, select **EmbeddingGemma 300M** and press
+**Apply**. In a terminal, the equivalent for the default model is
+`gaia init --download-model user.embeddinggemma-300m-GGUF`.
 
 If your environment blocks `huggingface.co`, pre-seed the cache on a
 machine with internet access and copy it to the target machine, or set

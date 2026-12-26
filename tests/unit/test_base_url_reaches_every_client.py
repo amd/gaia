@@ -85,8 +85,11 @@ def test_rag_embedder_and_chat_use_the_configured_base_url(tmp_path):
         patch("gaia.llm.lemonade_client.LemonadeClient", return_value=Mock()) as ctor,
         patch("gaia.daemon.broker_client.model_lease"),
     ):
+        ctor.return_value.list_models.return_value = {
+            "data": [{"id": sdk.config.embedding_model, "downloaded": True}]
+        }
         sdk._load_embedder()
-    assert ctor.call_args.kwargs.get("base_url") == DEAD
+    ctor.assert_called_once_with(base_url=DEAD)
 
 
 def test_api_start_health_reports_the_base_url_server(monkeypatch):

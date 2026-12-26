@@ -217,7 +217,9 @@ TEST_F(FileChangesTest, RereadingAnOpaqueRewriteDoesNotDiscardTheOriginal) {
     const auto e = entry(finished(), file);
     // A computed target could equally have been a concurrent user edit.
     EXPECT_EQ(before(e), "formatted");
-    EXPECT_EQ(bytesOf(record() / "blobs" / e["original_blob"].get<std::string>()), "original");
+    EXPECT_EQ(before(e["turn_start"]), "original");
+    EXPECT_EQ(e["turn_start"]["before_size"], 8);
+    EXPECT_TRUE(e["turn_start"]["before_sha256"].is_string());
 }
 
 TEST_F(FileChangesTest, ShellDeleteAfterRereadRestoresTheReviewedVersion) {
@@ -267,6 +269,24 @@ TEST_F(FileChangesTest, CommentsAndExamplesAreNotPythonWrites) {
     EXPECT_EQ(bytesOf(file), "user");
 }
 
+TEST_F(FileChangesTest, KnownScriptOverwritingAReviewedFileKeepsBothVersions) {
+    NEEDS_SHELL();
+    const auto python = BashTools::findPython().command;
+    if (python.empty()) GTEST_SKIP() << "needs Python";
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user edit");
+    ASSERT_TRUE(read(file).contains("content"));
+    put(work_ / "rewrite.py", "from pathlib import Path\nPath('notes.txt').write_bytes(b'changed')\n");
+    const auto result = shell(python + " rewrite.py");
+    ASSERT_EQ(result.value("exit_code", -1), 0) << result;
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(before(e), "user edit");
+    EXPECT_EQ(before(e["turn_start"]), "original");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "changed");
+}
+
 TEST_F(FileChangesTest, FormatterScopeFollowsItsInvocationAndIgnoresReadOnlyModes) {
     const auto targets = [&](const std::string& command) {
         std::vector<ShellScriptInvocation> found;
@@ -294,6 +314,8 @@ TEST_F(FileChangesTest, RereadingAnExternalEditPreservesItAsTheNewUndoBase) {
     const auto e = entry(finished(), file);
     ASSERT_EQ(e["existed"], true);
     EXPECT_EQ(before(e), "user version");
+    EXPECT_EQ(e["turn_start"]["existed"], false);
+    EXPECT_TRUE(e["turn_start"]["before_blob"].is_null());
     EXPECT_TRUE(e["created_dirs"].empty());
 }
 

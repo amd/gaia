@@ -378,7 +378,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › Undo",
-        "**Undo this turn** puts back the files GAIA edited, even after a restart. It tells you when a command changed something it couldn't track.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
+        "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
     ),
     (
         "agent_ui",
@@ -758,7 +758,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Limits, indexing progress and links to pages",
-        'A chat searches at most 100 documents, or 10,000 passages (about nine long\nbooks), at once. Attach more and the bar above the chat says so, naming the\nlimit the chat reached: the document count, or the passages a few long\ndocuments fill. The first ones attached are searched, and asking about any\nother attached file by name loads it for that question.\n\nWhile a large document indexes, its row in the library shows how far it has\ngot: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each\nwith a percent. Formats without a page count show a moving bar and the count\nso far.\n\nWhen an answer names a document from your library, the name is a link that\nopens the document. For a PDF, each page it cites ("pages 175 and 205",\n"الصفحتان 6–7") opens that page; other formats open at the start. In the\ndesktop app they open in your web browser.\nWhen two documents share a name, each link shows the folder that tells them\napart (`2023/report.pdf`), and a bare shared name stays plain text rather than\nopening the wrong one.',
+        'A chat searches at most 100 documents, or 10,000 passages (about nine long\nbooks), at once. Attach more and the bar above the chat says so, naming the\nlimit the chat reached: the document count, or the passages a few long\ndocuments fill. The first ones attached are searched, and asking about any\nother attached file by name loads it for that question.\n\nWhile a large document indexes, its row in the library shows how far it has\ngot: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each\nwith a percent. Formats without a page count show a moving bar and the count\nso far.\n\nIf the row says the document search model isn\'t downloaded, open **Settings ›\nModels › Model provider › Manage downloads and disk space**. Select the\nsearch model (normally **EmbeddingGemma 300M**) and press **Apply**. When the\ndownload finishes, press **Retry** on each failed row.\n\nWhen an answer names a document from your library, the name is a link that\nopens the document. For a PDF, each page it cites ("pages 175 and 205",\n"الصفحتان 6–7") opens that page; other formats open at the start. In the\ndesktop app they open in your web browser.\nWhen two documents share a name, each link shows the folder that tells them\napart (`2023/report.pdf`), and a bare shared name stays plain text rather than\nopening the wrong one.',
     ),
     (
         "agent_ui",
@@ -878,7 +878,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › What Undo does, and when it refuses",
-        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** puts the files GAIA edited back as they were before the\n  turn, after you confirm: edited and deleted files get their old contents,\n  new files are removed. It works after GAIA restarts too.\n\nUndo is all or nothing. If you, or a later turn, changed one of those files\nsince, GAIA names it and changes nothing; you can then undo anyway and lose\nthat later change. Undo the later turn first to keep it. To undo every turn at once, use\n**Undo all** in the session panel's Changes section.\n\nGAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\nthe current file with the bytes the agent wrote. Even an edit you made before\nthe answer appeared can trigger a conflict. For shell commands, GAIA checks\nthe state of the recorded files at the end of the turn.\n\nOn macOS, undoing a change in Documents, Desktop or Downloads can need its own\npermission, separate from the one the agent got for making the change. If macOS\nis asking, Undo says so: answer the dialog, then undo again. If access was\ndenied, allow GAIA in **System Settings > Privacy & Security > Files and\nFolders**.",
+        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** asks you to confirm. It restores edited or deleted files\n  and removes new files, even after you restart GAIA.\n\nIf a file changed while GAIA was working, GAIA may have read it again before\nthe next edit. A script could have changed it, or you could have saved it yourself.\nBy default, Undo keeps the version GAIA read again, including a deletion.\nTo go back further, check **Restore the original file** next to its path.\nIf the file did not exist at the start, the choice is **Remove this new file**.\nThese choices can discard your own changes from that turn. Leave a box\nunchecked to keep the later version.\n\nUndo is all or nothing. If a file changed after the turn, GAIA names it and\nchanges nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to\ndiscard the later change. **Undo all** in the session panel uses the default\nversions. Use **Undo this turn** to choose individual originals.\n\nGAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\nthe current file with the bytes the agent wrote. Even an edit you made before\nthe answer appeared can trigger a conflict. For shell commands, GAIA checks\nthe state of the recorded files at the end of the turn.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Undo a turn › What Undo does, and when it refuses",
+        "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\npermission, separate from the one the agent got for making the change. If macOS\nis asking, Undo says so: answer the dialog, then undo again. If access was\ndenied, allow GAIA in **System Settings > Privacy & Security > Files and\nFolders**.",
     ),
     (
         "agent_ui",
@@ -1833,7 +1838,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Troubleshooting › First-run network egress to huggingface.co",
-        "The first time you index a document, Lemonade Server pulls the embedding\nmodel (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,\ncached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.\n\nIf your environment blocks `huggingface.co`, pre-seed the cache on a\nmachine with internet access and copy it to the target machine, or set\n`HF_HOME` to point at a pre-populated cache directory before launching\nthe UI.",
+        "Setup downloads the default document search model, **EmbeddingGemma 300M**\n(`user.embeddinggemma-300m-GGUF`, about 334 MB), from `huggingface.co`.\nLemonade caches it under `~/.cache/huggingface/hub/`. Indexing a document\ndoesn't download the model.\n\nIf you skipped it, open **Settings › Models › Model provider › Manage\ndownloads and disk space**, select **EmbeddingGemma 300M** and press\n**Apply**. In a terminal, the equivalent for the default model is\n`gaia init --download-model user.embeddinggemma-300m-GGUF`.\n\nIf your environment blocks `huggingface.co`, pre-seed the cache on a\nmachine with internet access and copy it to the target machine, or set\n`HF_HOME` to point at a pre-populated cache directory before launching\nthe UI.",
     ),
     (
         "agent_ui",
@@ -2038,7 +2043,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › Saying something while the agent is still working",
-        "By default the mouse belongs to your terminal, so you drag to select text and\ncopy and paste with your terminal's own keys (`Ctrl+Shift+C` / `Ctrl+Shift+V`,\n`Cmd+C` / `Cmd+V`, or right-click). The wheel still scrolls the conversation:\nGAIA turns on your terminal's alternate scroll mode, which sends each wheel tick\nas `↑` / `↓`. Your terminal's selection only covers what is on screen, though:\ndragging past the top or bottom of the conversation doesn't scroll it. To select\nsomething longer, press `Ctrl+T` to hand the mouse to GAIA, or copy without the\nmouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the\n`Ctrl+T` hint either way.",
+        "By default the mouse belongs to your terminal, so you drag to select text and\ncopy and paste with your terminal's own keys (`Ctrl+Shift+C` / `Ctrl+Shift+V`,\n`Cmd+C` / `Cmd+V`, or right-click). The wheel still scrolls the conversation:\nGAIA turns on your terminal's alternate scroll mode, which sends each wheel tick\nas `↑` / `↓`. Your terminal's selection only covers what is on screen, though:\ndragging past the top or bottom of the conversation doesn't scroll it. To select\nsomething longer, press `Ctrl+T` to hand the mouse to GAIA, or copy without the\nmouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the\n`Ctrl+T` hint either way.\n\nFor a multi-line draft, use a terminal that supports **bracketed paste**, such\nas Windows Terminal. GAIA keeps the lines together until you press `Enter`.\nIf the terminal sends plain keystrokes, each line break can send a message.\nIn that case, remove the terminal's binding for `Ctrl+V` so GAIA can read\nthe clipboard directly.",
     ),
     (
         "tui",

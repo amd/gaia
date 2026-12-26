@@ -44,6 +44,13 @@ class UndoRequest(BaseModel):
     )
 
 
+class TurnUndoRequest(UndoRequest):
+    original_paths: List[str] = Field(
+        default_factory=list,
+        description="For these recorded files only, restore the start of the turn instead of the re-read version.",
+    )
+
+
 class UndoSettings(BaseModel):
     retention_days: int = Field(..., ge=1, le=365)
     max_mb: int = Field(..., ge=10, le=100_000)
@@ -77,6 +84,7 @@ class TurnFileChange(WireModel):
     #: ``pending`` while the turn still runs.
     change: Literal["edited", "created", "deleted", "pending"]
     tool: Optional[str]
+    turn_start: Optional[Literal["restore", "remove"]] = None
 
 
 class TurnChanges(WireModel):
@@ -356,7 +364,7 @@ async def diff_changes(
 async def undo_changes(
     session_id: str,
     turn_id: str,
-    body: UndoRequest,
+    body: TurnUndoRequest,
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
     document_locks: dict = Depends(get_document_locks),
@@ -382,7 +390,11 @@ async def undo_changes(
                 await asyncio.to_thread(_refuse_if_user_edited, session_id, mine)
             try:
                 return await asyncio.to_thread(
-                    file_snapshots.restore_turn, session_id, turn_id, body.force
+                    file_snapshots.restore_turn,
+                    session_id,
+                    turn_id,
+                    body.force,
+                    original_paths=body.original_paths,
                 )
             except file_snapshots.SnapshotError as e:
                 logger.warning("Undo of turn %s refused: %s", turn_id, e)
