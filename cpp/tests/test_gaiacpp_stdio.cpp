@@ -5663,6 +5663,10 @@ TEST_F(GaiacppStdio, TheHostVerbsAreNotPartOfTheTerminalUisContract) {
         const auto& shared = StdioServer::controlVerbs();
         EXPECT_EQ(std::find(shared.begin(), shared.end(), verb), shared.end()) << verb;
     }
+    for (const auto& [verb, spec] : wire["stdin"]["native_control_verbs"].items()) {
+        const auto& own = StdioServer::hostVerbs();
+        EXPECT_NE(std::find(own.begin(), own.end(), verb), own.end()) << verb << ": the terminal UI sends it";
+    }
     EXPECT_EQ(wire["events"]["status"]["event_inbox_extension"], json::array({"event_inbox"}));
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,20 +12,24 @@ import (
 	"testing"
 )
 
+type controlVerb struct {
+	Fields    []string `json:"fields"`
+	SentByTUI bool     `json:"sent_by_tui"`
+}
+
 // stdioWireFixture mirrors tests/fixtures/stdio/gaia_stdio_wire.json, the one
 // checked-in copy of the TUI <-> flagship agent stdio protocol. The Python side
 // checks the same file (hub/agents/gaia/python/tests/test_stdio_wire_contract.py),
 // so a rename on either side fails a test instead of silently dropping answers.
 type stdioWireFixture struct {
 	Stdin struct {
-		QueryKey     string `json:"query_key"`
-		ControlKey   string `json:"control_key"`
-		ControlVerbs map[string]struct {
-			Fields    []string `json:"fields"`
-			SentByTUI bool     `json:"sent_by_tui"`
-		} `json:"control_verbs"`
-		Decisions      []string `json:"decisions"`
-		QuerySentinels struct {
+		QueryKey     string                 `json:"query_key"`
+		ControlKey   string                 `json:"control_key"`
+		ControlVerbs map[string]controlVerb `json:"control_verbs"`
+		// Only gaiacpp has these; the TUI sends one when permission_modes offers it.
+		NativeControlVerbs map[string]controlVerb `json:"native_control_verbs"`
+		Decisions          []string               `json:"decisions"`
+		QuerySentinels     struct {
 			ClearConversation struct {
 				Query     string `json:"query"`
 				AckAnswer string `json:"ack_answer"`
@@ -141,9 +146,11 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 		"full_access":  func(c *SubprocessClient) error { return c.SetFullAccess(true) },
 		"accept_edits": func(c *SubprocessClient) error { return c.SetAcceptEdits(true) },
 		"workspace":    func(c *SubprocessClient) error { return c.SetWorkspace(true) },
+		"auto":         func(c *SubprocessClient) error { return c.SetAuto(true) },
 		"cancel":       func(c *SubprocessClient) error { return c.Cancel(context.Background()) },
 	}
 
+	maps.Copy(f.Stdin.ControlVerbs, f.Stdin.NativeControlVerbs)
 	for verb, spec := range f.Stdin.ControlVerbs {
 		if _, ok := senders[verb]; ok != spec.SentByTUI {
 			t.Errorf("fixture says sent_by_tui=%t for %q, but this test sends it: %t", spec.SentByTUI, verb, ok)

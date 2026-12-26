@@ -815,16 +815,9 @@ AutoVerdict StdioServer::reviewInAuto(const std::string& tool, const json& args,
         return agent_.askAside(prompt, tokens, kAutoCheckSeconds);
     };
     const AutoVerdict verdict = reviewAutoCall(call, context);
-    {
-        // Put back in Ask while the check ran: the person decides.
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!auto_) return AutoVerdict{};
-    }
-    if (verdict.allow && !agent_.isCancelled()) {
-        write({{"type", "status"}, {"level", "warning"}, {"message", "Auto mode is on, so GAIA didn't ask first."},
-               {"auto_approved", {{"mode", "auto"}, {"action", visible(cardCall(tool, args).tool, Shown::Name)}}}});
-    }
-    return verdict;
+    // Put back in Ask while the check ran: the person decides.
+    std::lock_guard<std::mutex> lock(mutex_);
+    return auto_ ? verdict : AutoVerdict{};
 }
 
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }

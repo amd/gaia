@@ -267,7 +267,7 @@ be read asks.
   HTTP, check `capabilities.auto_mode`, then send `auto` on each query of a session:
   `{"enabled": true, "user_messages": ["..."], "folders": ["..."]}`. Put only text the
   person typed in `user_messages`. Leaving `auto` out turns Auto off for that turn.
-- **When a call runs.** A `status` event carries `auto_approved` with `mode: "auto"` and
+- **When a call runs.** Over HTTP a `status` event carries `auto_approved` with `mode: "auto"` and
   the `action`.
 - **When it asks.** `needs_confirmation` adds `auto_reason` (why, in words), `auto_reason_code`
   (`always_asked`, `too_long`, `no_model`, `check_failed`, `flagged` or `flagged_blank`)
