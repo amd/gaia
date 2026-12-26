@@ -2114,9 +2114,9 @@ wasn't checked. `gaia config show` lists the policy file and the current level.
 What it does not cover:
 
 - Web search, page fetch, file download, connectors and MCP servers: they keep
-  working and keep their own permissions. Local only is about which models answer,
-  not about using the web. To keep a chat off the internet, turn off its Internet
-  setting instead.
+  working and keep their own permissions. **Local only** controls which models
+  answer. Turning off **Internet** in a chat also filters recognised web tools
+  and commands. Scripts can still go online.
 - A Lemonade Server you run on another machine: GAIA treats the models it lists as
   local, so prompts go to that machine.
 - An agent sidecar built before this setting existed: it runs its

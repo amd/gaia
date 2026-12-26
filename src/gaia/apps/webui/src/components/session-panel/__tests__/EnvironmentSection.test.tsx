@@ -400,6 +400,7 @@ describe('rows that show only when they apply', () => {
         render(<EnvironmentSection sessionId={SID} busy={false} />);
         expect(await screen.findByText('On')).toBeInTheDocument();
         expect(screen.queryByRole('switch', { name: 'Internet for this chat' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'About Internet for this chat' })).not.toBeInTheDocument();
         expect(screen.queryByText(/can't be changed from/)).not.toBeInTheDocument();
     });
 
@@ -421,6 +422,15 @@ describe('rows that show only when they apply', () => {
 });
 
 describe('Internet', () => {
+    it('explains the filter and cloud model before changing the switch', async () => {
+        render(<EnvironmentSection sessionId={SID} busy={false} />);
+        const info = await screen.findByRole('button', { name: 'About Internet for this chat' });
+        fireEvent.click(info);
+        expect(info).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByText(/Scripts can still use the network/)).toHaveTextContent(/cloud model.*receives your messages/);
+        expect(mocked.setInternet).not.toHaveBeenCalled();
+    });
+
     it('turns off for the chat and the composer says so, with a way back on', async () => {
         mocked.setInternet.mockImplementation(async (_sid, on) => ({ ...ENV, internet: on }));
         render(
@@ -431,19 +441,19 @@ describe('Internet', () => {
         );
         const toggle = await screen.findByRole('switch', { name: 'Internet for this chat' });
         expect(toggle).toHaveAttribute('aria-checked', 'true');
-        expect(screen.queryByText(/Offline: internet is off/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/GAIA blocks web tools/)).not.toBeInTheDocument();
 
         fireEvent.click(toggle);
         await waitFor(() => expect(mocked.setInternet).toHaveBeenCalledWith(SID, false));
-        expect(await screen.findByText(/Offline: internet is off for this chat/)).toBeInTheDocument();
+        expect(await screen.findByText(/GAIA blocks web tools/)).toHaveTextContent(/scripts can still go online/i);
         expect(toggle).toHaveAttribute('aria-checked', 'false');
-        expect(screen.getByTitle('Web search and pages are blocked')).toHaveTextContent('Internet');
+        expect(screen.getByTitle(/Blocks web tools.*Scripts can still go online/)).toHaveTextContent('Internet');
         // The state is written beside the switch, not left to the knob's colour.
         expect(toggle.parentElement).toHaveTextContent('Off');
 
         fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
         await waitFor(() => expect(mocked.setInternet).toHaveBeenLastCalledWith(SID, true));
-        await waitFor(() => expect(screen.queryByText(/Offline: internet is off/)).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.queryByText(/GAIA blocks web tools/)).not.toBeInTheDocument());
     });
 
     it("keeps the user's change when an earlier read answers after it", async () => {
@@ -478,7 +488,9 @@ describe('Internet', () => {
     it('shows the offline notice for a chat saved with internet off', async () => {
         mocked.getEnvironment.mockResolvedValue({ ...ENV, internet: false });
         render(<OfflineNotice sessionId={SID} />);
-        expect(await screen.findByRole('status')).toHaveTextContent("GAIA won't search the web or open pages");
+        const notice = await screen.findByRole('status');
+        expect(notice).toHaveTextContent(/GAIA blocks web tools/);
+        expect(notice).toHaveTextContent(/scripts can still go online/i);
     });
 });
 

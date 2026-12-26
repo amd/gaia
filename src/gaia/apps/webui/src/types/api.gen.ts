@@ -2384,6 +2384,9 @@ export interface InstallRequest {
   version?: string | null;
 }
 export interface InternetRequest {
+  /**
+   * False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   on: boolean;
 }
 /**
@@ -3855,12 +3858,21 @@ export interface SessionDetachResponse {
   [k: string]: unknown | undefined;
 }
 /**
- * The folders this chat may touch and whether it may use the internet.
+ * This chat's folder permissions and Internet filter settings.
  */
 export interface SessionEnvironment {
+  /**
+   * Whether GAIA enforces this chat's folder scope.
+   */
   enforced: boolean;
   folders: ScopeEntry[];
+  /**
+   * Saved switch position. False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   internet: boolean;
+  /**
+   * True when GAIA manages the Internet filter for this chat, even when internet is on. False means the agent uses its own network rules. This flag does not guarantee network isolation.
+   */
   internet_enforced: boolean;
   removed: string[];
   session_id: string;

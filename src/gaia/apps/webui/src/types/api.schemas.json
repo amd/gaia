@@ -7881,6 +7881,7 @@
   "InternetRequest": {
     "properties": {
       "on": {
+        "description": "False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.",
         "title": "On",
         "type": "boolean"
       }
@@ -14401,9 +14402,10 @@
   },
   "SessionEnvironment": {
     "additionalProperties": true,
-    "description": "The folders this chat may touch and whether it may use the internet.",
+    "description": "This chat's folder permissions and Internet filter settings.",
     "properties": {
       "enforced": {
+        "description": "Whether GAIA enforces this chat's folder scope.",
         "title": "Enforced",
         "type": "boolean"
       },
@@ -14415,10 +14417,12 @@
         "type": "array"
       },
       "internet": {
+        "description": "Saved switch position. False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.",
         "title": "Internet",
         "type": "boolean"
       },
       "internet_enforced": {
+        "description": "True when GAIA manages the Internet filter for this chat, even when internet is on. False means the agent uses its own network rules. This flag does not guarantee network isolation.",
         "title": "Internet Enforced",
         "type": "boolean"
       },
