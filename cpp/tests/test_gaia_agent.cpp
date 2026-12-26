@@ -3284,6 +3284,117 @@ TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
     EXPECT_NE(system.find(name), std::string::npos);
 }
 
+TEST(GaiaAgentTest, ThePromptSaysWhereEachOfTheUsersFoldersIs) {
+    Workdir w;
+    const fs::path home = w.path / "home", moved = w.path / "OneDrive" / "Dokumente";
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+    fs::create_directories(home / "Documents");
+    fs::create_directories(home / "Downloads");
+    fs::create_directories(home / ".config");
+    fs::create_directories(moved);
+    std::string documents = (home / "Documents").u8string();
+#ifndef _WIN32
+    std::ofstream(home / ".config" / "user-dirs.dirs")
+        << "# written by the desktop\nXDG_DOCUMENTS_DIR=\"" << moved.string() << "\"\nXDG_DESKTOP_DIR=\"$HOME/\"\n";
+    documents = moved.u8string();
+#endif
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp"}]})");
+    mock.pushResponse(answer("ok"));
+    {
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen4-35B-A3B-GGUF";
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("The user's folders: Documents = " + documents + "; Desktop = none; Downloads = " +
+                          (home / "Downloads").u8string() + "; Pictures = none. "),
+              std::string::npos)
+        << system;
+}
+
+TEST(GaiaAgentTest, OnlyALocalModelIsToldWhatAMovedFolderIsCalled) {
+    Workdir w;
+    const fs::path home = w.path / "home", company = home / "OneDrive - Contoso";
+    testsupport::EnvGuard homeEnv("HOME"), profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"Local-GGUF","recipe":"llamacpp"},{"id":"venice.big","recipe":"cloud",)"
+                       R"("cloud_provider":"venice"},{"id":"mystery","recipe":"collection.router"}]})");
+    auto options = optionsFor(w);
+    options.userFolders = {{"Documents", company / "Documents"},
+                           {"Desktop", home / "OneDrive" / "Desktop"},
+                           {"Downloads", home / "Elsewhere"},
+                           {"Pictures", w.path / "Contoso share"}};
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Local-GGUF";
+    GaiaAgent agent(cfg, options);
+    const auto promptWith = [&](const std::string& model) {
+        AgentConfig next = agent.config();
+        next.modelId = model;
+        agent.setConfig(next);
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("hello");
+        return json::parse(mock.receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    };
+    const auto expectTold = [&](const std::string& prompt) {
+        EXPECT_NE(prompt.find("Documents = " + (company / "Documents").u8string()), std::string::npos) << prompt;
+    };
+    const std::string local = promptWith("Local-GGUF");
+    expectTold(local);
+    EXPECT_EQ(local.find("If it says moved"), std::string::npos);
+    // The hybrid setting resolves to one of these before the agent sees it; an unlisted model may be a cloud one.
+    for (const char* model : {"venice.big", "amd.DeepSeek-V4.1-Flash", "fireworks.big", "mystery", "unlisted"}) {
+        const std::string prompt = promptWith(model);
+        EXPECT_EQ(prompt.find("Contoso"), std::string::npos) << model << prompt;
+        EXPECT_NE(prompt.find("Documents = moved; Desktop = " + (home / "OneDrive" / "Desktop").u8string() +
+                              "; Downloads = moved; Pictures = moved. "),
+                  std::string::npos)
+            << model << prompt;
+        EXPECT_NE(prompt.find("If it says moved, ask them for its path; don't search for it."), std::string::npos);
+    }
+    expectTold(promptWith("Local-GGUF"));
+}
+
+TEST(GaiaAgentTest, TheUsersFoldersAreLookedUpOncePerTurn) {
+    Workdir w;
+    const fs::path home = w.path / "home";
+    testsupport::EnvGuard homeEnv("HOME"), profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+    fs::create_directories(home / "Documents");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("remove_documents", json::object()));
+    mock.pushResponse(answer("ok"));
+    mock.pushResponse(answer("ok"));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ToolInfo remove;
+    remove.name = "remove_documents";
+    remove.description = "Remove the Documents folder.";
+    remove.policy = ToolPolicy::ALLOW;
+    remove.callback = [&](const json&) {
+        fs::remove(home / "Documents");
+        return json{{"status", "success"}};
+    };
+    agent.toolRegistry().registerTool(std::move(remove));
+    agent.processQuery("go");
+    agent.processQuery("again");
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    const auto told = [&](size_t request) {
+        const std::string prompt = json::parse(mock.receivedBodies()[request])["messages"][0]["content"];
+        return prompt.find("Documents = " + (home / "Documents").u8string()) != std::string::npos;
+    };
+    EXPECT_TRUE(told(0));
+    EXPECT_TRUE(told(1));
+    EXPECT_FALSE(told(2));
+}
+
 TEST(GaiaAgentTest, ThePromptListsTheWorkingFolderTwoLevelsDeep) {
     Workdir w;
     std::ofstream(w.path / "budget_2025.md") << "x";

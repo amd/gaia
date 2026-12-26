@@ -436,6 +436,9 @@ public:
     /// "" for any other failure.
     std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
 
+    /// Whether the server lists cfg's model as one that runs on it, not in a cloud. False when it can't be told.
+    bool isListedAsLocal(const AgentConfig& cfg);
+
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
@@ -1014,6 +1017,7 @@ private:
         bool toolCalling = false;
         bool propsChecked = false;
         bool cloud = false;
+        bool local = false;
         std::string cloudProvider;
         int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };

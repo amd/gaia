@@ -66,6 +66,7 @@
 #include "wait_condition.h"
 #include "text_regex.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "settings.h"
 #include "shell_words.h"
 
@@ -3438,6 +3439,28 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     }
 }
 
+std::string GaiaAgent::describeUserFolders() {
+    const fs::path home = fs::u8path(userHomeFolder());
+    if (home.empty() || fastMode()) return {};
+    std::optional<bool> local;
+    bool untold = false;
+    std::string line;
+    for (const auto& [name, folder] : options_.userFolders.empty() ? detail::namedUserFolders(home) : options_.userFolders) {
+        line += (line.empty() ? "- The user's folders: " : "; ") + name + " = ";
+        if (folder.empty()) {
+            line += "none";
+        } else if (detail::pathSaysMore(name, folder, home) && !(local ? *local : *(local = isListedAsLocal(config())))) {
+            line += "moved";
+            untold = true;
+        } else {
+            line += folder.u8string();
+        }
+    }
+    line += ". When they name one, use that path, not the home folder or a similarly named working directory.";
+    if (untold) line += " If it says moved, ask them for its path; don't search for it.";
+    return line + "\n";
+}
+
 void GaiaAgent::requireIndexAccess() const {
     if (!docs_ || options_.documentsOff || !featureAvailable("index_document") ||
         tools().findTool("index_document")->policy != ToolPolicy::ALLOW) {
@@ -3603,11 +3626,17 @@ bool mentionsDocument(const std::string& request) {
 }  // namespace
 
 void GaiaAgent::onTurnStart() {
+    // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
+    std::string folders = describeUserFolders();
+    bool foldersChanged = false;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
         pendingGuardRemovals_.clear();
+        foldersChanged = folders != userFolders_;
+        userFolders_ = std::move(folders);
     }
+    if (foldersChanged) rebuildSystemPrompt();
     // Pick the run's starting set once, from its first request, before anything
     // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
     // run finds mid-task is reached through call_tool, so the sent list (and
@@ -3932,10 +3961,9 @@ std::string GaiaAgent::systemContext() const {
         out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
     }
     out << "\n";
-    if (const std::string home = userHomeFolder(); !home.empty()) {
-        out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
-            << ". When the user names one of them, use its full path there, not the working directory, even "
-               "when that has a similar name.\n";
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        out << userFolders_;
     }
     // No date here: it goes with each turn (turnContext), or every chat would be read again after midnight.
     if (!options_.fullAccess) {
