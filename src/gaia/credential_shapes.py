@@ -339,6 +339,45 @@ def redact_file_text(text: str) -> str:
     return mask_private_keys(text)
 
 
+#: ``name = value`` / ``name: value`` / ``name value`` where the name ends in a
+#: word for a secret. The bare-space form counts only when one word follows.
+#: A value continues over lines that end in a backslash. Its cases are in
+#: tests/fixtures/config_secret_cases.json.
+_CONFIG_SECRET = re.compile(
+    r"((?:^|(?<=\r))[ \t]*(?:[#;!]+[ \t]*)?(?:-[ \t]+)?(?:(?:export|set)[ \t]+)?"
+    r"[\"']?[\w.\-\[\]/]*?"
+    r"(?:password|passwd|passphrase|pwd|secret|token|credentials?|requirepass|masterauth"
+    r"|(?:api|access|account|auth|private|secret|encryption|signing|shared)[_.\-]?key)"
+    r"[\"']?(?:[ \t]*[=:][ \t]*|[ \t]+(?=[^ \t\r\n=:][^ \t\r\n]*[ \t]*(?:[\r\n]|\Z))))"
+    r"((?=[^ \t\r\n])(?:[^\r\n]*\\\r?\n)*[^\r\n]*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+#: Values that switch a setting on or off, or leave it empty.
+_CONFIG_SWITCHES = frozenset(
+    {"true", "false", "yes", "no", "on", "off", "none", "null", "~"}
+)
+
+
+def _mask_config_value(match: "re.Match[str]") -> str:
+    value = match.group(2).strip(" \t\r\n\"';,")
+    if (
+        not value
+        or value.lower() in _CONFIG_SWITCHES
+        or _PLACEHOLDER_SHAPE.match(value)
+    ):
+        return match.group(0)
+    return match.group(1) + REDACTED
+
+
+def redact_config_secrets(text: str) -> str:
+    """*text* of a settings file (``.conf``, ``.properties``), secret values masked.
+
+    The names stay, so a search still finds which settings a file holds.
+    """
+    return redact_file_text(_CONFIG_SECRET.sub(_mask_config_value, text or ""))
+
+
 def redact_file_content(value: Any) -> Any:
     """*value* with :func:`redact_file_text` applied everywhere; lines are never hidden.
 
