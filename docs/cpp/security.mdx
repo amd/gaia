@@ -106,6 +106,33 @@ This is a convenience, not a security boundary: it trusts the server to name its
 
 `ToolRegistry::preApprove(name)` does the same for one registered tool from code (not for a tool approved per command or folder, such as `bash_execute`, which it refuses), and `ToolRegistry::withholdTools(globs)` takes tools away, now and when registered later. `ToolRegistry::allowOnlyTools(globs)` is the allow-list form: every tool the globs don't match is taken away, including one an MCP server or skill registers later, so a scoped agent stays scoped.
 
+### When an MCP server asks you to confirm
+
+A server can stop in the middle of a tool call and ask the user a yes-or-no question (MCP *elicitation*), typically "may I really do this?". `gaiacpp` passes the question to you as an approval card and sends your answer back to that server only.
+
+- **Only a person answers.** Full access (`--full-access`, `--yolo`), `--dangerously-skip-permissions`, `--accept-edits`, `GAIA_AUTO_APPROVE_TOOLS`, a saved "always" and the server's own `alwaysAllow` list answer *tool* prompts; none of them answers a server's question with a yes, and its card offers no "always".
+- **A no lasts the turn.** Once a server's question is declined, by you or because nobody could be asked, no switch answers for you until the turn ends: a call that full access, `--dangerously-skip-permissions`, `--accept-edits`, `GAIA_AUTO_APPROVE_TOOLS`, a saved "always" or `alwaysAllow` would have run unasked shows its card, which says you declined a change a moment ago. Tools that never ask (reads) are unaffected. In a run with nobody to ask, those calls are refused. `ToolRegistry::setPersonOnlyWindow()` is the hook, and a confirm callback of your own checks `askingPersonOnly()` before it answers for the user.
+- **With nobody to ask, the answer is no, at once.** A `-p` run, `--mcp`, `serve`, an interactive run started with `--dangerously-skip-permissions`, and a scheduled or unattended turn send `decline` without showing a card; so does a card nobody answers in time. A turn you stop sends `cancel`.
+- **The card shows the server's words as the server's.** Its message is indented under a line that names the server and says the words are not GAIA's, with hidden characters written as `[U+XXXX]`.
+- **Only yes-or-no forms.** A form with no fields, or with only boolean fields, is a yes or a no: a yes answers each *required* boolean `true` and leaves optional ones to the server's default. A form that asks for anything else (text, a number, a choice) is declined without asking, and both you and the model are told the server asked for input GAIA can't collect.
+- **Limits.** A question over 4 KB, a form over 16 KB, or a malformed request gets a JSON-RPC error instead of a card. A form with more than eight fields is declined. One tool call may ask three times; later questions in that call are declined. Time you take to answer does not count against the server's `timeout`.
+- **Stdio servers only.** The capability is offered to a server GAIA starts itself (`command`). An HTTP server is not told it may ask, and one that asks anyway fails that call with an error instead of leaving it waiting. URL-mode elicitation is not supported.
+
+GAIA's own computer-use server relies on this: `gaiacpp --computer-use` connects it, and every change it judges risky, and every request to control an app, reaches you as such a card. See [Computer use](/cpp/gaia-agent#computer-use).
+
+From your own code, `Agent::setMcpQuestionPrompt()` is the opt-in: without it no server is offered the capability. The callback gets `kMcpQuestionPrompt` and `{server, message, confirms}` and must return a person's own answer.
+
+### The computer-use switch is the user's alone
+
+Two things keep the agent away from the switch that turns [computer use](/guides/computer-use) on.
+
+- **A refusal in the shell tools.** `bash_execute` and `wait_for_condition` refuse a line that reaches the saved level, before any approval and in every mode, full access included. The check reads the line as a shell would: quotes, backslashes, carets, backticks, `$'..'`, line continuations and runs of spaces, tabs and newlines do not hide a word. It covers `gaia computer-use enable` and its module forms (`-m gaia.cli computer-use`, `gaia.computer_use_cli`), a subcommand built from a variable, the credential's name (`cmdkey`, `keyring`, `secret-tool`), the Python names that write the level, the terminal app's `/computer-use` passed as input, and the marker below. `shellComputerUseLevelRefusal()` is the check; the Python agent's shell tools use the same one, and both run one shared table of spellings.
+- **A marker on what the agent starts.** Every process started through `ProcessRunner`, a `ShellSession` or an MCP stdio server carries `GAIA_AGENT_SHELL=1`, so a program can tell an agent started it. GAIA's CLI and terminal app refuse to turn computer use on under it. GAIA's own computer-use server is started without it.
+
+<Warning>
+This is a tripwire against the model's direct attempts, not a sandbox. Code that runs as you can write your own credential store: a script the agent writes and then runs, a command decoded from base64, or a name assembled piece by piece in code is not caught. `GAIA_COMPUTER_USE=off` keeps computer use off whatever is saved.
+</Warning>
+
 ### Changing the Default Policy
 
 The framework default is `ToolPolicy::ALLOW`. For a high-security agent — one where every side-effecting local tool should prompt — you can change the blanket default:

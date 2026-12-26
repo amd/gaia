@@ -218,6 +218,7 @@ struct Cli {
     bool noMedia = false;
     bool noFullModelServer = false;
     bool screenshots = false;
+    bool computerUse = false;
     bool fullAccess = false;
     bool acceptEdits = false;
     bool workspace = false;
@@ -397,6 +398,11 @@ void printUsage() {
         "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
         "                            frees about 1 GB (GAIA's light and balanced modes)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
+        "  --computer-use            Offer the computer-use tools, which change this PC's settings,\n"
+        "                            windows and apps. They work only once the user has turned\n"
+        "                            computer use on (GAIA's Settings, /computer-use in the\n"
+        "                            terminal app, or gaia computer-use enable), and only\n"
+        "                            with a model large enough for it\n"
         "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
         "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
         "                            Repeatable. A name that matches no tool is an error\n"
@@ -770,6 +776,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--no-full-model-server") cli.noFullModelServer = true;
         else if (a == "--screenshots") cli.screenshots = true;
+        else if (a == "--computer-use") cli.computerUse = true;
         else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a), a);
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
@@ -1707,6 +1714,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.visionOff = cli.noVision;
     o.screenshots = cli.screenshots;
     o.desktop = !cli.apiRequest && (cli.mode == Cli::Mode::Stdio || cli.mode == Cli::Mode::Interactive);
+    o.computerUse = cli.computerUse;
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
     std::error_code ec;
@@ -1955,6 +1963,7 @@ int runStdio(const Cli& cli) {
         options.fullAccess = false;
         if (surface == "messaging") options.desktop = false;
         options.stepList = !cli.noStepList;
+        options.interactiveApps = options.desktop;
         gaia::GaiaAgent agent(cfg, options);
         agent.setAppSurface(surface);
         pinConfig(agent, cfg);
@@ -2992,6 +3001,7 @@ int main(int argc, char** argv) {
                 so.transcribeModel = cli.transcribeModel;
                 so.imageModel = cli.imageModel;
             }
+            so.computerUse = cli.computerUse;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
             applyRole(so, cli);
             if (const std::string& ms = startupEnv()[gaia::Setting::ConfirmTimeoutMs]; !ms.empty()) {

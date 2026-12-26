@@ -149,12 +149,16 @@ def _check_node_version(node_path, webui_dir, warn_fn=None):
     return "ok", found_str, required_range
 
 
+def has_webui_sources(webui_dir: Path) -> bool:
+    """Wheels include the native pointer sprite under src/assets, but no npm project."""
+    return (webui_dir / "src").is_dir() and (webui_dir / "package.json").is_file()
+
+
 def ensure_webui_built(log_fn=print, warn_fn=None, _webui_dir=None):
     """Rebuild the Agent UI frontend if source files are newer than dist.
 
-    Only runs in dev mode (editable install) where the webui src/ directory
-    exists.  Silently skips in installed-package mode or when node/npm are
-    not available.
+    Only runs in dev mode where both src/ and package.json exist. Reports
+    missing build tools through the result status.
 
     Args:
         log_fn: Callable used for informational output.  Defaults to ``print``.
@@ -189,8 +193,8 @@ def ensure_webui_built(log_fn=print, warn_fn=None, _webui_dir=None):
     src_dir = webui_dir / "src"
     dist_index = webui_dir / "dist" / "index.html"
 
-    # Gate 1 — dev mode only (src/ absent in pip-installed package)
-    if not src_dir.is_dir():
+    # Gate 1 — dev mode only.
+    if not has_webui_sources(webui_dir):
         return WebuiBuildResult(status=WebuiBuildStatus.SKIPPED)
 
     # Gate 2 — staleness check

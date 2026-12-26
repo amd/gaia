@@ -214,6 +214,7 @@ private:
     bool finished_ = false;
     bool inputClosed_ = false;
     std::atomic<bool> cancelled_{false};
+    std::optional<ToolConfirmResult> desktopDecision_;  // reset for each request
     int openCards_ = 0;     // approvals this server let through to a card, for the log
     std::string answered_;  // the last decision a card took, for the log
     std::string readGrant_;  // what "always" covers on the read card being asked

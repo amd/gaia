@@ -22,6 +22,56 @@ def test_the_tui_reads_the_same_table():
     )
 
 
+def test_both_tables_list_the_switches():
+    for table in (_PY_TABLE, _TUI_TABLE):
+        switches = json.loads(table.read_text(encoding="utf-8"))["switches"]
+        assert [s["id"] for s in switches] == list(hm.SWITCHES), table
+    assert hm.SWITCHES == ("computer_use",)
+
+
+def test_a_switch_is_no_part_of_any_mode():
+    assert not set(hm.SWITCHES) & set(hm.PARTS)
+    for mode in hm.MODES:
+        assert not set(hm.SWITCHES) & set(hm.mode_parts(mode)), mode
+
+
+def test_switches_are_off_until_turned_on(cfg_path, monkeypatch):
+    import gaia.config as config_mod
+
+    monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", cfg_path)
+    assert hm.current_switches() == {"computer_use": False}
+    assert hm.gaiacpp_switch_flags(hm.current_switches()) == ((), ())
+    GaiaConfig.save_keys({"harness_switches": {"computer_use": True}})
+    assert hm.current_switches() == {"computer_use": True}
+
+
+def test_validate_switches_drops_the_unknown_and_refuses_a_non_bool():
+    assert hm.validate_switches({"computer_use": True, "from_a_newer_gaia": 1}) == {
+        "computer_use": True
+    }
+    with pytest.raises(ValueError, match="harness_switches.computer_use"):
+        hm.validate_switches({"computer_use": "yes"})
+    with pytest.raises(ValueError, match="harness_switches"):
+        hm.validate_switches(["computer_use"])
+
+
+def test_a_switch_that_is_on_gives_gaiacpp_its_flag():
+    on = {"computer_use": True}
+    assert hm.gaiacpp_switch_flags(on) == (("--computer-use",), ())
+    assert hm.gaiacpp_switch_flags(on, frozenset({"--computer-use"})) == (
+        ("--computer-use",),
+        (),
+    )
+    assert hm.gaiacpp_switch_flags({"computer_use": False}) == ((), ())
+    assert hm.gaiacpp_switch_flags({}) == ((), ())
+
+
+def test_an_older_gaiacpp_leaves_a_switch_off():
+    assert hm.gaiacpp_switch_flags(
+        {"computer_use": True}, frozenset({"--stdio", "--no-web"})
+    ) == ((), ("computer_use",))
+
+
 def test_every_mode_names_every_part():
     for mode in hm.MODES:
         assert set(hm.mode_parts(mode)) == set(hm.PARTS), mode
@@ -309,6 +359,52 @@ def test_a_bad_mode_in_the_file_is_a_load_error_naming_the_file(cfg_path):
     with pytest.raises(GaiaConfigError) as e:
         GaiaConfig.load(cfg_path)
     assert str(cfg_path) in str(e.value)
+
+
+def test_config_round_trips_switches(cfg_path):
+    assert GaiaConfig.load(cfg_path).harness_switches == {}
+    GaiaConfig.save_keys({"harness_switches": {"computer_use": True}}, cfg_path)
+    assert GaiaConfig.load(cfg_path).harness_switches == {"computer_use": True}
+
+
+def test_config_set_takes_json_switches_from_the_command_line(cfg_path):
+    cfg = GaiaConfig.save_keys({"harness_switches": '{"computer_use": true}'}, cfg_path)
+    assert cfg.harness_switches == {"computer_use": True}
+    with pytest.raises(GaiaConfigError) as e:
+        GaiaConfig.save_keys({"harness_switches": "computer_use=on"}, cfg_path)
+    assert '{"computer_use":true}' in str(e.value)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_bad_switches_show_an_example_for_this_shell(monkeypatch, platform):
+    monkeypatch.setattr("gaia.config.sys.platform", platform)
+    with pytest.raises(GaiaConfigError) as caught:
+        GaiaConfig().set("harness_switches", "{computer_use:true}")
+    said = str(caught.value)
+    assert """'{"computer_use":true}'""" in said
+    if platform == "win32":
+        assert r"""'{\"computer_use\":true}' in Windows PowerShell""" in said
+        assert r'"{\"computer_use\":true}" in Command Prompt' in said
+    else:
+        assert "PowerShell" not in said and "\\" not in said
+
+
+def test_a_switch_from_a_newer_gaia_is_dropped_on_load(cfg_path):
+    cfg_path.write_text(
+        json.dumps({"harness_switches": {"computer_use": True, "later": True}}),
+        encoding="utf-8",
+    )
+    assert GaiaConfig.load(cfg_path).harness_switches == {"computer_use": True}
+
+
+def test_a_bad_switch_in_the_file_is_a_load_error_naming_the_key(cfg_path):
+    cfg_path.write_text(
+        json.dumps({"harness_switches": {"computer_use": "yes"}}), encoding="utf-8"
+    )
+    with pytest.raises(GaiaConfigError) as e:
+        GaiaConfig.load(cfg_path)
+    assert str(cfg_path) in str(e.value)
+    assert "harness_switches.computer_use" in str(e.value)
 
 
 def _bad_parts_error(monkeypatch, platform, value):

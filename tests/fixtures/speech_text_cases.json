@@ -2,6 +2,56 @@
  "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
  "cases": [
   {
+   "id": "read weekdays after flight dates in Qwen tables",
+   "markdown": "| Feb 5 (Fri) | Feb 10 (Wed) | $141 |\nFeb 6 (Sat.) → Feb 11 (Thu) for $111. Leave (Fri) unchanged.",
+   "speech": "Friday, February 5, Wednesday, February 10, 141 dollars\nSaturday, February 6 to Thursday, February 11 for 111 dollars. Leave (Fri) unchanged."
+  },
+  {
+   "id": "read unparenthesized flight routes",
+   "markdown": "Seattle SEA → Las Vegas LAS, five nights each. Press TAB → Settings.",
+   "speech": "Seattle S E A to Las Vegas L A S, five nights each. Press TAB → Settings."
+  },
+  {
+   "id": "spell out airport codes with a spoken route separator",
+   "markdown": "From Seattle (SEA) to Las Vegas (LAS), round trip. Press (TAB) to Settings.",
+   "speech": "From Seattle (S E A) to Las Vegas (L A S), round trip. Press (TAB) to Settings."
+  },
+  {
+   "id": "read named flight routes without saying right arrow",
+   "markdown": "**Seattle (SEA) → Las Vegas (LAS)**, round trip. Seattle (SEA) → Settings.",
+   "speech": "Seattle (S E A) to Las Vegas (L A S), round trip. Seattle (SEA) → Settings."
+  },
+  {
+   "id": "separate a calendar day from the fare in speech",
+   "markdown": "Feb 7 to Feb 12 - $92. Feb 11, 2027 – $111. Budget - $85. Feb 12 - 13.",
+   "speech": "February 7 to February 12 for 92 dollars. February 11, 2027 for 111 dollars. Budget - 85 dollars. February 12 - 13."
+  },
+  {
+   "id": "speak weekdays before flight dates",
+   "markdown": "Fri, Jan 22 to Thu. Jan 28 for $58. Leave Fri unchanged. Sun Feb 2.",
+   "speech": "Friday, January 22 to Thursday January 28 for 58 dollars. Leave Fri unchanged. Sunday February 2."
+  },
+  {
+   "id": "read flight date arrows as ranges",
+   "markdown": "Your dates (**Jan 23 → Jan 28**) are unchanged. Mar 6–Mar 12. Sat, Jan. 23, 2027 → Thu, January 28, 2027.",
+   "speech": "Your dates (January 23 to January 28) are unchanged. March 6 to March 12. Saturday, January 23, 2027 to Thursday, January 28, 2027."
+  },
+  {
+   "id": "keep navigation arrows and ordinary text",
+   "markdown": "Press → to continue. File → Open. SEA → LAS. May I go? Jan 2027. March 9 → Settings.",
+   "speech": "Press → to continue. File → Open. SEA → LAS. May I go? Jan 2027. March 9 → Settings."
+  },
+  {
+   "id": "whole dollar fares are unambiguous",
+   "markdown": "**$58** round trip, $1 extra. $1,200 total.",
+   "speech": "58 dollars round trip, 1 dollar extra. 1200 dollars total."
+  },
+  {
+   "id": "keep fractional and scaled amounts intact",
+   "markdown": "$1.58, $2,50, $7 million, $25K, US$58, $42 dollars.",
+   "speech": "$1.58, $2,50, $7 million, $25K, US$58, $42 dollars."
+  },
+  {
    "id": "mixed reply",
    "markdown": "## Results\n\nSee **the report** at [our docs](https://amd-gaia.ai/docs) or https://example.com/x.\n\n```python\nprint(\"hello\")\n```\n\n- first `item`\n1. second item\n> quoted\n![chart](chart.png)",
    "speech": "Results\nSee the report at our docs or\nfirst item\nsecond item\nquoted"
@@ -244,12 +294,30 @@
    "pieces": []
   },
   {
+   "id": "start speaking a fare comparison before synthesizing the remaining details",
+   "markdown": "Among the visible listings, Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. Both round-trip listings return Jan 28. The Cheapest tab advertised a lower fare I couldn't verify.",
+   "max": 1000,
+   "pieces": [
+    "Among the visible listings, Friday, January 22 is 53 dollars cheaper.",
+    "It's 58 dollars versus 111 dollars for Saturday, January 23. Both round-trip listings return January 28. The Cheapest tab advertised a lower fare I couldn't verify."
+   ]
+  },
+  {
    "id": "short first piece then longer ones",
    "markdown": "This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply. This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply.",
    "max": 1000,
    "pieces": [
     "This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply.",
     "This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply."
+   ]
+  },
+  {
+   "id": "keep a parenthetical advertised fare together",
+   "markdown": "The lowest listed round-trip price for Seattle to Las Vegas, departing Saturday, January 23 and returning Thursday, January 28, 2027, is $111 (the Cheapest tab advertises from $100, unverified).",
+   "max": 1000,
+   "pieces": [
+    "The lowest listed round-trip price for Seattle to Las Vegas, departing Saturday, January 23 and returning Thursday, January 28, 2027, is 111 dollars",
+    "(the Cheapest tab advertises from 100 dollars, unverified)."
    ]
   },
   {
@@ -281,6 +349,30 @@
     "epsilon zeta eta theta iota",
     "kappa lambda"
    ]
+  },
+  {
+   "id": "separate date and following count",
+   "markdown": "4 nights, $112, Fri Jan 22 to Tue Jan 26\n5 nights, $111, Sat Jan 23 to Thu Jan 28",
+   "max": 1000,
+   "pieces": ["4 nights, 112 dollars, Friday January 22 to Tuesday January 26. 5 nights, 111 dollars, Saturday January 23 to Thursday January 28"]
+  },
+  {
+   "id": "adjacent numeric lines",
+   "markdown": "1\n2\n3",
+   "max": 1000,
+   "pieces": ["1. 2. 3"]
+  },
+  {
+   "id": "pause after fares before another date or summary",
+   "markdown": "- **Feb 4 to Feb 9** — $157\n- Feb 5 to Feb 10 — $141\nLowest fare is $141.",
+   "max": 1000,
+   "pieces": ["February 4 to February 9 for 157 dollars. February 5 to February 10 for 141 dollars. Lowest fare is 141 dollars."]
+  },
+  {
+   "id": "pause between table rows with singular and plural dollar amounts",
+   "markdown": "| Route | Price |\n|---|---|\n| A | $1 |\n| B | $12 |",
+   "max": 1000,
+   "pieces": ["Route, Price A, 1 dollar. B, 12 dollars"]
   },
   {
    "id": "line breaks end a sentence",

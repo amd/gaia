@@ -1404,7 +1404,7 @@ describe("the terminal op", () => {
 
   test("the terminal's own refusals keep their codes; anything else is internal", async () => {
     const refusing = (code) => ({ status: () => ({}), run: () => { throw Object.assign(new Error(`no: ${code}`), { code }); } });
-    for (const code of ["terminal_busy", "terminal_off", "no_such_run", "secret_prompt", "bad_request"]) {
+    for (const code of ["terminal_busy", "terminal_off", "no_such_run", "person_only", "secret_prompt", "bad_request"]) {
       const { call } = terminalHandlers({ terminals: refusing(code) });
       await expect(call("terminal_run")).rejects.toMatchObject({ code, message: `no: ${code}` });
     }

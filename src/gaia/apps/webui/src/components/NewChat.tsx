@@ -8,6 +8,7 @@ import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
 import { useDraftFolder } from './FolderChip';
 import { InternetChip, useDraftInternetItem } from './InternetChip';
+import { DictationButton } from './DictationButton';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -43,7 +44,7 @@ interface NewChatProps {
      * Creates the chat and sends the first message; rejects with the reason it could not.
      * Resolves false when the chat was made but the message was not sent (it says why itself).
      */
-    onSend: (text: string) => Promise<boolean | void>;
+    onSend: (text: string, voice?: boolean) => Promise<boolean | void>;
     /** Text to start the message box with, e.g. a task picked at the end of setup. */
     initialText?: string;
     /** Changes each time New chat is chosen, so the box takes focus even when already shown. */
@@ -277,7 +278,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     const sendingRef = useRef(false);
     // Sent while the chat was still being created: they wait in its queue, never dropped.
     const heldRef = useRef<string[]>([]);
-    const send = useCallback(async (message: string, draft = '') => {
+    const send = useCallback(async (message: string, draft = '', voice = false) => {
         if (!message) return;
         if (sendingRef.current) {
             // As typed: the attachments still belong to the first message.
@@ -292,7 +293,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         // Cleared now, so anything typed while the chat is created is a new message.
         setText('');
         try {
-            const sent = await onSend(message);
+            const sent = await (voice ? onSend(message, true) : onSend(message));
             attachments.clear();
             const held = heldRef.current.splice(0);
             const sessionId = useChatStore.getState().currentSessionId;
@@ -444,6 +445,13 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                             </>
                         )}
                         status={<><PermissionModeChip sessionId={null} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
+                        voice={!sending && !starting && <DictationButton
+                                onCommand={!text && !agentProblem && !researchMode && !attachments.attachments.length
+                                    ? (spoken) => void send(spoken, spoken, true) : undefined}
+                                onText={(transcript) => {
+                                    setText((current) => current.trim() ? `${current} ${transcript}` : transcript);
+                                    inputRef.current?.focus();
+                                }} />}
                     />
                 </div>
                 {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}

@@ -21,6 +21,7 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "gaia_config.h"
 #include "hardware_facts.h"
 #include "path_utils.h"
 #include "server_url.h"
@@ -479,14 +480,14 @@ int catalogContextWindow(const json& entry) {
 }
 
 int savedContextCap() {
-    const json cfg = readGaiaConfig();
+    const json cfg = detail::readGaiaConfig();
     const auto it = cfg.find("max_context_tokens");
     if (it == cfg.end() || it->is_null()) return 0;
     constexpr long long kMin = 8192, kMax = 16777216;
     const long long v = it->is_number_integer() ? it->get<long long>() : -1;
     if (v == 0) return 0;
     if (v < kMin || v > kMax) {
-        throw std::runtime_error("max_context_tokens in " + paths::configFile().u8string() +
+        throw std::runtime_error("max_context_tokens in " + detail::gaiaConfigPath().u8string() +
                                  " must be 0 (no cap) or a whole number of tokens from 8,192 to 16,777,216, "
                                  "but it is " + it->dump() +
                                  ". Run `gaia config set max_context_tokens 0` to use each model's full window.");
@@ -960,7 +961,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
 json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int timeoutSec) {
     json payload = {{"model_name", modelName}};
 
-    const json gaiaCfg = readGaiaConfig();
+    const json gaiaCfg = detail::readGaiaConfig();
     const bool embedder = isEmbedderModel(modelName);
     const std::string chosenBackend = embedder ? std::string() : preferredLlamacppBackend(gaiaCfg);
 

@@ -1602,6 +1602,20 @@ class TestStreamingGeneratorEdgeCases:
         assert msgs[0]["role"] == "user"
         assert msgs[0]["content"] == "Should be saved"
 
+    @pytest.fixture
+    def policy_agent_registry(self, monkeypatch):
+        """Pair the mocked cached agent with its own installed identity.
+
+        A previous app lifespan can leave an empty registry on an offline
+        runner. Exercise normal agent validation before the mocked cache hit.
+        """
+        from gaia.agents.registry import AgentRegistry
+
+        registry = AgentRegistry()
+        registry.register_sidecar("gaia", "GAIA", [])
+        monkeypatch.setattr("gaia.ui._chat_helpers._agent_registry", registry)
+
+    @pytest.mark.usefixtures("policy_agent_registry")
     def test_policy_alert_only_block_persists_for_message_reload(
         self, client, session_id
     ):
@@ -1697,6 +1711,7 @@ class TestStreamingGeneratorEdgeCases:
         assert assistant_message["agent_steps"][0]["policyVersion"] == "v1.2.0"
         assert assistant_message["agent_steps"][0]["receiptId"] == "rcpt_abcd_1234"
 
+    @pytest.mark.usefixtures("policy_agent_registry")
     def test_multiple_policy_alert_blocks_persist_for_message_reload(
         self, client, session_id
     ):
@@ -1790,6 +1805,7 @@ class TestStreamingGeneratorEdgeCases:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("policy_agent_registry")
     async def test_policy_alert_block_persists_when_client_disconnects(
         self, db, session_id
     ):
@@ -1868,6 +1884,7 @@ class TestStreamingGeneratorEdgeCases:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("policy_agent_registry")
     async def test_policy_alert_block_survives_stream_error(self, db, session_id):
         """A BLOCK receipt remains reloadable when the stream errors afterward."""
         from gaia.ui._chat_helpers import _stream_chat_response
@@ -1965,6 +1982,7 @@ class TestStreamingGeneratorEdgeCases:
             if s["type"] == "error"
         ] == [errors[0]["content"]]
 
+    @pytest.mark.usefixtures("policy_agent_registry")
     def test_policy_alert_block_with_agent_explanation_does_not_duplicate_message(
         self, client, session_id
     ):

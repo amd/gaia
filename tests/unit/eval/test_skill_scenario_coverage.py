@@ -60,6 +60,10 @@ DEFERRED: dict[str, str] = {
         "Requires a Google or Outlook calendar connection; the eval mailbox "
         "fixture has no calendar, and every change needs a person to approve."
     ),
+    "computer-use": (
+        "Requires the gaiacpp pc_app worker and interactive desktop permission. "
+        "The setup journey tests the simulated desktop and checks actual app events."
+    ),
     "dictation": (
         "Needs the Kokoro voice on the runner and a listen-back check of the "
         "audio; the text lanes can only judge whether the tool was called."

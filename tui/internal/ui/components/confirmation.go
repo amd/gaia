@@ -36,7 +36,7 @@ const (
 	// has no table entry for. Not DESTRUCTIVE: nothing about `pytest` deletes
 	// anything, and saying so is what trains people to wave the real one through.
 	RiskExecute
-	// RiskAccess lets GAIA into one more file or folder. The call that raised
+	// RiskAccess grants access to a resource. The call that raised
 	// it is as often a read as a write, so the card claims neither.
 	RiskAccess
 )
@@ -150,11 +150,11 @@ var confirmationRiskTiers = map[string]RiskTier{
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
 	// Private data on screen or clipboard, or a page in the user's own browser.
-	"read_clipboard":           RiskRead,
-	"list_windows":             RiskRead,
-	"write_clipboard":          RiskWrite,
-	"open_url":                 RiskWrite,
-	"search_documentation":     RiskExecute,
+	"read_clipboard":       RiskRead,
+	"list_windows":         RiskRead,
+	"write_clipboard":      RiskWrite,
+	"open_url":             RiskWrite,
+	"search_documentation": RiskExecute,
 	// gaiacpp's names for its gated tools.
 	"bash_execute":           RiskDestructive,
 	"file_write":             RiskWrite,
@@ -198,6 +198,9 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"remove_automation":      RiskDestructive,
 	// Not a tool: PathValidator asking to widen this session's scope by one path (reads and changes).
 	"allow_path_access": RiskAccess,
+	"pc_app":            RiskAccess,
+	// Not a tool: a question an MCP server put to the user mid-call. What a yes allows is the server's to say.
+	"connector_question": RiskWrite,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
 	"trust_project_folder": RiskWrite,
 }
@@ -207,6 +210,9 @@ var confirmationRiskTiers = map[string]RiskTier{
 // saying "Run 'run_shell_command' with command=…" asked the same thing twice
 // before showing the one thing that mattered.
 var actionTitles = map[string]string{
+	"pc_app":                     "Allow desktop control?",
+	"mcp_gaia-computer_pc_batch": "Run these desktop steps?",
+	"mcp_gaia-computer_pc_set":   "Allow this desktop change?",
 	"run_shell_command":          "Run this command?",
 	"run_cli_command":            "Run this command?",
 	"wait_for_condition":         "Poll with this command?",
@@ -1024,7 +1030,13 @@ func (m ConfirmationModel) titleLine() string {
 	if m.titleColour != nil {
 		title = title.Foreground(m.titleColour)
 	}
-	return m.tier.Badge() + " " + title.Render(ActionTitle(m.action))
+	badge := m.tier.Badge()
+	// The live worker reports write capability even for an inspection.
+	// Describe the grant while preserving the risk and all decision rules.
+	if m.action == "pc_app" && m.tier == RiskWrite {
+		badge = badgeWriteStyle.Render("ACCESS")
+	}
+	return badge + " " + title.Render(ActionTitle(m.action))
 }
 
 // windowView is a prompt too long for the screen: a window over its text, where
@@ -1186,7 +1198,11 @@ func (m ConfirmationModel) keyChoices() []confirmChoice {
 	}
 	choices := []confirmChoice{{ConfirmationApproved, "y", approve}}
 	if m.allowAlways() {
-		choices = append(choices, confirmChoice{ConfirmationAlways, "a", "always: " + m.alwaysScope + " (this session)"})
+		label := "always: " + m.alwaysScope + " (this session)"
+		if m.action == "pc_app" && m.alwaysScope == "desktop app control in this chat" {
+			label = "always allow in this chat"
+		}
+		choices = append(choices, confirmChoice{ConfirmationAlways, "a", label})
 	}
 	choices = append(choices, confirmChoice{ConfirmationDenied, "n/esc", "deny"})
 	// Keep Tab to deny in its usual position.

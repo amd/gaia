@@ -54,6 +54,8 @@ export function sayer(lang: Lang): Say {
 }
 
 export interface FakeOptions {
+    /** Scripted model turns served by the real journey server. */
+    script?: string;
     port?: number;
     /** Ids already downloaded when it starts. */
     models?: string[];
@@ -289,10 +291,11 @@ export class Journey {
         expect(run.status, `gaia init --agent-only:\n${run.error ?? ''}${run.stdout}${run.stderr}`).toBe(0);
     }
 
-    async startFake({ port, models = [], env = {}, own = false, remote = false }: FakeOptions = {}): Promise<void> {
+    async startFake({ port, script, models = [], env = {}, own = false, remote = false }: FakeOptions = {}): Promise<void> {
         this.lemonadePort = port ?? (await freePort());
         this.lemonadeHost = remote ? networkAddress() : '127.0.0.1';
         const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog];
+        if (script) argv.push('--script', script);
         for (const model of models) argv.push('--model', model);
         const pidFile = join(this.logs, 'fake.pid');
         if (own) {

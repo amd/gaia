@@ -669,12 +669,16 @@ def test_the_setup_journey_chooses_gaiacpp_on_every_os():
         "macos-latest",
         "ubuntu-24.04",
     }
-    fetched = job["steps"][_running(job, FETCH)]
+    build = _running(job, "cmake --build cpp/build")
+    built = job["steps"][build]
     walk = job["steps"][_running(job, "npx playwright test")]
-    assert _running(job, FETCH) < _running(job, "npx playwright test")
-    assert "GAIA_E2E_GAIACPP=${binary}" in fetched["run"]
+    assert build < _running(job, "npx playwright test")
+    assert "cmake -S cpp -B cpp/build" in built["run"]
+    assert "--target gaiacpp" in built["run"]
+    assert '"$binary" --version' in built["run"]
+    assert "GAIA_E2E_GAIACPP=${binary}" in built["run"]
     assert "--grep" not in walk["run"] and "-g " not in walk["run"]
-    _loud(job, fetched)
+    _loud(job, built)
     _loud(job, walk)
 
 

@@ -11,6 +11,7 @@ import { ChatAgentRecovery } from './ChatAgentRecovery';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
 import { DISK_FULL } from '../utils/diskFull.core';
+import { desktopPauseReply } from '../utils/agentActivity.core';
 import { retryWontHelp } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
@@ -45,6 +46,7 @@ export interface TranscriptRowProps {
     onRetryWith: (message: Message, model: string) => void;
     onTryAgain: (message: Message) => void;
     onContinue: () => void;
+    onResumeDesktop?: () => void;
     onKeepAnswer: (which: 'original' | 'retry') => void;
     onCloseComparison: () => void;
 }
@@ -56,7 +58,7 @@ const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 
 export const TranscriptRow = memo(function TranscriptRow({
     message: msg, className, notice, earlierKept, busy, readOnly, unsent, isLast, comparing, comparison, laterCount, latencyMs, answeredBy,
     editing, editDraft, onDelete, onResend, onEditStart, onEditDraft, onEdit, onEditCancel, onRegenerate, onRetryWith,
-    onTryAgain, onContinue, onKeepAnswer, onCloseComparison,
+    onTryAgain, onContinue, onResumeDesktop, onKeepAnswer, onCloseComparison,
 }: TranscriptRowProps) {
     const cutOff = msg.role === 'assistant' && turnEnding(msg.content, msg.stopState) === 'interrupted';
     const cutOffAfterTools = cutOff && !!splitCutOff(msg.content)?.tools;
@@ -66,7 +68,8 @@ export const TranscriptRow = memo(function TranscriptRow({
     const failedRetryable = msg.failed === true
         && (msg.retryable ?? !retryWontHelp(msg.content));
     const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
-    const canRetry = !canTryAgain && !busy && !comparing && !readOnly
+    const paused = desktopPauseReply(msg);
+    const canRetry = !paused && !canTryAgain && !busy && !comparing && !readOnly
         && msg.role === 'assistant' && isLast
         && !msg.stopState && !msg.failed && !isErrorContent(msg.content);
     const canChange = !busy && !unsent && msg.role === 'user' && !readOnly;
@@ -102,6 +105,8 @@ export const TranscriptRow = memo(function TranscriptRow({
                 ) : undefined}
                 onTryAgain={canTryAgain ? () => onTryAgain(msg) : undefined}
                 onContinue={canTryAgain && (stopped || cutOffAfterTools) ? onContinue : undefined}
+                desktopPaused={paused}
+                onResumeDesktop={paused && isLast && !busy && !readOnly && !unsent && !comparing ? onResumeDesktop : undefined}
                 latest={msg.role === 'assistant' && isLast}
                 latencyMs={latencyMs}
                 fixShownBelow={serverDown}

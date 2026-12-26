@@ -6,7 +6,8 @@
  * are test_installers_headless.yml's. See playwright.config.ts for how to run it.
  */
 
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
     CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, oneOf, pastChecks, stepTitle, test,
     testToReady, type Lang, type Say,
@@ -502,6 +503,111 @@ test.describe('setup with gaiacpp as the agent', () => {
     test.beforeEach(() => {
         expect(GAIACPP, 'GAIA_E2E_GAIACPP must name the gaiacpp these journeys run').not.toBe('');
     });
+
+    test('desktop app control asks once per request and remembers Always in this chat', async ({ page, journey, say, shot, open }) => {
+        const model = 'Qwen4-35B-A3B-GGUF';
+        const state = join(journey.root, 'desktop.json');
+        const launch = (query: string) => [{ name: 'pc_app', arguments: { operation: 'open', query } }];
+        const inventory = [{ name: 'pc_app', arguments: { operation: 'find', query: 'Slack' } }];
+        journey.installAgent();
+        writeFileSync(join(journey.home, '.gaia', 'config.json'), JSON.stringify({
+            ...journey.config(), default_model: model, harness_mode: 'full',
+        }));
+        const script = join(journey.root, 'turns.json');
+        const requests = [
+            { when: 'Open Notepad and Settings', tool_sequence: [...launch('Notepad'), ...launch('Settings')], then: 'First request complete.' },
+            { when: 'Find Slack', tool_calls: inventory, then: 'Inventory complete.' },
+            { when: 'Now open Slack', tool_calls: launch('Slack'), then: 'Last request complete.' },
+        ];
+        await journey.startFake({
+            models: [...ALL_MODELS, model, 'Whisper-Large-v3-Turbo'], script,
+            env: { FAKE_LEMONADE_TRANSCRIPT: requests[0].when },
+        });
+        await journey.startBackend({
+            GAIA_COMPUTER_BACKEND: 'sim', GAIA_COMPUTER_SIM_LEVEL: 'off', GAIA_COMPUTER_SIM_STATE: state,
+        });
+        // A generated audio track exercises MediaRecorder and the real PCM
+        // endpoint without listening to the person running the journey.
+        await page.addInitScript(() => {
+            navigator.mediaDevices.getUserMedia = async () => {
+                const audio = new AudioContext();
+                const tone = audio.createOscillator();
+                const destination = audio.createMediaStreamDestination();
+                tone.connect(destination);
+                tone.start();
+                await audio.resume();
+                return destination.stream;
+            };
+        });
+        await open();
+        const composer = page.getByRole('textbox').last();
+        const mic = page.getByRole('button', { name: say('composer.dictate') });
+        await mic.click();
+        const finish = page.getByRole('button', { name: say('composer.finishVoice') });
+        await expect(finish).toBeVisible();
+        // Record a clip above the dictation endpoint's 200 ms minimum.
+        await page.waitForTimeout(650);
+        await finish.click();
+        await expect(composer).toHaveValue(requests[0].when);
+        const card = page.getByRole('alertdialog');
+        const send = async (turn: number) => {
+            // The fake matches the first user message in the entire conversation.
+            writeFileSync(script, JSON.stringify([requests[turn]]));
+            // Submit the reviewed transcript directly for the first request.
+            if (turn !== 0) await composer.fill(requests[turn].when);
+            else await composer.focus();
+            await page.keyboard.press('Enter');
+        };
+        const actions = () => JSON.parse(readFileSync(state, 'utf8')).events.map((event: string[]) => event[1]);
+        await send(0);
+        await expect(card).toContainText(say('prompt.desktopAccess'), { timeout: 60000 });
+        await shot('desktop-permission');
+        await card.getByRole('button', { name: say('prompt.allowOnce'), exact: true }).click();
+        await expect(page.getByText('First request complete.').first()).toBeVisible();
+        await expect(mic).toBeVisible();
+        expect(actions()).toEqual(['app:notepad', 'app:settings']);
+        await send(1);
+        await card.getByRole('button', { name: /desktop app control/ }).click();
+        await expect(page.getByText('Inventory complete.').first()).toBeVisible();
+        await send(2);
+        await expect(page.getByText('Last request complete.').first()).toBeVisible();
+        expect(actions()).toEqual(['app:notepad', 'app:settings', 'app:slack']);
+        expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
+        await shot('desktop-complete');
+    });
+
+    // Hardware-only journey. Never launch desktop applications in routine CI.
+    if (process.env.GAIA_E2E_LIVE_CALCULATOR === '1') {
+        test('live Windows Calculator exposes its Clear controls through chat', async ({ page, journey, say, shot, open }) => {
+            expect(process.platform).toBe('win32');
+            const model = 'Qwen4-35B-A3B-GGUF';
+            const script = join(journey.root, 'calculator.json');
+            const when = 'Open Calculator and locate Clear without pressing it.';
+            journey.installAgent();
+            writeFileSync(join(journey.home, '.gaia', 'config.json'), JSON.stringify({
+                ...journey.config(), default_model: model, harness_mode: 'full',
+            }));
+            writeFileSync(script, JSON.stringify([{
+                when, echo_results: true, then: 'Windows control results', tool_sequence: [
+                    { name: 'pc_app', arguments: { operation: 'open', query: 'Calculator' } },
+                    { name: 'pc_app', arguments: { operation: 'controls', app: 'Calculator', query: 'Clear' } },
+                ],
+            }]));
+            await journey.startFake({ models: [...ALL_MODELS, model], script });
+            await journey.startBackend({ GAIA_COMPUTER_BACKEND: 'windows' });
+            await open();
+            await newChat(page, say).getByRole('textbox').fill(when);
+            await page.keyboard.press('Enter');
+            const card = page.getByRole('alertdialog');
+            await expect(card).toContainText(say('prompt.desktopAccess'));
+            await card.getByRole('button', { name: say('prompt.allowOnce'), exact: true }).click();
+            const result = page.getByText(/Windows control results.*Clear entry/i).first();
+            await expect(result).toBeVisible();
+            await expect(result).toContainText(/calculatorapp/i);
+            expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
+            await shot('calculator-controls');
+        });
+    }
 
     test('Customize keeps gaiacpp, setup tests it, and the first chat answers', async ({ page, journey, lang, say, shot, open }) => {
         await journey.startFake({ own: true, env: { FAKE_LEMONADE_PULL_SECONDS: '1' } });

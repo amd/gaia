@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, computerUse, withComputerUse, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
@@ -7455,6 +7455,13 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.devices-row').first().scrollIntoViewIfNeeded();
             await shot(page, `devices-${locale}-${width}`);
             expect(await audit(page)).toEqual([]);
+            if (locale === 'ar' && width === 768) {
+                // Stress the toolbar with a longer label so a short translation
+                // cannot mask the permission chip shrinking under toolbar pressure.
+                const label = page.locator('.composer-chip-permission:visible .composer-chip-label').first();
+                await label.evaluate(el => { el.textContent = (el.textContent ?? '').repeat(3); });
+                expect((await label.boundingBox())?.width).toBeGreaterThanOrEqual(40);
+            }
         });
     }
 }
@@ -9316,7 +9323,11 @@ const CALENDAR_PROMPTS = {
 /** A reply that asks one calendar approval and stays open: a closed stream dismisses the prompt. */
 async function replyWithCalendarApproval(page: Page, kind: keyof typeof CALENDAR_PROMPTS): Promise<void> {
     const label = { create: 'creating', update: 'changing', cancel: 'cancelling' }[kind];
-    const event = JSON.stringify({ type: 'permission_request', tool: `calendar/${kind}_calendar_event`, tool_label: `${label} calendar event`, args: CALENDAR_PROMPTS[kind], confirm_id: `perm-${kind}` });
+    await replyWithApproval(page, { type: 'permission_request', tool: `calendar/${kind}_calendar_event`, tool_label: `${label} calendar event`, args: CALENDAR_PROMPTS[kind], confirm_id: `perm-${kind}` });
+}
+
+async function replyWithApproval(page: Page, request: Record<string, unknown>): Promise<void> {
+    const event = JSON.stringify(request);
     await page.addInitScript((line) => {
         const realFetch = window.fetch;
         window.fetch = (input, init) => (String(input).endsWith('/chat/send')
@@ -10916,6 +10927,10 @@ for (const locale of ['ar', 'en']) {
         await page.locator('textarea').first().fill('summarize my sales data');
         await page.keyboard.press('Enter');
         await expect(page.locator('.perm-card-title')).toBeVisible();
+        // Check the entrance as well as the resting position. The panel
+        // must clear the bell even on its very first frame.
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.addStyleTag({ content: '.notification-center { animation-play-state: paused; }' });
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
         // Even reduced motion renders the first, translated frame of notifSlideIn.
@@ -10928,6 +10943,10 @@ for (const locale of ['ar', 'en']) {
         const nearBell = locale === 'ar' ? vw - (p.x + p.width) < 40 : p.x < 40;
         expect(nearBell, 'the panel opens on the bell side of the window').toBe(true);
         expect(p.y + p.height).toBeLessThanOrEqual(b.y);
+        await panel.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
+        const settled = (await panel.boundingBox())!;
+        expect(settled.y + settled.height).toBeLessThanOrEqual(b.y);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
         // Every tab is whole: none cut off at the panel's edge.
         const bar = (await panel.locator('.notification-filter-bar').boundingBox())!;
         for (const tab of await panel.getByRole('tab').all()) {
@@ -13890,6 +13909,160 @@ for (const locale of ['en', 'ar'] as const) {
         await toast.getByRole('button').click();
         await expect(page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' })).toBeVisible();
         await expect(page.locator('.sb-delete-toast')).toHaveCount(0);
+    });
+}
+
+/** Settings > Permissions > Computer use: each state it can be in; `false` is a browser tab. */
+const COMPUTER_USE_STATES: Array<[string, Record<string, unknown>, boolean]> = [
+    ['off', computerUse(), true],
+    ['system', computerUse('system'), true],
+    ['apps', computerUse('apps'), true],
+    ['locked', computerUse('off', { unavailable: 'locked' }), true],
+    ['unsupported', computerUse('off', { unavailable: 'unsupported' }), true],
+    ['agent', computerUse('off', { unavailable: 'agent' }), true],
+    ['compact-model', computerUse('system', { unavailable: 'compact_model', chat_model: 'Gemma 4 E4B (Multimodal)' }), true],
+    ['browser', computerUse('system'), false],
+    ['not-in-chat', computerUse('system', { in_chat: false }), true],
+    ['busy', computerUse('system', { busy: true, restart_pending: true }), true],
+];
+
+async function openComputerUse(page: Page, locale: string, view: Record<string, unknown>, desktop: boolean) {
+    await open(page, '', locale, async (p) => {
+        await withSettingsPanes(p);
+        await withComputerUse(p, view, desktop);
+    });
+    await page.getByRole('button', { name: /Settings/ }).first().click();
+    await page.getByRole('dialog').locator('[data-section="permissions"]').click();
+    const card = page.locator('[data-settings-target="computer-use"]');
+    await expect(card.getByRole('radio')).toHaveCount(3);
+    await card.scrollIntoViewIfNeeded();
+    return card;
+}
+
+for (const locale of ['ar', 'en']) {
+    for (const [state, view, desktop] of COMPUTER_USE_STATES) {
+        test(`settings computer use: ${state} (${locale})`, async ({ page }) => {
+            const card = await openComputerUse(page, locale, view, desktop);
+            await expect(card.locator(`.computer-use-level[data-level="${view.level}"]`)).toHaveAttribute('aria-checked', 'true');
+            const higher = card.locator('.computer-use-level[data-level="apps"]');
+            const canRaise = desktop && !view.unavailable && !view.busy;
+            if (view.level !== 'apps') await expect(higher).toBeEnabled({ enabled: canRaise });
+            // Off and lower stay one click away in every state.
+            if (view.level !== 'off') await expect(card.locator('.computer-use-level[data-level="off"]')).toBeEnabled();
+            // Each level's two lines sit inside its row.
+            const loose = await card.locator('.computer-use-level').evaluateAll((rows) => rows.filter((row) => {
+                const box = row.getBoundingClientRect();
+                return [...row.children].some((c) => {
+                    const b = c.getBoundingClientRect();
+                    return b.left < box.left - 0.5 || b.right > box.right + 0.5 || b.top < box.top - 0.5 || b.bottom > box.bottom + 0.5;
+                });
+            }).length);
+            expect(loose, 'a level row spills its text').toBe(0);
+            await shot(page, `computer-use-${state}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+
+            await card.locator('.computer-use-more > summary').click();
+            await card.locator('.computer-use-more').scrollIntoViewIfNeeded();
+            await shot(page, `computer-use-${state}-${locale}-more`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+        });
+    }
+
+    test(`settings computer use: the app is asking, and the choice waits (${locale})`, async ({ page }) => {
+        const card = await openComputerUse(page, locale, computerUse(), true);
+        const system = card.locator('.computer-use-level[data-level="system"]');
+        await system.click();
+        // The desktop app's own dialog is open: nothing is chosen until the person answers it.
+        await expect(system).toHaveAttribute('aria-busy', 'true');
+        await expect(card.locator('.computer-use-level[data-level="off"]')).toHaveAttribute('aria-checked', 'true');
+        await shot(page, `computer-use-asking-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`settings search finds computer use (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').getByRole('searchbox').fill(locale === 'ar' ? 'استخدام الحاسوب' : 'computer use');
+        await expect(page.getByRole('dialog').locator('.settings-nav-hit').filter({ hasText: translateBare(locale, 'computerUse.title') }).first()).toBeVisible();
+    });
+
+    test(`setup's optional computer use step, closed then open (${locale})`, async ({ page }) => {
+        const s = scene('ready');
+        await open(page, '', locale, async (p) => {
+            await withSetup(p, s.answers);
+            await withComputerUse(p, computerUse(), true);
+        });
+        await s.reach(page);
+        const step = page.getByTestId('setup-computer-use');
+        await expect(step).toBeVisible();
+        // Closed and off: finishing setup without opening it leaves computer use off.
+        expect(await step.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+        await expect(step.locator('.setup-optional-state')).toContainText(translateBare(locale, 'computerUse.level.off.name'));
+        await shot(page, `setup-${locale}-computer-use-closed`);
+        expect(await audit(page)).toEqual([]);
+
+        await step.locator('> summary').click();
+        await expect(step.getByRole('radio')).toHaveCount(3);
+        await step.locator('.computer-use-more > summary').click();
+        await step.scrollIntoViewIfNeeded();
+        await shot(page, `setup-${locale}-computer-use-open`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await leftoverEnglish(page)).toEqual([]);
+    });
+
+    test(`setup leaves computer use out of a browser tab (${locale})`, async ({ page }) => {
+        const s = scene('ready');
+        await open(page, '', locale, (p) => withSetup(p, s.answers));
+        await s.reach(page);
+        await expect(page.getByTestId('setup-computer-use')).toBeHidden();
+    });
+}
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`connector question (${locale})`, async ({ page }, info) => {
+        const question = 'Delete report.txt?';
+        const summary = [
+            "The MCP server files is asking you this, in its own words (not GAIA's):",
+            '    ' + question,
+            '',
+            'Allowing answers yes to:',
+            '    approve: Allow this one call',
+            '',
+            'Allow sends your yes to that server only, for this one question. Deny sends a no.',
+        ].join('\n');
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => replyWithApproval(p, {
+            type: 'permission_request', tool: 'connector_question', confirm_id: 'q-1',
+            tool_label: 'answering a question from an MCP server', summary,
+            args: { server: 'files', message: question, confirms: ['approve: Allow this one call'] },
+        }));
+        await page.locator('textarea').first().fill('Delete report.txt');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toContainText('The MCP server files');
+        await expect(card).not.toContainText('answering a question from an MCP server');
+        const text = await card.innerText();
+        expect(text.split(question)).toHaveLength(2);
+        expect(text).toContain('\n    ' + question + '\n');
+        await expect(card.locator('.perm-card-actions')).toBeInViewport();
+        await card.screenshot({ path: info.outputPath(`connector-${locale}.png`) });
+        await expect(card.getByTestId('perm-always')).toHaveCount(0);
+        for (const approved of [false, true]) {
+            await page.route('**/api/chat/confirm-tool', (route) =>
+                route.fulfill({ json: { status: 'ok', approved, granted: null } }), { times: 1 });
+            const posted = page.waitForRequest('**/api/chat/confirm-tool');
+            await card.getByRole('button', { name: approved ? /Allow once/ : /Deny/ }).click();
+            expect((await posted).postDataJSON()).toEqual({
+                session_id: ANSWER_SESSION, confirm_id: 'q-1', approved, always: false,
+            });
+            await expect(card).toHaveCount(0);
+            if (!approved) {
+                await page.reload();
+                await page.locator('textarea').first().fill('Delete report.txt');
+                await page.keyboard.press('Enter');
+            }
+        }
     });
 }
 

@@ -29,6 +29,7 @@
 #endif
 
 #include "../agents/gaiacpp/bash_tools.h"
+#include "gaia/mcp_client.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
@@ -585,7 +586,8 @@ TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     // Comma- and space-separated, repeatable, globs: as the Python agent's flag.
     const gaia::ProcessResult r =
-        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"");
+        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"",
+            {{"GAIA_DYNAMIC_TOOLS", "0"}});
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
@@ -624,7 +626,8 @@ TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     mock.pushResponse(withUsage(toolCall("mcp_gh_delete_repo", "{}"), 100, 0, 5));
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     const gaia::ProcessResult r =
-        run(mock, "", " --accept-edits --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
+        run(mock, "", " --accept-edits --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo",
+            {{"GAIA_DYNAMIC_TOOLS", "0"}});
     // The pre-approved tool ran; the gated one stopped the run (exit 1) before it ran.
     EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
     EXPECT_EQ(tools.calls("get_issue"), 1) << r.stderr_output;
@@ -4133,4 +4136,116 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
     EXPECT_EQ(unasked.find("No memory with id"), std::string::npos) << "an unasked forget ran: " << unasked;
     const std::string plain = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 0, "");
     EXPECT_NE(plain.find("No memory with id"), std::string::npos) << "a plain run held the forget: " << plain;
+}
+
+// --computer-use starts GAIA's computer-use server (here tests/support/fake_gaia_cli) before the
+// first model call. A server that says computer use is off costs one line, not the run.
+TEST_F(GaiacppCli, ComputerUseOffersItsToolsOnlyWhenAskedForAndSwitchedOn) {
+    const std::map<std::string, std::string> on = {{"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}};
+    std::map<std::string, std::string> off = on;
+    off["FAKE_GAIA_COMPUTER"] = "off";
+    const auto firstRequest = [&](const std::string& flags, const std::map<std::string, std::string>& env,
+                                  std::string* said = nullptr) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check" + flags, env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (said) *said = r.stderr_output + r.stdout_output;
+        const auto bodies = mock.receivedBodies();
+        return bodies.empty() ? std::string() : bodies[0];
+    };
+    const std::string asked = firstRequest(" --computer-use", on);
+    EXPECT_NE(asked.find("mcp_gaia-computer_pc_find"), std::string::npos);
+    EXPECT_NE(asked.find("## Computer use"), std::string::npos);
+
+    const std::string plain = firstRequest("", on);
+    EXPECT_EQ(plain.find("mcp_gaia-computer_"), std::string::npos) << "the flag was not passed";
+    EXPECT_EQ(plain.find("## Computer use"), std::string::npos);
+
+    std::string said;
+    const std::string switchedOff = firstRequest(" --computer-use", off, &said);
+    EXPECT_EQ(switchedOff.find("mcp_gaia-computer_"), std::string::npos);
+    EXPECT_NE(switchedOff.find("Computer use is off on this PC"), std::string::npos) << "the model is told";
+    EXPECT_NE(said.find("Computer use is off on this PC"), std::string::npos) << "the user is told: " << said;
+    EXPECT_NE(said.find("Settings under Computer use"), std::string::npos);
+
+    std::map<std::string, std::string> forced = on;
+    forced["GAIA_FEATURE_TIER"] = "compact";
+    forced["FAKE_GAIA_LOG"] = (dir_ / "starts.log").string();
+    const std::string compact = firstRequest(" --computer-use", forced, &said);
+    EXPECT_EQ(compact.find("mcp_gaia-computer_"), std::string::npos) << "GAIA_FEATURE_TIER=compact withholds it";
+    EXPECT_NE(compact.find("needs a larger model"), std::string::npos) << "the model is told";
+    EXPECT_NE(said.find("needs a larger model"), std::string::npos) << "the user is told: " << said;
+    EXPECT_FALSE(fs::exists(dir_ / "starts.log")) << "the server was never started";
+    EXPECT_NE(firstRequest(" --computer-use --feature-tier compact", on).find("needs a larger model"),
+              std::string::npos);
+}
+
+// Nobody is there to say no twice: after a declined question the run's own yes stops covering changes.
+TEST_F(GaiacppCli, AHeadlessRunDeclinesWhatFollowsADeclinedQuestion) {
+#ifdef _WIN32
+    const bool kWindows = true;
+#else
+    const bool kWindows = false;
+#endif
+    const fs::path log = dir_ / "mcp.log";
+    const fs::path config = dir_ / "asking.json";
+    std::ofstream(config) << json{{"mcpServers",
+                                   {{"srv",
+                                     {{"command", gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, kWindows)},
+                                      {"args", json::array({log.string()})},
+                                      {"alwaysAllow", json::array({"*"})}}}}}}
+                                 .dump();
+    const json form = {{"type", "object"},
+                       {"properties", {{"approve", {{"type", "boolean"}}}}},
+                       {"required", json::array({"approve"})}};
+    const json script = json::array({{{"elicit", {{"id", "q-1"}, {"params", {{"message", "Quit Slack?"}, {"requestedSchema", form}}}}}},
+                                     {{"await_answer", true}},
+                                     {{"reply_answers", true}}});
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_srv_get_script", json{{"script", script}}.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo x > made.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("wait_for_condition", R"({"command":"echo x > made.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("not done"), 100, 0, 5));
+    const gaia::ProcessResult r =
+        run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check --yolo --mcp-config \"" + config.string() + "\"");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 4u) << r.stderr_output;
+    EXPECT_NE(bodies[1].find("nobody could be asked"), std::string::npos) << bodies[1];
+    for (size_t at : {size_t{2}, size_t{3}}) {
+        EXPECT_NE(bodies[at].find("You declined a change a moment ago"), std::string::npos) << bodies[at];
+        EXPECT_NE(bodies[at].find("Nobody is here to approve it"), std::string::npos);
+    }
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt")) << "--yolo ran a change after a declined question";
+}
+
+TEST_F(GaiacppCli, WhatTheAgentRunsIsMarkedAsStartedByAnAgent) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"env || set"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check --yolo");
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("GAIA_AGENT_SHELL=1"), std::string::npos) << "the command's own environment has the mark";
+}
+
+TEST_F(GaiacppCli, ALineThatTurnsComputerUseOnIsRefusedHoweverItIsQuoted) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        withUsage(toolCall("bash_execute", R"({"command":"gaia comp\"\"uter-use 'enable' --level apps"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check --yolo");
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("only the user decides"), std::string::npos);
+}
+
+TEST_F(GaiacppCli, HelpListsComputerUse) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(bin + " --help", 60000, dir_.string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stdout_output.find("--computer-use"), std::string::npos);
 }

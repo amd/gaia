@@ -28,7 +28,7 @@ var programOptions = []programOption{
 	{
 		choice:   preflight.FlagshipAgentNative,
 		label:    catalog.HarnessLabel(catalog.NativeAgentBinary),
-		goodAt:   "Starts quickly and uses little memory.",
+		goodAt:   "Starts quickly. For Windows desktop control, see /computer-use.",
 		tradeOff: "Runs locally over stdio.",
 	},
 }

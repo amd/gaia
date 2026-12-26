@@ -168,6 +168,9 @@ public:
     /// checks as automatic loading, without activating the skill.
     bool canRecommend(const std::string& name, bool fullAccess) const;
 
+    /// Read the checked bundled instructions for this turn, without pinning the skill.
+    std::string bundledInstructions(const std::string& name, bool fullAccess) const;
+
     /// Opt-in semantic selection. False leaves the match as a suggestion.
     /// A load still checks provenance, availability, size and shell grants.
     bool loadMatched(const std::string& name, int contextSize, bool fullAccess);

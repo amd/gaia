@@ -7828,6 +7828,13 @@ TEST(GaiaAgentTest, AnAnswerTooShortForTheNumberedQuestionsIsSentBack) {
     EXPECT_FALSE(GaiaAgent::skippedQuestionsNote("Use version 2.1 and step 3. Then stop.", "Done."));
 }
 
+TEST(GaiaAgentTest, DesktopLookupDoesNotTurnAnOptionalClickIntoARequiredRead) {
+    const std::vector<GaiaAgent::CallSeen> calls = {{"pc_app", {{"operation", "controls"}}}};
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "I found Date grid. I haven't clicked it. Would you like me to open it?", calls));
+    EXPECT_TRUE(GaiaAgent::handBackNote("I can read report.csv if you'd like.", calls));
+}
+
 TEST(GaiaAgentTest, AFileReadInPlaceOfAMistypedOneIsSaid) {
     const std::vector<GaiaAgent::CallSeen> calls = {
         {"file_read",

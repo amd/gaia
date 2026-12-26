@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Download, HelpCircle, KeyRound, Loader2, RotateCw, Search, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Download, HelpCircle, KeyRound, Loader2, RotateCw, Search, SlidersHorizontal, Server } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
 import './setup/setup.css';
@@ -658,9 +658,9 @@ export function RunModeChip() {
 
     const lost = !queued && chipModel === active?.model ? active?.lost : null;
     const chipMode: RunModeId | null = lost ? (active?.place === 'cloud' ? 'cloud' : null) : place ? (place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local') : null;
-    const Icon = chipMode ? MODE_ICONS[chipMode] : HelpCircle;
+    const Icon = !lost && place?.endpoint ? Server : chipMode ? MODE_ICONS[chipMode] : HelpCircle;
     const name = chipModel ? displayModelName(chipModel) : t('runMode.noModel');
-    const label = chipMode ? t(`runMode.${chipMode}`) : t('runMode.unknown');
+    const label = place?.endpoint ? t('runMode.endpoint') : chipMode ? t(`runMode.${chipMode}`) : t('runMode.unknown');
     // A queued switch to the other mode is named by the mode; within a mode, by the model.
     const queuedMode: RunModeId | null = !queued ? null
         : queuedGroup ? modeOf(queuedGroup)

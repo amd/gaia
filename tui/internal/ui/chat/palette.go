@@ -55,9 +55,11 @@ var paletteCommands = []paletteCommand{
 	{"/copy", "Pick any message with ↑/↓ and copy it with Enter"},
 	{"/copy all", "Copy the whole conversation as markdown"},
 	{"/read-aloud", "Read the last reply aloud; again (or /read-aloud stop) stops it"},
+	{"/dictate", "Speak a draft or provide a WAV path. Enter stops recording, Esc cancels"},
 	{"/voice", "Pick the read-aloud voice and speed, or read every reply"},
 	{agentCommand, "Show the GAIA engine"},
 	{featuresCommand, "Choose which parts of the agent run to save memory: Light, Balanced or Full"},
+	{computerUseCommand, "Let GAIA change this PC for you: off, system settings, or apps too"},
 	{retentionCommand, "Delete chats older than a number of days: /retention 30, /retention off"},
 	{"/agents", "List installed agents and switch this session to one"},
 	{developerCommand, "Developer settings: turn developer mode on or off, and see this launch's diagnostics"},
@@ -375,6 +377,9 @@ func (m ChatModel) runPaletteRow(name string) (tea.Model, tea.Cmd) {
 	// same dispatcher a typed command goes through — this must never post as
 	// a chat message (see TestPaletteEnterRunsTheSelectedCommandNotTheTypedText).
 	if m.streaming || m.setupChecking || m.setupRunning {
+		if name == dictateCommand {
+			return m.errorNote("Finish the current request before dictating."), nil
+		}
 		m.queued = append(m.queued, name)
 		m.updateViewport()
 		return m, nil

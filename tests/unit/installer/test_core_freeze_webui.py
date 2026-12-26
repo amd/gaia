@@ -46,6 +46,9 @@ def test_freeze_bundles_the_webui_build_where_the_server_looks():
     expected = server_rel.parent.parent / "apps" / "webui" / "dist"
     assert _bundled_path(entries[freeze.WEBUI_DIST]) == expected
     assert freeze.WEBUI_DIST == REPO / "src" / expected
+    sprite = freeze.WEBUI_DIST.parent / "src" / "assets" / "gaia-eyes.png"
+    assert sprite.is_file()
+    assert _bundled_path(entries[sprite]) == sprite.parent.relative_to(REPO / "src")
     assert (
         'Path(__file__).resolve().parent.parent / "apps" / "webui" / "dist"'
         in SERVER.read_text(encoding="utf-8")
@@ -63,6 +66,7 @@ def test_freeze_refuses_without_a_webui_build(tmp_path, monkeypatch):
     # Only the UI build is missing; the test env need not hold every bundled module.
     for name in ("COLLECT_SUBMODULES", "COLLECT_ALL", "REQUIRED_MODULES"):
         monkeypatch.setattr(freeze, name, [])
+    monkeypatch.setattr(freeze, "windows_computer_required", lambda: [])
     with pytest.raises(SystemExit) as exc:
         freeze._verify_freeze_env()
     message = str(exc.value)

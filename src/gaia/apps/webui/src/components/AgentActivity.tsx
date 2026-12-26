@@ -1,58 +1,43 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef, useLayoutEffect } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef } from 'react';
 import {
     ChevronRight,
-    Wrench,
+    PauseCircle,
+    Hourglass,
     ListChecks,
     AlertCircle,
-    Search,
-    FileText,
-    Terminal,
-    BookOpen,
-    Database,
-    FolderOpen,
-    BarChart3,
-    Globe,
-    FileEdit,
     Check,
     ShieldAlert,
     ShieldHalf,
     FolderLock,
-    Brain,
-    MessageCircleQuestionMark,
-    Sparkles,
-    Link,
-    AudioLines,
-    Captions,
-    Image as ImageIcon,
     Ban,
-    Bell,
-    Calculator,
-    Clock,
-    type LucideIcon,
 } from 'lucide-react';
 import { drawMarkdown } from './render/drawMarkdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
 import { CodeBlock } from './PermissionPrompt';
-import { useFollowScroll } from '../hooks/useFollowScroll';
+import { LiveOutput, StepsWindow } from './ActivityRows';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
-    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, cutShort,
+    formatToolLatency, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, stageItemStatuses, stageUnderWay, thoughtLabel, toTimeline,
-    type TimelineItem, type ToolLabels,
+    type TimelineItem,
+    desktopConnectorFailure, desktopPaused, desktopProgress, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
+import { useNow, formatElapsed } from '../hooks/useActivityClock';
+import { DESKTOP_READING_MS, DesktopProgress } from './DesktopProgress';
+import { getToolMeta, type ToolMeta } from './activityToolMeta';
 import './AgentActivity.css';
 import { StatusRing, type RingStatus } from './StatusRing';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
@@ -69,119 +54,6 @@ import {
 } from './AgentActivityViews';
 
 export { formatArgsDisplay, linkifyPaths };
-
-// ── Tool metadata: friendly names, icons, colors ──────────────────────────
-
-interface ToolMeta extends ToolLabels {
-    icon: LucideIcon;
-}
-
-/** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
-type ActivityTool = {
-    [K in MessageKey]: K extends `tool.${infer Name}.done` ? (`tool.${Name}.active` extends MessageKey ? Name : never) : never;
-}[MessageKey];
-
-const TOOL_ICON: Record<string, LucideIcon> = {
-    // File operations
-    search_file: Search,
-    search_files: Search,
-    search_file_content: Search,
-    search_directory: Search,
-    read_file: FileText,
-    write_file: FileEdit,
-    get_file_info: FileText,
-    browse_directory: FolderOpen,
-    list_directory: FolderOpen,
-    list_recent_files: FolderOpen,
-    analyze_data_file: BarChart3,
-    // Shell & code
-    run_shell_command: Terminal,
-    read_terminal: Terminal,
-    send_terminal_input: Terminal,
-    stop_terminal_command: Terminal,
-    run_python: Terminal,
-    execute_python_file: Terminal,
-    // Images
-    analyze_image: ImageIcon,
-    answer_question_about_image: ImageIcon,
-    generate_image: ImageIcon,
-    edit_image: ImageIcon,
-    upscale_image: ImageIcon,
-    generate_3d_model: ImageIcon,
-    take_screenshot: ImageIcon,
-    // RAG & documents
-    query_documents: BookOpen,
-    query_specific_file: BookOpen,
-    search_indexed_chunks: BookOpen,
-    evaluate_retrieval: BookOpen,
-    index_document: Database,
-    index_documents: Database,
-    index_directory: Database,
-    list_indexed_documents: Database,
-    summarize_document: FileText,
-    dump_document: FileText,
-    rag_status: Database,
-    add_watch_directory: FolderOpen,
-    // Recordings
-    transcribe_media: AudioLines,
-    refine_transcript: FileText,
-    analyze_transcript: ListChecks,
-    export_transcript: Captions,
-    // Web
-    web_search: Globe,
-    search_web: Globe,
-    fetch_page: Link,
-    fetch_webpage: Link,
-    // GAIA agent: files, memory, questions
-    find_files: Search,
-    edit_file: FileEdit,
-    recall: Brain,
-    remember: Brain,
-    update_memory: Brain,
-    forget: Brain,
-    forget_everything: Brain,
-    search_past_conversations: Brain,
-    request_user_input: MessageCircleQuestionMark,
-    // Skills
-    load_skill: Sparkles,
-    use_skill: Sparkles,
-    unload_skill: Sparkles,
-    list_skills: Sparkles,
-    search_skill_hub: Sparkles,
-    install_skill: Sparkles,
-    capture_skill: Sparkles,
-    remove_skill: Sparkles,
-    skill_status: Sparkles,
-    // Cards from the bundled guides and calculators skills
-    show_recipe: BookOpen,
-    show_workout: ListChecks,
-    show_how_to: BookOpen,
-    show_checklist: ListChecks,
-    show_itinerary: BookOpen,
-    show_tip_calculator: Calculator,
-    show_loan_calculator: Calculator,
-    // Automations
-    list_automations: Clock,
-    create_automation: Bell,
-    edit_automation: Clock,
-    pause_automation: Clock,
-    resume_automation: Clock,
-    remove_automation: Clock,
-} satisfies Partial<Record<ActivityTool, LucideIcon>>;
-
-// A tool added here without its labels would show a raw key; say so at load instead.
-for (const name of Object.keys(TOOL_ICON)) {
-    if (!isMessageKey(`tool.${name}.done`) || !isMessageKey(`tool.${name}.active`)) {
-        throw new Error(`AgentActivity: tool "${name}" has an icon but no tool.${name}.done/.active labels in src/i18n/locales/en.ts.`);
-    }
-}
-
-function getToolMeta(toolName?: string, mcp?: Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>): ToolMeta {
-    const bare = toolName ? bareToolName(toolName) : undefined;
-    const icon = toolName?.startsWith('mcp_') ? Globe
-        : bare && Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench;
-    return { ...getToolLabels(toolName, mcp), icon };
-}
 
 const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 
@@ -256,6 +128,9 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 /** `settled` words a finished step in the past tense; the live line keeps its words while the next step starts. */
 export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true): string {
+    const failure = desktopConnectorFailure(step, t);
+    if (failure) return failure;
+    if (step.tool === 'pc_app') return desktopRowText(step, t);
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
     if (guessed) {
@@ -630,29 +505,12 @@ export function stagesOf(steps: AgentStep[], running: boolean, stoppedShort: boo
     };
 }
 
-/** `8` -> "8s", `125` -> "2m 05s". */
-export function formatElapsed(seconds: number): string {
-    const s = Math.max(0, Math.floor(seconds));
-    if (s < 60) return `${s}s`;
-    return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-}
+export { formatElapsed } from '../hooks/useActivityClock';
 
 export {
     argRows, autoApprovalMode, formatToolLatency, readableListValue, stageItemStatuses, thoughtLabel, toTimeline,
 } from '../utils/agentActivity.core';
 export type { TimelineItem } from '../utils/agentActivity.core';
-
-/** Wall-clock milliseconds, re-rendering once a second while `ticking`. */
-function useNow(ticking: boolean): number {
-    const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
-        if (!ticking) return;
-        setNow(Date.now());
-        const timer = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(timer);
-    }, [ticking]);
-    return now;
-}
 
 /** One chip for a group's calls Full access, Auto or Workspace ran without asking, instead of a line before each. */
 function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
@@ -682,6 +540,17 @@ const SUMMARY_KINDS = 3;
  */
 export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false): string {
     const rows = worthSaying(all, answered);
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i].type === 'thinking') continue;
+        const failure = desktopConnectorFailure(rows[i], t);
+        if (failure) return failure;
+        break;
+    }
+    if (rows.some(row => row.tool === 'pc_app')) {
+        const desktop = rows.filter(row => !desktopSetup(row));
+        if (desktop.every(row => row.type === 'thinking' || row.tool === 'pc_app'))
+            return desktopSummary(desktop, t);
+    }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
 }
@@ -1177,31 +1046,6 @@ function StageIcon({ status }: { status: StageMark }) {
 
 const STEPS_WINDOW_MIN_ROWS = 8;
 
-/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
-function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const followRef = useRef(follow);
-    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
-    const markFade = useCallback(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.classList.toggle('scrolled', el.scrollTop > 0);
-        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
-    }, []);
-    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
-    useLayoutEffect(() => {
-        const el = scrollRef.current;
-        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
-        markFade();
-    }, [rows, follow, userScrolling, markFade]);
-    return (
-        // Focusable so the keyboard can scroll it.
-        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
-            {children}
-        </div>
-    );
-}
-
 function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking: workingProp, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt, staged = false }: AgentActivityProps & {
     /** A stage the user opened: its steps show at once, with no line to fold behind. */
     flat?: boolean;
@@ -1230,7 +1074,10 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const liveRow = running && displaySteps.some((s) => s.active && s.type !== 'status');
     // A pause between two steps is usually a blink; the line only says so once it lasts.
     const pausing = running && modelWorking && !liveRow && !!liveLine;
-    const pauseHeld = useHeld(pausing, PAUSE_SHOWN_MS);
+    // Keep the desktop headline mounted through brief model decisions so its
+    // reading timer survives the gap. A longer pause still shows live status.
+    const desktopGap = pausing && [...displaySteps].reverse().find(s => s.type === 'tool')?.tool === 'pc_app';
+    const pauseHeld = useHeld(pausing, desktopGap ? DESKTOP_READING_MS : PAUSE_SHOWN_MS);
     // Until the turn ends the eyes keep going, through the model's words too: they can't yet tell a note from the answer.
     const eyesOn = running && !liveRow;
     // The turn's last step plays GAIA's mood for the reply before it settles.
@@ -1516,10 +1363,24 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, answere
 
 /** A folded line's mark: an error or a run where every call failed, a step the user declined, where it stopped, else a check. */
 function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean }) {
-    if (rows.some(isTurnError) || allCallsFailed(rows)) return <StatusRing status="failed" size={14} />;
+    if (rows.some(isTurnError)) return <StatusRing status="failed" size={14} />;
+    if (!stopped && pausedDesktopRun(rows))
+        return <PauseCircle size={14} className="flow-steps-paused" aria-hidden="true" />;
+    if (allCallsFailed(rows)) return <StatusRing status="failed" size={14} />;
     if (rows.some(declinedCall)) return <Ban size={14} className="flow-steps-done" />;
-    // Finished work is not news: its check stays grey.
-    return <span className="flow-steps-done"><StatusRing status={stopped ? 'stopped' : 'ready'} size={14} /></span>;
+    if (stopped) return <span className="flow-steps-done"><StatusRing status="stopped" size={14} /></span>;
+    if (rows.some(row => row.tool === 'pc_app' && row.success === false))
+        return <AlertCircle size={14} className="flow-steps-partial" aria-hidden="true" />;
+    // A successful inspection can still leave the user's question unanswered.
+    // Use a static mark once the turn ends, never a running spinner.
+    for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row.type === 'thinking' || (row.tool === 'search_tools' && row.success)) continue;
+        if (row.tool === 'pc_app' && row.desktopObservation === 'pending')
+            return <Hourglass size={14} className="flow-steps-pending" aria-hidden="true" />;
+        break;
+    }
+    return <span className="flow-steps-done"><StatusRing status="ready" size={14} /></span>;
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
@@ -1547,6 +1408,10 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const steps = rows.filter((r) => r.type === 'tool' || r.type === 'thinking');
     const current = [...steps].reverse().find((r) => r.active) ?? steps[steps.length - 1];
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
+    const desktop = desktopProgress(rows, awaitingUser, t);
+    if (desktop && (desktop.urgent || (!writing && !between))) {
+        return <div className="flow-live"><DesktopProgress now={now} {...desktop} open={open} toggle={onToggle} /></div>;
+    }
     let title: string;
     if (writing && !current?.active) title = t('activity.writing');
     else if (!current) title = t('activity.thinking');
@@ -1617,22 +1482,6 @@ function useHeld(on: boolean, ms: number): boolean {
         return () => clearTimeout(timer);
     }, [on, ms]);
     return on && held;
-}
-
-/** The last lines a running command printed, under its row. */
-function LiveOutput({ lines }: { lines?: string[] }) {
-    const t = useT();
-    if (!lines?.length) return null;
-    return (
-        <div className="flow-tool-live" role="group" aria-label={t('activity.liveOutput')}>
-            {/* Output is left-to-right code, in an Arabic page too. */}
-            <pre dir="ltr">
-                {lines.map((line, i) => (
-                    <div key={i} className="flow-tool-live-line">{line}</div>
-                ))}
-            </pre>
-        </div>
-    );
 }
 
 function isPlanShownLive(row: ActivityRow, livePlan?: ActivityRow): boolean {
@@ -1756,20 +1605,37 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
     const onLine = useContext(EyesOnLine);
     // A call held for the user's answer hasn't started, so it neither runs nor times.
     const waiting = !!step.active && awaitingUser;
-    const live = !waiting && !!step.active && status ? localizeLiveStatus(t, status) : '';
+    const paused = desktopPaused(step);
+    const live = !waiting && step.tool !== 'pc_app' && !!step.active && status ? localizeLiveStatus(t, status) : '';
     const line = waiting ? t('activity.waiting') : live || toolRowText(step, t);
     const count = step.count ?? 1;
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
     // A missing vision model is said by the offer under the row, not by a failure mark.
-    const failed = step.success === false && !notRun && !step.needsModel;
+    const failed = !paused && step.success === false && !notRun && !step.needsModel;
     // A title the model wrote can say anything; what really ran is one hover away.
     const ran = step.modelTitle ? stepInput(step) : undefined;
 
     return (
-        <div className={`flow-tool ${step.active ? 'active' : ''} ${failed ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
+        <div className={`flow-tool ${step.active ? 'active' : ''} ${paused ? 'desktop-paused' : failed ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
             <button
                 className="flow-tool-header"
-                onClick={onToggle}
+                onClick={event => {
+                    const header = event.currentTarget;
+                    onToggle();
+                    if (isExpanded || step.tool !== 'pc_app') return;
+                    // Reveal only the clipped portion after React lays out the details.
+                    requestAnimationFrame(() => {
+                        if (header.getAttribute('aria-expanded') !== 'true') return;
+                        const pane = header.closest('.messages-scroll');
+                        if (!pane || !header.parentElement) return;
+                        const bounds = pane.getBoundingClientRect();
+                        const row = header.parentElement.getBoundingClientRect();
+                        const top = Math.min(row.bottom - bounds.bottom + 8, row.top - bounds.top - 8);
+                        if (top > 0) pane.scrollBy({
+                            top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+                        });
+                    });
+                }}
                 aria-expanded={isExpanded}
                 title={
                     ran ? markStrayDirection(ran)
@@ -1783,7 +1649,10 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                         phase={waiting ? 'wait' : eyesPhase(toolRowText(step), false)}
                         host={host}
                         watchMood={onLine}
-                        settled={notRun ? <Ban size={13} className="flow-tool-icon" /> : <Icon size={13} className="flow-tool-icon" />}
+                        settled={paused ? <PauseCircle size={13} className="flow-tool-icon" />
+                            : notRun ? <Ban size={13} className="flow-tool-icon" />
+                            : failed && step.tool === 'pc_app' ? <AlertCircle size={13} className="flow-tool-icon is-error" />
+                            : <Icon size={13} className="flow-tool-icon" />}
                     />
                     {/* A narration GAIA has no label for stays English; it truncates at its own end. */}
                     <span className="flow-tool-label" dir="auto"><RowLine text={line} /></span>
@@ -1791,7 +1660,8 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     {count > 1 && (
                         <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{t('activity.repeated.other', { n: count })}</span>
                     )}
-                    {failed && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
+                    {/* Desktop rows already localize their failure in the main label. */}
+                    {failed && step.tool !== 'pc_app' && !desktopConnectorFailure(step, t) && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
                 </div>
                 <div className="flow-tool-right">
                     {step.active && !waiting && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed((now - step.timestamp) / 1000)}</bdi>}
@@ -1849,9 +1719,21 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
     const [details, setDetails] = useState(false);
     const [thoughtOpen, setThoughtOpen] = useState(false);
     const input = stepInput(step);
+    const region = 'activity.desktopRegion' + step.windowRegion;
     const output = step.commandOutput;
     return (
         <div className="flow-tool-detail">
+            {step.tool === 'pc_app' && !step.active && step.latencyMs != null && (step.count ?? 1) === 1 && (
+                <div className="flow-desktop-timing">
+                    <span>{t('activity.desktopTime', { duration: formatToolLatency(step.latencyMs) })}</span>
+                    {step.success && step.desktopObservation !== 'unconfirmed' && isMessageKey(region) && (
+                        <span>{t(region)}</span>
+                    )}
+                    {step.permissionWaitMs != null && (
+                        <span>{t('activity.desktopWait', { duration: formatToolLatency(step.permissionWaitMs) })}</span>
+                    )}
+                </div>
+            )}
             {autoNote && <FlowWarning step={autoNote} />}
             {step.autoApproved && (
                 <div className="flow-tool-unasked">

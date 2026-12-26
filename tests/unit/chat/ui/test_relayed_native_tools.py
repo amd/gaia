@@ -65,6 +65,24 @@ def _relay(*events):
     return handler
 
 
+def test_a_wrapped_desktop_action_still_needs_confirmation_of_the_result():
+    tool = "mcp_gaia-computer_pc_act"
+    args = {"name": tool, "arguments": {"action": "click"}}
+    handler = _relay(
+        {"type": "tool_call", "run_id": "r1", "tool": "call_tool", "args": args},
+        {
+            "type": "tool_result",
+            "run_id": "r1",
+            "tool": "call_tool",
+            "data": {"confirmed": False},
+        },
+    )
+    result = next(e for e in handler.events if e["type"] == "tool_result")
+    assert result["tool"] == tool
+    assert result["success"] is False
+    assert result["summary"] == "Change not confirmed"
+
+
 def test_a_held_back_tool_reads_as_itself_not_as_its_wrapper():
     args = {"name": "create_automation", "arguments": {"name": "Call dentist"}}
     handler = _relay(

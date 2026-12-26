@@ -366,9 +366,14 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(nullptr);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(const std::set<std::string>* selection) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled || !tool.listed) continue;
+        // Native per-turn projection replaces the static listing, never the enabled check.
+        if (!tool.enabled || (selection ? !selection->count(name) : !tool.listed)) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(
@@ -539,7 +544,35 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
         // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
-        if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
+        const std::string personNote = personOnlyWhy_ ? personOnlyWhy_(*tool) : "";
+        if (!personNote.empty()) {
+            if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
+            json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
+            shown["_risk_note"] = riskNote.empty() ? personNote : personNote + " " + riskNote;
+            askingPersonOnly_ = true;
+            ToolConfirmResult decision = ToolConfirmResult::UNATTENDED;
+            try {
+                if (personOnlyAsk_) decision = personOnlyAsk_(resolvedName, shown);
+            } catch (...) {
+                askingPersonOnly_ = false;
+                throw;
+            }
+            askingPersonOnly_ = false;
+            if (decision == ToolConfirmResult::DENY) {
+                noteDeclined(resolvedName, effectiveArgs);
+                return json{{"status", "denied"},
+                            {"error", deniedActionLabel(resolvedName) +
+                                        " was declined by the user, so it did not run."},
+                            {"hint", declinedHint()}};
+            }
+            if (decision == ToolConfirmResult::UNATTENDED) {
+                return json{{"status", "error"},
+                            {"not_executed", true},
+                            {"error", "Tool '" + resolvedName + "' was not run. " + personNote +
+                                          " Nobody is here to approve it, so tell the user what was not done."}};
+            }
+            noteApproved(resolvedName, effectiveArgs);
+        } else if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
             // proceed
         } else {
@@ -1207,6 +1240,15 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
 
 void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {
     confirmCallback_ = std::move(cb);
+}
+
+void ToolRegistry::setPersonOnlyWindow(std::function<std::string(const ToolInfo&)> why, ToolConfirmCallback ask) {
+    personOnlyWhy_ = std::move(why);
+    personOnlyAsk_ = std::move(ask);
+}
+
+ToolConfirmResult ToolRegistry::askPerson(const std::string& prompt, const json& args) const {
+    return confirmCallback_ ? confirmCallback_(prompt, args) : ToolConfirmResult::UNATTENDED;
 }
 
 void ToolRegistry::setDefaultPolicy(ToolPolicy policy) {

@@ -130,6 +130,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
+const computerUse = require("./services/computer-use.cjs");
 const { startTerminalService } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
@@ -941,6 +942,15 @@ function saveFolderFor(filename) {
   }
 }
 
+let setDesktopDock;
+ipcMain.handle("computer-use:dock", (event, active, beside = false, repair = false) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame || typeof active !== "boolean" || typeof beside !== "boolean") {
+    throw new Error("Invalid desktop window request");
+  }
+  return setDesktopDock(active, beside, repair === true);
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     ...titleBarOptions(process.platform),
@@ -961,6 +971,7 @@ function createWindow() {
   });
 
   const zoom = keepZoom(mainWindow, { getStore: () => trayManager });
+  setDesktopDock = require("./services/desktop-dock.cjs").desktopDock(mainWindow, require("electron").screen);
 
   // No File/Edit/View menu: hiding the bar alone still lets Alt bring it back.
   // macOS keeps its menu, which carries copy, paste and quit.
@@ -1183,6 +1194,7 @@ function initializeServices() {
   keepAwake = new KeepAwake();
 
   folderDialog.registerIpcHandlers();
+  computerUse.registerIpcHandlers({ getPort: () => backendPort });
 
   // GAIA's backend, the pane bridge, and GAIA's other local services: no pane page may reach any.
   const appPorts = () => [backendPort, ...(paneBridge ? [paneBridge.port] : []), ...servicePorts()];

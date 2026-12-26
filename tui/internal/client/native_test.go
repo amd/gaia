@@ -674,3 +674,73 @@ func main() {
 		t.Fatalf("reply did not reach the running turn: %q", answer)
 	}
 }
+
+// A switch turned on in config.json reaches gaiacpp's command line, after the part flags.
+func TestTheNativeAgentGetsComputerUseOnlyWhenItsSwitchIsOn(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		want   []string
+	}{
+		{`{"harness_mode":"full"}`, []string{"--stdio", "--model", "m"}},
+		{`{"harness_mode":"full","harness_switches":{"computer_use":false}}`, []string{"--stdio", "--model", "m"}},
+		{`{"harness_mode":"full","harness_switches":{"computer_use":true}}`, []string{"--stdio", "--model", "m", "--computer-use"}},
+		{`{"harness_mode":"full","harness_parts":{"web":false},"harness_switches":{"computer_use":true}}`,
+			[]string{"--stdio", "--model", "m", "--no-web", "--computer-use"}},
+	} {
+		t.Setenv(catalog.HarnessRAMEnv, "64")
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GAIA_CONFIG_FILE", path)
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub := c.(*SubprocessClient)
+		if !reflect.DeepEqual(sub.args, tc.want) {
+			t.Errorf("%s: argv = %v, want %v", tc.config, sub.args, tc.want)
+		}
+		assertGaiacppAccepts(t, sub.args)
+		c.Close()
+	}
+}
+
+// An older gaiacpp exits on --computer-use, so it starts without it and the log says so.
+func TestAnOlderGaiacppStartsWithoutComputerUse(t *testing.T) {
+	old := gaiacppKnownFlags
+	gaiacppKnownFlags = func(string) (map[string]bool, error) { return map[string]bool{"--no-web": true}, nil }
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"harness_mode":"full","harness_switches":{"computer_use":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	var logged []string
+	c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if sub := c.(*SubprocessClient); !reflect.DeepEqual(sub.args, []string{"--stdio", "--model", "m"}) {
+		t.Errorf("argv = %v, want no --computer-use", sub.args)
+	}
+	if text := strings.Join(logged, "\n"); !strings.Contains(text, "cannot turn on computer_use") {
+		t.Errorf("log = %q, want it to say computer_use stays off", text)
+	}
+}
+
+// A switch value that is not a bool refuses the launch and names the key.
+func TestTheNativeAgentRefusesAnUnreadableSwitch(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"harness_switches":{"computer_use":"on"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	_, err := ForAgent(nativeAgent(t), ForAgentOptions{})
+	if err == nil || !strings.Contains(err.Error(), "harness_switches.computer_use") {
+		t.Fatalf("err = %v, want one naming harness_switches.computer_use", err)
+	}
+}

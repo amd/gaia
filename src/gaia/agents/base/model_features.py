@@ -13,6 +13,8 @@ import os
 from dataclasses import dataclass, fields
 from typing import Dict, FrozenSet, Optional, Tuple
 
+from gaia.computer.names import ALL_TOOLS as COMPUTER_USE_TOOLS
+
 
 @dataclass(frozen=True)
 class ModelFeatures:
@@ -23,6 +25,7 @@ class ModelFeatures:
     calendar: bool
     image_generation: bool
     skill_hub: bool
+    computer_use: bool
 
 
 #: The tools each feature brings, withheld from a model that lacks it.
@@ -66,21 +69,30 @@ FEATURE_TOOLS: Dict[str, FrozenSet[str]] = {
     ),
     # Installed skills still load and capture_skill stays; only the hub goes.
     "skill_hub": frozenset({"search_skill_hub", "install_skill", "remove_skill"}),
+    # Changes the PC itself, so a model gets it only once its evals pass.
+    "computer_use": frozenset(COMPUTER_USE_TOOLS),
 }
 
 FULL = ModelFeatures(
-    scratchpad=True, email=True, calendar=True, image_generation=True, skill_hub=True
+    scratchpad=True,
+    email=True,
+    calendar=True,
+    image_generation=True,
+    skill_hub=True,
+    computer_use=True,
 )
 # Measured on Gemma 4 E4B (GPU and NPU): no scratchpad scenario passed, email
 # passed 2/12 and followed phishing, image generation only ever fired on an
 # injected request, and no skill-hub scenario passed. Calendar has no compact
-# eval yet, and it writes to a real calendar.
+# eval yet, and it writes to a real calendar. Computer use has none either,
+# and it changes the PC.
 COMPACT = ModelFeatures(
     scratchpad=False,
     email=False,
     calendar=False,
     image_generation=False,
     skill_hub=False,
+    computer_use=False,
 )
 
 TIERS: Dict[str, ModelFeatures] = {"full": FULL, "compact": COMPACT}
@@ -126,26 +138,32 @@ def saved_tier(saved: str) -> str:
 
 
 def tier_for_model(model_id: Optional[str]) -> str:
-    """The tier *model_id* runs on: the forced one, else the model's; unlisted is full."""
+    """The feature tier *model_id* runs at; a model GAIA does not list is full."""
     from gaia.llm.lemonade_client import find_model_requirement
 
     tier, _locked = tier_override()
-    if tier:
-        return tier
-    requirement = find_model_requirement(model_id) if model_id else None
-    return requirement.feature_tier if requirement else "full"
+    if not tier:
+        requirement = find_model_requirement(model_id) if model_id else None
+        tier = requirement.feature_tier if requirement else "full"
+    if tier not in TIERS:
+        raise ValueError(
+            f"Model {model_id!r} names feature tier {tier!r}; "
+            f"expected one of {sorted(TIERS)} (gaia/agents/base/model_features.py)"
+        )
+    return tier
 
 
 def features_for_model(model_id: Optional[str]) -> ModelFeatures:
     """The features *model_id* gets; a model GAIA does not list gets them all."""
-    tier = tier_for_model(model_id)
-    try:
-        return TIERS[tier]
-    except KeyError as e:
-        raise ValueError(
-            f"Model {model_id!r} names feature tier {tier!r}; "
-            f"expected one of {sorted(TIERS)} (gaia/agents/base/model_features.py)"
-        ) from e
+    return TIERS[tier_for_model(model_id)]
+
+
+def offers_computer_use(model_id: Optional[str]) -> bool:
+    """Whether *model_id* may be offered computer use.
+
+    No compact model has passed its evals, so only the full tier is offered it.
+    """
+    return tier_for_model(model_id) == "full"
 
 
 #: Tools that speak with GAIA's local voice, withheld wherever it isn't proven.
@@ -184,6 +202,7 @@ FEATURE_LABELS: Dict[str, str] = {
     "calendar": "the calendar",
     "image_generation": "creating pictures",
     "skill_hub": "finding or installing new skills from the skill library",
+    "computer_use": "computer use (controlling desktop apps)",
 }
 
 

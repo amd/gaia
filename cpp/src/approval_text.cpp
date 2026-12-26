@@ -141,12 +141,90 @@ std::string shownBlock(const std::string& text) {
     return out.empty() ? "    (nothing)" : out;
 }
 
+// A list of flat objects (the steps of a batch) as numbered lines of "key: value" pairs, the
+// first 12 with the rest counted. "" for anything else, which is shown as its JSON.
+std::string numberedItems(const json& list) {
+    constexpr size_t kItems = 12;
+    if (!list.is_array() || list.empty()) return "";
+    std::string out;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const json& item = list[i];
+        if (!item.is_object() || item.empty()) return "";
+        std::string pairs;
+        for (const auto& [key, value] : item.items()) {
+            if (!value.is_primitive()) return "";
+            const std::string text = value.is_string() ? value.get<std::string>() : dumps(value);
+            pairs += (pairs.empty() ? "" : ", ") + visible(key, Shown::Name) + ": " + visible(text, Shown::Line);
+        }
+        if (i < kItems || tUncut) out += "    " + std::to_string(i + 1) + ". " + clipCounted(pairs, 300) + "\n";
+    }
+    if (list.size() > kItems && !tUncut) {
+        out += "    … [+" + counted(static_cast<long long>(list.size() - kItems), "more item", "more items") +
+               " not shown]\n";
+    }
+    out.pop_back();
+    return out;
+}
+
+// Translate only complete, known calls. If anything else would be hidden,
+// use the normal connector summary, including all arguments, for the card.
+std::string desktopSettingStep(const json& step, bool batch) {
+    if (!step.is_object() || argOf(step, "property") != "value") return {};
+    const std::string verb = batch ? argOf(step, "do") : "set";
+    const bool wait = verb == "wait";
+    if (!wait && verb != "set") return {};
+    if (step.size() != (batch ? 4u : 3u) + (wait && step.contains("timeout_seconds") ? 1u : 0u)) return {};
+    const std::string address = argOf(step, "address");
+    std::string value = argOf(step, wait ? "equals" : "value");
+    std::string name;
+    if (address == "setting:dark_mode" || address == "setting:mute") {
+        if (value != "on" && value != "off") return {};
+        name = address == "setting:dark_mode" ? "dark mode" : "speaker mute";
+    } else if (address == "setting:volume" || address == "setting:microphone_volume") {
+        if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos ||
+            (value.size() > 1 && value.front() == '0') || (value.size() == 3 && value != "100")) return {};
+        name = address == "setting:volume" ? "speaker volume" : "microphone volume";
+        value += "%";
+    } else {
+        return {};
+    }
+    if (!wait) return "Set " + name + " to " + value;
+    const auto timeout = step.find("timeout_seconds");
+    if (timeout != step.end() && !timeout->is_number()) return {};
+    const double seconds = timeout == step.end() ? 30.0 : timeout->get<double>();
+    if (!(seconds >= 0 && seconds <= 120) || seconds != static_cast<int>(seconds)) return {};
+    const std::string condition = name + " is " + value;
+    if (seconds == 0) return "Continue only if " + condition;
+    return "Wait up to " + counted(static_cast<int>(seconds), "second", "seconds") + " until " + condition;
+}
+
+std::string desktopSettingSummary(const std::string& tool, const json& args) {
+    if (tool == "mcp_gaia-computer_pc_set") {
+        const std::string step = desktopSettingStep(args, false);
+        return step.empty() ? "" : "gaia-computer: " + step;
+    }
+    if (tool != "mcp_gaia-computer_pc_batch" || !args.is_object() || args.size() != 1) return {};
+    const auto steps = args.find("steps");
+    if (steps == args.end() || !steps->is_array() || steps->empty() || steps->size() > 20) return {};
+    std::string out = "gaia-computer will run these steps in order and stop if a step fails:";
+    for (size_t i = 0; i < steps->size(); ++i) {
+        const std::string step = desktopSettingStep((*steps)[i], true);
+        if (step.empty()) return {};
+        out += "\n    " + std::to_string(i + 1) + ". " + step;
+    }
+    return out;
+}
+
 // The body of an approval prompt: what the call will do, with no tool name or JSON.
 // The command keeps its line breaks; a path, URL or id is one line, so its
 // own text can't add a line that reads as part of the card, and a joiner or
 // mark in a name can't make it read as another.
 std::string promptSummary(const std::string& tool, const json& args, bool inspectTarget = true) {
     const auto one = [&args](const char* key) { return visible(argOf(args, key), Shown::Name); };
+    if (tool == "pc_app") {
+        return "Allow GAIA to find, open and control desktop apps for this request? "
+               "This includes making changes.";
+    }
     if (tool == kPathAccessPrompt) {
         const std::string kind = argOf(args, "kind");
         if (kind == "folder") return "Allow GAIA to use the folder " + one("path") + " and everything in it for this session?";
@@ -159,6 +237,21 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         }
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
+    }
+    if (tool == kMcpQuestionPrompt) {
+        // The server's words are set apart and indented, so they can't pass for GAIA's own.
+        std::string out = "The MCP server " + one("server") + " is asking you this, in its own words (not GAIA's):\n" +
+                          shownBlock(argOf(args, "message"));
+        std::string yes;
+        const auto confirms = args.is_object() ? args.find("confirms") : args.end();
+        if (confirms != args.end() && confirms->is_array()) {
+            for (const auto& item : *confirms) {
+                if (!item.is_string()) continue;
+                yes += "\n    " + clipCounted(visible(item.get<std::string>(), Shown::Line), 300);
+            }
+        }
+        if (!yes.empty()) out += "\n\nAllowing answers yes to:" + yes;
+        return out + "\n\nAllow sends your yes to that server only, for this one question. Deny sends a no.";
     }
     if (tool == "browser_login") return "Open " + one("url") + " for you to sign in and save the session encrypted?";
     if (tool == "browser_sessions") return "Read sites and dates of saved browser sign-ins into this chat?";
@@ -331,6 +424,7 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
         return to.empty() ? p : p + "\nSaved to " + to;
     }
+    if (const auto settings = desktopSettingSummary(tool, args); !settings.empty()) return settings;
     // An MCP server names its own tools, so the name is coded like any other field.
     std::string name = visible(tool, Shown::Name);
     std::replace(name.begin(), name.end(), '_', ' ');
@@ -339,6 +433,10 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         for (const auto& [key, value] : args.items()) {
             if (value.is_string() && value.get<std::string>().find('\n') != std::string::npos) {
                 out += "\n" + visible(key, Shown::Name) + ":\n" + shownBlock(value.get<std::string>());
+                continue;
+            }
+            if (const std::string steps = numberedItems(value); !steps.empty()) {
+                out += "\n" + visible(key, Shown::Name) + ":\n" + steps;
                 continue;
             }
             const std::string text = value.is_string() ? value.get<std::string>() : dumps(value);
@@ -402,6 +500,7 @@ std::string toolRisk(const std::string& tool) {
 }
 
 std::string grantLabel(const std::string& key) {
+    if (key == "pc_app:desktop") return "desktop app control in this chat";
     for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
         const std::string shell = tool;
         if (key.rfind(shell, 0) != 0) continue;

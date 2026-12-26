@@ -1870,6 +1870,12 @@ std::optional<Skill> SkillLibrary::checkedMatch(const std::string& name, bool fu
     return skill;
 }
 
+std::string SkillLibrary::bundledInstructions(const std::string& name, bool fullAccess) const {
+    const auto skill = checkedMatch(name, fullAccess);
+    if (!skill || skill->root != "agent-bundled") return {};
+    return learnedBody(*skill, nullptr);
+}
+
 bool SkillLibrary::canRecommend(const std::string& name, bool fullAccess) const {
     return checkedMatch(name, fullAccess).has_value();
 }

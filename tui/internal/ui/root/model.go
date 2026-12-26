@@ -19,6 +19,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/chat"
 	"github.com/amd/gaia/tui/internal/ui/components"
 	"github.com/amd/gaia/tui/internal/ui/gateway"
+	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/sessions"
@@ -48,9 +49,13 @@ const (
 // the launch goes straight at it.
 type FlagshipModel struct {
 	providerPanel *providers.Model
-	activeView    view
-	agent         catalog.Agent
-	chat          *chat.ChatModel
+	// computerUse is the optional computer-use step a first launch shows
+	// between the gate and chat; computerUseAsked keeps it to once a launch.
+	computerUse      *modelsetup.Model
+	computerUseAsked bool
+	activeView       view
+	agent            catalog.Agent
+	chat             *chat.ChatModel
 	// chatClient is held behind a pointer shared by every copy Bubble Tea
 	// makes, so whoever tears the program down can close the child this model
 	// opened. Stored by value it would live on a copy that dies with the
@@ -469,6 +474,11 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	}
+	if m.computerUse != nil {
+		if next, cmd, took := m.updateComputerUse(msg); took {
+			return next, cmd
+		}
+	}
 	// m.pending, not m.agent: while an agent-switch gate is up, m.agent is
 	// still the OUTGOING agent until launchAgent commits the switch, and this
 	// key is only ever meant for whichever agent the gate on screen is for.
@@ -713,6 +723,9 @@ func (m FlagshipModel) updateGateway(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m FlagshipModel) View() string {
 	if m.providerPanel != nil {
 		return m.providerPanel.View()
+	}
+	if m.computerUse != nil {
+		return m.computerUse.View()
 	}
 	var base string
 	switch m.activeView {

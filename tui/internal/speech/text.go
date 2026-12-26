@@ -22,6 +22,7 @@ const (
 )
 
 var (
+	reAmountEnd   = regexp.MustCompile(`\b[0-9]+ dollars?$`)
 	reFence       = regexp.MustCompile("(?s)```.*?(```|$)")
 	reTag         = regexp.MustCompile(`(?i)</?[a-z][^>]*>`)
 	reURL         = regexp.MustCompile(`https?://\S+`)
@@ -33,7 +34,79 @@ var (
 	reTableRule   = regexp.MustCompile(`(?m)^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$`)
 	reTableRow    = regexp.MustCompile(`(?m)^[ \t]*\|(.*?)\|?[ \t]*$`)
 	sentenceMarks = ".!?…؟"
+
+	reDollars      = regexp.MustCompile("[$](?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)")
+	reDollarPrefix = regexp.MustCompile("[\\w$]")
+	reDollarSuffix = regexp.MustCompile("(?i)^(?:[\\w$]|[.,]\\d|\\s+(?:million|billion|trillion|thousand|dollars?)\\b)")
 )
+
+// Keep weekday abbreviations outside dates intact. Mirror speechText.ts.
+const dateLabel = `\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? +(?:[12]\d|3[01]|[1-9])\b`
+
+var spokenDate = regexp.MustCompile(dateLabel)
+var datePrice = regexp.MustCompile(`(` + dateLabel + `(?:,? +\d{4})?) +[-–—] +(\$\d)`)
+var trailingWeekday = regexp.MustCompile("(" + dateLabel + ") +\\((Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\.?\\)")
+var dateRange = regexp.MustCompile(`(` + dateLabel + `(?:,? +\d{4})?) *[→–] *(` + dateLabel + `)`)
+var monthNames = map[string]string{
+	"Jan": "January", "Feb": "February", "Mar": "March", "Apr": "April", "May": "May", "Jun": "June",
+	"Jul": "July", "Aug": "August", "Sep": "September", "Oct": "October", "Nov": "November", "Dec": "December",
+}
+
+var weekdayNames = map[string]string{
+	"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
+	"Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday",
+}
+
+// Keep menu navigation arrows literal. Spell out the airport codes on named routes.
+var namedRoute = regexp.MustCompile(`\(([A-Z])([A-Z])([A-Z])\)(?: *→ *| +to +)([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)`)
+
+var plainRoute = regexp.MustCompile(`\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b`)
+
+func spokenDates(text string) string {
+	text = plainRoute.ReplaceAllString(text, "$1 $2 $3 $4 to $5 $6 $7 $8")
+	text = namedRoute.ReplaceAllString(text, "($1 $2 $3) to $4 ($5 $6 $7)")
+	text = trailingWeekday.ReplaceAllString(text, "$2, $1")
+	text = dateRange.ReplaceAllString(text, "$1 to $2")
+	text = datePrice.ReplaceAllString(text, "$1 for $2")
+	return spokenDate.ReplaceAllStringFunc(text, func(date string) string {
+		day := weekdayNames[date[:3]]
+		if day != "" {
+			if strings.Contains(date, ",") {
+				day += ","
+			}
+			day += " "
+			date = strings.TrimLeft(date[3:], "., ")
+		}
+		return day + monthNames[date[:3]] + date[strings.IndexByte(date, ' '):]
+	})
+}
+
+// Keep "$58" distinct from "a dollar fifty-eight". Mirror speechText.ts.
+func spokenDollars(text string) string {
+	var out strings.Builder
+	last := 0
+	for _, loc := range reDollars.FindAllStringIndex(text, -1) {
+		start, end := loc[0], loc[1]
+		if start > 0 && reDollarPrefix.MatchString(text[start-1:start]) {
+			continue
+		}
+		if reDollarSuffix.MatchString(text[end:]) {
+			continue
+		}
+		out.WriteString(text[last:start])
+		amount := strings.ReplaceAll(text[start+1:end], ",", "")
+		out.WriteString(amount + " dollar")
+		if amount != "1" {
+			out.WriteByte('s')
+		}
+		last = end
+	}
+	if last == 0 {
+		return text
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
 
 // SpeakableText is the words of a markdown reply, as a person would read them
 // aloud. Code blocks, images, raw URLs and table rules are skipped; links read
@@ -59,7 +132,7 @@ func SpeakableText(markdown string) string {
 	var lines []string
 	for _, line := range strings.Split(s, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			lines = append(lines, line)
+			lines = append(lines, spokenDollars(spokenDates(line)))
 		}
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
@@ -223,7 +296,13 @@ func splitSentences(text string) []string {
 			continue
 		}
 		if r == '\n' {
-			out = append(out, string(rs[from:i]))
+			line := string(rs[from:i])
+			// Preserve the pause between a date and the next line's count.
+			betweenNumbers := i > from && i+1 < len(rs) && rs[i-1] >= '0' && rs[i-1] <= '9' && rs[i+1] >= '0' && rs[i+1] <= '9'
+			if betweenNumbers || reAmountEnd.MatchString(line) {
+				line += "."
+			}
+			out = append(out, line)
 			for i < len(rs) && rs[i] == '\n' {
 				i++
 			}
@@ -246,8 +325,11 @@ func cutLong(sentence string, max int) []string {
 		if v := lastRuneIndex(window, "; "); v > at {
 			at = v
 		}
-		if v := lastRuneIndex(window, " "); v > at {
+		if v := lastRuneIndex(window, " ("); v > at {
 			at = v
+		}
+		if at*3 <= max {
+			at = lastRuneIndex(window, " ")
 		}
 		cut := max
 		if at*3 > max {
@@ -290,6 +372,13 @@ func Pieces(markdown string, max int) []string {
 		sentences = append(sentences, cutLong(s, min(limit, max))...)
 	}
 	var pieces []string
+	// Let a complete opening sentence play while prefetching the rest.
+	// Mirror the Agent UI's minimum buffer and scale it for longer replies.
+	length := runeLen(text)
+	firstTarget := (length + 3) / 4
+	if firstTarget < 60 {
+		firstTarget = 60
+	}
 	current := ""
 	for _, sentence := range sentences {
 		limit := PieceChars
@@ -297,8 +386,10 @@ func Pieces(markdown string, max int) []string {
 			limit = FirstPieceChars
 		}
 		limit = min(limit, max)
+		startPlayback := len(pieces) == 0 && length > FirstPieceChars &&
+			runeLen(current) >= firstTarget && strings.TrimRight(current, sentenceMarks) != current
 		switch {
-		case current != "" && runeLen(current)+1+runeLen(sentence) > limit:
+		case current != "" && (startPlayback || runeLen(current)+1+runeLen(sentence) > limit):
 			pieces = append(pieces, current)
 			current = sentence
 		case current != "":

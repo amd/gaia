@@ -5,7 +5,7 @@
 
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
-import type { AgentStep, StageStatus } from '../types';
+import type { AgentStep, Message, StageStatus } from '../types';
 import { markStrayDirection, visibleName } from './calendarApproval.core';
 import { localizeNarration } from './liveStatus';
 
@@ -21,7 +21,473 @@ export function isBackgroundStep(step: AgentStep): boolean {
 export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 
 /** Which connector an MCP call went to, as the server names it. */
-type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>;
+type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail' | 'reusedWindow' | 'desktopObservation'>;
+
+function desktopArgs(detail = ''): Record<string, unknown> {
+    if (!detail.trimStart().startsWith('{'))
+        return Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
+    try {
+        const args = JSON.parse(detail);
+        if (args && typeof args === 'object' && !Array.isArray(args)) return args;
+    } catch { /* A partial streaming call has no reliable target yet. */ }
+    return {};
+}
+
+/** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
+export function desktopOperation(detail = ''): string {
+    return operationKey(desktopArgs(detail));
+}
+
+function windowQuery(query: unknown): string {
+    return typeof query === 'string' ? query.trim().replace(/^window [^|]+\|\s*/i, '') : '';
+}
+
+function primaryScreen(args: Record<string, unknown>): boolean {
+    return typeof args.app === 'string' && args.app.toLowerCase() === 'primary display';
+}
+
+function visualLookup(args: Record<string, unknown>): boolean {
+    return args.operation === 'controls' && (primaryScreen(args)
+        || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
+}
+
+function slideField(detail = ''): 'body' | 'title' | undefined {
+    const args = desktopArgs(detail);
+    if (args.operation !== 'type' || knownApp(args.app) !== 'LibreOffice Impress') return;
+    // Qwen can echo the lookup query. gaiacpp resolves the reference from
+    // this turn, while the activity stream retains the original arguments.
+    if (args.control === undefined) {
+        if (args.query === 'slide title') return 'title';
+        if (args.query === 'slide body') return 'body';
+    }
+    if (typeof args.control !== 'string') return;
+    const label = /^Click to add (Title|Text) \[[0-9a-f]{12}\]$/i.exec(args.control);
+    if (label) return label[1].toLowerCase() === 'title' ? 'title' : 'body';
+}
+
+function slideInsertion(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'press' && knownApp(args.app) === 'LibreOffice Impress'
+        && typeof args.control === 'string' && /^New Slide(?: Ctrl\+M)? \[[0-9a-f]{12}\]$/i.test(args.control);
+}
+
+function templateDismissal(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'dismiss' && knownApp(args.app) === 'LibreOffice Impress'
+        && typeof args.control === 'string' && /^Select a Template \[[0-9a-f]{12}\]$/.test(args.control);
+}
+
+export function desktopVisualRead(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    // Local models can pass the literal dialog question instead of the visual query tag.
+    return visualLookup(args) || (args.operation === 'controls'
+        && /^(?:please )?(?:what|which) (?:dialog(?: box)?|popup) is (?:open|visible) in /i.test(windowQuery(args.query)));
+}
+
+function operationKey(args: Record<string, unknown>): string {
+    const op = args.operation;
+    if (op === 'launch') return '_open';
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'type', 'drag', 'scroll', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
+        ? '_' + op : '';
+}
+
+/** Keep successful desktop setup in the trace without interrupting its headline. */
+export function desktopSetup(row: ActivityRow): boolean {
+    if (row.type !== 'tool' || !row.success || row.active || row.skipped || row.declined ||
+        row.refused || row.timedOut || row.autoDeclined) return false;
+    if (row.tool === 'search_tools') return true;
+    if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return false;
+    const detail = row.detail?.trim() ?? '';
+    if (detail.startsWith('{')) {
+        try { return JSON.parse(detail).name === 'computer-use'; } catch { return false; }
+    }
+    return detail === 'computer-use' || detail === 'name: computer-use' || skillName(row) === 'computer-use';
+}
+
+// The relay saves these summaries in both live and reopened turns. Only
+// translate known receipts from our connector, never arbitrary tool output.
+export function desktopConnectorFailure(step: AgentStep | undefined, t: Translate): string | undefined {
+    if (!step || step.type !== 'tool' || step.success !== false || step.active || step.skipped ||
+        step.declined || step.refused || step.timedOut || step.autoDeclined) return;
+    switch (step.tool) {
+        case 'pc_app':
+            if ([
+                'No unique visible window matches that title. Check the title or bring the document into view.',
+                'No unique exact app match. Use find and ask which app to open.',
+                'More than one window matches. Choose a single window.',
+                'Choose one visible desktop app for the window overview.',
+            ].includes(step.result?.replace(/^error: /, '') ?? ''))
+                return t('activity.windowUnclear');
+            if (step.result?.replace(/^error: /, '') === 'More than one visible area can scroll in that window.'
+                || step.result?.replace(/^error: /, '') === 'Cannot identify a separate scroll area on that side.')
+                return t('activity.paneUnclear');
+            if (step.result?.replace(/^error: /, '') === 'No unique visible menu matches that label.')
+                return t('activity.menuUnclear');
+            break;
+        case 'mcp_gaia-computer_pc_wait':
+            if (step.result === 'Condition not met') return t('activity.desktopCondition');
+            break;
+        case 'mcp_gaia-computer_pc_set':
+        case 'mcp_gaia-computer_pc_act':
+        case 'mcp_gaia-computer_pc_restore':
+            if (step.result === 'Change not confirmed') return t('activity.desktopUnconfirmed');
+            break;
+        case 'mcp_gaia-computer_pc_batch': {
+            if (step.result === 'Condition not met') return t('activity.desktopCondition');
+            if (step.result === 'Steps not confirmed') return t('activity.desktopStepsUnconfirmed');
+            const stopped = /^Stopped after (\d+) of (\d+) steps$/.exec(step.result ?? '');
+            if (stopped && Number(stopped[1]) < Number(stopped[2])) {
+                return t('activity.desktopStopped', { n: Number(stopped[1]) + 1, total: stopped[2] });
+            }
+        }
+    }
+}
+
+function notepadMenu(args: Record<string, unknown>) {
+    return knownApp(args.app) === 'Notepad' && typeof args.control === 'string'
+        ? /^(File|Edit|View) \[[0-9a-f]{12}\]$/.exec(args.control)?.[1] : undefined;
+}
+
+function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined {
+    if (step.tool !== 'pc_app' || step.success !== false || step.active
+        || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
+    const text = step.result?.trim().replace(/^error: /, '');
+    const op = desktopOperation(step.detail);
+    if (text === "I couldn't verify an active dialog in this window.") {
+        const app = desktopAppName(step.detail ?? '');
+        if (app) return t('activity.desktopDialogUnconfirmed', { app });
+    }
+    if (text === 'Argument validation failed: Use the requested window and image query once.') {
+        const app = desktopAppName(step.detail ?? '');
+        if (app) return t('activity.desktopScreenFailed', { text: app });
+    }
+    if (op === '_click' && !desktopUnconfirmed(step)) {
+        if (text === 'No unique enabled tab.' || text === 'Exact screenshot label not found.')
+            return t('activity.desktopTargetMissing');
+        if (text === 'GAIA covers the target. Did not click.'
+            || text === 'The menu is covered or moved.'
+            || text?.startsWith('Something covers that control, so a click would land elsewhere.')
+            || text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
+            return t('activity.desktopClickCovered');
+        if (text?.endsWith('The visual label changed or moved. Find it again.'))
+            return t('activity.desktopClickMoved');
+        const menu = notepadMenu(desktopArgs(step.detail));
+        if (menu) return t('activity.notepadMenuFailed', { menu });
+    }
+    if (op !== '_reorder') return;
+    if (text === 'A tab is covered or the pointer would hit another control.') return t('activity.desktopTabCovered');
+    if (text === 'Choose two tabs in the same window.') return t('activity.desktopTabsSeparate');
+}
+
+function desktopUnconfirmed(step: AgentStep): boolean {
+    return step.tool === 'pc_app' && !step.active && !step.skipped &&
+        !step.declined && !step.refused && !step.timedOut && !step.autoDeclined &&
+        (step.desktopObservation === 'unconfirmed' || step.success === false &&
+            /^(?:error: )?Desktop change not confirmed\. Check the app before continuing\.$/.test(step.result?.trim() ?? ''));
+}
+
+export function desktopPaused(step: AgentStep): boolean {
+    return step.tool === 'pc_app' && step.success === false && !step.active &&
+        /^(?:error: )?(?:Cannot verify the paused Calculator state\. No buttons clicked\.|The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
+}
+
+// Match gaiacpp's pause receipt as well as the last tool event. Quoted
+// text, an earlier interruption or a later successful call cannot resume.
+export function desktopPauseReply(message: Message): boolean {
+    if (message.role !== 'assistant' || message.failed || message.stopState
+        || message.content.trim() !== "Paused for your input. Say or type resume when you're ready.") return false;
+    const last = message.agentSteps?.slice().reverse().find(step => step.type === 'tool' && !step.skipped);
+    return !!last && desktopPaused(last);
+}
+
+// Use known app names only. Never echo typed values, window titles or control IDs.
+const desktopApps = new Map(Object.entries({
+    chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
+    time: 'Clock', clock: 'Clock', settings: 'Settings', systemsettings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    charmap: 'Character Map', charactermap: 'Character Map',
+    paint: 'Paint', mspaint: 'Paint', microsoftpaint: 'Paint',
+    calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
+    excel: 'Excel', powerpoint: 'PowerPoint', teams: 'Teams', microsoftteams: 'Teams',
+    microsoftedge: 'Edge', firefox: 'Firefox', claudecode: 'Claude Code',
+    spotify: 'Spotify', discord: 'Discord', visualstudiocode: 'Visual Studio Code',
+    libreofficeimpress: 'LibreOffice Impress', simpress: 'LibreOffice Impress',
+    libreofficecalc: 'LibreOffice Calc', scalc: 'LibreOffice Calc',
+    libreofficewriter: 'LibreOffice Writer', swriter: 'LibreOffice Writer',
+    libreofficedraw: 'LibreOffice Draw', sdraw: 'LibreOffice Draw',
+    libreofficebase: 'LibreOffice Base', sbase: 'LibreOffice Base',
+    libreofficemath: 'LibreOffice Math', smath: 'LibreOffice Math',
+}));
+
+function knownApp(target: unknown) {
+    return typeof target === 'string'
+        ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+}
+
+function desktopAppName(detail: string) {
+    return knownApp(desktopArgs(detail).app);
+}
+
+// Never derive a headline from free-form text. Match only a known action on
+// an exact Settings control. This works for live JSON and saved argument rows.
+function settingsStep({ operation, app, query, control }: Record<string, unknown>) {
+    if (operation === 'open' && knownApp(query ?? app) === 'Settings') return 'open';
+    if (knownApp(app) !== 'Settings') return;
+    const target = operation === 'controls' ? query : control;
+    if (typeof target !== 'string') return;
+    const name = target.replace(/ \[[0-9a-f]{12}\]$/, '').toLowerCase();
+    if (name === 'volume' && (operation === 'type' || operation === 'controls')) return 'volume';
+    if (name === 'night light' && (operation === 'toggle' || operation === 'controls')) return 'nightLight';
+}
+
+function settingsLabels(target: 'volume' | 'nightLight', changed = true): ToolLabels {
+    if (!changed) return target === 'volume'
+        ? { label: ref('activity.volumeChecked'), activeLabel: ref('activity.volumeChecking') }
+        : { label: ref('activity.nightLightChecked'), activeLabel: ref('activity.nightLightChecking') };
+    return target === 'volume'
+        ? { label: ref('activity.volumeChanged'), activeLabel: ref('activity.volumeChanging') }
+        : { label: ref('activity.nightLightChanged'), activeLabel: ref('activity.nightLightChanging') };
+}
+
+// Keep one outcome per known control, in action order. Preserve the ordinary
+// breakdown on repeated changes, unrelated lookups or other applications.
+// Stop on the first unrelated action, so long app runs stay cheap to render.
+function settingsOutcomes(rows: ActivityRow[]): ActivityRow[] | undefined {
+    const outcomes = new Map<string, ActivityRow>();
+    const changed = new Set<string>();
+    let found = false;
+    for (const [index, row] of rows.entries()) {
+        const args = desktopArgs(row.detail);
+        if (index === 0 && args.operation === 'find' && knownApp(args.query) === 'Settings') {
+            found = true;
+            continue;
+        }
+        const step = settingsStep(args);
+        if (step === 'open' || (args.operation === 'launch' && knownApp(args.app) === 'Settings')) {
+            if (index !== (found ? 1 : 0) || (row.count ?? 1) !== 1) return;
+            continue;
+        }
+        if (!step) return;
+        if (args.operation === 'controls') {
+            if (!outcomes.has(step)) outcomes.set(step, { ...row, count: 1 });
+        } else {
+            if (changed.has(step) || (row.count ?? 1) !== 1) return;
+            changed.add(step);
+            outcomes.delete(step);
+            outcomes.set(step, row);
+        }
+    }
+    if (outcomes.size) return [...outcomes.values()];
+}
+
+// A person taking over is expected. Don't turn an unrelated failure or
+// declined action into a pause just because the last row was interrupted.
+export function pausedDesktopRun(rows: ActivityRow[]): boolean {
+    let paused = false;
+    for (const row of rows) {
+        if (row.type === 'thinking') continue;
+        if (paused || row.type !== 'tool' || row.active || row.skipped || row.declined
+            || row.refused || row.timedOut || row.autoDeclined) return false;
+        if (desktopSetup(row)) continue;
+        if (row.tool !== 'pc_app') return false;
+        if (desktopPaused(row)) paused = true;
+        else if (row.success !== true) return false;
+    }
+    return paused;
+}
+
+// Keep page content, user text and the opaque control reference out of summaries.
+function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | undefined {
+    const args = desktopArgs(step.detail);
+    // Native calls can name the app directly. Keep the dock and saved
+    // transcript consistent with the query form after gaiacpp normalizes it.
+    if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights')
+        return 'activity.flightOpen';
+    if (!args.app && args.operation === 'controls' && step.desktopObservation === 'pending')
+        return 'activity.flightPending';
+    if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
+    if (args.operation === 'refresh') return step.active ? 'activity.desktop_refresh.active' : 'activity.desktop_refresh.done';
+    if (step.desktopObservation === 'pending') return 'activity.flightPending';
+    const result = step.result ?? '';
+    const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices'
+        || /^Result with keys: (?:\w+, )*calendar(?:, |$)/.test(result);
+    // A narration can split the grid and Cancel into separate activity groups.
+    const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result)
+        || /^Result with keys: (?:\w+, )*flight_search(?:, |$)/.test(result);
+    if (args.operation === 'controls') {
+        if (typeof args.query === 'string' && /^Cheapest(?: tab)?$/i.test(args.query))
+            return 'activity.flightCheck';
+        // Saved calls often retain only "Found N result(s)". Recognize the
+        // same managed-grid lookups in the dock and the restored transcript.
+        if (!search && typeof args.query === 'string' && (
+            /^(?:Scroll(?: right| left| up| down)?|Cancel|Close)$/i.test(args.query)
+            || /^[$€£](?:\d{1,6}|\d{1,3},\d{3})$/.test(args.query)
+            || /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[1-9]|[12]\d|3[01])$/i.test(args.query)
+        )) return 'activity.flightGrid';
+        // A pending grid returns navigation controls while prices populate.
+        // Keep those reads with the grid, including in restored chats.
+        if (!search && previous === 'activity.flightGrid' && typeof args.query === 'string'
+            && /^(?:calendar|date grid)$/i.test(args.query)) return previous;
+        if (grid || /"calendar"\s*:/.test(result) || (typeof args.query === 'string'
+            && /^[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(args.query))) return 'activity.flightGrid';
+        if (typeof args.query === 'string'
+            && /^(?:(?:Departure|Return) )?(?:(?:next|previous) day )?arrows?$/i.test(args.query))
+            return step.active ? 'activity.flightArrows' : 'activity.flightCheck';
+        if (args.query === 'Date grid' || args.query === 'flight_search' || search) return 'activity.flightCheck';
+    }
+    if (args.operation === 'select' && typeof args.control === 'string'
+        && /^Cheapest (?:\(loading\)|from [\d,]+ US dollars(?: Learn more about ranking)?) \[[0-9a-f]{12}\]$/.test(args.control))
+        return 'activity.flightCheck';
+    if (args.operation !== 'click' || typeof args.control !== 'string') return;
+    const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
+    // Active scrolls can start a new group after narration. They move the
+    // calendar viewport without selecting different travel dates.
+    if (step.active) {
+        if (control === 'Scroll right') return 'activity.flightViewLaterDepartures';
+        if (control === 'Scroll left') return 'activity.flightViewEarlierDepartures';
+        if (control === 'Scroll down') return 'activity.flightViewLaterReturns';
+        if (control === 'Scroll up') return 'activity.flightViewEarlierReturns';
+    }
+    const arrow = /^(Departure|Return) (previous|next) day arrow$/.exec(control);
+    if (arrow) {
+        if (!step.active && step.success === true &&
+            /^Result with keys: (?:\w+, )*compared_listings(?:, |$)/.test(result))
+            return 'activity.flightCompared';
+        const earlier = arrow[2] === 'previous';
+        if (arrow[1] === 'Departure') return !step.active ? 'activity.flightDepartureChanged'
+            : earlier ? 'activity.flightEarlierDeparture' : 'activity.flightLaterDeparture';
+        return !step.active ? 'activity.flightReturnChanged'
+            : earlier ? 'activity.flightEarlierReturn' : 'activity.flightLaterReturn';
+    }
+    // gaiacpp resolves bare Cancel only against the live flight grid.
+    // A referenced Cancel can belong to a different dialog.
+    if (control === 'Cancel' && ((step.active && args.control === 'Cancel') || search
+        || previous === 'activity.flightGrid' || previous === 'activity.flightPending' || previous === 'activity.flightPreview'))
+        return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
+    // Dismissing the baggage popover during a grid lookup is part of the
+    // same flight check. A standalone dialog has no such context.
+    if (control === 'Close dialog' && (search || previous === 'activity.flightCheck'
+        || previous === 'activity.flightClosed'))
+        return 'activity.flightCheck';
+    if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
+        && (grid || previous === 'activity.flightGrid' || previous === 'activity.flightPending'
+            || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
+    if (/^[$€£][\d,]+, (?:\w+ price, )?[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(control))
+        return 'activity.flightPreview';
+    if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';
+}
+
+export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
+    const calls = rows.filter(r => r.type === 'tool' && r.tool === 'pc_app');
+    const last = calls[calls.length - 1];
+    if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app' && !desktopSetup(r))) return null;
+    const paused = desktopPaused(last);
+    const urgent = waiting || paused || last.success === false;
+    if (waiting) return { label: t('activity.desktopPermission'), urgent };
+    if (urgent) return { label: toolRowText(last, t), urgent };
+    if (last.active && desktopVisualRead(last.detail)) {
+        if (primaryScreen(desktopArgs(last.detail)))
+            return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
+        const app = desktopAppName(last.detail ?? '');
+        return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
+    }
+    if (desktopArgs(last.detail).operation === 'compose_slide')
+        return { label: last.active ? t('activity.composingSlide') : toolRowText(last, t), urgent };
+    const field = slideField(last.detail);
+    if (last.active && field) return {
+        label: t(field === 'title' ? 'activity.settingSlideTitle' : 'activity.settingSlideBody'), urgent,
+    };
+    if (last.active && slideInsertion(last.detail)) return { label: t('activity.addingSlide'), urgent };
+    if (last.active && templateDismissal(last.detail)) return { label: t('activity.closingTemplatePicker'), urgent };
+    const op = desktopOperation(last.detail);
+    const route = desktopRoute(last.detail);
+    if (route) return { label: last.active ? t('activity.desktopRead', { app: route }) : toolRowText(last, t), urgent };
+    const section = desktopSection(last.detail);
+    if (section)
+        return { label: last.active ? t('activity.checkingSection', { target: sectionTarget(section, t) }) : toolRowText(last, t), urgent };
+    if (op === '_click') {
+        const app = desktopAppName(last.detail ?? '');
+        const args = desktopArgs(last.detail);
+        const menu = notepadMenu(args);
+        if (menu && last.active) return { label: t('activity.notepadMenuClicking', { menu }), urgent };
+        const query = args.query;
+        // The icon operation spends most of its time locating the target.
+        // Only report a click once the worker supplies a receipt.
+        if (typeof query === 'string' && query.startsWith('visual icon ')) {
+            if (!last.active) return { label: toolRowText(last, t), urgent };
+            const target = desktopPermissionTarget(args);
+            return {
+                label: target ? t('activity.checkingSection', { target }) : t('activity.desktopScreen'),
+                urgent, readingSince: last.timestamp,
+            };
+        }
+        if (typeof query === 'string' && query.startsWith('visual label ')) {
+            const active = app ? t('activity.desktopClickingIn', { app }) : t('activity.desktopLabelSearch');
+            return { label: last.active ? active : toolRowText(last, t), urgent };
+        }
+    }
+    if (op === '_reorder' && last.success && !last.active && last.desktopObservation === 'transferred')
+        return { label: t('activity.desktopTransferred'), urgent };
+    if (op === '_find') {
+        const query = desktopArgs(last.detail).query;
+        if (query === 'desktop layout')
+            return { label: t(last.active ? 'activity.desktopLayout' : 'activity.desktopLayoutDone'), urgent };
+        const app = knownApp(query);
+        return { label: app ? t('activity.desktopLookingFor', { app }) : t('activity.desktopFind'), urgent };
+    }
+    const prior = calls[calls.length - 2];
+    // A grid read establishes what Cancel closes, then Close dialog can
+    // dismiss a second popover. Keep that context across both clicks.
+    const earlier = calls[calls.length - 3];
+    const previous = prior?.success === true
+        ? flightSummary(prior, earlier?.success === true ? flightSummary(earlier) : undefined)
+        : undefined;
+    const context = flightSummary(last, previous);
+    if (last.active && context && (context.startsWith('activity.flightView')
+        || context === 'activity.flightArrows' || context === 'activity.flightClosing'
+        || context === 'activity.flightEarlierDeparture' || context === 'activity.flightLaterDeparture'
+        || context === 'activity.flightEarlierReturn' || context === 'activity.flightLaterReturn'))
+        return { label: t(context), urgent };
+    if (last.active && context === 'activity.flightOpen') return { label: t('activity.flightOpening'), urgent };
+    if (last.active && context === 'activity.flightCheck') return { label: t('activity.flightChecking'), urgent };
+    if (last.active && context === 'activity.flightGrid') return { label: t('activity.flightReading'), urgent };
+    if (last.active && context === 'activity.flightPreview') return { label: t('activity.flightPreviewing'), urgent };
+    const flight = !last.active && last.success === true ? context : undefined;
+    if (flight === 'activity.flightPending') return { label: t('activity.flightWaiting'), urgent };
+    if (flight && last.desktopObservation === 'prices') return { label: t('activity.desktopPrices'), urgent };
+    const pricedClick = flight === 'activity.flightGrid' && last.result?.includes('"lowest_first"');
+    if (flight && !pricedClick && (op !== '_controls' || flight === 'activity.flightGrid')) return { label: t(flight), urgent };
+    if (op !== '_controls' && !pricedClick) {
+        const action = toolRowText(last, t);
+        // Keep the app visible between a confirmed click and the next read.
+        // Control references may include private notification text.
+        if (op === '_click' && !last.active && last.success === true && action === t('activity.desktop_click.done')) {
+            const app = desktopAppName(last.detail ?? '');
+            if (app && app !== 'Chrome') return { label: t('activity.desktopClickedIn', { app }), urgent };
+        }
+        const known = /(?:^|[" :])(Date grid|Departure|Return|Price graph) \[[0-9a-f]{12}\]/.exec(last.detail ?? '');
+        return { label: known ? action + ' · ' + known[1] : action, urgent };
+    }
+
+    const observation = settingsStep(desktopArgs(last.detail));
+    if (observation === 'volume' || observation === 'nightLight') {
+        const label = observation === 'volume' ? 'activity.volumeChecking' : 'activity.nightLightChecking';
+        return { label: t(label), urgent };
+    }
+    const app = desktopAppName(last.detail ?? '');
+    const reviewing = !last.active && last.success === true;
+    // Show only a strictly formatted date/amount from the latest observation.
+    const snapshot = last.result ?? '';
+    const firstPrice = /"lowest_first"\s*:\s*\[\s*"([$€£]\d{1,6}), ([A-Z][a-z]{2} \d{1,2}) to ([A-Z][a-z]{2} \d{1,2})"/.exec(snapshot);
+    const prices = app === 'Chrome' && /[$€£]\d+[^\n]{0,32}\b[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}\b/.test(snapshot);
+    if (prices && firstPrice) {
+        const [, amount, from, to] = firstPrice;
+        return { label: t('activity.desktopPrices') + ' · ' + from + ' – ' + to + ' · ' + amount, urgent };
+    }
+    const label = prices ? t('activity.desktopPrices')
+        : app ? t(reviewing ? 'activity.desktopReview' : 'activity.desktopRead', { app })
+        : t('activity.desktopScreen');
+    return { label, urgent };
+}
 
 export interface ToolLabels {
     /** "Read file"; a message, so each language says it its own way. */
@@ -45,6 +511,98 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active') };
     }
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
+    if (toolName === 'pc_app') {
+        const args = desktopArgs(mcp?.detail);
+        if (args.operation === 'compose_slide') return {
+            label: ref('activity.composedSlide'), activeLabel: ref('activity.composingSlide'),
+        };
+        const field = slideField(mcp?.detail);
+        if (field === 'body') return {
+            label: ref('activity.setSlideBody'), activeLabel: ref('activity.settingSlideBody'),
+        };
+        if (field === 'title') return {
+            label: ref('activity.setSlideTitle'), activeLabel: ref('activity.settingSlideTitle'),
+        };
+        if (slideInsertion(mcp?.detail)) return {
+            label: ref('activity.addedSlide'), activeLabel: ref('activity.addingSlide'),
+        };
+        if (templateDismissal(mcp?.detail)) return {
+            label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
+        };
+        if (visualLookup(args)) {
+            if (primaryScreen(args)) return {
+                label: ref('activity.primaryScreenDone'), activeLabel: ref('activity.primaryScreen'),
+            };
+            const app = knownApp(args.app);
+            return {
+                label: app ? ref('activity.desktopChecked', { app }) : ref('activity.desktop_controls.done'),
+                activeLabel: ref('activity.desktopScreen'),
+            };
+        }
+        const op = operationKey(args);
+        if (op === '_controls') {
+            const app = knownApp(args.app);
+            // Chrome and Settings have dedicated task summaries.
+            if (app && app !== 'Chrome' && app !== 'Settings') return {
+                label: ref('activity.desktopChecked', { app }),
+                activeLabel: ref('activity.desktopRead', { app }),
+            };
+        }
+        if (op === '_find') {
+            if (args.query === 'desktop layout') return {
+                label: ref('activity.desktopLayoutDone'), activeLabel: ref('activity.desktopLayout'),
+            };
+            const app = knownApp(args.query);
+            if (app) return {
+                label: ref('activity.desktopLookedFor', { app }),
+                activeLabel: ref('activity.desktopLookingFor', { app }),
+            };
+        }
+        if (op === '_reorder' && mcp?.desktopObservation === 'transferred') return {
+            label: ref('activity.desktopTransferred'),
+            activeLabel: ref('activity.desktop_reorder.active'),
+        };
+        if (op === '_drag' && knownApp(args.app) !== 'Paint') return {
+            label: ref('activity.desktopPointerDrag.done'),
+            activeLabel: ref('activity.desktopPointerDrag.active'),
+        };
+        const menuClick = op === '_click'
+            && (mcp?.desktopObservation === 'expanded' || mcp?.desktopObservation === 'collapsed');
+        if (op === '_click' && !menuClick) {
+            const app = knownApp(args.app);
+            if (app && app !== 'Chrome' && app !== 'Settings') return {
+                label: ref('activity.desktop_click.done'),
+                activeLabel: ref('activity.desktopClickingIn', { app }),
+            };
+        }
+        if (op === '_expand' || op === '_collapse' || menuClick) {
+            const app = knownApp(args.app);
+            const expand = menuClick ? mcp?.desktopObservation === 'expanded' : op === '_expand';
+            const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
+            const menu = notepadMenu(args);
+            if (confirmed && menu) return {
+                label: ref(expand ? 'activity.notepadMenuOpened' : 'activity.notepadMenuClosed', { menu }),
+                activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
+            };
+            return {
+                label: confirmed && app
+                    ? ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
+                    : ref(expand ? 'activity.desktopExpandSent' : 'activity.desktopCollapseSent'),
+                activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
+            };
+        }
+        if (op === '_open' && mcp?.reusedWindow) {
+            const app = knownApp(args.query);
+            return {
+                label: app ? ref('activity.desktopReused', { app }) : ref('activity.desktopExisting'),
+                activeLabel: ref('activity.desktop_open.active'),
+            };
+        }
+        const target = settingsStep(args);
+        if (target && target !== 'open') return settingsLabels(target, op !== '_controls');
+        const key = op ? 'activity.desktop' + op : 'tool.pc_app';
+        return { label: ref((key + '.done') as MessageKey), activeLabel: ref((key + '.active') as MessageKey) };
+    }
     const bare = bareToolName(toolName);
     if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         return {
@@ -132,8 +690,117 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
+function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
+    const index = step.windowRegion;
+    if (index == null || !Number.isInteger(index) || index < 0 || index >= 9 || (step.count ?? 1) > 1) return;
+    const args = desktopArgs(step.detail);
+    const app = knownApp(args.app);
+    const region = 'activity.desktopRegion' + index;
+    // The harness may supply the visual query after the model emitted its arguments.
+    // windowRegion is set only for a single verified window image result.
+    if (args.operation === 'click' && isMessageKey(region)
+        && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
+        && typeof args.query === 'string') {
+        const section = desktopSection(step.detail);
+        if (section) return t('activity.clickedSection', { target: sectionTarget(section, t) });
+        if (args.query.startsWith('visual label ') || (app && args.query.startsWith('visual icon ')))
+            return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
+    }
+    if (app && args.operation === 'controls' && isMessageKey(region))
+        return t('activity.desktopMatched', { app, region: t(region) });
+}
+
+function desktopRoute(detail?: string): string | undefined {
+    return desktopRouteLabel(desktopArgs(detail));
+}
+
+export function desktopRouteLabel(args: Record<string, unknown>): string | undefined {
+    if (args.operation === 'settings_search') return 'Windows Settings · Search';
+    if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
+    const steps = args.query.split(' > ');
+    if (steps.length < 2 || steps.length > 4 ||
+        !steps.every(step => /^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))$/.test(step))) return;
+    return steps.map(step => step.replace(' ', ' · ')).join(' → ');
+}
+
+// The section names come from the finite app-specific list below.
+function sectionTarget(section: { app: string; label: string }, t: Translate): string {
+    return section.app === 'Clock' && section.label === 'World clock'
+        ? section.label : t('activity.sectionInApp', { ...section });
+}
+
+function desktopSection(detail?: string): { app: string; label: string } | undefined {
+    return knownSection(desktopArgs(detail));
+}
+
+export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
+    const section = knownSection(args);
+    if (args.operation === 'click' && !args.control && typeof args.query === 'string'
+        && /^visual icon [a-z0-9 -]{1,48}$/i.test(args.query)) {
+        const app = knownApp(args.app);
+        if (app === 'Clock' && /^visual icon (?:three[- ]line )?navigation menu$/i.test(args.query))
+            return 'Clock · Navigation menu';
+        return app;
+    }
+    return section ? section.app + ' · ' + section.label : desktopRouteLabel(args);
+}
+
+function knownSection(args: Record<string, unknown>) {
+    if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;
+    const app = knownApp(args.app);
+    if ((app === 'Clock' && /^(Navigation menu|World clock|Timer|Alarm|Stopwatch)$/.test(args.query))
+        || (app === 'Claude' && /^(Chats|Code)$/.test(args.query))
+        || (app === 'Slack' && /^(Home|Files|Activity|DMs)$/i.test(args.query)))
+        return { app, label: args.query };
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    const failure = desktopTargetFailure(step, t) ?? desktopConnectorFailure(step, t);
+    if (failure) return failure;
+    if (desktopUnconfirmed(step)) return desktopOperation(step.detail) === '_click'
+        ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
+    if (desktopPaused(step)) return t('activity.desktopPaused');
+    if (step.tool === 'pc_app') {
+        if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
+        if (desktopRoute(step.detail) && step.success === false && !step.active &&
+            !step.skipped && !step.declined && !step.refused && !step.timedOut && !step.autoDeclined)
+            return t('activity.desktopStepsUnconfirmed');
+        // A single completed tool row bypasses the grouped summary.
+        if (step.success === true && !step.active && !step.skipped && !step.declined
+            && !step.refused && !step.timedOut && !step.autoDeclined) {
+            const route = desktopRoute(step.detail);
+            if (route) return t('activity.desktopChecked', { app: route });
+            const section = desktopSection(step.detail);
+            if (section && step.desktopObservation === 'clicked_tab')
+                return t('activity.clickedSection', { target: sectionTarget(section, t) });
+            if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
+                return t('activity.desktopChecked', { app: sectionTarget(section, t) });
+            const argsForImage = desktopArgs(step.detail);
+            if (operationKey(argsForImage) === '_open' && !step.reusedWindow) {
+                const opened = knownApp(argsForImage.query ?? argsForImage.app);
+                if (opened) return t('activity.desktop_open.done') + ' · ' + opened;
+            }
+            const imageApp = knownApp(argsForImage.app);
+            if (imageApp && argsForImage.operation === 'controls' &&
+                /^visual (?:overview$|question(?:\s|$))/i.test(windowQuery(argsForImage.query)))
+                return t('activity.desktopChecked', { app: imageApp });
+            const match = visualMatchLabel(step, t);
+            if (!match && step.windowRegion == null) {
+                const args = desktopArgs(step.detail);
+                const app = knownApp(args.app);
+                if (args.operation === 'click' && app && step.desktopObservation !== 'unconfirmed'
+                    && typeof args.query === 'string' && /^visual (label|icon) /.test(args.query))
+                    return t('activity.desktopChecked', { app });
+            }
+            if (match) return match;
+            const context = flightSummary(step);
+            if (context) return t(context);
+        }
+        return toolFallbackLabel(step, t);
+    }
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
     if (guessed) {
@@ -415,7 +1082,17 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         result.push({ ...step });
     });
 
+    // Older saved steps have only the arguments and outcome. Carry a verified
+    // grid/preview across narration, but never past a failed or unrelated tool.
+    let previousFlight: MessageKey | undefined;
     for (const row of result) {
+        if (row.type === 'tool') {
+            previousFlight = row.tool === 'pc_app' && row.success === true && !row.active
+                ? flightSummary(row, previousFlight) : undefined;
+            if (!row.desktopObservation && (previousFlight === 'activity.flightApply'
+                || previousFlight === 'activity.flightClosed')) row.desktopObservation = 'search';
+            if (!row.desktopObservation && previousFlight === 'activity.flightGrid') row.desktopObservation = 'grid';
+        } else if (row.type === 'error' || row.type === 'policy_alert') previousFlight = undefined;
         const span = planSpan.get(row.id);
         if (row.type !== 'plan' || !row.planSteps || !span) continue;
         const callsSince = steps.slice(span.anchor + 1, span.end).filter((s) => s.type === 'tool');
@@ -497,8 +1174,344 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
     return flags(a) === flags(b);
 }
 
+/** Summarize desktop actions and their follow-up reads without exposing window text. */
+function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    // Opening Slide and inspecting its commands are part of the same edit.
+    if (rows.some(row => slideInsertion(row.detail))) {
+        let added = false;
+        for (const row of rows) {
+            if (row.type === 'thinking' || desktopSetup(row)) continue;
+            const args = desktopArgs(row.detail);
+            if (row.tool !== 'pc_app' || row.active || !row.success || row.skipped || row.refused
+                || desktopUnconfirmed(row) || knownApp(args.app) !== 'LibreOffice Impress') return;
+            if (args.operation === 'controls') continue;
+            if (added || (row.count ?? 1) !== 1) return;
+            if (args.operation === 'expand' && typeof args.control === 'string'
+                && /^Slide \[[0-9a-f]{12}\]$/.test(args.control)) continue;
+            if (!slideInsertion(row.detail)) return;
+            added = true;
+        }
+        if (added) return t('activity.addedSlide');
+    }
+    // Let the verified menu summary name the resulting state.
+    if (rows.some(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed')) return;
+    let app: string | undefined;
+    let located = false;
+    let performed: 'click' | 'dismiss' | undefined;
+    let rejected: 'click' | 'dismiss' | undefined;
+    let imageRequired = false;
+    let unnamed: string | undefined;
+    let typed = false;
+    let searched = false;
+    let unavailablePress = false;
+    let launched = false;
+    let visualTarget = false;
+    let screenChecked = false;
+    let clicks = 0;
+    let dragRejected = false;
+    let checked = false;
+    let failures = 0;
+    for (const row of rows) {
+        if (row.type === 'thinking' || desktopSetup(row)) continue;
+        if (row.type !== 'tool' || row.tool !== 'pc_app' || row.active || row.skipped || row.refused
+            || row.timedOut || row.declined || row.autoDeclined || desktopPaused(row) || desktopUnconfirmed(row)) return;
+        const args = desktopArgs(row.detail);
+        // Collapse a launch and a series of confirmed keypad clicks, but
+        // keep each inspection and individual button in the expanded view.
+        const keypad = args.operation === 'open' && !performed && !app && !unnamed
+            && knownApp(args.query) === 'Calculator' && row.success && (row.count ?? 1) === 1
+            && rows.some(r => r.type === 'tool' && desktopArgs(r.detail).operation === 'click');
+        if (keypad) {
+            app = 'Calculator';
+            continue;
+        }
+        const reused = args.operation === 'open' && row.reusedWindow && !performed;
+        const launch = args.operation === 'open' && !reused && !app && !unnamed && !performed
+            && row.success && (row.count ?? 1) === 1 && rows.some(r => desktopArgs(r.detail).operation === 'type');
+        if (launch) launched = true;
+        const lookup = args.operation === 'find' || reused || launch;
+        if (args.operation === 'find' && !performed && row.success && args.query === 'running') continue;
+        const target = lookup ? args.query : args.app;
+        const name = knownApp(target);
+        if (!name) {
+            // Match a single app across saved and live calls. Never render this key.
+            if (app || typeof target !== 'string') return;
+            const key = target.toLowerCase().replace(/^app:/, '');
+            if (!/^[a-z0-9_.+ -]{1,100}$/.test(key) || !key.trim() || (unnamed && unnamed !== key)) return;
+            unnamed = key;
+        } else {
+            if (unnamed || (app && app !== name)) return;
+            app = name;
+        }
+        // The worker rejected an unavailable press before sending input.
+        // Only count it as recovered after a fresh read and one Search click.
+        if (typed && !performed && !unavailablePress && args.operation === 'press'
+            && row.success === false && (row.count ?? 1) === 1
+            && /^(?:error: )?Find the app's controls again and choose an available action\.$/.test(row.result?.trim() ?? '')) {
+            unavailablePress = true;
+            located = false;
+            continue;
+        }
+        if (typed && args.operation !== 'click' && args.operation !== 'controls') return;
+        if (args.operation === 'scroll' && row === rows[rows.length - 1]
+            && located && !performed && !rejected && !failures && !dragRejected
+            && row.success === true && (row.count ?? 1) === 1 && row.desktopObservation !== 'unconfirmed')
+            return t('activity.desktop_scroll.done');
+        if (args.operation === 'reorder' && row === rows[rows.length - 1]
+            && located && !performed && !rejected && !failures && !dragRejected
+            && row.success === true && (row.count ?? 1) === 1) {
+            return t(row.desktopObservation === 'transferred'
+                ? 'activity.desktopTransferred' : 'activity.desktop_reorder.done');
+        }
+        // A rejected, missing reference sent no mouse input. Fold it only
+        // after another inspection and a confirmed drag in the same app.
+        if (args.operation === 'drag' && app === 'Paint' && row.success === false
+            && row.latencyMs === 0 && !dragRejected
+            && /^(?:error: )?Argument validation failed: Use the app: address from controls and the full control reference\.$/.test(row.result ?? '')) {
+            dragRejected = true;
+            located = false;
+            continue;
+        }
+        if (dragRejected && args.operation !== 'controls' && args.operation !== 'drag') return;
+        if (dragRejected && args.operation === 'controls' && row.success) located = true;
+        if (args.operation === 'drag' && row === rows[rows.length - 1] && app === 'Paint'
+            && located && !rejected && !failures && row.success === true
+            && (!performed || (performed === 'click' && clicks === 1 && checked))) {
+            return t('activity.desktop_drag.done');
+        }
+        // The worker refuses a non-image target before dispatch, even though
+        // the round trip has latency. Only fold it after a fresh visual lookup.
+        if (!performed && !rejected && located && args.operation === 'click' && row.success === false
+            && (row.count ?? 1) === 1
+            && /^(?:error: )?This target came from app controls\. The user requested the window image\./.test(row.result ?? '')) {
+            imageRequired = true;
+            located = false;
+            continue;
+        }
+        // Argument validation happens before dispatch. Keep the rejected call
+        // in details without counting it as another physical action.
+        if (!performed && (args.operation === 'dismiss' || args.operation === 'click')
+            && row.success === false && row.latencyMs === 0
+            && /^(?:error: )?Argument validation failed: Inspect this app with controls first\. Use a control from this turn\.$/.test(row.result ?? '')) {
+            if (rejected && rejected !== args.operation) return;
+            rejected = args.operation;
+            located = false;
+            continue;
+        }
+        if (args.operation === 'type' && !typed && !performed && located && row.success
+            && !failures && !rejected && (row.count ?? 1) === 1) {
+            typed = true;
+            located = false;
+            continue;
+        }
+        if (args.operation === 'controls') {
+            if (row.success === false && !performed && visualLookup(args)) {
+                failures += row.count ?? 1;
+                continue;
+            }
+            if (!row.success) return;
+            if (performed) {
+                checked = true;
+                if (visualLookup(args)) screenChecked = true;
+            } else {
+                visualTarget = visualLookup(args);
+                located = !imageRequired || visualTarget;
+            }
+        } else if (lookup && !performed && row.success) {
+            located = false;
+        } else if ((args.operation === 'click' || args.operation === 'dismiss') && located
+            && (!performed || (checked && performed === 'click' && args.operation === 'click'))
+            && (!rejected || rejected === args.operation) && row.success && (row.count ?? 1) === 1) {
+            performed = args.operation;
+            if (performed === 'click') {
+                clicks++;
+                searched = typed && typeof args.control === 'string'
+                    && /^(search|find)(?: \[[a-f0-9]{12}\])?$/i.test(args.control);
+            }
+            checked = false;
+        } else return;
+    }
+    if (dragRejected) return;
+    if (typed) {
+        const field = slideField(rows.find(row => row.success && slideField(row.detail))?.detail);
+        if (field && !performed && !launched && !failures && !rejected && !checked
+            && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+            return t(field === 'title' ? 'activity.setSlideTitle' : 'activity.setSlideBody');
+        if (clicks === 1 && !failures && !rejected && !imageRequired
+            && !rows.some(row => row.desktopObservation === 'unconfirmed')) {
+            if (unavailablePress) {
+                if (searched && app) return t('activity.desktopSearchRecovered', { app });
+                return;
+            }
+            if (searched && app) return t('activity.desktopSearchIn', { app });
+            if (!launched) return t(checked ? 'activity.desktopTypedChecked' : 'activity.desktopTypedClicked');
+        }
+        return;
+    }
+    if (unnamed && clicks === 1 && checked && (!visualTarget || screenChecked) && !failures && !rejected
+        && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+        return t('activity.desktopScreenClickChecked');
+    if (!app) return;
+    if (!performed && located && !rejected && failures === 1) {
+        return t('activity.desktopScreenFailed', { text: t('activity.desktopChecked', { app }) });
+    }
+    if (performed === 'dismiss' && !failures && !rejected
+        && rows.some(row => row.success && templateDismissal(row.detail))
+        && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+        return t('activity.closedTemplatePicker');
+    if (app === 'Calculator' && !checked && clicks > 1 && !failures && !rejected && !imageRequired)
+        return t('activity.desktopClicks', { app, count: clicks });
+    // A single image match has a measured region. Retain it after the
+    // click without exposing the captured label or claiming a setting changed.
+    if (app === 'Settings' && performed === 'click' && visualTarget && clicks === 1
+        && !checked && !failures && !rejected && !imageRequired) {
+        const tools = rows.filter(row => row.type === 'tool');
+        if (tools.length === 2 && tools[1].desktopObservation !== 'unconfirmed' && visualMatchLabel(tools[0], t)) {
+            const key = 'activity.desktopRegion' + tools[0].windowRegion;
+            if (isMessageKey(key)) return t('activity.desktopClickedIn', { app }) + ' · ' + t(key);
+        }
+    }
+    if (!checked && clicks === 1 && !failures && !rejected && app !== 'Chrome' && app !== 'Settings'
+        && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+        return t('activity.desktopClickedIn', { app });
+    if (!checked) return;
+    const text = performed === 'dismiss'
+        ? t('activity.desktopDismissedIn', { app })
+        : clicks > 1 ? t('activity.desktopClicksChecked', { app, count: clicks })
+        : t('activity.desktopClickedChecked', { app });
+    if (failures === 1) return t('activity.desktopScreenFailed', { text });
+    return failures ? t('activity.someFailed', { text, n: failures }) : text;
+}
+
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i].type === 'thinking') continue;
+        const failure = desktopTargetFailure(rows[i], t) ?? desktopConnectorFailure(rows[i], t);
+        if (failure) return failure;
+        if (desktopUnconfirmed(rows[i])) return toolRowText(rows[i], t);
+        break;
+    }
+    if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
+        && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
+        return toolRowText(rows[0], t);
+    if (rows.length === 1 && rows[0].tool === 'pc_app'
+        && (desktopArgs(rows[0].detail).operation === 'compose_slide' || desktopOperation(rows[0].detail) === '_open'
+            || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
+        return toolRowText(rows[0], t);
+    const desktopAction = desktopActionSummary(rows, t);
+    if (desktopAction) return desktopAction;
+    // A rejected scroll followed by a fresh read is still one grid check.
+    // Preserve the failure count and the individual attempts in the details.
+    const failed = rows.filter(r => r.type === 'tool' && r.success === false);
+    if (failed.length && rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
+        && !r.active && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined
+        && !desktopPaused(r) && r.success !== undefined))) {
+        // A stale reference sent no input. Fold only a verified retry of
+        // that same menu, leaving every attempt in the expanded log.
+        const menu = notepadMenu(desktopArgs(failed[0].detail));
+        if (menu) {
+            const clicks = rows.filter(r => r.type === 'tool' && desktopOperation(r.detail) === '_click');
+            const retry = clicks[clicks.length - 1];
+            if (retry?.success && (retry.count ?? 1) === 1
+                && (retry.desktopObservation === 'expanded' || retry.desktopObservation === 'collapsed')
+                && clicks.length === failed.length + 1 && rows.every(row => {
+                    if (row.type === 'thinking') return true;
+                    const args = desktopArgs(row.detail);
+                    if (args.operation === 'click') return notepadMenu(args) === menu && (row === retry
+                        || (row.success === false && !!row.result?.endsWith('The visual label changed or moved. Find it again.')));
+                    return row.success && (args.operation === 'find' ? knownApp(args.query) === 'Notepad'
+                        : args.operation === 'controls' && knownApp(args.app) === 'Notepad');
+                })) return toolRowText(retry, t);
+        }
+        // A refused route followed by read-only discovery is still one
+        // unfinished task. Keep individual attempts in the expanded log.
+        const route = desktopRoute(failed[0].detail);
+        if (route && desktopArgs(failed[0].detail).operation === 'navigate'
+            && rows.every(row => {
+                if (row.type === 'thinking') return true;
+                const { operation } = desktopArgs(row.detail);
+                return operation === 'find' || operation === 'controls'
+                    || (operation === 'navigate' && row.success === false && desktopRoute(row.detail) === route);
+            })) return t('activity.desktopStepsUnconfirmed') + ' · ' + route;
+        let last: MessageKey | undefined;
+        let verified: MessageKey | undefined;
+        for (const row of rows) {
+            if (row.type !== 'tool') continue;
+            last = flightSummary(row, last);
+            verified = undefined;
+            if (!last || (row.success === false && last !== 'activity.flightGrid'
+                && last !== 'activity.flightDepartureChanged' && last !== 'activity.flightReturnChanged')) break;
+            // After a rejected date click the final read can verify the listing.
+            // It cannot establish that the attempted change succeeded.
+            if (row.success && last === 'activity.flightCheck' && row.desktopObservation === 'search')
+                verified = 'activity.flightCheck';
+            if (row.success && last === 'activity.flightGrid' && row.desktopObservation === 'prices')
+                verified = 'activity.flightGrid';
+            if (row.success && last === 'activity.flightPending' && row.desktopObservation === 'pending')
+                verified = 'activity.flightPending';
+        }
+        const summary = verified;
+        if (summary)
+            return t.compose(say => say('activity.someFailed', {
+                text: say(summary), n: failed.reduce((n, r) => n + (r.count ?? 1), 0),
+            }));
+    }
+    // A single completed task gets one headline. Preserve the regular breakdown
+    // if anything failed, was interrupted or came from an unrelated operation.
+    if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
+        && !r.active && r.success === true && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined))) {
+        let last: MessageKey | undefined;
+        let compared = false;
+        for (const row of rows) {
+            if (row.type !== 'tool') continue;
+            last = flightSummary(row, last);
+            if (!last) break;
+            // Returning to one of the two trips is part of the comparison.
+            // A fresh arrow lookup can separate the two clicks.
+            if (last === 'activity.flightCompared') compared = true;
+            else if (last !== 'activity.flightCheck' && last !== 'activity.flightDepartureChanged'
+                && last !== 'activity.flightReturnChanged') compared = false;
+        }
+        if (compared && (last === 'activity.flightDepartureChanged' || last === 'activity.flightReturnChanged'))
+            return t('activity.flightCompared');
+        if (last) return t(last);
+        const reads = rows.filter(r => r.type === 'tool');
+        // Fold discovery and checks around one confirmed change in the same app.
+        const section = reads.find(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed');
+        if (section && (section.count ?? 1) === 1) {
+            const app = desktopAppName(section.detail ?? '');
+            const changeIndex = reads.indexOf(section);
+            if (app && reads.every((row, index) => {
+                const args = desktopArgs(row.detail);
+                if (row === section) return args.operation === 'click' || args.operation === (section.desktopObservation === 'expanded' ? 'expand' : 'collapse');
+                if (row.reusedWindow && args.operation === 'open') return knownApp(args.query) === app;
+                if (args.operation === 'find' && args.query === 'running')
+                    return index < changeIndex;
+                return args.operation === 'find' ? knownApp(args.query) === app
+                    : args.operation === 'controls' && knownApp(args.app) === app;
+            })) return toolRowText(section, t);
+        }
+        const lastRead = reads[reads.length - 1];
+        if (lastRead?.windowRegion != null) {
+            const app = knownApp(desktopArgs(lastRead.detail).app);
+            const discovery = reads.slice(0, -1).every(row => {
+                const args = desktopArgs(row.detail);
+                return args.operation === 'find' && knownApp(args.query) === app;
+            });
+            const match = discovery && visualMatchLabel(lastRead, t);
+            if (match) return match;
+        }
+        const settings = settingsOutcomes(reads);
+        if (settings) rows = settings;
+        else if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
+            && reads.every(r => desktopOperation(r.detail) === '_controls' && !flightSummary(r))) {
+            const app = desktopAppName(reads[0].detail ?? '');
+            if (app && reads.every(r => desktopAppName(r.detail ?? '') === app))
+                return t('activity.desktopChecked', { app });
+        }
+    }
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
@@ -510,7 +1523,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             notSaved.set(row.tool, (notSaved.get(row.tool) ?? 0) + (row.count ?? 1));
             continue;
         }
-        if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
+        if (desktopPaused(row)) label = ref('activity.desktopPaused');
+        else if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');
@@ -536,6 +1550,19 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         }
         else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n, tool: failedLabel ? row.tool : undefined });
     }
+    // A setup failure plus two reads used to push the actual click into
+    // "and 2 more". Keep the click visible without hiding a failed step.
+    const click = kinds.findIndex(k => k.label.ref === 'activity.desktop_click.done');
+    if (click >= SUMMARY_KINDS) {
+        for (let i = SUMMARY_KINDS - 1; i >= 0; --i) {
+            const entry = kinds[i];
+            if (entry.failures || !['activity.desktop_find.done', 'activity.desktopLookedFor', 'activity.desktop_controls.done',
+                'activity.desktopChecked'].includes(entry.label.ref)) continue;
+            const [read] = kinds.splice(i, 1);
+            kinds.splice(click, 0, read);
+            break;
+        }
+    }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => {
         if (kinds.length === 0) return sayIn('activity.thoughtThrough');
@@ -544,7 +1571,10 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             const shown = k.allFailed && k.failedLabel ? k.failedLabel : k.label;
             const label = sayIn(shown.ref, shown.params);
             const text = i === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1);
-            const counted = k.count > 1 ? `${text} ×${k.count}` : text;
+            // Rejected click requests never moved the pointer.
+            const count = k.label.ref === 'activity.desktop_click.done' && !k.allFailed
+                ? k.count - k.failures : k.count;
+            const counted = count > 1 ? `${text} ×${count}` : text;
             // "Ran command ×3" over one that failed would hide the failure.
             const some = k.failedLabel && !k.allFailed && k.failures > 0;
             const withFailures = some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;

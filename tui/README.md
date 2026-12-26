@@ -152,6 +152,19 @@ instead, and says so in the chat.
 
 Full command reference: <https://amd-gaia.ai/docs/reference/cli>
 
+## Voice in chat
+
+Type `/dictate` and wait for **Listening** before speaking. Press Enter to
+stop recording or Esc to discard it. Review the draft, edit it if needed,
+then press Enter to send. Desktop requests use the same permissions as typed
+messages. Recordings that reach 60 seconds are discarded with a warning.
+
+For an existing recording, use `/dictate "path to recording.wav"` with up to
+one minute of 16 kHz mono 16-bit PCM. Both paths use GAIA Core and the
+installed local Whisper model through Lemonade. Only the submitted text goes
+to the selected chat model. Use `/voice auto on` for spoken replies or
+`/read-aloud` for the last answer.
+
 ## Running on gateway-hosted models
 
 Type `/gateway` in chat to connect the AMD LLM gateway — larger on-prem

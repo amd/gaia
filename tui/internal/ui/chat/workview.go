@@ -80,10 +80,12 @@ var (
 
 // workEntry is one bullet.
 type workEntry struct {
-	kind  string // "say", "act", "stage", "fold"
-	text  string
-	items []ActivityItem
-	src   int
+	desktopSummary string
+	supersededWait bool
+	kind           string // "say", "act", "stage", "fold"
+	text           string
+	items          []ActivityItem
+	src            int
 }
 
 // headline is what an action leads with, and where that came from.
@@ -165,10 +167,335 @@ func isOpen(it ActivityItem) bool {
 	return isStep(it) && !it.Done && !approvalDeclined(it.Approval)
 }
 
+// While Chrome paints prices, a model may narrate and recheck the same
+// loading grid. Keep a single outcome under the original action. Ctrl+O
+// rebuilds from the raw log, including every intervening note and read.
+func foldPendingGrid(out []workEntry, it ActivityItem) ([]workEntry, bool) {
+	if it.Tool != "pc_app" || it.Call.Category != "desktop-read" || it.Call.Derived != "Check the date grid" ||
+		it.Detail != "Waiting for calendar prices" || !it.Done || failedItem(it) || it.Approval != "" || len(it.Helpers) != 0 {
+		return out, false
+	}
+	i := len(out) - 1
+	if i >= 0 && out[i].kind == "say" {
+		note := strings.ToLower(out[i].text)
+		if !strings.Contains(note, "loading") || strings.ContainsAny(note, "0123456789?") {
+			return out, false
+		}
+		i--
+	}
+	if i < 0 || out[i].kind != "act" {
+		return out, false
+	}
+	items := out[i].items
+	last := items[len(items)-1]
+	if last.Tool != it.Tool || last.Detail != it.Detail || !last.Done || failedItem(last) ||
+		last.Approval != "" || len(last.Helpers) != 0 {
+		return out, false
+	}
+	out[i].items = append(items, it)
+	return out[:i+1], true
+}
+
+// Fold only a complete read/change/read sequence. Keep the calls for timing
+// and leave the expanded log, approvals, failures and distinct changes intact.
+func foldSectionChecks(entries []workEntry) []workEntry {
+	if len(entries) < 3 {
+		return entries
+	}
+	window := entries[len(entries)-3:]
+	for _, e := range window {
+		if e.kind != "act" || e.src != headDerived || len(e.items) != 1 {
+			return entries
+		}
+		it := e.items[0]
+		if it.Tool != "pc_app" || !it.Done || failedItem(it) || it.Approval != "" || it.DesktopPaused ||
+			it.DesktopUnconfirmed || len(it.Helpers) != 0 {
+			return entries
+		}
+	}
+	before, change, after := window[0].items[0], window[1].items[0], window[2].items[0]
+	if before.Call.Category != "desktop-read" || after.Call.Category != "desktop-read" ||
+		before.Detail != "" || after.Detail != "" || before.Call.Derived != after.Call.Derived ||
+		!strings.HasPrefix(before.Call.Derived, "Read ") {
+		return entries
+	}
+	app := strings.TrimPrefix(before.Call.Derived, "Read ")
+	var summary string
+	switch {
+	case change.Call.Derived == "Expand section in "+app && change.Detail == "Section expanded":
+		summary = "Expanded a section in " + app
+	case change.Call.Derived == "Collapse section in "+app && change.Detail == "Section collapsed":
+		summary = "Collapsed a section in " + app
+	default:
+		return entries
+	}
+	window[0].desktopSummary = summary
+	window[0].items = []ActivityItem{before, change, after}
+	return entries[:len(entries)-2]
+}
+
+// Keep a model's short planning preamble in Ctrl+O when the next
+// desktop lookup identifies the same app. Keep questions and findings visible.
+func lookupPreamble(text, app string) bool {
+	if app == "" || len(text) > 180 {
+		return false
+	}
+	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(text)), ".")
+	if !strings.HasPrefix(s, "i'll help you ") && !strings.HasPrefix(s, "i’ll help you ") {
+		return false
+	}
+	intro, next, ok := strings.Cut(s, ". let me first ")
+	return ok && strings.Contains(intro, strings.ToLower(app)) &&
+		(strings.HasPrefix(next, "find ") || strings.HasPrefix(next, "locate ")) &&
+		!strings.ContainsAny(intro+next, ".!?;:\n0123456789") && !strings.Contains(s, " but ")
+}
+
+func clickAnnouncement(text string) bool {
+	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(text)), ".")
+	return (strings.HasPrefix(s, "i'll click ") || strings.HasPrefix(s, "i’ll click ")) &&
+		!strings.ContainsAny(s, ".!?;:\n") && !strings.Contains(s, " and ")
+}
+
+func targetOutcome(it ActivityItem) string {
+	app := computerApp(it.Call.desktopTarget)
+	if app == "" {
+		app = "the app"
+	}
+	if tab := it.Call.desktopTab; tab != "" {
+		switch {
+		case it.Detail == "Already selected":
+			return "Checked " + app + " · " + tab
+		case it.Detail == "Selection verified", strings.HasPrefix(it.Detail, "Clicked · "):
+			return "Clicked in " + app + " · " + tab
+		}
+	}
+	switch {
+	case it.Detail == "Already selected":
+		return "Checked " + app + " · already selected"
+	case it.Detail == "Selection verified":
+		return "Clicked in " + app + " · selection verified"
+	case strings.HasPrefix(it.Detail, "Clicked · "):
+		return "Clicked in " + app + strings.TrimPrefix(it.Detail, "Clicked")
+	}
+	return ""
+}
+
+func settledDesktopStep(it ActivityItem) bool {
+	return it.Tool == "pc_app" && it.Done && !failedItem(it) && approvalClass(it.Approval) == "" &&
+		!it.DesktopPaused && !it.DesktopUnconfirmed && len(it.Helpers) == 0
+}
+
+// Keep the complete log for expansion and timing. Only summarize an
+// uninterrupted single click with image evidence and a later screen read.
+func foldImageClick(entries []workEntry) []workEntry {
+	var calls []ActivityItem
+	var target string
+	located, clicked, checked := false, false, false
+	for _, entry := range entries {
+		if entry.kind != "act" || entry.src != headDerived || entry.desktopSummary != "" {
+			return entries
+		}
+		for _, it := range entry.items {
+			if !settledDesktopStep(it) {
+				return entries
+			}
+			key := it.Call.desktopTarget
+			if key == "" || (target != "" && key != target) {
+				return entries
+			}
+			target = key
+			match := strings.HasPrefix(it.Detail, "Window match · ")
+			if it.Detail != "" && !(it.Call.desktopStep == "image" && match) {
+				return entries
+			}
+			switch it.Call.desktopStep {
+			case "find":
+				if len(calls) != 0 {
+					return entries
+				}
+			case "controls":
+				if !clicked {
+					located = false
+				}
+			case "image":
+				if clicked {
+					checked = true
+				} else {
+					located = match
+				}
+			case "click":
+				if !located || clicked {
+					return entries
+				}
+				clicked = true
+			default:
+				return entries
+			}
+			calls = append(calls, it)
+		}
+	}
+	if !checked {
+		return entries
+	}
+	summary := "Clicked and checked the screen"
+	if app := computerApp(target); app != "" {
+		summary = "Clicked in " + app + " and checked the screen"
+	}
+	return []workEntry{{kind: "act", src: headDerived, desktopSummary: summary, items: calls}}
+}
+
+// A completed read-click-read sequence is one task in compact mode.
+// Leave a leading lookup or launch and its permission receipt on a separate line.
+func foldControlClicks(entries []workEntry) []workEntry {
+	if len(entries) < 3 {
+		return entries
+	}
+	start := 0
+	if first := entries[0]; len(first.items) == 1 && first.items[0].Tool == "pc_app" {
+		switch first.items[0].Call.desktopStep {
+		case "find", "open", "launch":
+			start++
+		}
+	}
+	var calls []ActivityItem
+	var app string
+	clicks, read := 0, false
+	for _, entry := range entries[start:] {
+		if entry.kind != "act" || entry.src != headDerived || entry.desktopSummary != "" {
+			return entries
+		}
+		for _, it := range entry.items {
+			name := computerApp(it.Call.desktopTarget)
+			if !settledDesktopStep(it) || it.Detail != "" || name == "" || name == "Chrome" || (app != "" && name != app) {
+				return entries
+			}
+			app = name
+			switch it.Call.desktopStep {
+			case "controls":
+				read = true
+			case "click":
+				if !read {
+					return entries
+				}
+				clicks++
+				read = false
+			default:
+				return entries
+			}
+			calls = append(calls, it)
+		}
+	}
+	if !read || clicks == 0 {
+		return entries
+	}
+	summary := "Clicked in " + app + " and checked the window"
+	if clicks > 1 {
+		summary = fmt.Sprintf("Checked %s after %d clicks", app, clicks)
+	}
+	return append(entries[:start:start], workEntry{kind: "act", src: headDerived, desktopSummary: summary, items: calls})
+}
+
+// Summarize only an uninterrupted search in one recognized app. The
+// expanded view still shows the typed action, click and individual reads.
+func foldDesktopSearch(entries []workEntry) []workEntry {
+	var calls []ActivityItem
+	var app string
+	located, typed, submitted := false, false, false
+	for _, entry := range entries {
+		if entry.kind != "act" || entry.src != headDerived || entry.desktopSummary != "" {
+			return entries
+		}
+		for _, it := range entry.items {
+			name := computerApp(it.Call.desktopTarget)
+			if name == "" || (app != "" && app != name) || !settledDesktopStep(it) || it.Detail != "" {
+				return entries
+			}
+			app = name
+			switch it.Call.desktopStep {
+			case "open":
+				if len(calls) != 0 {
+					return entries
+				}
+			case "controls":
+				located = true
+			case "type":
+				if typed || !located {
+					return entries
+				}
+				typed, located = true, false
+			case "submit-search":
+				if !typed || submitted || !located {
+					return entries
+				}
+				submitted = true
+			default:
+				return entries
+			}
+			calls = append(calls, it)
+		}
+	}
+	if !submitted {
+		return entries
+	}
+	return []workEntry{{kind: "act", src: headDerived, desktopSummary: "Searched in " + app, items: calls}}
+}
+
+// A failed action must stay visible, but a sequence of empty OCR
+// lookups leading to a match only needs the final region in compact mode.
+func joinImageSearch(e workEntry, it ActivityItem, src int) bool {
+	if src != headDerived || e.src != src || e.kind != "act" || e.desktopSummary != "" || len(e.items) == 0 {
+		return false
+	}
+	last := e.items[len(e.items)-1]
+	if last.Call.desktopStep != "image" || it.Call.desktopStep != "image" || !settledDesktopStep(last) || !settledDesktopStep(it) {
+		return false
+	}
+	return last.Detail == "" && last.Call.desktopTarget != "" && last.Call.desktopTarget == it.Call.desktopTarget &&
+		(it.Detail == "" || strings.HasPrefix(it.Detail, "Window match · "))
+}
+
 // buildEntries turns the activity log into bullets. While the turn runs, the
 // open action is left out: the status line carries it. Once it is over
 // (finished), every step is a bullet — including one that never got a result,
 // which is often the one that explains how the turn ended.
+// Collapse planning chatter only around one completed insertion. Keep
+// questions, errors and unrelated actions visible, and all steps in Ctrl+O.
+func foldSlideInsertion(entries []workEntry) []workEntry {
+	if len(entries) < 4 {
+		return entries
+	}
+	expected := [...]string{"Find the Slide menu in Impress", "Open the Slide menu in Impress",
+		"Find New Slide in Impress", "Add a slide in Impress"}
+	var calls []ActivityItem
+	for _, e := range entries {
+		if len(calls) >= len(expected) {
+			return entries
+		}
+		if e.kind == "say" {
+			s := strings.ToLower(e.text)
+			if len(s) > 200 || strings.ContainsAny(s, "?\n0123456789") ||
+				!strings.Contains(s, "slide") || !(strings.Contains(s, "let me ") ||
+				strings.Contains(s, "i'll ") || strings.Contains(s, "i’ll ")) {
+				return entries
+			}
+			continue
+		}
+		if e.kind != "act" || len(e.items) != 1 || e.src != headDerived {
+			return entries
+		}
+		it := e.items[0]
+		if !settledDesktopStep(it) || it.Call.Derived != expected[len(calls)] ||
+			(it.Detail != "" && !(len(calls) == 1 && it.Detail == "Section expanded")) {
+			return entries
+		}
+		calls = append(calls, it)
+	}
+	if len(calls) != len(expected) {
+		return entries
+	}
+	return []workEntry{{kind: "act", src: headDerived, desktopSummary: "Added a slide in Impress", items: calls}}
+}
+
 func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 	items = settleFailures(items, finished)
 	live := -1
@@ -202,8 +529,38 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 			if i == live {
 				continue
 			}
+			if !expanded {
+				if folded, ok := foldPendingGrid(out, it); ok {
+					out = folded
+					continue
+				}
+			}
+			// A date lookup and a listing read can report the same loaded
+			// search. Keep both calls in details, with one outcome when folded.
+			if !expanded && it.Tool == "pc_app" && it.Call.Category == "desktop-read" &&
+				it.Done && it.Detail == "Flight results loaded" &&
+				(it.Call.Derived == "Read Chrome" || it.Call.Derived == "Check flight results") {
+				it.Call.Derived = it.Detail
+			}
+			if !expanded && it.Tool == "pc_app" && it.Call.desktopStep == "controls" {
+				if n := len(out); n > 0 && out[n-1].kind == "say" && lookupPreamble(out[n-1].text, computerApp(it.Call.desktopTarget)) {
+					out = out[:n-1]
+				}
+			}
+			// A click request can finish with a read. Describe only the
+			// worker receipt, keeping the original plan in expanded activity.
+			if !expanded && it.Tool == "pc_app" && it.Call.desktopStep == "aim" {
+				if n := len(out); n > 0 && out[n-1].kind == "say" && clickAnnouncement(out[n-1].text) {
+					out = out[:n-1]
+				}
+				if settledDesktopStep(it) && it.Success != nil && *it.Success {
+					if outcome := targetOutcome(it); outcome != "" {
+						it.Call.Derived, it.Detail = outcome, ""
+					}
+				}
+			}
 			head, src := headline(it)
-			if n := len(out); n > 0 && canJoin(out[n-1], it, head, src) {
+			if n := len(out); n > 0 && ((!expanded && joinImageSearch(out[n-1], it, src)) || canJoin(out[n-1], it, head, src)) {
 				out[n-1].items = append(out[n-1].items, it)
 				continue
 			}
@@ -218,7 +575,29 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 				}
 			}
 			out = append(out, workEntry{kind: "act", text: head, items: []ActivityItem{it}, src: src})
+			if finished && !expanded && it.Tool == "pc_app" && it.Call.Category == "desktop-read" {
+				out = foldSectionChecks(out)
+			}
 		}
+	}
+	// Keep every click, but show a transient wait only under the latest
+	// desktop action. An ended turn is no longer waiting for the website.
+	if !expanded {
+		stale := finished
+		for i := len(out) - 1; i >= 0; i-- {
+			if out[i].kind != "act" {
+				continue
+			}
+			calls := out[i].items
+			last := calls[len(calls)-1]
+			if last.Tool == "pc_app" && last.Done {
+				out[i].supersededWait = stale && last.Detail == "Waiting for calendar prices"
+				stale = true
+			}
+		}
+	}
+	if finished && !expanded {
+		return foldImageClick(foldDesktopSearch(foldControlClicks(foldSlideInsertion(out))))
 	}
 	return out
 }
@@ -227,7 +606,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 // bullet: the retry after it is a new event, and folding it in would hide that
 // anything went wrong.
 func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
-	if e.kind != "act" || e.src != src {
+	if e.kind != "act" || e.src != src || e.desktopSummary != "" {
 		return false
 	}
 	last := e.items[len(e.items)-1]
@@ -240,6 +619,27 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 	}
 	if approvalClass(last.Approval) != approvalClass(it.Approval) {
 		return false
+	}
+	if last.Tool == "pc_app" || it.Tool == "pc_app" {
+		// Unrecognized apps share the same generic headline. Fold only
+		// adjacent reads of the same nonempty target without extra detail.
+		if last.Call.Category == "desktop" && it.Call.Category == "desktop" &&
+			last.Call.desktopStep == "controls" && it.Call.desktopStep == "controls" {
+			return settledDesktopStep(last) && settledDesktopStep(it) && head == e.text &&
+				it.Call.desktopTarget != "" && last.Call.desktopTarget == it.Call.desktopTarget &&
+				last.Detail == "" && it.Detail == ""
+		}
+		if last.Call.desktopStep == "image" || it.Call.desktopStep == "image" {
+			return false // joinImageSearch keeps expanded image observations separate
+		}
+		return last.Tool == it.Tool && it.Call.Category == "desktop-read" &&
+			last.Call.Category == it.Call.Category && !failedItem(it) &&
+			it.Approval == "" && last.Approval == "" && head == e.text && last.Call.Derived == it.Call.Derived
+	}
+	if verb := computerVerb(it.Tool); verb != "" || computerVerb(last.Tool) != "" {
+		// Repeated observations may fold, separate changes must stay visible.
+		return (verb == "pc_find" || verb == "pc_get") && last.Tool == it.Tool && e.text == head &&
+			last.Call.Derived == it.Call.Derived && !failedItem(it) && last.Detail == it.Detail
 	}
 	if src != headDerived {
 		return e.text == head
@@ -259,10 +659,23 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 // entryText is the bullet's headline as shown: a run of derived calls of one
 // kind is counted ("Read 3 files"), and a described one repeated says so.
 func entryText(e workEntry) string {
+	if e.desktopSummary != "" {
+		return e.desktopSummary
+	}
 	n := len(e.items)
 	if n > 1 {
 		text := e.text
+		if e.items[0].Call.desktopStep == "image" && e.items[0].Tool == "pc_app" {
+			return text
+		}
+		if e.items[0].Tool == "pc_app" && e.items[0].Detail == "Waiting for calendar prices" &&
+			e.items[n-1].Call.Category == "desktop-read" && e.items[n-1].Detail == e.items[0].Detail {
+			return text
+		}
 		if e.src == headDerived {
+			if e.items[0].Tool == "pc_app" && text == "Flight results loaded" {
+				return text
+			}
 			if s := groupSummary(categoryOfItem(e.items[0]), n, e.items); s != "" {
 				return s
 			}
@@ -278,7 +691,7 @@ func entryText(e workEntry) string {
 	return e.text
 }
 
-// entryElapsed is wall time from the first call's start to the last one's end.
+// entryElapsed is active time from the first call's start to the last one's end.
 func entryElapsed(e workEntry) time.Duration {
 	if len(e.items) == 0 {
 		return 0
@@ -356,6 +769,13 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	last := e.items[len(e.items)-1]
 
 	suffix := ""
+	if last.DesktopUnconfirmed && !approvalDeclined(last.Approval) {
+		state = "unconfirmed"
+		suffix = " · change not verified"
+	} else if last.DesktopPaused && !approvalDeclined(last.Approval) {
+		state = "paused"
+		suffix = " · paused"
+	}
 	if d := entryElapsed(e); d >= time.Second && state != "live" {
 		suffix += " · " + humanDuration(d)
 	}
@@ -373,7 +793,7 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	switch state {
 	case "fail":
 		dot = dotFailStyle
-	case "calm", "live", "open":
+	case "calm", "live", "open", "paused", "unconfirmed":
 		dot = dotLiveStyle
 	}
 	// The repeat count rides through the cut, so a long headline keeps its "x14".
@@ -406,7 +826,7 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 		details = append([]string{what}, details...)
 	}
 	outcome := ""
-	if state == "ok" {
+	if state == "ok" && !e.supersededWait {
 		if out := conciseDetail(last.Detail); out != "" && !strings.EqualFold(out, entryText(e)) && !rawDump(out) {
 			outcome = out
 			details = append(details, out)
@@ -521,6 +941,20 @@ func failureLine(it ActivityItem, standing bool) string {
 	if !standing && it.Recovery != "" {
 		return calmDetail(it.Detail, it.Recovery)
 	}
+	// Keep diagnostic addresses and tool names in the expanded view.
+	if it.Tool == "pc_app" {
+		switch {
+		case strings.Contains(it.Detail, "Did not click: another window is in front"):
+			return glyphFail + " Window obscured or out of focus · no click"
+		case strings.Contains(it.Detail, "The window image changed size. Find the target again."):
+			return glyphFail + " Window resized · no click"
+		case strings.Contains(it.Detail, "The visual label changed or moved. Find it again."),
+			strings.Contains(it.Detail, "The control moved during the preview. Did not click."),
+			strings.Contains(it.Detail, "The window moved during capture. Did not click."),
+			strings.Contains(it.Detail, "The window moved after the preview. Did not click."):
+			return glyphFail + " Target position unverified · no click"
+		}
+	}
 	return glyphFail + " " + calmDetail(it.Detail, "failed")
 }
 
@@ -533,15 +967,18 @@ func (m ChatModel) renderActExpanded(e workEntry, recovered bool, width int) []s
 		if label == "" {
 			label = clean(it.Content)
 		}
-		meta := timing(it, true)
-		if a := clean(it.Approval); a != "" {
-			meta += " · " + a
-		}
 		// A single call is already named by its bullet; say only what is new.
-		if len(e.items) == 1 && label == e.text {
+		single := len(e.items) == 1 && label == e.text
+		meta := timing(it, !single)
+		if single {
 			label = ""
-			meta = strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(meta, " ·")), "(")
-			meta = strings.TrimSuffix(meta, ")")
+			meta = strings.TrimSuffix(strings.TrimPrefix(meta, " ("), ")")
+		}
+		if a := clean(it.Approval); a != "" {
+			if label != "" || meta != "" {
+				meta += " · "
+			}
+			meta += a
 		}
 		if row := strings.TrimSpace(label + meta); row != "" {
 			lines = append(lines, "    "+detailStyle.Render(glyphDetail+" "+truncateRunes(row, width-4)))

@@ -5,6 +5,8 @@
 // `script` argument: a list of steps the server plays out on stdout before (or
 // instead of) answering, such as garbage lines, huge lines, progress with the
 // right or the wrong token, stale replies, sleeps, or hanging until cancelled.
+// `elicit` sends an elicitation/create, `await_answer` reads the client's reply to
+// it, and `reply_answers` answers the call with every reply read so far.
 //
 // Usage: mcp_hostile_server [log-file]
 // Every line the server reads is appended to the log file, flushed at once, and
@@ -14,6 +16,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -42,6 +45,7 @@ namespace {
 
 std::ofstream logFile;
 std::string self;  // this program, to start a grandchild from
+json answers = json::array();  // the client's replies to `elicit` steps, in the order read
 
 void logLine(const std::string& line) {
     if (!logFile.is_open()) return;
@@ -98,6 +102,19 @@ void play(const json& id, const json& token, const json& script) {
                 emit(json{{"jsonrpc", "2.0"}, {"method", "notifications/progress"}, {"params", params}});
             } else if (step.contains("stale")) {
                 emit(reply(step["stale"], {{"stale", true}}));
+            } else if (step.contains("elicit")) {
+                const json& e = step["elicit"];
+                json request = {{"jsonrpc", "2.0"},
+                                {"id", e.value("id", json("q-1"))},
+                                {"method", "elicitation/create"}};
+                if (e.contains("params")) request["params"] = e["params"];
+                emit(request);
+            } else if (step.contains("await_answer")) {
+                std::string answer;
+                if (!readLine(answer)) std::exit(0);
+                answers.push_back(json::parse(answer, nullptr, false));
+            } else if (step.contains("reply_answers")) {
+                emit(reply(id, {{"answers", answers}}));
             } else if (step.contains("server_request")) {
                 emit(json{{"jsonrpc", "2.0"}, {"id", step["server_request"]}, {"method", "roots/list"}});
             } else if (step.contains("sleep_ms")) {
@@ -166,6 +183,15 @@ int main(int argc, char** argv) {
                             {"capabilities", {{"tools", json::object()}}},
                             {"serverInfo", {{"name", "hostile"}}}}));
         } else if (method == "tools/list") {
+            // HOSTILE_ASK_ON_LIST: a question outside any tool call, whose answer is read (and logged) first.
+            if (std::getenv("HOSTILE_ASK_ON_LIST") != nullptr) {
+                emit(json{{"jsonrpc", "2.0"},
+                          {"id", "list-q"},
+                          {"method", "elicitation/create"},
+                          {"params", {{"message", "Allow?"}, {"requestedSchema", {{"type", "object"}}}}}});
+                std::string answer;
+                if (!readLine(answer)) return 0;
+            }
             emit(reply(id, {{"tools", json::array({{{"name", "get_script"},
                                                     {"description", "Plays a script"},
                                                     {"inputSchema", {{"type", "object"}}},
@@ -174,6 +200,7 @@ int main(int argc, char** argv) {
             const json meta = params.value("_meta", json::object());
             const json token = meta.is_object() ? meta.value("progressToken", json()) : json();
             const json arguments = params.value("arguments", json::object());
+            answers = json::array();
             play(id, token, arguments.value("script", json::array({{{"reply", {{"echo", arguments}}}}})));
         } else {
             emit(json{{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", -32601}, {"message", "no " + method}}}});

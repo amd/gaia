@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Tuple, TypeGuard
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
@@ -48,6 +48,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.base.tool_outcome import tool_result_dict
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
@@ -66,6 +67,7 @@ from gaia.ui.event_narration import (
     unasked_notice,
 )
 from gaia.ui.sidecar.native_tools import (
+    DESKTOP_CHAT_SCOPE,
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
@@ -303,6 +305,77 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
+def _step_count(value: Any) -> bool:
+    """A JSON boolean must never count as one completed step."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
+    """A delivered gaiacpp connector reply may report an unmet condition."""
+    prefix = "mcp_gaia-computer_"
+    if not tool.startswith(prefix):
+        return None
+    verb = tool[len(prefix) :]
+    if verb not in {"pc_wait", "pc_act", "pc_set", "pc_restore", "pc_batch"}:
+        return None
+    envelope = tool_result_dict(data)
+    if envelope is None:
+        return False, "Desktop action failed"
+    if tool_result_failed(envelope):
+        return None  # Keep the original transport error or denial.
+    receipt = tool_result_dict(envelope.get("content", envelope))
+    if receipt is None or tool_result_failed(receipt) or receipt.get("error"):
+        return False, "Desktop action failed"
+    if verb == "pc_wait":
+        met = receipt.get("met") is True
+        return met, "Condition met" if met else "Condition not met"
+    if verb != "pc_batch":
+        confirmed = receipt.get("confirmed") is True
+        return confirmed, "Change confirmed" if confirmed else "Change not confirmed"
+
+    done, total = receipt.get("completed"), receipt.get("of")
+    if (
+        not _step_count(done)
+        or not _step_count(total)
+        or not 0 <= done <= total
+        or total < 1
+    ):
+        return False, "Steps not confirmed"
+    stopped = receipt.get("stopped_at")
+    if stopped is not None and (
+        not _step_count(stopped) or stopped != done + 1 or stopped > total
+    ):
+        return False, "Steps not confirmed"
+    if done < total:
+        steps = receipt.get("results")
+        if (
+            total == 1
+            and isinstance(steps, list)
+            and len(steps) == 1
+            and isinstance(steps[0], dict)
+            and steps[0].get("do") == "wait"
+            and steps[0].get("met") is False
+        ):
+            return False, "Condition not met"
+        return False, f"Stopped after {done} of {total} steps"
+    # Older servers counted expired waits and partial restores as completed.
+    if "results" in receipt:
+        steps = receipt["results"]
+        if (
+            not isinstance(steps, list)
+            or len(steps) != total
+            or any(
+                not isinstance(step, dict)
+                or step.get("error")
+                or step.get("met", True) is not True
+                or step.get("confirmed", True) is not True
+                for step in steps
+            )
+        ):
+            return False, "Steps not confirmed"
+    return True, "Completed 1 step" if total == 1 else f"Completed {total} steps"
+
+
 def _derive_success(data: Any) -> bool:
     """Whether the tool worked, by the same rule the in-process handler uses."""
     if _is_summary_view(data) and isinstance(data.get("success"), bool):
@@ -511,6 +584,13 @@ def _dispatch_one(
             if not (isinstance(rerun_question, str) and rerun_question.strip()):
                 rerun_question = None
             offered = str(event.get("always_scope") or "")
+            # Only the desktop card can grant control for this chat. A connector
+            # question or a request after a decline carries no such offer.
+            desktop_grant = tool == "pc_app" and offered == DESKTOP_CHAT_SCOPE
+            if not desktop_grant and (
+                tool == "pc_app" or offered == DESKTOP_CHAT_SCOPE
+            ):
+                offered = ""
             # Reading a folder's files for this chat is the one lasting answer to a folder card.
             fresh_consent = tool in _FRESH_CONSENT_TOOLS and not (
                 tool == PATH_ACCESS_PROMPT_TOOL and is_chat_only_scope(offered)
@@ -536,12 +616,14 @@ def _dispatch_one(
                 if offers_always
                 and not fresh_consent
                 and rerun_question is None
-                and event.get("needs_person") is not True
+                and (desktop_grant or event.get("needs_person") is not True)
                 else ""
             )
             # The wider answer beside "new files in <folder>" on the same card.
             changes_scope = (
-                str(event.get("changes_scope") or "") if always_scope else ""
+                str(event.get("changes_scope") or "")
+                if always_scope and not desktop_grant
+                else ""
             )
             event_args = event.get("args")
             opens: List[Any] = []
@@ -579,7 +661,12 @@ def _dispatch_one(
                 request["risk"] = str(event["risk"])
             if rerun_question is not None:
                 request["rerun_question"] = rerun_question
-            if event.get("needs_person") is True or rerun_question is not None:
+            # Older sidecars sent the action without the person-only flag.
+            if (
+                tool in {"pc_app", "connector_question"}
+                or event.get("needs_person") is True
+                or rerun_question is not None
+            ):
                 request["needs_person"] = True
             if event.get("tool_label"):
                 sent = str(event["tool_label"])
@@ -836,13 +923,18 @@ def _dispatch_one(
         handler.relay_sensitive_memory = False
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
-        success = _derive_success(data)
+        outcome = _computer_outcome(ran_tool, data)
+        success = outcome[0] if outcome else _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(ran_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": (
+                outcome[1]
+                if outcome
+                else native_result_summary(ran_tool, data)
+                or _derive_summary(tool, data, profile)
+            ),
             "success": success,
             "data": data if data is not None else {},
         }
@@ -851,6 +943,13 @@ def _dispatch_one(
             out["narration"] = finished
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
+            # The full turn still includes the decision. Keep time spent at
+            # the permission card separate from desktop worker latency.
+            wait = getattr(handler, "desktop_wait_ms", 0.0)
+            if tool == "pc_app" and isinstance(wait, (int, float)) and wait > 0:
+                wait = min(latency_ms, round(wait, 1))
+                out["permission_wait_ms"] = wait
+                latency_ms = round(latency_ms - wait, 1)
             out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
@@ -1160,6 +1259,7 @@ def relay_query(
     max_steps: Optional[int] = None,
     read_timeout: float = 300.0,
     full_access: Optional[bool] = None,
+    scheduled_desktop: bool = False,
     workspace_folders: Optional[List[str]] = None,
     profile: RelayProfile = GAIA_PROFILE,
     session_id: Optional[str] = None,
@@ -1295,6 +1395,13 @@ def relay_query(
         "context": context,
         "can_answer_questions": getattr(handler, "background_mode", False) is not True,
     }
+    if scheduled_desktop:
+        if session_id or not handler.background_mode or full_access:
+            raise ValueError("Desktop schedules require a fresh background run.")
+        if proxy.capabilities().get("scheduled_desktop") is not True:
+            raise RuntimeError("Update gaiacpp to use desktop control in schedules.")
+        body["scheduled_desktop"] = True
+        body["can_answer_questions"] = False
     if model_id:
         body["model"] = model_id
     if max_steps is not None:

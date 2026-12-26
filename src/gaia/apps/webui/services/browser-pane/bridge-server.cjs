@@ -472,7 +472,7 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
 }
 
 /** The codes terminal-manager.cjs raises, passed on as they are. */
-const TERMINAL_CODES = new Set(["bad_request", "internal", "no_such_run", "secret_prompt", "terminal_busy", "terminal_off"]);
+const TERMINAL_CODES = new Set(["bad_request", "internal", "no_such_run", "person_only", "secret_prompt", "terminal_busy", "terminal_off"]);
 
 // ── Server ──────────────────────────────────────────────────────────────
 

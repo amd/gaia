@@ -662,6 +662,33 @@ class TestConfirmEverywhereRelayed:
         assert self._answer(client, relayed).status_code == 200
         assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
 
+    @pytest.mark.parametrize("needs_person", [True, False])
+    def test_desktop_access_stays_in_this_chat(self, client, relayed, needs_person):
+        card = self._files_card(
+            relayed,
+            action="pc_app",
+            args={"operation": "controls", "app": "Clock"},
+            always_scope="pc_app:desktop",
+            needs_person=needs_person,
+            prompt_context={},
+        )
+        assert card["always_scope"] == "pc_app:desktop"
+        assert "changes_scope" not in card
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        assert self._answer(client, relayed).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
+        assert not saved_grants.saved()
+
+    @pytest.mark.parametrize(
+        "action,scope",
+        [("pc_app", "all"), ("pc_app", ""), ("connector_question", "pc_app:desktop")],
+    )
+    def test_no_invented_desktop_grant(self, relayed, action, scope):
+        card = self._files_card(
+            relayed, action=action, args={}, always_scope=scope, needs_person=True
+        )
+        assert "always_scope" not in card
+
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(
             "/api/chat/confirm-tool",

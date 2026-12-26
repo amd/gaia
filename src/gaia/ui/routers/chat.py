@@ -137,6 +137,9 @@ async def send_message(
     request.agent_type = flagship_only(http_request, request.agent_type, stored)
     if problem := eval_provider_problem(request.agent_type or stored):
         raise HTTPException(status_code=400, detail=problem)
+    from .computer_use import apply_pending_restart
+
+    await apply_pending_restart()
     if not request.stream:
         refuse_unstreamed_sidecar_chat(request.agent_type, stored=stored)
     if request.replace_from is not None:
@@ -616,7 +619,11 @@ async def _confirm_relayed_tool(
 
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.sidecar import grants as relayed_grants
-    from gaia.ui.sidecar.native_tools import is_changes_scope, is_chat_only_scope
+    from gaia.ui.sidecar.native_tools import (
+        DESKTOP_CHAT_SCOPE,
+        is_changes_scope,
+        is_chat_only_scope,
+    )
 
     always = request.always and request.approved
     changes = always and request.changes
@@ -638,7 +645,9 @@ async def _confirm_relayed_tool(
         raise HTTPException(
             status_code=409,
             detail=(
-                "This answer opens a folder outside the chat's own, so it can be "
+                "Desktop control is available only for this chat."
+                if scope == DESKTOP_CHAT_SCOPE
+                else "This answer opens a folder outside the chat's own, so it can be "
                 "allowed for this chat but not kept for every chat."
             ),
         )

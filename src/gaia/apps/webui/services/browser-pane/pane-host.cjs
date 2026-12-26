@@ -1890,6 +1890,24 @@ class PaneHost {
           const baseCtx = input.context(tab.cdp, stop);
           const ctx = {
             ...baseCtx,
+            pointer: tab.cdp.pointer,
+            preview: async (x, y, label) => {
+              // No agent input is dispatched during a glide. A user gesture wins.
+              tab.dispatching = false;
+              tab.previewing = true;
+              const started = tab.userInputAt;
+              try {
+                const delay = await tab.cdp.pointer.command("move", x, y, label);
+                if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                if (started !== tab.userInputAt) {
+                  throw new BridgeError("user_active", "You took over the tab. No input was sent.");
+                }
+                this.requireAgentInput(tab);
+              } finally {
+                tab.previewing = false;
+                tab.dispatching = true;
+              }
+            },
             send: (method, params, sessionId) => {
               if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
                 this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
@@ -1918,7 +1936,7 @@ class PaneHost {
               : null,
           };
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
-          done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
+          done = await this.raceDialog(tab, acting, ACT_TIMEOUT_MS);
           // The page waits on the box, so the rest of this action must never land after it is answered.
           // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
           // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
@@ -1930,6 +1948,7 @@ class PaneHost {
             }
           }
         } catch (err) {
+          stop.reason = "The browser action was stopped. No more input will be sent.";
           if (err instanceof BridgeError) {
             if (err.code === "window_hidden") this.missedWhileHidden = true;
             throw err;
@@ -2014,14 +2033,16 @@ class PaneHost {
   }
 
   /** Waits on `work`, or on a box opening in `tab`, whichever comes first. */
-  async raceDialog(tab, work) {
+  async raceDialog(tab, work, actionTimeout = 0) {
     let opened;
     const shown = new Promise((resolve) => {
       opened = resolve;
     });
     tab.dialogWaiters.add(opened);
     try {
-      const first = await Promise.race([work.then((value) => ({ value, dialog: null })), shown.then((dialog) => ({ value: undefined, dialog }))]);
+      const race = Promise.race([work.then((value) => ({ value, dialog: null })), shown.then((dialog) => ({ value: undefined, dialog }))]);
+      // Time the whole race so a dialog also releases the timer immediately.
+      const first = await (actionTimeout ? withTimeout(race, actionTimeout, "Acting on the page") : race);
       // The page is waiting on the box, so `work` finishes only once it is answered.
       if (first.dialog) work.catch(() => {});
       return first;
@@ -2235,6 +2256,7 @@ class PaneHost {
 
   /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
   noteUserInput(tab) {
+    if (tab.cdp?.pointer) void tab.cdp.pointer.command("hide");
     tab.userInputAt = Date.now();
     tab.userTouchedSinceEval = true;
     if (tab.state.agentActing && tab.cursor) {
@@ -2473,7 +2495,7 @@ class PaneHost {
     tab.view = view;
     const suspendedForAuth = Boolean(initialUrl && isAuthHostUrl(initialUrl));
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
-    tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
+    tab.cursor = tab.cdp.pointer ? null : (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     // Each navigation can swap the page's renderer, and the new one starts asleep.
     const stayAwake = () => {
@@ -2671,6 +2693,10 @@ class PaneHost {
     wc.on("devtools-opened", update(() => { s.devToolsOpen = true; }));
     wc.on("devtools-closed", update(() => { s.devToolsOpen = false; }));
     wc.on("input-event", (_event, event) => {
+      if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove")) {
+        this.noteUserInput(tab);
+        return;
+      }
       if (!USER_INPUT.has(event.type)) return;
       if (this.isPassiveKeyEvent(tab, event)) return;
       this.noteGesture(tab);

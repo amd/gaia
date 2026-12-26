@@ -81,6 +81,7 @@ from .routers import artifacts as artifacts_router_mod
 from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
+from .routers import computer_use as computer_use_router_mod
 from .routers import connectors as connectors_router_mod
 from .routers import devices as devices_router_mod
 from .routers import documents as documents_router_mod
@@ -213,6 +214,9 @@ def lemonade_is_remote() -> bool:
 
 _SCHEDULED_AGENT = "gaia"
 _SCHEDULED_MAX_STEPS = 5
+# Opening, inspecting and clicking can use the ordinary limit before a
+# delayed grid has settled. Keep the same wall-clock timeout on both paths.
+_SCHEDULED_DESKTOP_MAX_STEPS = 12
 
 
 def _flagship_missing_message(registry) -> str:
@@ -231,6 +235,8 @@ def _run_scheduled_prompt(
     prompt: str,
     cancel_event: Optional[threading.Event] = None,
     console=None,
+    *,
+    allow_desktop: bool = False,
 ) -> str:
     """Run one scheduled prompt through a fresh GAIA agent; returns the answer.
 
@@ -254,7 +260,7 @@ def _run_scheduled_prompt(
         )
     if _agent_type_unknown(_SCHEDULED_AGENT, registry):
         raise RuntimeError(_flagship_missing_message(registry))
-    return _relay_scheduled_prompt(db, prompt, cancel_event, console)
+    return _relay_scheduled_prompt(db, prompt, cancel_event, console, allow_desktop)
 
 
 def _scheduled_model(db: ChatDatabase) -> Optional[str]:
@@ -267,6 +273,7 @@ def _relay_scheduled_prompt(
     prompt: str,
     cancel_event: Optional[threading.Event],
     console,
+    allow_desktop: bool = False,
 ) -> str:
     """Relay one scheduled prompt to the flagship's daemon sidecar.
 
@@ -293,7 +300,10 @@ def _relay_scheduled_prompt(
         agent_type=_SCHEDULED_AGENT,
         model_id=_scheduled_model(db),
         memory=_memory_mode({}, db),
-        max_steps=_SCHEDULED_MAX_STEPS,
+        max_steps=(
+            _SCHEDULED_DESKTOP_MAX_STEPS if allow_desktop else _SCHEDULED_MAX_STEPS
+        ),
+        scheduled_desktop=allow_desktop,
     )
     if handler.cancelled.is_set():
         raise RuntimeError("Scheduled run was stopped before it finished.")
@@ -320,7 +330,7 @@ class _ScheduledRuns:
         self._db = db
         self._timeout = timeout
 
-    async def run(self, prompt: str) -> str:
+    async def run(self, prompt: str, *, allow_desktop: bool = False) -> str:
         from gaia.ui.agent_threads import run_in_own_thread, wait_until_off_the_model
         from gaia.ui.sse_handler import SSEOutputHandler
         from gaia.ui.turn_queue import turn_queue
@@ -332,7 +342,11 @@ class _ScheduledRuns:
             console = SSEOutputHandler(background_mode=True)
             worker = run_in_own_thread(
                 lambda: _run_scheduled_prompt(
-                    self._db, prompt, cancel_event=cancel, console=console
+                    self._db,
+                    prompt,
+                    cancel_event=cancel,
+                    console=console,
+                    allow_desktop=allow_desktop,
                 ),
                 name="gaia-scheduled-run",
             )
@@ -546,7 +560,9 @@ def create_app(
             ).lower() in ("1", "true", "yes")
             return bool(tunnel and tunnel.active and not allow_tunnel)
 
-        async def _schedule_executor(prompt: str) -> str:
+        async def _schedule_executor(
+            prompt: str, *, allow_desktop: bool = False
+        ) -> str:
             """Execute a scheduled prompt through a fresh GAIA (flagship) agent.
 
             Constructs the agent inline rather than via the chat router's
@@ -560,7 +576,7 @@ def create_app(
                     "Stop the tunnel or set GAIA_AUTONOMOUS_ALLOW_TUNNEL=1."
                 )
 
-            return await scheduled_runs.run(prompt)
+            return await scheduled_runs.run(prompt, allow_desktop=allow_desktop)
 
         scheduler = Scheduler(db=db, executor=_schedule_executor)
         app.state.scheduler = scheduler
@@ -824,6 +840,7 @@ def create_app(
     app.include_router(setup_router_mod.router)
     app.include_router(gpu_memory_router_mod.router)
     app.include_router(harness_router_mod.router)
+    app.include_router(computer_use_router_mod.router)
     app.include_router(whats_new_router_mod.router)
     app.include_router(resources_router_mod.router)
     app.include_router(lemonade_router_mod.router)

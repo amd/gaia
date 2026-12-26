@@ -20,6 +20,12 @@ if __name__ == "__main__":
         # The one-line installers link gaia-mcp to this executable too.
         if os.path.basename(sys.argv[0]).lower().startswith("gaia-mcp"):
             from gaia.mcp.mcp_bridge import main
+        elif sys.argv[1:] == ["--desktop-app-worker"]:
+            # The authorized worker uses no CLI commands or model clients.
+            from gaia.platform_guard import avoid_wmi
+
+            avoid_wmi()
+            from gaia.computer.app_worker import serve as main
         else:
             from gaia.cli import main
 

@@ -193,13 +193,14 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		}
 		if agent.Native {
 			// Pass the features disabled by /features to the native child.
-			setup, err := harnessSetup()
+			setup, switches, err := harnessSetup()
 			if err != nil {
 				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
 			}
 			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
 			var known map[string]bool
-			if len(flags) > 0 || opts.HistoryFile != "" || opts.Interactive {
+			switchFlags, _ := catalog.GaiacppSwitchFlags(switches, nil)
+			if len(flags) > 0 || len(switchFlags) > 0 || opts.HistoryFile != "" || opts.Interactive {
 				known, err = gaiacppKnownFlags(bin)
 				if err != nil {
 					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
@@ -207,6 +208,14 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
 			}
 			args = append(append([]string{}, args...), flags...)
+			if len(switchFlags) > 0 {
+				switchFlags, leftOff := catalog.GaiacppSwitchFlags(switches, known)
+				args = append(args, switchFlags...)
+				if len(leftOff) > 0 && opts.Logf != nil {
+					opts.Logf("this gaiacpp is older than the terminal app and cannot turn on %s: those stay off in the agent until it is updated (run gaia init)",
+						strings.Join(leftOff, ", "))
+				}
+			}
 			if opts.Interactive && known["--stdio-questions"] {
 				args = append(args, "--stdio-questions")
 			}
@@ -250,23 +259,32 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 	}
 }
 
-// harnessSetup is the features config.json asks for; with no saved mode,
-// the automatic one for this PC.
-func harnessSetup() (catalog.HarnessSetup, error) {
+// harnessSetup is the features and switches config.json asks for; with no
+// saved mode, the automatic one for this PC.
+func harnessSetup() (catalog.HarnessSetup, map[string]bool, error) {
 	path := lemonade.ConfigPath()
-	if path == "" {
-		return catalog.HarnessSetupFromConfig(nil, lemonade.IsProviderCloudID)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return catalog.HarnessSetup{}, err
+	var raw []byte
+	if path != "" {
+		var err error
+		raw, err = os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return catalog.HarnessSetup{}, nil, err
+		}
 	}
 	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
-	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
-		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
-			path, err, catalog.HarnessModeKey)
+	if err != nil {
+		if path != "" && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
+			err = fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
+				path, err, catalog.HarnessModeKey)
+		}
+		return setup, nil, err
 	}
-	return setup, err
+	switches, err := catalog.HarnessSwitchesFromConfig(raw)
+	if err != nil {
+		return setup, nil, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s '{}'`",
+			path, err, catalog.HarnessSwitchesKey)
+	}
+	return setup, switches, nil
 }
 
 // FullAccessSupported reports whether this agent's transport can carry full access.

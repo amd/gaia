@@ -275,6 +275,8 @@ std::vector<std::string> childEnvironment(const std::map<std::string, std::strin
         if (eq != std::string::npos && eq > 0) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
     }
     for (const auto& kv : env) vars[kv.first] = kv.second;
+    // Asked to be left out, not set to nothing.
+    if (auto it = vars.find(kAgentShellEnv); it != vars.end() && it->second.empty()) vars.erase(it);
     std::vector<std::string> out;
     out.reserve(vars.size());
     for (const auto& kv : vars) out.push_back(kv.first + "=" + kv.second);
@@ -951,18 +953,19 @@ ProcessResult ProcessRunner::run(
         }
     }
 
-    // Run the command. `env` goes to the child alone: this process's own variables are not touched.
+    // Run the command. The variables go to the child alone: this process's own are not touched.
+    std::map<std::string, std::string> marked = env;
+    marked.emplace(kAgentShellEnv, "1");
     ProcessResult result;
     if (timeoutMs > 0) {
-        result = runWithTimeout(command, timeoutMs, maxOutputBytes, maxTailBytes, env);
+        result = runWithTimeout(command, timeoutMs, maxOutputBytes, maxTailBytes, marked);
     } else {
 #ifdef _WIN32
         // _popen would hand the command this process's stdin; -1 waits without a limit.
-        result = runWithTimeout(command, -1, maxOutputBytes, maxTailBytes, env);
+        result = runWithTimeout(command, -1, maxOutputBytes, maxTailBytes, marked);
 #else
-        // popen can't give the child variables of its own.
-        result = env.empty() ? runSimple(command, maxOutputBytes, maxTailBytes)
-                             : runWithTimeout(command, 0, maxOutputBytes, maxTailBytes, env);
+        // popen can't give the child variables of its own, and every child carries the marker.
+        result = runWithTimeout(command, 0, maxOutputBytes, maxTailBytes, marked);
 #endif
     }
 
