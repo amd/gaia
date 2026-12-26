@@ -8,7 +8,6 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/security.h"
-#include "gaia/shell_guard.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -52,15 +51,6 @@ std::string standingGrantKey(const ToolInfo& tool, const json& args) {
     if (!tool.allowAlways) return "";
     if (tool.grantScope) return grantKeyOf(tool, args);
     return tool.mcpServer ? "" : tool.name;
-}
-
-std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote) {
-    // A note's grant could not cover what a later call carries.
-    if (!tool || !riskNote.empty()) return "";
-    const std::string key = grantKeyOf(*tool, args);
-    // A chain kept as written would read as covering less than it does.
-    const bool written = isShellTool(tool->name) && key.find(":exact:") == tool->name.size();
-    return written && judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound ? "" : key;
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
