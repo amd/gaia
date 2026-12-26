@@ -18,7 +18,7 @@ func TestFlagshipAgentIsUnsetWithoutAConfigOrKey(t *testing.T) {
 	}
 	// Unset runs the default, never nothing.
 	if got.Effective() != catalog.DefaultFlagshipChoice() ||
-		got.Program() != got.programWith(catalog.DefaultFlagshipChoice()) {
+		got.Program() != catalog.NativeAgentBinary {
 		t.Fatalf("no config file runs %q (%q), want the default %q",
 			got.Effective(), got.Program(), catalog.DefaultFlagshipChoice())
 	}
@@ -36,7 +36,7 @@ func TestFlagshipAgentRoundTripKeepsOtherKeys(t *testing.T) {
 	// A slice, not a map: the check below needs the Python agent written last.
 	for _, c := range []struct{ choice, program string }{
 		{FlagshipAgentNative, catalog.NativeAgentBinary},
-		{FlagshipAgentPython, catalog.PythonAgentBinary},
+		{FlagshipAgentPython, catalog.NativeAgentBinary},
 	} {
 		choice, program := c.choice, c.program
 		wrote, err := WriteFlagshipAgent(choice)
@@ -132,32 +132,13 @@ func TestWriteFlagshipAgentRefusesUnknownValues(t *testing.T) {
 	}
 }
 
-// A saved gaiapy is the user's explicit choice and is never replaced by the default.
-func TestFlagshipAgentSavedPythonOutranksTheDefault(t *testing.T) {
+func TestSavedGaiapyRunsNative(t *testing.T) {
 	useConfig(t, `{"flagship_agent": "gaiapy"}`)
 	got, err := ReadFlagshipAgent()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Effective() != FlagshipAgentPython || got.Program() != catalog.PythonAgentBinary {
+	if got.Effective() != FlagshipAgentNative || got.Program() != catalog.NativeAgentBinary {
 		t.Fatalf("saved gaiapy runs %q (%q)", got.Effective(), got.Program())
-	}
-}
-
-// An unset choice names gaiacpp only where gaiacpp is the default; elsewhere the
-// catalog's own gaiapy entry runs, as before there was a default, so a PC with no
-// gaia-agent gets the readiness screen, not a refused launch. A saved choice is
-// always named.
-func TestUnsetChoiceNamesAProgramOnlyWhereGaiacppIsTheDefault(t *testing.T) {
-	for _, c := range []struct{ saved, def, want string }{
-		{"", FlagshipAgentNative, catalog.NativeAgentBinary},
-		{"", FlagshipAgentPython, ""},
-		{FlagshipAgentPython, FlagshipAgentNative, catalog.PythonAgentBinary},
-		{FlagshipAgentPython, FlagshipAgentPython, catalog.PythonAgentBinary},
-		{FlagshipAgentNative, FlagshipAgentPython, catalog.NativeAgentBinary},
-	} {
-		if got := (FlagshipAgent{Choice: c.saved}).programWith(c.def); got != c.want {
-			t.Errorf("saved %q, default %q: program %q, want %q", c.saved, c.def, got, c.want)
-		}
 	}
 }

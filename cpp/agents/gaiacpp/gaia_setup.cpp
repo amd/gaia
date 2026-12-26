@@ -515,6 +515,15 @@ bool historyCompactionEnabled() {
     return value->get<bool>();
 }
 
+// Match machine_embedding_model() in gaia.agents.registry, including saved NPU installations.
+std::string savedEmbeddingModel() {
+    const fs::path path = gaiaConfigFile();
+    const auto device = detail::lowerAscii(stringSetting(readJsonObject(path), "embedding_device", path));
+    if (device == "npu") return "embed-gemma-300m-FLM";
+    if (device.empty() || device == "auto" || device == "gpu") return "user.embeddinggemma-300m-GGUF";
+    throw std::runtime_error("Unknown embedding_device in " + path.u8string() + ". Choose gpu, npu or auto.");
+}
+
 std::string savedThinkingLevel(const std::string& modelId) {
     // Lemonade lists a user-added model with and without its "user." prefix.
     const auto key = [](std::string id) {

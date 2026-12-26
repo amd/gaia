@@ -25,9 +25,19 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 app.setPath("userData", process.env.USER_DATA);
 
 app.whenReady().then(async () => {
-  const win = new BrowserWindow({ show: false, width: 500, height: 400 });
+  // Xvfb can leave an inactive window backgrounded with its first opacity
+  // transition frozen. Keep the page rendering so only the cursor's own
+  // display state can stop its animations.
+  const win = new BrowserWindow({
+    show: false, width: 500, height: 400,
+    webPreferences: { backgroundThrottling: false },
+  });
   await win.loadURL("data:text/html,<!doctype html><title>Page</title><h1>Page</h1>");
   win.showInactive();
+  // Wait for a paint after showing the window before starting the first fade.
+  await win.webContents.executeJavaScript(
+    "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))",
+  );
   const cdp = new TabCdp(win.webContents);
   // A CI machine may ask for reduced motion, which stills the cursor.
   await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });

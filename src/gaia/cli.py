@@ -8,7 +8,6 @@ import os
 import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -19,7 +18,7 @@ from gaia.config import gaia_agents_dir
 from gaia.env import load_env
 from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.harness_cli import CLI_DEFAULT_HARNESS
-from gaia.harnesses import HARNESSES
+from gaia.harnesses import HARNESSES, PYTHON_HARNESS, canonical_harness
 from gaia.llm import create_client
 from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
 from gaia.llm.lemonade_defaults import DEFAULT_LEMONADE_URL, DEFAULT_PORT
@@ -574,6 +573,14 @@ def _gaia_cli_client_params(kwargs: dict) -> dict:
     return {k: v for k, v in kwargs.items() if k in accepted}
 
 
+def _is_flagship(agent_id):
+    if agent_id in (None, "gaia"):
+        return True
+    from gaia.agents.registry import AgentRegistry
+
+    return AgentRegistry.legacy_alias(agent_id) == "gaia"
+
+
 async def async_main(action, **kwargs):
     log = get_logger(__name__)
 
@@ -583,9 +590,12 @@ async def async_main(action, **kwargs):
         log_manager = configure()
         log_manager.configure_agent_console(debug=kwargs.get("debug", False))
 
+    if action == "chat" and _is_flagship(kwargs.get("agent")):
+        return _run_flagship_chat(kwargs)
+
     # Reject an unknown --agent id before preloading a model for it.
     agent_registry = None
-    if action == "chat" and kwargs.get("agent") not in (None, "gaia"):
+    if action == "chat":
         agent_registry = _registry_with_agent(kwargs["agent"])
         if agent_registry is None:
             return 2
@@ -656,156 +666,7 @@ async def async_main(action, **kwargs):
                     print(f"{key}: {value}")
         return 1 if client.failed else None
     elif action == "chat":
-        if agent_registry is not None:
-            return _run_registered_agent(kwargs["agent"], kwargs, agent_registry)
-        # `gaia chat` runs the flagship in this process from the gaia-agent-gaia
-        # package, or, where the agent ships as its own binary (as the apps
-        # ship it), on that binary through the daemon, as the Agent UI does.
-        try:
-            from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-            from gaiapy.interactive import interactive_mode
-        except ImportError:
-            return _gaia_chat_relay(kwargs)
-
-        try:
-            # Use silent mode when debug is off to hide intermediate processing
-            # SilentConsole will still stream the final answer
-            query = kwargs.get("query")
-            debug_mode = kwargs.get("debug", False)
-            use_silent_mode = not debug_mode  # Hide processing steps unless debugging
-
-            # Resolve device to model_id when --device is set and --model is not.
-            # No --device: fall back to the persisted config default (GPU out of
-            # the box; `gaia init --profile npu` records NPU), so the write of
-            # config.default_device is honoured at runtime rather than ignored.
-            # Fallback policy:
-            #   - Explicit --device: fail loudly if unavailable (no fallback)
-            #   - Default (no --device): config default, fallback to CPU with warning
-            explicit_model = kwargs.get("model", None)
-            device = kwargs.get("device", None)
-            device_was_explicit = device is not None
-            if device_was_explicit:
-                effective_device = device
-            else:
-                from gaia.config import GaiaConfig, GaiaConfigError
-
-                try:
-                    effective_device = GaiaConfig.load().default_device
-                except GaiaConfigError as _cfg_err:
-                    print(f"❌ {_cfg_err}", file=sys.stderr)
-                    sys.exit(1)
-
-            if not explicit_model:
-                effective_device, explicit_model = resolve_device_run(
-                    effective_device, device_was_explicit, log
-                )
-
-            # Always announce which device the agent will run on.
-            device_labels = {"cpu": "CPU", "gpu": "GPU", "npu": "NPU (Ryzen AI)"}
-            device_label = device_labels.get(effective_device, effective_device.upper())
-            # stderr: stdout carries only the answer, so `-q` output is scriptable.
-            print(
-                f"🖥️  Device: {device_label}  |  Model: {explicit_model or 'auto'}",
-                file=sys.stderr,
-            )
-            if effective_device == "cpu":
-                print(
-                    "   ⚠️  Running on CPU — expect significantly slower response "
-                    "times. Use 'gaia init' to set up GPU acceleration.",
-                    file=sys.stderr,
-                )
-            if effective_device == "npu":
-                print(
-                    "   ℹ️  NPU mode requires: gaia init --profile npu", file=sys.stderr
-                )
-
-            from gaia.llm.lemonade_client import resolve_lemonade_base_url
-
-            # Create configuration with CLI values
-            config = GaiaAgentConfig(
-                use_claude=kwargs.get("use_claude", False),
-                claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
-                base_url=kwargs.get(
-                    "base_url",
-                    resolve_lemonade_base_url(),
-                ),
-                model_id=explicit_model,
-                device=effective_device,
-                # None falls through to the flagship default (flagship_max_steps,
-                # honoring $GAIA_AGENT_MAX_STEPS) resolved in GaiaAgent.__init__.
-                max_steps=kwargs.get("max_steps"),
-                streaming=kwargs.get("stream", False),
-                show_prompts=kwargs.get("show_prompts", False),
-                show_stats=kwargs.get("show_stats", False),
-                silent_mode=use_silent_mode,
-                debug=debug_mode,
-                rag_documents=kwargs.get("index", []),
-                watch_directories=kwargs.get("watch", []),
-                chunk_size=kwargs.get("chunk_size", 500),
-                max_chunks=kwargs.get("max_chunks", 3),
-                allowed_paths=kwargs.get("allowed_paths", None),
-                mcp_tool_limit=kwargs.get("mcp_tool_limit", 50),
-            )
-
-            agent = GaiaAgent(config)
-
-            # Set on the instance, not through the config: the attribute is
-            # core-owned, but the agent wheels are independently versioned —
-            # an unknown config kwarg would crash `gaia chat` outright.
-            if kwargs.get("no_learned_skills", False):
-                agent._learned_skills_enabled = False
-
-            # A session unless one was loaded above.
-            agent._ensure_tool_loader_reset()
-
-            # List tools if requested
-            if kwargs.get("list_tools", False):
-                agent.list_tools(verbose=True)
-                return
-
-            # Single query mode
-            query = kwargs.get("query")
-            if query:
-                result = agent.process_query(query, trace=kwargs.get("trace", False))
-                # The console (either AgentConsole or SilentConsole) already handles printing
-
-                if kwargs.get("show_stats", False) and result.get("duration"):
-                    agent.console.display_stats(result)
-
-                return 0 if result["status"] == "success" else 1
-
-            _offer_first_boot_onboarding()
-
-            # Interactive mode
-            interactive_mode(agent)
-            return
-
-        except KeyboardInterrupt:
-            print("\n\nInterrupted by user", file=sys.stderr)
-            return 130
-        except Exception as e:
-            log.error(f"Error in chat: {e}", exc_info=True)
-            print(f"❌ Error: {e}", file=sys.stderr)
-            return 1
-        finally:
-            # Cleanup. The drain is here rather than beside the one-shot
-            # return so interactive, Ctrl-C and error exits land the last
-            # turn's facts too — extraction now finishes after the answer.
-            if "agent" in locals():
-                try:
-                    from gaia.agents.base.memory import drain_memory_extraction
-
-                    drain_memory_extraction(agent)
-                except Exception as exc:
-                    get_logger(__name__).warning(
-                        "Could not finish memory extraction before exit: %s", exc
-                    )
-                try:
-                    agent.stop_watching()
-                except Exception as exc:
-                    get_logger(__name__).warning(
-                        "Could not stop agent file watcher: %s", exc
-                    )
+        return _run_registered_agent(kwargs["agent"], kwargs, agent_registry)
     elif action == "talk":
         # Use TalkSDK for voice functionality
         from gaia.talk.sdk import TalkConfig, TalkSDK
@@ -888,8 +749,11 @@ def run_cli(action, **kwargs):
 _FLAGSHIP_ONLY_CHAT_FLAGS = {
     "ui": "--ui",
     "index": "--index",
+    "library_document": "--library-document",
     "watch": "--watch",
+    "chat_resume": "--resume",
     "chunk_size": "--chunk-size",
+    "chunk_overlap": "--chunk-overlap",
     "max_chunks": "--max-chunks",
     "allowed_paths": "--allowed-paths",
     "max_indexed_files": "--max-indexed-files",
@@ -901,7 +765,7 @@ _FLAGSHIP_ONLY_CHAT_FLAGS = {
 
 def _reject_flagship_only_flags(args) -> None:
     """Exit 2 if ``gaia chat --agent <id>`` was given a flagship-only flag."""
-    if getattr(args, "agent", None) in (None, "gaia"):
+    if _is_flagship(getattr(args, "agent", None)):
         return
     defaults = vars(build_parser().parse_args(["chat"]))
     used = [
@@ -1181,60 +1045,6 @@ def _launch_agent_ui(
         sys.exit(1)
 
 
-def _launch_interactive_cli(log=None):
-    """Launch the interactive CLI chat with default configuration.
-
-    Reused by top-level --cli and the interactive menu.
-    """
-    if log is None:
-        log = get_logger(__name__)
-
-    from gaia.logger import configure
-
-    log_manager = configure()
-    log_manager.configure_agent_console(debug=False)
-
-    try:
-        success, base_url = initialize_lemonade_for_agent("chat")
-        if not success:
-            sys.exit(1)
-
-        try:
-            from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-            from gaiapy.interactive import interactive_mode
-        except ImportError:
-            # The agent ships as its own binary: chat with it through the daemon.
-            sys.exit(_gaia_chat_relay({}))
-
-        from gaia.llm.lemonade_client import resolve_lemonade_base_url
-
-        config = GaiaAgentConfig(
-            base_url=base_url or resolve_lemonade_base_url(),
-            silent_mode=True,
-        )
-        agent = GaiaAgent(config)
-
-        agent._ensure_tool_loader_reset()
-
-        interactive_mode(agent)
-    except KeyboardInterrupt:
-        print("\n\nInterrupted by user")
-    except Exception as e:
-        log.error(f"Error in chat: {e}", exc_info=True)
-        print(f"Error: {e}")
-        sys.exit(1)
-    finally:
-        # Extraction finishes after the answer, so the last turn's facts are
-        # still in flight when this returns.
-        if "agent" in locals():
-            try:
-                from gaia.agents.base.memory import drain_memory_extraction
-
-                drain_memory_extraction(agent)
-            except Exception as exc:
-                log.warning("Could not finish memory extraction before exit: %s", exc)
-
-
 def _hide_subcommands(subparsers, names) -> None:
     """Drop subcommands from ``-h`` while they keep parsing and dispatching.
 
@@ -1434,29 +1244,25 @@ def build_parser(argv=None):
         default=None,
         metavar="PROMPT",
         help="Run the GAIA agent once on PROMPT, print the answer and exit "
-        "(reads the prompt from stdin when PROMPT is omitted; gaiacpp also takes "
-        "text piped in beside PROMPT). Runs gaiacpp, "
-        "the native agent, unless --harness says otherwise, and also takes "
+        "(uses stdin when PROMPT is omitted and includes piped text with a "
+        "supplied PROMPT). Runs gaiacpp, the native agent, with full access "
+        "by default. Also takes "
         "gaiacpp's own -p switches (see `gaiacpp --help`)",
     )
     parser.add_argument(
         "--harness",
         dest="print_harness",
-        choices=[h.name for h in HARNESSES],
+        choices=[h.name for h in HARNESSES] + [PYTHON_HARNESS],
         default=None,
-        help="With -p or --cli: the agent program that runs. gaiacpp (default) "
-        "is the native agent; gaiapy is the Python agent (`gaiapy -p` is the "
-        "same), run in this process when installed with GAIA, else through "
-        "GAIA's background service, which must be set to the Python agent in "
-        "Settings; gaiacode is not available yet",
+        help="With -p or --cli: gaiacpp runs GAIA. The legacy gaiapy spelling "
+        "uses the same binary and denies gated tools by default with -p.",
     )
     # Own dests, so a subcommand's same-named flag can't silently overwrite them.
     parser.add_argument(
         "--model",
         dest="print_model",
         default=None,
-        help="Model id for -p, or 'hybrid' to pick a cheap or strong model for "
-        "the turn (default: config default_model, else the agent's)",
+        help="Model id for -p (default: saved model, else the agent's)",
     )
     parser.add_argument(
         "--yes",
@@ -1485,7 +1291,8 @@ def build_parser(argv=None):
         "--verbose",
         dest="print_verbose",
         action="store_true",
-        help="With -p --output-format json: include the full conversation",
+        help="With -p --output-format json or stream-json, include conversation "
+        "and tool messages in the final record",
     )
     parser.add_argument(
         "--max-steps",
@@ -1510,16 +1317,14 @@ def build_parser(argv=None):
         type=_positive_int,
         default=None,
         metavar="N",
-        help="With -p: run N (up to 4) independent attempts, each in a copy of the "
-        "current folder, then one more that checks and combines them. Better "
-        "reviews and answers for about N+1 times the tokens",
+        help="With -p: run independent drafts in copies of this folder, then combine them",
     )
     parser.add_argument(
         "--dangerously-skip-permissions",
         dest="print_skip_permissions",
         action="store_true",
-        help="With -p: run confirmation-gated tools (file writes, shell) without "
-        "asking. Without it they are denied, since nobody is there to approve",
+        help="With -p: run confirmation-gated tools without asking. This is "
+        "the default except for hybrid, --attempts and the legacy gaiapy spelling.",
     )
     parser.add_argument(
         "--full-access",
@@ -1836,25 +1641,45 @@ def build_parser(argv=None):
         "`gaia config set llamacpp_backend cpu`.",
     )
 
+    chat_parser.add_argument(
+        "--resume",
+        dest="chat_resume",
+        metavar="ID",
+        help="Continue the saved native session ID from /history or a -p JSON result.",
+    )
+
     # RAG configuration
     chat_parser.add_argument(
         "--index",
         "-i",
         nargs="+",
         metavar="FILE",
-        help="PDF document(s) to index for RAG (space-separated)",
+        help="Documents or folders to index before the first question (space-separated)",
     )
     chat_parser.add_argument(
-        "--watch", "-w", nargs="+", help="Directories to monitor for new documents"
+        "--library-document",
+        action="append",
+        metavar="FILE",
+        help="List a file path for the model without indexing the contents (repeatable)",
     )
     chat_parser.add_argument(
-        "--chunk-size", type=int, default=500, help="Document chunk size (default: 500)"
+        "--watch", "-w", nargs="+", help="Folders to refresh before each turn"
+    )
+    chat_parser.add_argument(
+        "--chunk-overlap",
+        type=_non_negative_int,
+        help="Estimated tokens repeated between passages (default: 20%% of chunk size)",
+    )
+    chat_parser.add_argument(
+        "--chunk-size",
+        type=_positive_int,
+        default=500,
+        help="Target estimated tokens per document passage (default: 500)",
     )
     chat_parser.add_argument(
         "--max-chunks",
-        type=int,
-        default=3,
-        help="Maximum chunks to retrieve (default: 3)",
+        type=_positive_int,
+        help="Cap document passages returned per query (default: automatic)",
     )
     chat_parser.add_argument(
         "--allowed-paths",
@@ -1863,21 +1688,18 @@ def build_parser(argv=None):
     )
     chat_parser.add_argument(
         "--max-indexed-files",
-        type=int,
-        default=100,
-        help="Maximum number of files to keep indexed before LRU eviction (default: 100)",
+        type=_positive_int,
+        help="Maximum indexed documents, evicting the least recently used first",
     )
     chat_parser.add_argument(
         "--max-total-chunks",
-        type=int,
-        default=10000,
-        help="Maximum total chunks across all indexed files (default: 10000)",
+        type=_positive_int,
+        help="Maximum passages retained across documents, evicting whole files",
     )
     chat_parser.add_argument(
         "--mcp-tool-limit",
-        type=int,
-        default=50,
-        help="Maximum MCP tools to register (default: 50). "
+        type=_positive_int,
+        help="Disable MCP servers together if they exceed this number of tools. "
         "Larger tool sets bloat the system prompt and degrade small-model "
         "tool-calling accuracy — keep this as low as your workflow allows. "
         "Workflows with >50 tools warrant a fresh eval run on the target model.",
@@ -2115,7 +1937,7 @@ def build_parser(argv=None):
     s_start.add_argument(
         "--agent-command",
         help=(
-            "Command that starts the agent child (default: gaia-agent). Use "
+            "Command that starts the agent child (default: gaiacpp). Use "
             "this to point at a specific build."
         ),
     )
@@ -2214,7 +2036,7 @@ def build_parser(argv=None):
     )
     d_start.add_argument(
         "--agent-command",
-        help="Command that starts the agent child (default: the installed gaia-agent)",
+        help="Command that starts the agent child (default: gaiacpp)",
     )
     d_start.add_argument(
         "--deny-gated-tools",
@@ -2702,8 +2524,10 @@ Examples:
     )
     agent_eval_parser.add_argument(
         "--category",
+        action="append",
         default=None,
-        help="Run all scenarios in category",
+        metavar="NAME[,NAME...]",
+        help="Run all scenarios in these categories (repeatable, or comma-separated)",
     )
     agent_eval_parser.add_argument(
         "--audit-only",
@@ -3175,7 +2999,7 @@ Examples:
 
 `run` gives the agent a fresh copy of eval/tasks/toybox (or a TheRock or
 SWE-bench checkout) per task and scores what the project does afterwards.
-`--harness` picks the flagship GaiaAgent or Claude Code; both get the same
+`--harness` picks the native gaiacpp agent or Claude Code; both get the same
 time limit, toolchain, gh stand-in and model gateway. `judge` grades every
 task with Claude (no tools) and decides the question and TheRock tasks.
 `gate` compares the run with eval/tasks/expectations/<model>.<suite>.json.
@@ -3243,10 +3067,8 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_run_parser.add_argument(
         "--harness",
         choices=["gaia", "claude-code", "gaiacpp"],
-        default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default), Claude Code "
-        "(`claude -p`), or gaiacpp, the native agent (the binary on PATH, or the "
-        "one $GAIA_BENCH_GAIACPP names)",
+        default="gaiacpp",
+        help="Evaluate gaiacpp (default, also called gaia) or Claude Code",
     )
     tasks_run_parser.add_argument(
         "--repeats",
@@ -3300,8 +3122,7 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_run_parser.add_argument(
         "--research-command",
         action="store_true",
-        help="Send each research task as `/research <prompt>`, GAIA's research "
-        "mode (gaia harness only)",
+        help="Send each research task as `/research <prompt>` to gaiacpp",
     )
     tasks_run_parser.add_argument(
         "--meter",
@@ -4827,7 +4648,7 @@ def _handle_eval_tasks(args):
 
         try:
             config = bench_config.resolve(
-                harness=args.harness,
+                harness="gaiacpp" if args.harness == "gaia" else args.harness,
                 run_timeout=args.run_timeout,
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,
@@ -5433,12 +5254,9 @@ def main(argv=None):
             f'`gaia -p "<prompt>" {print_passthrough[0]}`.'
         )
     apply_login_path()  # after parsing, so --version and -h skip the shell
-    harness = args.print_harness or CLI_DEFAULT_HARNESS
+    harness = canonical_harness(args.print_harness or CLI_DEFAULT_HARNESS)
     starts_native = (
-        harness != "gaiapy"
-        and not args.action
-        and not args.ui
-        and (args.print_prompt is not None or args.cli)
+        not args.action and not args.ui and (args.print_prompt is not None or args.cli)
     )
     # Before any HTTPS. It imports requests, so a native run leaves it to
     # print_mode._start_server, the first thing there that may use the network.
@@ -5510,8 +5328,13 @@ def main(argv=None):
         ]
         if launcher_flags:
             parser.error(f"-p runs headless; {', '.join(launcher_flags)} cannot apply.")
-        if args.print_verbose and args.print_output_format != "json":
-            parser.error("--verbose adds the conversation to --output-format json.")
+        if args.print_verbose and args.print_output_format not in (
+            "json",
+            "stream-json",
+        ):
+            parser.error(
+                "--verbose adds the conversation to --output-format json or stream-json."
+            )
         if args.print_prompt_file is not None and args.print_prompt != READ_STDIN:
             parser.error(
                 "--prompt-file can't be combined with a prompt after -p. Drop one."
@@ -5521,67 +5344,29 @@ def main(argv=None):
 
             if args.print_attempts > MAX_ATTEMPTS:
                 parser.error(f"--attempts takes 1 to {MAX_ATTEMPTS}.")
-        if harness != "gaiapy":
-            from gaia.harness_cli import names_other_model_server
+        from gaia.harness_cli import (
+            names_other_model_server,
+            native_only_print_flags,
+            run_print,
+            saved_hybrid_setting,
+        )
 
-            args.print_other_server = names_other_model_server(args)
-        # Hardware, health and embedder clients read the server from the environment.
+        args.print_other_server = names_other_model_server(args)
         if args.base_url:
             os.environ["LEMONADE_BASE_URL"] = args.base_url
-        if harness != "gaiapy":
-            from gaia.harness_cli import (
-                PYTHON_PRINT_HINT,
-                run_print,
-                saved_hybrid_setting,
-                unsupported_print_flags,
-            )
+        from gaia.llm.hybrid import is_hybrid_model
 
-            native = harness == CLI_DEFAULT_HARNESS
-            unsupported = native and unsupported_print_flags(args)
-            if unsupported:
-                parser.error(
-                    f"{', '.join(unsupported)}: {harness}, which `gaia -p` runs, "
-                    f"has no such option. Drop it, or run the Python agent: "
-                    f"{PYTHON_PRINT_HINT}."
-                )
-            hybrid_setting = native and saved_hybrid_setting(args)
-            if hybrid_setting:
-                parser.error(
-                    f"the saved model ({hybrid_setting}) is hybrid, and {harness}, "
-                    "which `gaia -p` runs, can't route turns. Pass --model <id>, "
-                    f"or run the Python agent: {PYTHON_PRINT_HINT}."
-                )
-            sys.exit(run_print(args, harness))
-        from gaia.harness_cli import native_only_print_flags
-
-        native_only = native_only_print_flags(args)
-        if native_only:
-            parser.error(
-                f"{', '.join(native_only)}: the Python agent, which `--harness "
-                "gaiapy` runs, has no such option. Drop it, or run gaiacpp: "
-                "`gaia -p` without --harness."
-            )
-        from gaia.print_mode import run as run_print_mode
-
-        sys.exit(
-            run_print_mode(
-                args.print_prompt,
-                model=args.print_model,
-                output_format=args.print_output_format or "text",
-                verbose=args.print_verbose,
-                max_steps=args.print_max_steps,
-                attempts=args.print_attempts or 1,
-                skip_permissions=args.print_skip_permissions,
-                full_access=args.print_full_access,
-                base_url=args.base_url,
-                time_limit=args.print_time_limit,
-                disallowed_tools=args.print_disallowed_tools or (),
-                no_web=args.print_no_web,
-                no_skills=args.print_no_skills,
-                yes=args.print_yes,
-                quiet=args.print_quiet,
-            )
+        args.print_hybrid = "--use-claude" not in passed_switch_names(args) and (
+            is_hybrid_model(args.print_model or os.environ.get("GAIA_MODEL_ID"))
+            or bool(saved_hybrid_setting(args))
         )
+        if args.print_attempts or args.print_hybrid:
+            incompatible = native_only_print_flags(args)
+            if incompatible:
+                parser.error(
+                    f"--attempts and hybrid routing cannot forward {', '.join(incompatible)}."
+                )
+        sys.exit(run_print(args, harness))
 
     # Check if action is specified
     if not args.action:
@@ -5599,12 +5384,9 @@ def main(argv=None):
 
         # Top-level --cli flag: launch interactive CLI chat
         if getattr(args, "cli", False):
-            if harness != "gaiapy":
-                from gaia.harness_cli import run_interactive
+            from gaia.harness_cli import run_interactive
 
-                sys.exit(run_interactive(args, harness))
-            _launch_interactive_cli(log=log)
-            return
+            sys.exit(run_interactive(args, harness))
 
         # No flags: launch Agent UI (default experience)
         _launch_agent_ui(
@@ -5678,6 +5460,20 @@ def main(argv=None):
 
     # Handle chat --ui: launch Agent UI server (backward compat)
     if args.action == "chat" and getattr(args, "ui", False):
+        if args.show_stats or args.trace or args.show_prompts:
+            parser.error("--stats, --trace and --show-prompts require terminal chat.")
+        if args.mcp_tool_limit is not None:
+            parser.error("--mcp-tool-limit requires terminal chat. Drop --ui.")
+        if args.max_indexed_files is not None or args.max_total_chunks is not None:
+            parser.error("Document capacity limits require terminal chat. Drop --ui.")
+        if args.chunk_overlap is not None:
+            parser.error("--chunk-overlap requires terminal chat. Drop --ui.")
+        if args.chunk_size != 500 or args.max_chunks is not None:
+            parser.error(
+                "--chunk-size and --max-chunks apply to terminal chat only. Drop --ui."
+            )
+        if args.chat_resume:
+            parser.error("--resume applies to terminal chat only. Drop --ui.")
         if getattr(args, "no_learned_skills", False):
             print(
                 "❌ --no-learned-skills has no effect with --ui: the Agent UI "
@@ -5689,9 +5485,6 @@ def main(argv=None):
                 file=sys.stderr,
             )
             sys.exit(1)
-        max_files = getattr(args, "max_indexed_files", 0)
-        if max_files:
-            os.environ["GAIA_MAX_INDEXED_FILES"] = str(max_files)
         _launch_agent_ui(
             port=getattr(args, "ui_port", AGENT_UI_PORT),
             base_url=getattr(args, "base_url", None),
@@ -5701,6 +5494,9 @@ def main(argv=None):
             working_dir=getattr(args, "working_dir", None),
         )
         return
+
+    if args.action == "chat" and _is_flagship(args.agent):
+        sys.exit(_run_flagship_chat(vars(args), parser))
 
     # Handle slack command — see gaia.messaging.slack.cli for the flow
     if args.action == "slack":
@@ -7182,73 +6978,29 @@ def kill_process_by_port(port, lemonade_only=False):
     }
 
 
-def _gaia_chat_relay(kwargs: dict) -> int:
-    """`gaia chat` on the GAIA agent's own binary, through the daemon relay.
+def _run_flagship_chat(kwargs: dict, parser=None) -> int:
+    """Run the same native chat for the command line and the run_cli API."""
+    from gaia.harness_cli import run_chat
 
-    One `--query`, or a REPL whose turns share one sidecar session, so the
-    conversation carries over. Options that configure an in-process agent
-    (documents to index, watched folders, other providers) are refused.
-    """
-    from gaia.daemon.agent_query import ConsoleRenderer, run_query
-    from gaia.daemon.errors import DaemonError
-
-    unsupported = [
-        flag
-        for flag, key in (
-            ("--index", "index"),
-            ("--watch", "watch"),
-            ("--use-claude", "use_claude"),
-            ("--list-tools", "list_tools"),
+    parser = parser or build_parser()
+    args = parser.parse_args(["chat"])
+    default_claude_model = args.claude_model
+    vars(args).update(kwargs)
+    if args.list_tools and (args.show_stats or args.trace or args.show_prompts):
+        parser.error(
+            "--stats, --trace and --show-prompts require a turn. Drop --list-tools."
         )
-        if kwargs.get(key)
-    ]
-    if unsupported:
-        print(
-            f"❌ {', '.join(unsupported)} needs the GAIA agent in this process, "
-            "and here it runs as its own program through GAIA's background "
-            "service. Run without it, or from a GAIA install that includes the "
-            "agent package (https://amd-gaia.ai/docs/reference/dev).",
-            file=sys.stderr,
-        )
-        return 1
+    if not args.use_claude and args.claude_model != default_claude_model:
+        parser.error("--claude-model requires --use-claude.")
+    if args.device == "cpu":
+        check_cpu_device_offered()
+    if not args.model and (args.agent or "").endswith("-lite"):
+        from gaia.agents.registry import lite_models
 
-    model = kwargs.get("model")
-    if kwargs.get("device") and not model:
-        device, model = resolve_device_run(kwargs["device"], True, get_logger(__name__))
-        print(f"🖥️  Device: {device.upper()}  |  Model: {model}", file=sys.stderr)
-
-    cwd = os.getcwd()
-    turn = dict(
-        model=model,
-        max_steps=kwargs.get("max_steps"),
-        verbose=bool(kwargs.get("debug")),
-        trace=bool(kwargs.get("trace")),
-        working_directory=cwd,
-        allowed_paths=[cwd, *(kwargs.get("allowed_paths") or [])],
-    )
-    try:
-        query = kwargs.get("query")
-        if query:
-            renderer = ConsoleRenderer(verbose=turn["verbose"])
-            return run_query("gaia", query, renderer=renderer, **turn).exit_code
-        session_id = str(uuid.uuid4())
-        print("GAIA — enter a message, or '/quit' to exit.\n")
-        while True:
-            try:
-                message = input("you> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return 0
-            if not message:
-                continue
-            if message in ("/quit", "/exit", "/q"):
-                return 0
-            renderer = ConsoleRenderer(verbose=turn["verbose"])
-            run_query("gaia", message, session_id=session_id, renderer=renderer, **turn)
-    except DaemonError as e:
-        get_logger(__name__).error("gaia chat relay failed: %s", e)
-        print(f"❌ {e}", file=sys.stderr)
-        return 1
+        args.model = lite_models()[0]
+    if args.device and not args.model:
+        _, args.model = resolve_device_run(args.device, True, get_logger(__name__))
+    return run_chat(args)
 
 
 def handle_api_command(args):
@@ -7515,6 +7267,7 @@ def _set_features(key, value, path, config_file) -> None:
     if dropped:
         print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
     print(f"   Saved to {config_file}")
+    print("Restart GAIA for this change to take effect.")
 
 
 def _set_run_mode(value, config_file) -> None:

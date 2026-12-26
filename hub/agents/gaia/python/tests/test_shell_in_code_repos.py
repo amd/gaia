@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 from gaiapy.tool_bundles import FULL_CORE_TOOLS
 from registry_isolation import isolated_registry
 
