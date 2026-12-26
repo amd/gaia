@@ -74,6 +74,12 @@ func detectSequence(input []byte) (hasSeq bool, width int, msg Msg) {
 	return false, 0, nil
 }
 
+// GAIA patch: the Windows reader also needs the delimiters across console reads.
+const (
+	bpStart = "\x1b[200~"
+	bpEnd   = "\x1b[201~"
+)
+
 // detectBracketedPaste detects an input pasted while bracketed
 // paste mode was enabled.
 //
@@ -82,7 +88,6 @@ func detectSequence(input []byte) (hasSeq bool, width int, msg Msg) {
 // particular escape sequence.
 func detectBracketedPaste(input []byte) (hasBp bool, width int, msg Msg) {
 	// Detect the start sequence.
-	const bpStart = "\x1b[200~"
 	if len(input) < len(bpStart) || string(input[:len(bpStart)]) != bpStart {
 		return false, 0, nil
 	}
@@ -92,7 +97,6 @@ func detectBracketedPaste(input []byte) (hasBp bool, width int, msg Msg) {
 
 	// If we saw the start sequence, then we must have an end sequence
 	// as well. Find it.
-	const bpEnd = "\x1b[201~"
 	idx := bytes.Index(input, []byte(bpEnd))
 	inputLen := len(bpStart) + idx + len(bpEnd)
 	if idx == -1 {
@@ -109,7 +113,8 @@ func detectBracketedPaste(input []byte) (hasBp bool, width int, msg Msg) {
 	k := Key{Type: KeyRunes, Paste: true}
 	for len(paste) > 0 {
 		r, w := utf8.DecodeRune(paste)
-		if r != utf8.RuneError {
+		// GAIA patch: a valid replacement character is part of the pasted text.
+		if r != utf8.RuneError || w > 1 {
 			k.Runes = append(k.Runes, r)
 		}
 		paste = paste[w:]

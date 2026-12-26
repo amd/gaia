@@ -193,6 +193,10 @@ void TuiTranscript::printWarning(const std::string& message) {
     append(TuiEntryKind::WARNING, "[!] " + message);
 }
 
+void TuiTranscript::printPrompt(const std::string& prompt, const std::string& title) {
+    printInfo("[" + title + "] " + prompt);
+}
+
 void TuiTranscript::printInfo(const std::string& message) {
     if (message.empty()) return;
     append(TuiEntryKind::INFO, "[--] " + message);

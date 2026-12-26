@@ -190,8 +190,9 @@ A connector lets users:
     and add a Frame block here pointing at /assets/img/custom-agent/connections-settings.png. */}
 
 Declare what your agent needs by setting `REQUIRED_CONNECTORS` on the
-class, and call `get_credential_sync(connector_id, agent_id, required_scopes=[...])`
-from inside a tool to get a usable token. The
+class, and call `get_credential_sync(connector_id, required_scopes=[...])`
+from `gaia.connectors.handler` inside a tool. It returns a dict: the token is
+under `"access_token"` for Google, and the API keys are under `"env"` for MCP servers. The
 [agent-author guide](/sdk/infrastructure/connectors#agent-author-guide) has a
 complete working agent, and covers both `oauth_pkce` (Google) and `mcp_server`
 (GitHub) connectors.

@@ -43,7 +43,7 @@ describe('ConnectorsSection with a connector the backend could not load', () => 
         const broken = group('Unavailable');
         expect(broken.open).toBe(true);
         expect(within(broken).getByText('Microsoft')).toBeInTheDocument();
-        expect(within(group('MCP servers')).getByText(String(servers.length))).toBeInTheDocument();
+        expect(within(group('Tools and services')).getByText(String(servers.length))).toBeInTheDocument();
     });
 
     it('keeps search working and finds it by name', async () => {

@@ -38,6 +38,9 @@ class _Proxy:
     def __init__(self):
         self.bodies = []
 
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 
@@ -92,6 +95,17 @@ def test_an_empty_piece_shows_nothing():
     relay._dispatch_one(handler, {"type": "reasoning", "delta": ""}, GAIA_PROFILE)
 
     assert handler.event_queue.empty()
+
+
+def test_the_native_npu_prompt_wait_reaches_the_live_line():
+    handler = SSEOutputHandler()
+    reading = {
+        "type": "status",
+        "phase": "reading",
+        "message": "Reading the prompt on the NPU",
+    }
+    relay._dispatch_one(handler, reading, GAIA_PROFILE)
+    assert handler.event_queue.get_nowait() == reading
 
 
 def test_a_relayed_retraction_takes_the_tokens_back():

@@ -531,7 +531,7 @@ func TestEnsureAgentOmitsModeWithoutAPreference(t *testing.T) {
 		t.Fatalf("EnsureAgent: %v", err)
 	}
 
-	if got := strings.TrimSpace(string(f.lastEnsureBody())); got != `{"program":"gaiapy"}` {
+	if got := strings.TrimSpace(string(f.lastEnsureBody())); got != `{"program":"gaiacpp"}` {
 		t.Fatalf("ensure request body = %s, want only the program", got)
 	}
 	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "word-count"); err != nil {
@@ -542,10 +542,8 @@ func TestEnsureAgentOmitsModeWithoutAPreference(t *testing.T) {
 	}
 }
 
-// The GAIA agent behind the daemon may be gaiacpp, started by the Agent UI.
-// A session that talks to the Python agent must say so: a turn's ensure only
-// expects it, and the launch's ensure asks for it.
-func TestEnsureAgentExpectsThePythonProgramAndLaunchAsksForIt(t *testing.T) {
+// Only a launch may replace an old sidecar running another program.
+func TestEnsureAgentExpectsTheNativeProgramAndLaunchAsksForIt(t *testing.T) {
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
 	t.Setenv("GAIA_GAIA_AGENT_MODE", "")
@@ -557,8 +555,8 @@ func TestEnsureAgentExpectsThePythonProgramAndLaunchAsksForIt(t *testing.T) {
 	if err := json.Unmarshal(f.lastEnsureBody(), &body); err != nil {
 		t.Fatalf("decode ensure request body: %v", err)
 	}
-	if body["program"] != "gaiapy" || body["replace_program"] != true {
-		t.Fatalf("launch ensure body = %v, want program gaiapy with replace_program", body)
+	if body["program"] != "gaiacpp" || body["replace_program"] != true {
+		t.Fatalf("launch ensure body = %v, want program gaiacpp with replace_program", body)
 	}
 }
 
@@ -567,14 +565,14 @@ func TestAProgramConflictSaysWhatRunsAndHowToSwitch(t *testing.T) {
 	f.writeInstance(nil)
 	f.ensureStatus = http.StatusConflict
 	f.ensureKind = KindProgramConflict
-	f.ensureDetail = "The GAIA agent is running on gaiacpp, not gaiapy"
+	f.ensureDetail = "The GAIA agent is running on gaiapy, not gaiacpp"
 
 	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
 	var conflict *ProgramConflictError
 	if !errors.As(err, &conflict) {
 		t.Fatalf("EnsureAgent error = %v (%T), want *ProgramConflictError", err, err)
 	}
-	for _, want := range []string{"running on gaiacpp", "Python agent", "/agent gaiacpp", "Nothing was sent"} {
+	for _, want := range []string{"running on gaiapy", "gaiacpp", "Nothing was sent"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("conflict error %q does not say %q", err.Error(), want)
 		}
@@ -681,11 +679,11 @@ func TestEnsureAgentDevModeNeedsNoCheckoutForGaiacpp(t *testing.T) {
 	}
 }
 
-func TestEnsureAgentDevModeStillNeedsACheckoutForThePythonAgent(t *testing.T) {
+func TestEnsureAgentDevModeStillNeedsACheckoutForCustomAgents(t *testing.T) {
 	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
-	chooseHarness(t, "gaiapy")
+	chooseHarness(t, "custom")
 
 	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
 	if err == nil || !strings.Contains(err.Error(), "git checkout root") {

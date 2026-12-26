@@ -12,13 +12,13 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.After
@@ -39,6 +39,9 @@ class PinnedRequestTest {
   @Before
   fun startServer() {
     server = MockWebServer()
+    // The PC's uvicorn listener speaks HTTP/1.1 over TLS. MockWebServer
+    // otherwise negotiates HTTP/2 and can reset the stream after the head.
+    server.protocols = listOf(Protocol.HTTP_1_1)
     val certificates = HandshakeCertificates.Builder().heldCertificate(leaf, root.certificate).build()
     server.useHttps(certificates.sslSocketFactory(), false)
     server.start()
@@ -74,24 +77,27 @@ class PinnedRequestTest {
 
   @Test
   fun matchingPinReachesThePcAndStreamsTheBody() {
-    server.enqueue(MockResponse().setResponseCode(200).setHeader("X-Gaia", "yes").setBody("hello pc"))
+    server.enqueue(MockResponse().setResponseCode(200).setHeader("X-Gaia", "yes").setChunkedBody("hello pc", 2))
     val request = PinnedRequest(sha256(leaf.certificate))
     val head = startAndWait(request)
     assertTrue("expected a response, got $head", head is Outcome.Ok)
     val ok = head as Outcome.Ok
     assertEquals(200, ok.value.status)
     assertEquals("yes", ok.value.headers["x-gaia"])
-    assertEquals("hello pc", String(readAll(request), Charsets.UTF_8))
+    val body = readAll(request)
+    assertTrue("expected a complete response body, got ${(body as? Outcome.Failed)?.error}", body is Outcome.Ok)
+    assertEquals("hello pc", String((body as Outcome.Ok).value, Charsets.UTF_8))
   }
 
   @Test
-  fun thePinnedClientSpeaksHttp1EvenWhenTheServerOffersHttp2() {
-    server.enqueue(MockResponse().setBody("hello pc"))
-    val client = pinnedClient(sha256(leaf.certificate), 5, 5, EventListener.NONE) {}
-    client.newCall(Request.Builder().url(server.url("/api/health")).build()).execute().use {
-      assertEquals(Protocol.HTTP_1_1, it.protocol)
-      assertEquals("hello pc", it.body!!.string())
-    }
+  fun aDisconnectAfterTheHeadFailsTheReadInsteadOfReturningPartialData() {
+    server.enqueue(MockResponse().setBody("hello pc").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+    val request = PinnedRequest(sha256(leaf.certificate))
+    val head = startAndWait(request)
+    assertTrue("expected a response, got $head", head is Outcome.Ok)
+    val body = readAll(request)
+    assertTrue("expected a failed body read, got $body", body is Outcome.Failed)
+    assertEquals("network", (body as Outcome.Failed).error.code)
   }
 
   @Test
@@ -243,7 +249,7 @@ class PinnedRequestTest {
     return outcome!!
   }
 
-  private fun readAll(request: PinnedRequest): ByteArray {
+  private fun readAll(request: PinnedRequest): Outcome<ByteArray> {
     val done = CountDownLatch(1)
     var body: Outcome<ByteArray>? = null
     request.readAll {
@@ -251,9 +257,7 @@ class PinnedRequestTest {
       done.countDown()
     }
     assertTrue("body not read within 10 s", done.await(10, TimeUnit.SECONDS))
-    val result = body
-    if (result is Outcome.Failed) fail("body read failed: ${result.error.code}: ${result.error.message}")
-    return (result as Outcome.Ok).value
+    return checkNotNull(body)
   }
 
   private fun assertRejected(trust: PinTrustManager, chain: Array<X509Certificate>) {

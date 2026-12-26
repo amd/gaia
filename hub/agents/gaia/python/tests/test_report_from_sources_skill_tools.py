@@ -29,7 +29,7 @@ TOOLS = {
 
 @pytest.fixture(scope="module")
 def flagship():
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
     return GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
 

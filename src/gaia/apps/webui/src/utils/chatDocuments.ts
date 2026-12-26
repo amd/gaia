@@ -13,7 +13,7 @@ import type { Translate } from '../i18n/useT';
 import type { Document } from '../types';
 import { visibleName } from './calendarApproval.core';
 import { DISK_FULL } from './diskFull.core';
-import { needsRetry, waitsForServerReturn } from './documentFailure';
+import { chatFailureStage } from './documentFailure';
 import { log } from './logger';
 import { requestErrorParam } from './requestErrors';
 
@@ -65,11 +65,11 @@ export function showAddedDocuments(sessionId: string, added: Document[]): void {
 
 /**
  * A dropped file that didn't make it: not uploaded, uploaded but unreadable,
- * uploaded while the model server was down or busy, or not attached.
+ * uploaded without a working search model, or not attached.
  */
 export interface DropFailure {
     name: string;
-    stage: 'upload' | 'unreadable' | 'server' | 'busy' | 'attach';
+    stage: 'upload' | ReturnType<typeof chatFailureStage> | 'attach';
     error: unknown;
 }
 
@@ -90,9 +90,7 @@ export async function addDroppedFiles(sessionId: string | null, files: File[]): 
             const doc = await api.uploadDocumentBlob(file);
             if (doc?.indexing_status === 'failed') {
                 // Attaching it would promise the chat a file it can't search.
-                const stage = doc.error_kind === DISK_FULL ? 'upload'
-                    : waitsForServerReturn(doc.error_kind) ? 'server'
-                    : needsRetry(doc.error_kind) ? 'busy' : 'unreadable';
+                const stage = doc.error_kind === DISK_FULL ? 'upload' : chatFailureStage(doc.error_kind);
                 log.doc.warn(`"${file.name}" couldn't be added (${doc.error_kind ?? 'unreadable'}); not attaching it`);
                 failures.push({ name: file.name, stage, error: doc.last_error ?? null });
             } else if (sessionId && doc?.id) {

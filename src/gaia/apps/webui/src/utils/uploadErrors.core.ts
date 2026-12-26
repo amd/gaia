@@ -224,7 +224,9 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     }
     const serverReason = serverFailureText(kind, t);
     if (serverReason) {
-        // The file is fine; the model server didn't answer.
+        if (kind === 'embedder_missing') {
+            return { title: t('docs.uploadError.failed', { name: filename }), detail: serverReason, icon: 'warning', report: null };
+        }
         return { title: serverNotAddedText(kind, filename, t) ?? t('docs.notAddedServer', { name: filename }), detail: serverReason, icon: 'warning', report: null };
     }
     if (kind === DISK_FULL) {

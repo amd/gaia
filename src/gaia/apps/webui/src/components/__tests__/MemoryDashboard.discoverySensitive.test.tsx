@@ -67,11 +67,18 @@ describe('Profile setup discovery review', () => {
         expect(document.body.textContent).not.toContain(SECRET);
         expect(document.body.innerHTML).not.toContain(SECRET);
 
-        const checkboxes = screen.getAllByRole('checkbox').filter(c => c.closest('.mem-review-item'));
+        const ticked = () => screen.getAllByRole<HTMLInputElement>('checkbox').filter(c => c.closest('.mem-review-item')).map(c => c.checked);
+        // Saving a sensitive finding is asked for, never the default.
+        expect(ticked()).toEqual([true, false]);
         fireEvent.click(screen.getByRole('button', { name: /Sensitive — show/ }));
         expect(screen.getByText(SECRET)).toBeInTheDocument();
         // Revealing doesn't change what will be saved.
-        expect(checkboxes.every(c => (c as HTMLInputElement).checked)).toBe(true);
+        expect(ticked()).toEqual([true, false]);
         expect(document.querySelector('.mem-log')!.textContent).not.toContain(SECRET);
+
+        mockedApi.commitDiscovery.mockResolvedValue({ stored: 1 } as never);
+        fireEvent.click(screen.getByRole('button', { name: /Save Selected \(1\)/ }));
+        await vi.waitFor(() => expect(mockedApi.commitDiscovery).toHaveBeenCalledOnce());
+        expect(mockedApi.commitDiscovery.mock.calls[0][0].map((i) => i.content)).toEqual(['Uses VS Code']);
     });
 });

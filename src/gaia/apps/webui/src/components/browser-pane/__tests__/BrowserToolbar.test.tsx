@@ -325,9 +325,9 @@ describe('private tabs', () => {
 });
 
 describe('AgentStrip', () => {
-    const strip = (over: Partial<TabState>) => {
+    const strip = (over: Partial<TabState>, turnRunning = true) => {
         const api = fakeApi();
-        render(<AgentStrip tab={tab(over)} api={api} />);
+        render(<AgentStrip tab={tab(over)} api={api} turnRunning={turnRunning} />);
         return api;
     };
 
@@ -336,6 +336,21 @@ describe('AgentStrip', () => {
         expect(screen.getByRole('status')).toHaveTextContent('GAIA is using this tab');
         await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
         expect(api.setControl).toHaveBeenCalledWith('tab-1', 'user');
+    });
+
+    it('stays up while GAIA thinks between steps, and goes when the turn is over', () => {
+        strip({ agentActing: true });
+        expect(screen.getByRole('status')).toHaveTextContent('GAIA is using this tab');
+        cleanup();
+        strip({ agentActing: true }, false);
+        expect(screen.queryByRole('status')).toBeNull();
+        // A step still finishing in the page is shown whatever the turn says.
+        strip({ agentActing: true, agentBusy: true }, false);
+        expect(screen.getByRole('status')).toHaveTextContent('GAIA is using this tab');
+        cleanup();
+        // And a paused tab still offers its way back.
+        strip({ agentActing: true, control: 'user' }, false);
+        expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
     });
 
     it('keeps "reading" for reads', () => {
