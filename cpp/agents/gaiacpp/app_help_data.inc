@@ -2755,10 +2755,17 @@ constexpr SectionEntry kSections[] = {
          "- **When it can't check.** If the model isn't loaded, the check fails or the\n"
          "  answer can't be read, GAIA asks and says so; open **Details** on the card\n"
          "  for what went wrong. A failed check is never a yes.\n"
+         "  If the model server stops during a check, GAIA loads the model again and checks\n"
+         "  once more, then asks you if that fails too, within 90 seconds of starting.\n"
+         "  **Stop** ends the wait at once.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"
          "  the language you wrote in.\n"
-         "  A local chat is never checked by a cloud model.\n"
-         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+         "  A local chat is never checked by a cloud model.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
+     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
          "  ran without a question.\n"
          "\n"
          "Auto uses the model for each action it checks, so a turn with many commands\n"
