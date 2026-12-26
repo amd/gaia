@@ -1426,13 +1426,17 @@ private:
                    {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", args}};
+        // Auto may review ordinary tool prompts. Desktop control still
+        // starts with the person's decision, just like a connector question.
+        // Full access, a chat grant or the same request already returned above.
+        if (personOnly || needsPersonToApprove(tool) || tool == "pc_app") ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
             // The desktop app words its heading from this: "Allow answering ...?".
             ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
             if (tool == "pc_app") ev["tool_label"] = "desktop app access";
         }
-        if (!key.empty()) {
+        if (!key.empty() && !personOnly) {
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.
             const bool ofFiles = pathAccess || card.outside;
