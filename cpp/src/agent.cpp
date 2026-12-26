@@ -1358,9 +1358,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["temperature"] = cfg.temperature;
     // A hosted model takes no template switch, and its provider may refuse a request that has one.
     const bool hosted = hostedRequest(cfg);
-    if (!cfg.reasoningEffort.empty() && (hosted || cfg.thinking != "off")) {
-        requestBody["reasoning_effort"] = cfg.reasoningEffort;
-    }
     std::optional<bool> thinking;
     if (!hosted) thinking = thinkingOverride.has_value() ? thinkingOverride : cfg.requestedThinking();
     if (cfg.cardSampling) {
@@ -1371,8 +1368,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // A summary call wants its few hundred tokens of notes: a model that reasons first, listed here
     // or not, can spend them all and return nothing, and the older turns are lost.
     const bool summaryCall = sideCallTimeoutSec_ > 0 && !hosted;
-    if (summaryCall || thinking.has_value()) {
-        requestBody["chat_template_kwargs"] = {{"enable_thinking", !summaryCall && *thinking}};
+    if (summaryCall) thinking = false;
+    if (cfg.sendReasoningEffort(hosted, thinking)) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    if (thinking.has_value()) {
+        requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
 
     json msgArray = json::array();

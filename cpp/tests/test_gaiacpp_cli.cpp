@@ -1926,6 +1926,28 @@ TEST_F(GaiacppCli, SchemaRepairUsesTheEffectiveQwenThinkingChoiceOnlyForLocalMod
     }
 }
 
+TEST_F(GaiacppCli, ExplicitThinkingOnOmitsADisablingEffortOnBothSchemaRequests) {
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    for (const std::string effort : {"none", "off"}) {
+        SCOPED_TRACE(effort);
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+        const std::string args = " -m Qwen4-35B-A3B-GGUF --thinking on --json-schema \"" + schema.string() + "\"";
+        const auto r = effort == "off" ? run(mock, "", args, {{"GAIA_REASONING_EFFORT", effort}})
+                                       : run(mock, "", args + " --effort " + effort);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        for (const auto& body : bodies) {
+            const json request = json::parse(body);
+            EXPECT_EQ(request.at("chat_template_kwargs"), (json{{"enable_thinking", true}}));
+            EXPECT_FALSE(request.contains("reasoning_effort"));
+        }
+    }
+}
+
 TEST_F(GaiacppCli, AnAnswerStillOffTheSchemaAfterTheRepairFailsTheRunNeverFreeText) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(finalAnswer(R"({"todos": "fix the parser"})"), 50, 0, 5));

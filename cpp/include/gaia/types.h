@@ -587,6 +587,14 @@ struct AgentConfig {
     std::string thinking = "auto";
     /// What a request carries as ``chat_template_kwargs.enable_thinking``; nothing sends no switch.
     GAIA_API std::optional<bool> requestedThinking() const;
+    /// Keep a compatible effort, never one that contradicts the local template.
+    bool sendReasoningEffort(bool hosted, std::optional<bool> enabled) const {
+        if (reasoningEffort.empty()) return false;
+        if (hosted) return true;
+        if (thinking == "off") return false;
+        const bool asksForThinking = reasoningEffort != "off" && reasoningEffort != "none";
+        return !enabled.has_value() || *enabled == asksForThinking;
+    }
     /// reasoningEffort is a preference for every hosted model (GAIA's cloud_reasoning_effort): a
     /// model that refuses it is asked again without it, instead of ending the turn.
     bool reasoningEffortOptional = false;

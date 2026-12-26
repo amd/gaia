@@ -1918,10 +1918,11 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
     // Match the run's effective local template choice, including model-specific
     // effort levels. A saved local preference must never reach a hosted model.
     const bool hosted = cfg.matchesHostedTarget();
-    if (const auto thinking = cfg.requestedThinking(); !hosted && thinking.has_value()) {
+    const auto thinking = cfg.requestedThinking();
+    if (!hosted && thinking.has_value()) {
         body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
-    if (!cfg.reasoningEffort.empty() && !cfg.reasoningEffortOptional && (hosted || cfg.thinking != "off")) {
+    if (!cfg.reasoningEffortOptional && cfg.sendReasoningEffort(hosted, thinking)) {
         body["reasoning_effort"] = cfg.reasoningEffort;
     }
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
