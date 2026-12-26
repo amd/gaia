@@ -189,6 +189,60 @@ describe('Delete all confirmation', () => {
         expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
     });
 
+    it.each(['Cancel', 'Escape'])('returns focus after a slow count and %s', async (action) => {
+        const remove = await openAdvanced();
+        const before = mockedApi.getMemoryStats.mock.calls.length;
+        let finish!: () => void;
+        mockedApi.getMemoryStats.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve({ knowledge: { total: 2 } });
+        }));
+        remove.focus();
+        fireEvent.click(remove);
+        await waitFor(() => expect(finish).toBeDefined());
+        // A native disabled button loses focus in a browser, even though jsdom keeps it.
+        expect(remove).toBeEnabled();
+        expect(remove).toHaveAttribute('aria-disabled', 'true');
+        expect(remove).toHaveFocus();
+        fireEvent.click(remove);
+        await act(async () => finish());
+        expect(mockedApi.getMemoryStats).toHaveBeenCalledTimes(before + 1);
+
+        const cancel = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' });
+        expect(cancel).toHaveFocus();
+        if (action === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+        else fireEvent.click(cancel);
+        expect(remove).toHaveFocus();
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+    });
+
+    it('aborts a stalled count, restores the controls and allows a retry', async () => {
+        const remove = await openAdvanced();
+        const reinit = screen.getByRole('button', { name: 'Re-initialize' });
+        let request: AbortSignal | undefined;
+        mockedApi.getMemoryStats.mockImplementationOnce(signal => new Promise((_, reject) => {
+            request = signal;
+            signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        }));
+        vi.useFakeTimers();
+        try {
+            await act(async () => { fireEvent.click(remove); });
+            expect(request?.aborted).toBe(false);
+            expect(reinit).toBeDisabled();
+            await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+            expect(request?.aborted).toBe(true);
+            expect(screen.getByText(/Failed to load memory data/)).toBeInTheDocument();
+            expect(reinit).toBeEnabled();
+            expect(remove).not.toHaveAttribute('aria-disabled', 'true');
+            expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+            expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+        fireEvent.click(remove);
+        expect(await screen.findByRole('alertdialog')).toHaveAccessibleName('Delete all 2 memories and history?');
+    });
+
     it('refreshes the count after a pending row deletion has settled', async () => {
         const remove = await openAdvanced();
         let finish!: () => void;
@@ -197,7 +251,7 @@ describe('Delete all confirmation', () => {
         }));
         fireEvent.click(screen.getAllByRole('button', { name: /Delete memory/ })[0]);
         fireEvent.click(remove);
-        expect(remove).toBeDisabled();
+        expect(remove).toHaveAttribute('aria-disabled', 'true');
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
         await waitFor(() => expect(mockedApi.deleteKnowledge).toHaveBeenCalledTimes(1));
         mockedApi.getMemoryStats.mockResolvedValue({ knowledge: { total: 1 } });
@@ -225,8 +279,11 @@ describe('Delete all confirmation', () => {
         }));
         fireEvent.click(remove);
         await waitFor(() => expect(finish).toBeDefined());
+        const request = mockedApi.getMemoryStats.mock.lastCall?.[0];
         fireEvent.click(screen.getByRole('tab', { name: /Profile setup/ }));
+        expect(request?.aborted).toBe(true);
         await act(async () => finish());
+        expect(screen.queryByText(/Failed to load memory data/)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
         expect(await screen.findByRole('button', { name: 'Delete all' })).toBeEnabled();
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
