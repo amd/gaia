@@ -4,9 +4,12 @@
 package chat
 
 import (
+	"os"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
 // Permission modes, cycled with Shift+Tab the way Claude Code cycles its own:
@@ -223,10 +226,34 @@ func (m ChatModel) CanStartInAcceptEdits() bool {
 	return m.permissionMode() == modeAsk && m.canAcceptEdits()
 }
 
+// trustProject is /trust: it remembers that the person trusts this project and
+// gives the session the mode a trusted project starts in, without a restart.
+func (m ChatModel) trustProject() (tea.Model, tea.Cmd) {
+	folder, err := os.Getwd()
+	if err != nil {
+		return m.statusNote("Could not tell which folder this session runs in: " + err.Error()), nil
+	}
+	project, err := preflight.TrustProject(folder)
+	if err != nil {
+		return m.statusNote("Could not trust this project: " + err.Error()), nil
+	}
+	if acceptEdits, _ := preflight.ReadStartMode(folder); acceptEdits {
+		m = m.StartInAcceptEdits()
+	}
+	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
+	if m.permissionMode() == modeAsk {
+		note += "It still asks before saving files (Shift+Tab to change)."
+	} else {
+		note += "It saves files here without asking; commands still ask."
+	}
+	return m.statusNote(note + " gaia trust forget undoes it."), nil
+}
+
 // WithModeOf carries the mode of the chat this one replaces, so restarting the
-// agent never changes it.
-func (m ChatModel) WithModeOf(old ChatModel) ChatModel {
-	m.fullAccessUnlocked = m.fullAccessUnlocked || old.fullAccessUnlocked
+// agent never changes it. sameSession also carries that full access was
+// confirmed; another chat explains it again.
+func (m ChatModel) WithModeOf(old ChatModel, sameSession bool) ChatModel {
+	m.fullAccessUnlocked = m.fullAccessUnlocked || (sameSession && old.fullAccessUnlocked)
 	switch old.permissionMode() {
 	case modeAcceptEdits:
 		return m.StartInAcceptEdits()

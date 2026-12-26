@@ -125,34 +125,167 @@ func TestAHomeFolderOrDriveRootStartsInAsk(t *testing.T) {
 }
 
 // Trust gates what the agent reads from a project, not accept edits, so the
-// start mode has to look at it itself.
+// start mode has to look at it itself. The cases are shared with the test that
+// runs `gaia trust add`, so the folder looked up is the one that command saves.
 func TestAnUntrustedProjectStartsInAsk(t *testing.T) {
-	for _, marker := range []string{".git", "package.json", "AGENTS.md"} {
-		for _, tc := range []struct {
-			decision string
-			want     string
-		}{{"", onAsk}, {"declined", onAsk}, {"trusted", onAcceptEdits}} {
-			t.Run(marker+" "+tc.decision, func(t *testing.T) {
-				home, project := startHome(t, "")
-				writeFile(t, filepath.Join(project, marker), "x")
-				inside := filepath.Join(project, "src")
-				if err := os.Mkdir(inside, 0o755); err != nil {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "tests", "fixtures", "project_folder_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			ID, Start, Saved string
+			Tree             []string
+			Asks             bool
+		}
+	}
+	if err := json.Unmarshal(raw, &table); err != nil || len(table.Cases) == 0 {
+		t.Fatalf("no cases: %v", err)
+	}
+	for _, tc := range table.Cases {
+		t.Run(tc.ID, func(t *testing.T) {
+			home, _ := startHome(t, "")
+			for _, entry := range tc.Tree {
+				path := filepath.Join(home, filepath.FromSlash(entry))
+				if strings.HasSuffix(entry, "/") {
+					err = os.MkdirAll(path, 0o755)
+				} else if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+					err = os.WriteFile(path, []byte("x"), 0o600)
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
-				t.Chdir(inside)
-				if tc.decision != "" {
-					trustAnswer(t, home, project, tc.decision)
-				}
+			}
+			t.Chdir(filepath.Join(home, filepath.FromSlash(tc.Start)))
+			saved := filepath.Join(home, filepath.FromSlash(tc.Saved))
+			start := func(decision, want string) {
+				t.Helper()
 				m := launched(t, fresh(false), catalog.FlagshipID)
-				wantMode(t, m, tc.want)
+				wantMode(t, m, want)
 				said := false
 				for _, msg := range m.chat.Messages() {
-					said = said || strings.Contains(msg.Content, "gaia trust add")
+					said = said || strings.Contains(msg.Content, "type /trust")
 				}
-				if said != (tc.want == onAsk) {
-					t.Errorf("says how to trust the project: %v, in %s", said, tc.want)
+				if said != (want == onAsk) {
+					t.Errorf("%q: names /trust: %v, in %s", decision, said, want)
 				}
-			})
+			}
+			untrusted := onAcceptEdits
+			if tc.Asks {
+				untrusted = onAsk
+			}
+			start("", untrusted)
+			trustAnswer(t, home, saved, "declined")
+			start("declined", onAsk)
+			trustAnswer(t, home, saved, "trusted")
+			start("trusted", onAcceptEdits)
+
+			if err := os.Remove(filepath.Join(home, "project_trust.json")); err != nil {
+				t.Fatal(err)
+			}
+			wantMode(t, typeTrust(t, launched(t, fresh(false), catalog.FlagshipID)), onAcceptEdits)
+			for key := range savedTrust(t, home) {
+				if real, _ := filepath.EvalSymlinks(saved); !strings.EqualFold(key, real) {
+					t.Errorf("/trust saved %q, `gaia trust add` saves %q", key, real)
+				}
+			}
+		})
+	}
+}
+
+// A start-up note must not take the welcome screen, and its suggestions, away.
+func TestStartupNotesKeepTheWelcome(t *testing.T) {
+	_, project := startHome(t, "")
+	writeFile(t, filepath.Join(project, "package.json"), "{}")
+	for _, width := range []int{80, 110} {
+		m := fresh(false)
+		m.launchNotice = "Something about this launch."
+		m = launched(t, m, catalog.FlagshipID)
+		updated, _ := m.chat.Update(tea.WindowSizeMsg{Width: width, Height: 32})
+		c := updated.(chat.ChatModel)
+		screen := ansi.Strip(c.View())
+		for _, want := range []string{"Welcome to GAIA", "type /trust", "Something about this launch."} {
+			if !strings.Contains(screen, want) {
+				t.Errorf("at %d columns the first screen lost %q:\n%s", width, want, screen)
+			}
+		}
+		c.AppendStatus("Something the person asked for.")
+		if strings.Contains(ansi.Strip(c.View()), "Welcome to GAIA") {
+			t.Error("the welcome stayed after the session was used")
+		}
+	}
+}
+
+func typeTrust(t *testing.T, m FlagshipModel) FlagshipModel {
+	t.Helper()
+	var next tea.Model = *m.chat
+	for _, r := range "/trust" {
+		next, _ = next.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	c := next.(chat.ChatModel)
+	m.chat = &c
+	return m
+}
+
+func savedTrust(t *testing.T, home string) map[string]map[string]string {
+	t.Helper()
+	saved := map[string]map[string]string{}
+	raw, err := os.ReadFile(filepath.Join(home, "project_trust.json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &saved)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+func TestTrustPutsTheSessionInAcceptEditsAtOnce(t *testing.T) {
+	home, project := startHome(t, "")
+	writeFile(t, filepath.Join(project, "package.json"), "{}")
+	trustAnswer(t, home, project, "declined")
+	inside := filepath.Join(project, "src")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(inside)
+	m := launched(t, fresh(false), catalog.FlagshipID)
+	wantMode(t, m, onAsk)
+	wantMode(t, typeTrust(t, m), onAcceptEdits)
+	saved := savedTrust(t, home)
+	if len(saved) != 1 {
+		t.Errorf("the old answer must be replaced: %v", saved)
+	}
+	for folder, answer := range saved {
+		if answer["decision"] != "trusted" || !strings.EqualFold(filepath.Base(folder), "notes") {
+			t.Errorf("saved %q as %v, want the project trusted", folder, answer)
+		}
+	}
+	wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAcceptEdits)
+}
+
+func TestTrustKeepsAskWhenAskModeIsOn(t *testing.T) {
+	home, project := startHome(t, `{"ask_mode": true}`)
+	writeFile(t, filepath.Join(project, "package.json"), "{}")
+	wantMode(t, typeTrust(t, launched(t, fresh(false), catalog.FlagshipID)), onAsk)
+	if len(savedTrust(t, home)) != 1 {
+		t.Error("the answer was not saved")
+	}
+}
+
+func TestTrustIsRefused(t *testing.T) {
+	for name, set := range map[string]func(home string){
+		"in the home folder":      func(home string) { t.Chdir(home) },
+		"in an agent's own shell": func(string) { t.Setenv("GAIA_AGENT_CHILD", "1") },
+	} {
+		home, project := startHome(t, "")
+		writeFile(t, filepath.Join(project, "package.json"), "{}")
+		set(home)
+		m := typeTrust(t, launched(t, fresh(false), catalog.FlagshipID))
+		wantMode(t, m, onAsk)
+		if saved := savedTrust(t, home); len(saved) != 0 {
+			t.Errorf("%s: saved %v", name, saved)
 		}
 	}
 }
@@ -226,4 +359,25 @@ func TestFullAccessStaysWithItsSession(t *testing.T) {
 
 	m.resumeID = "other-session"
 	wantMode(t, launched(t, m, catalog.FlagshipID), onAcceptEdits)
+}
+
+// Full access confirmed in one chat and turned off again is still explained the
+// first time Shift+Tab reaches it in another.
+func TestConfirmingFullAccessStaysWithItsSession(t *testing.T) {
+	startHome(t, "")
+	m := pressShiftTab(launched(t, fresh(true), catalog.FlagshipID)) // off
+	wantMode(t, m, onAsk)
+	m.fullAccess = false
+
+	same := launched(t, m, catalog.FlagshipID)
+	wantMode(t, pressShiftTab(pressShiftTab(same)), onFullAccess)
+
+	m.resumeID = "other-session"
+	other := launched(t, m, catalog.FlagshipID)
+	wantMode(t, other, onAsk)
+	other = pressShiftTab(pressShiftTab(other))
+	wantMode(t, other, onAsk)
+	if msgs := other.chat.Messages(); len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "/full-access confirm") {
+		t.Error("full access was not explained in the other chat")
+	}
 }

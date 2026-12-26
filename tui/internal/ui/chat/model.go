@@ -2091,6 +2091,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	case "/full-access never":
 		return m.setFullAccessDefault(false)
 
+	case "/trust":
+		return m.trustProject()
+
 	case "/workspace", "/workspace on":
 		return m.toWorkspace()
 
@@ -2796,10 +2799,12 @@ func (m *ChatModel) updateViewport() {
 	// already builds the whole transcript.
 	m.msgSpans = make([]msgSpan, 0, len(m.messages))
 
-	// Show welcome message if no messages yet
-	if len(m.messages) == 0 && !m.streaming && !m.memoryLoading && m.memoryView == nil {
+	if m.onlyStartupNotes() && !m.streaming && !m.memoryLoading && m.memoryView == nil {
 		sb.WriteString(m.renderWelcome())
 		sb.WriteString("\n")
+		if len(m.messages) > 0 {
+			sb.WriteString("\n")
+		}
 	}
 
 	// Counted as the transcript is written rather than measured afterwards:
@@ -2889,6 +2894,17 @@ func (m *ChatModel) updateViewport() {
 	if m.followTail {
 		m.viewport.GotoBottom()
 	}
+}
+
+// onlyStartupNotes reports a session nothing has happened in yet, which is when
+// the welcome screen is shown.
+func (m ChatModel) onlyStartupNotes() bool {
+	for _, msg := range m.messages {
+		if !msg.Startup {
+			return false
+		}
+	}
+	return true
 }
 
 func (m ChatModel) renderWelcome() string {

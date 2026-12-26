@@ -1,0 +1,17 @@
+{
+  "about": "Which folder `gaia trust add` saves when run in `start`, and whether the terminal app asks there until it is trusted. Paths are below the home folder; a trailing slash is a folder. tests/unit/test_project_trust_cli.py runs the command; tui/internal/ui/root/startmode_test.go starts a session.",
+  "cases": [
+    {"id": "plain_folder", "tree": ["notes/todo.txt"], "start": "notes", "saved": "notes", "asks": false},
+    {"id": "repository", "tree": ["repo/.git/"], "start": "repo", "saved": "repo", "asks": true},
+    {"id": "inside_a_repository", "tree": ["repo/.git/", "repo/src/"], "start": "repo/src", "saved": "repo", "asks": true},
+    {"id": "manifest_only", "tree": ["app/package.json", "app/src/"], "start": "app/src", "saved": "app", "asks": true},
+    {"id": "guidance_inside_a_repository", "tree": ["repo/.git/", "repo/docs/AGENTS.md"], "start": "repo/docs", "saved": "repo", "asks": true},
+    {"id": "claude_folder_inside_a_repository", "tree": ["repo/.git/", "repo/docs/.claude/"], "start": "repo/docs", "saved": "repo", "asks": true},
+    {"id": "package_inside_a_repository", "tree": ["repo/.git/", "repo/pkg/setup.py"], "start": "repo/pkg", "saved": "repo/pkg", "asks": true},
+    {"id": "guidance_without_a_repository", "tree": ["plain/CLAUDE.md"], "start": "plain", "saved": "plain", "asks": true},
+    {"id": "below_guidance_without_a_repository", "tree": ["plain/CLAUDE.md", "plain/sub/"], "start": "plain/sub", "saved": "plain/sub", "asks": false},
+    {"id": "worktree", "tree": ["tree/.git"], "start": "tree", "saved": "tree", "asks": true},
+    {"id": "worktree_with_a_manifest", "tree": ["tree/.git", "tree/go.mod", "tree/cmd/"], "start": "tree/cmd", "saved": "tree", "asks": true},
+    {"id": "manifest_that_is_a_folder", "tree": ["odd/Makefile/"], "start": "odd", "saved": "odd", "asks": false}
+  ]
+}

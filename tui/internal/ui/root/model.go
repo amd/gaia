@@ -784,8 +784,7 @@ func startMode(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
 		return c.StartInAcceptEdits()
 	}
 	if untrusted && c.CanStartInAcceptEdits() {
-		return c.WithNotice("GAIA asks before saving files here, because you haven't trusted this project. " +
-			"Shift+Tab changes that for this session, gaia trust add for good.")
+		return c.WithNotice("Saving files asks first here. If you trust this project and its instructions, type /trust.")
 	}
 	return c
 }
@@ -866,10 +865,11 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		WithHubClient(m.hub()).
 		WithAgentPrograms()
 	// Full access confirmed by hand was for the session it was confirmed in.
-	if m.chat == nil || (m.chat.InFullAccess() && (resuming || agent.ID != m.agent.ID)) {
+	sameSession := !resuming && agent.ID == m.agent.ID
+	if m.chat == nil || (m.chat.InFullAccess() && !sameSession) {
 		chatModel = startMode(agent, chatModel)
 	} else {
-		chatModel = chatModel.WithModeOf(*m.chat)
+		chatModel = chatModel.WithModeOf(*m.chat, sameSession)
 	}
 	if len(m.pendingTranscript) > 0 {
 		// Set only on the switch path (switchAgent) — a fresh launch never

@@ -136,6 +136,7 @@ func (m ChatModel) handleDiscordCommand(query string) (tea.Model, tea.Cmd) {
 		}
 	}
 	model := m.modelID
+	m.discordOffered = true // whoever types /discord doesn't need the tip
 	switch strings.TrimSpace(strings.TrimPrefix(query, "/discord")) {
 	case "":
 		return m.statusNote("Checking Discord…"), queryDiscordCmd(false)

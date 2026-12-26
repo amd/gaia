@@ -197,3 +197,20 @@ func TestTheOfferAppearsOnceAndOnlyWhenAsked(t *testing.T) {
 		t.Error("the offer must not repeat in one session")
 	}
 }
+
+// The offer waits for the second question, so it must notice that the person
+// has dealt with Discord meanwhile.
+func TestNoOfferAfterADiscordCommand(t *testing.T) {
+	for _, command := range []string{"never", "setup", "skip", ""} {
+		m := slackModel(t)
+		updated, _ := m.handleDiscordCommand(strings.TrimSpace("/discord " + command))
+		m = updated.(ChatModel)
+		m.turnsAsked, m.question = 2, nil
+		offer := discordStatusMsg{status: gaiadiscord.Status{ShouldOfferSetup: true}, offer: true}
+		before := len(m.messages)
+		after, retry := m.handleDiscordStatus(offer)
+		if len(after.(ChatModel).messages) != before || retry != nil {
+			t.Errorf("/discord %s: the tip still shows", command)
+		}
+	}
+}

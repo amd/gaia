@@ -566,7 +566,7 @@ Try one: Tab to select, Enter to run
 Ask a question, or type /help for what else this can do.
 ────────────────────────────────────────────────────────────────────────────────
 ┃ Ask anything... (Enter to send, Ctrl+C to quit)
-  ● agent gaia v0.2.0 connected                                     Ctrl+C quit
+  ● agent gaia connected                ⏵⏵ accept edits (shift+tab) · Ctrl+C quit
 ```
 
 The first screen suggests up to four things to try, one per skill the agent
@@ -819,6 +819,7 @@ the clipboard directly.
 | `/full-access off` | Turn full access off for this session |
 | `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
 | `/full-access never` | Stop it coming back on future launches |
+| `/trust` | Trust the project you started GAIA in: files are saved without asking, now and next time, and GAIA can use its instructions and skills. The same as `gaia trust add` |
 | `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: allow eligible edits in the folder you started GAIA in |
 | `/workspace off` | Turn it off for this session |
 | `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
@@ -1030,8 +1031,9 @@ without a question and still asks before commands and anything risky. It starts 
 
 - the `ask_mode` setting is on (`gaia config set ask_mode true`)
 - you started it in your home folder or a drive root
-- the folder is a code project you haven't trusted. `gaia trust add` trusts it,
-  which also lets GAIA read the project's own instructions
+- the folder is a code project you haven't trusted. Type `/trust` to trust it: the
+  session switches to `accept edits` right away, later ones start in it, and GAIA
+  can use the project's own instructions and skills. `gaia trust forget` undoes it
 - GAIA runs through the background service, which has no `accept edits`
 
 `Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you
