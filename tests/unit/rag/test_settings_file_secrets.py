@@ -76,6 +76,15 @@ _SHAPES = {
     "values over lines": 'token="a\nb"\n',
     "open quotes": '- "\n',
     "commas in strings": '"token=a,b',
+    "commented settings": "#token:\n",
+    "commented lists": "#token: [\n",
+    "short comments": "#token: a\n\nb\n",
+    "flags": " --token a",
+    "flags in a list": '"--token", ',
+    "flags with nothing after": '"--token" #',
+    "flags in comments": '# x "--token",\n',
+    "flags over lines": "- --token\n\n",
+    "dashes": "- ",
 }
 
 

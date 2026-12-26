@@ -348,6 +348,23 @@ _CONFIG_NAME = re.compile(
     re.IGNORECASE,
 )
 
+_COMMENT_MARK = re.compile(r"\ufeff?[ \t]*([#;!]+)")
+
+#: A flag in a command line, such as ``--db-password`` or ``-token``.
+_FLAG = re.compile(r"(?<![\w\-])--?([A-Za-z][\w.\-]*)", re.ASCII)
+#: How far to look back for the list a flag is in, and down for its value.
+_FLAG_LOOK_BACK = 4096
+_FLAG_ROWS = 100
+#: Between a flag and its value: spaces, a comma, or a line that goes on.
+_FLAG_GAP = re.compile(r"[ \t]*(,?)[ \t]*(?:\\(?:\r\n|\n|\r)[ \t]*)?")
+_FLAG_WORD = re.compile(r"(?:[^ \t\"']|[\"'](?![ \t,;\])}]|$))*")
+_FLOW_WORD = re.compile(r"[^ \t,\]]*")
+_LIST_ITEM_END = re.compile(r"(?:^|[ \t#;!])-[ \t]+[\"']?$")
+_ITEM_MARK = re.compile(r"[ \t]*([#;!]*)[ \t]*(-[ \t]+)?")
+_ITEM_TEXT = re.compile(r"(?:[^ \t]|[ \t]+(?![ \t#]|$))*")
+_LINE_BREAK = re.compile(r"\r\n|\n|\r")
+_LINE_REST = re.compile(r"[^\r\n]*")
+
 #: The rest of a name of up to four words, such as "Admin Password =".
 _MORE_WORDS = re.compile(r"((?:[ \t]+[\w.\-\[\]/]+){1,3})[\"']?[ \t]*[:=][ \t]*")
 
@@ -767,6 +784,103 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
     return count
 
 
+def _comment_rows(lines: List[Tuple[str, str]], at: int) -> List[Tuple[str, str]]:
+    """The comment that starts at row *at*, its marks blanked out to keep columns."""
+    rows = []
+    for row in range(at, len(lines)):
+        line, end = lines[row]
+        mark = _COMMENT_MARK.match(line)
+        if line.strip(" \t") and not mark:
+            break
+        if mark:
+            blank = " " * len(mark.group(1))
+            line = line[: mark.start(1)] + blank + line[mark.end() :]
+        rows.append((line, end))
+    return rows
+
+
+def _explains(rows: List[Tuple[str, str]], at: int, count: int) -> bool:
+    """True when the rows below a commented-out name are sentences, not values."""
+    below = [row[0].strip(" \t") for row in rows[at + 1 : at + count]]
+    return all(" " in text.lstrip("- \t") for text in below if text)
+
+
+def _next_item(text: str, at: int) -> Tuple[int, bool]:
+    """Where the list item below the line that ends at *at* starts, or -1, and
+    whether "- " marks it.
+    """
+    for _ in range(_FLAG_ROWS):
+        end = _LINE_BREAK.match(text, at)
+        if not end:
+            break
+        start = _ITEM_MARK.match(text, end.end())
+        at = start.end()
+        if start.group(2):
+            return at, True
+        if text[at : at + 1] in ('"', "'"):
+            return at, False
+        if not start.group(1) and text[at : at + 1] not in ("", "\r", "\n"):
+            break
+        at = _LINE_REST.match(text, at).end()
+    return -1, False
+
+
+def _flag_value(text: str, flag: "re.Match[str]", row_end: int) -> Tuple[int, int]:
+    """Where the value after a command-line flag is; ``(0, 0)`` without one.
+
+    It follows on the same line, which ends at *row_end*, or is the list's next item.
+    """
+    before = text[max(0, flag.start() - _FLAG_LOOK_BACK) : flag.start()]
+    before = before[max(before.rfind("\n"), before.rfind("\r")) + 1 :]
+    name_end = flag.end()
+    quoted = text[name_end : name_end + 1] in ('"', "'")
+    in_list = not quoted and "[" in before
+    after = _FLAG_GAP.match(text, name_end + quoted)
+    at = after.end()
+    comma = bool(after.group(1))
+    adjacent = at == name_end + quoted and text[at : at + 1] not in ("", "\r", "\n")
+    if adjacent or (comma and not (quoted or in_list)):
+        return 0, 0
+    item = False
+    if text[at : at + 1] in ("", "\r", "\n", "#"):
+        item = bool(_LIST_ITEM_END.search(before))
+        if not (item or comma):
+            return 0, 0
+        at, marked = _next_item(text, row_end)
+        if at < 0 or marked != item:
+            return 0, 0
+    if at > row_end:
+        row_end = _LINE_REST.match(text, at).end()
+    escaped = _ESCAPED_QUOTE.match(text, at)
+    if escaped or text[at : at + 1] in ('"', "'"):
+        mark = escaped.group() if escaped else text[at]
+        at += len(mark)
+        end = text.find(mark, at, row_end)
+        return at, row_end if end < 0 else end
+    if item:
+        plain = _ITEM_TEXT.match(text, at, row_end)
+        return (0, 0) if ": " in plain.group() else plain.span()
+    return (_FLOW_WORD if in_list else _FLAG_WORD).match(text, at, row_end).span()
+
+
+def _mask_flag_values(text: str) -> str:
+    """Mask ``--password VALUE``, also as two items of a list."""
+    out, copied, row_end = [], 0, 0
+    for flag in _FLAG.finditer(text):
+        name = flag.group(1)
+        if flag.start() < copied or not _secret_name(name) or name.startswith("no-"):
+            continue
+        if row_end < flag.end():
+            row_end = _LINE_REST.match(text, flag.end()).end()
+        at, end = _flag_value(text, flag, row_end)
+        value = text[at:end]
+        if value.startswith(("-", "$(")) or not _secret_value(name, value):
+            continue
+        out += [text[copied:at], REDACTED]
+        copied = end
+    return "".join(out) + text[copied:]
+
+
 def _opens_map(line: str, at: int) -> bool:
     """True when the "{" at *at* starts settings, here or on the next lines."""
     return line[at : at + 1] == "{" and bool(
@@ -818,7 +932,7 @@ def redact_config_secrets(text: str) -> str:
     lines as the value takes. Best effort: a secret under an ordinary name stays.
     The cases are in tests/fixtures/config_secret_cases.json.
     """
-    lines = _CONFIG_LINE.findall(redact_file_text(text or ""))
+    lines = _CONFIG_LINE.findall(_mask_flag_values(redact_file_text(text or "")))
     if lines and lines[-1] == ("", ""):
         lines.pop()  # The regex also matches an empty string at EOF.
     out = []
@@ -826,6 +940,7 @@ def redact_config_secrets(text: str) -> str:
     # After "- name: DB_PASSWORD" comes "value: ...", maybe past other settings.
     names_next_value, label_column = False, 0
     group, group_indent, child_indent = "", 0, None  # the "api_keys:" it is below
+    comment, comment_at = [], 0  # the comment read last and its first row
     list_end = list_tried = 0  # the rows before list_end are inside an open list
     while at < len(lines):
         line, end = lines[at]
@@ -900,7 +1015,15 @@ def redact_config_secrets(text: str) -> str:
             )
             out.append(masked)
             continue
-        count = 1 if commented else _value_line_count(lines, at, start)
+        if commented:
+            if at >= comment_at + len(comment):
+                comment, comment_at = _comment_rows(lines, at), at
+            row = at - comment_at
+            count = _value_line_count(comment, row, start)
+            if not present and _explains(comment, row, count):
+                count = 1
+        else:
+            count = _value_line_count(lines, at, start)
         if count == 1 and not present:
             out.append(line + end)
         else:
