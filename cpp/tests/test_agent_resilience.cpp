@@ -2660,6 +2660,8 @@ TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFaile
         EXPECT_EQ(r["status"], "error") << c.status;
         EXPECT_EQ(r["result"], c.result) << r.dump();
         EXPECT_EQ(r.value("error_kind", ""), c.kind) << r.dump();
+        const json refusal = {{"status_code", c.status}, {"model", "fireworks.gpt-oss-120b"}};
+        EXPECT_EQ(r.at("provider_error"), refusal);
         EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
         EXPECT_EQ(mock.requestCount(), 1);
         EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81") << "the next message still works";
@@ -2745,6 +2747,7 @@ TEST(AgentStreaming, AProviderRefusalSentAsARealHttpStatusKeepsTheProvidersWords
         const std::string text = r["result"].get<std::string>();
         EXPECT_NE(text.find("Forbidden by provider"), std::string::npos) << text;
         EXPECT_EQ(text.find("refused this request"), std::string::npos) << text;
+        EXPECT_FALSE(r.contains("provider_error"));
     }
 }
 
@@ -2759,6 +2762,7 @@ TEST(AgentStreaming, ALocalModelsStreamedRefusalKeepsTheServersWords) {
     EXPECT_EQ(r["status"], "error");
     EXPECT_NE(r["result"].get<std::string>().find("cloud (fireworks) request failed"), std::string::npos) << r.dump();
     EXPECT_EQ(r["result"].get<std::string>().find("doesn't offer"), std::string::npos) << r.dump();
+    EXPECT_FALSE(r.contains("provider_error"));
 }
 
 TEST(AgentStreaming, ACloudProviderThatDropsTheConnectionIsNamedAndTheNextMessageWorks) {
@@ -2882,6 +2886,32 @@ std::string addCallSse() {
     return sse({delta(fields, "tool_calls")});
 }
 }  // namespace
+
+TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
+    const struct { int status; std::string why, kind; } cases[] = {
+        {404, "doesn't offer gpt-oss-120b", "model_missing"},
+        {403, "refused this request for gpt-oss-120b", "auth"},
+        {429, "is over its rate limit for gpt-oss-120b", "limit"}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.status);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(addCallSse());
+        mock.pushSseStream(providerRefusalEvent(c.status));
+        AgentConfig cfg = cloudCfg(mock, "fireworks.gpt-oss-120b");
+        cfg.maxSteps = 1;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("add 1 and 2");
+        ASSERT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(agent.executed, std::vector<std::string>{"add"});
+        EXPECT_EQ(r["status"], "error") << r.dump();
+        EXPECT_EQ(r.value("error_kind", ""), c.kind);
+        EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI " + c.why, 0), 0u) << r.dump();
+        const json refusal = {{"status_code", c.status}, {"model", cfg.modelId}};
+        EXPECT_EQ(r.at("provider_error"), refusal);
+    }
+}
 
 TEST(AgentStreaming, AProviderDropBeforeAnyTextIsRetriedAndTheTurnFinishes) {
     json half = json::object();

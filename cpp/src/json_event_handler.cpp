@@ -444,6 +444,10 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         usage["cleared_tool_results"] = result["cleared_tool_results"];
         usage["cleared_tool_tokens"] = result.value("cleared_tool_tokens", 0L);
     }
+    if (status == "error") {
+        terminal["failed"] = true;
+        if (result.contains("provider_error")) terminal["provider_error"] = result["provider_error"];
+    }
     if (!usage.empty()) terminal["usage"] = usage;
     emit(terminal);
 }

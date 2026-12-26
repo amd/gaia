@@ -3236,31 +3236,37 @@ TEST_F(GaiacppCli, AModelPickedInTheReplStartsAtItsOwnContextSize) {
                 {"cloud_reasoning_effort", "medium"}}.dump();
     std::ofstream(dir_ / "repl.txt") << "one\n/model other-model\ntwo\n/model tiny-model\nthree\n"
                                         "/model fireworks.big\nfour\n/exit\n";
-    bench::MockLlmServer mock;
-    mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
-        {"id":"fireworks.big","recipe":"cloud","max_context_window":200000}]})");
-    mock.pushResponses(withUsage(finalAnswer("ok"), 50, 0, 5), 8);
-    std::string bin = GAIACPP_BIN;
-    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
-    const auto r = gaia::ProcessRunner::run(
-        bin + " -m mock-model --base-url " + mock.baseUrl() + " --native-tools always --no-memory --no-skills --no-web < \"" +
-            (dir_ / "repl.txt").string() + "\"",
-        60000, (dir_ / "work").string(), isolated());
-    std::vector<std::string> seen;
-    for (const auto& sent : mock.receivedBodies()) {
-        const std::string marker = "Your context window holds ";
-        const size_t at = sent.rfind(marker);
-        if (at == std::string::npos) continue;
-        const json body = json::parse(sent);
-        const std::string row = body["model"].get<std::string>() + " " +
-                                std::to_string(std::atoi(sent.c_str() + at + marker.size())) + " " +
-                                body.value("reasoning_effort", "-");
-        if (seen.empty() || seen.back() != row) seen.push_back(row);
+    for (const bool loaded : {false, true}) {
+        SCOPED_TRACE(loaded);
+        bench::MockLlmServer mock;
+        // The default health reply reports mock-model already loaded with 16384 tokens.
+        if (!loaded) mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+        mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
+            {"id":"fireworks.big","recipe":"cloud","max_context_window":200000}]})");
+        mock.pushResponses(withUsage(finalAnswer("ok"), 50, 0, 5), 8);
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        const auto r = gaia::ProcessRunner::run(
+            bin + " -m mock-model --base-url " + mock.baseUrl() + " --native-tools always --no-memory --no-skills --no-web < \"" +
+                (dir_ / "repl.txt").string() + "\"",
+            60000, (dir_ / "work").string(), isolated());
+        std::vector<std::string> seen;
+        for (const auto& sent : mock.receivedBodies()) {
+            const std::string marker = "Your context window holds ";
+            const size_t at = sent.rfind(marker);
+            if (at == std::string::npos) continue;
+            const json body = json::parse(sent);
+            const std::string row = body["model"].get<std::string>() + " " +
+                                    std::to_string(std::atoi(sent.c_str() + at + marker.size())) + " " +
+                                    body.value("reasoning_effort", "-");
+            if (seen.empty() || seen.back() != row) seen.push_back(row);
+        }
+        EXPECT_EQ(seen, (std::vector<std::string>{loaded ? "mock-model 16384 -" : "mock-model 98304 -",
+                                                 "other-model 49152 -", "fireworks.big 200000 medium"}))
+            << r.stdout_output << r.stderr_output;
+        EXPECT_NE(r.stdout_output.find("below its 32768-token minimum"), std::string::npos)
+            << "a size that can't be used refuses the switch: " << r.stdout_output;
     }
-    EXPECT_EQ(seen, (std::vector<std::string>{"mock-model 98304 -", "other-model 49152 -", "fireworks.big 200000 medium"}))
-        << r.stdout_output << r.stderr_output;
-    EXPECT_NE(r.stdout_output.find("below its 32768-token minimum"), std::string::npos)
-        << "a size that can't be used refuses the switch: " << r.stdout_output;
 }
 
 TEST_F(GaiacppCli, AHostedModelIsSentTheCloudReasoningEffortSetInGaia) {
