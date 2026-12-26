@@ -8897,6 +8897,7 @@ TEST_F(GaiacppBrowserCards, AStepThroughCallToolIsNamedAndNeverShowsWhatWasTyped
         {"call_tool", {{"name", "Browser_Type"}, {"arguments", typing}}},
         {"call_tool", {{"name", "browser_type"}, {"arguments", "hunter2"}}},
         {"type", typing},
+        {"browser_fill", typing},
         {"browser_batch", {{"steps", json::array({{{"tool", "type"}, {"ref", "g1e2"}, {"value", "hunter2"}}, "hunter2"})}}}};
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     for (const bool fullAccess : {false, true}) {

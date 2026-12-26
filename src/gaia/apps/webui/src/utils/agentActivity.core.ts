@@ -132,6 +132,20 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
+const BROWSER_STEP_NAMED: Record<string, MessageKey> = {
+    browser_click: 'activity.clickedOn',
+    browser_type: 'activity.typedInto',
+    browser_upload: 'activity.uploadedWith',
+};
+
+/** 'Clicked "Menu"': a browser step that worked, by what it used on the page; null when that is unknown. */
+export function browserStepText(step: AgentStep, t: Translate): string | null {
+    const target = step.params?.target;
+    const key = BROWSER_STEP_NAMED[step.tool ? bareToolName(step.tool) : ''];
+    const ranFine = step.success === true || (step.success == null && !!step.result);
+    return target && key && !step.active && ranFine ? t(key, { name: compactDetail(target) }) : null;
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
@@ -158,6 +172,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
     }
+    const onPage = browserStepText(step, t);
+    if (onPage) return onPage;
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
@@ -273,8 +289,10 @@ function samePlan(a?: string[], b?: string[]): boolean {
     return !!a && !!b && a.length === b.length && a.every((s, i) => s === b[i]);
 }
 
-function sameCall(a: AgentStep, b: AgentStep): boolean {
-    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer;
+export function sameCall(a: AgentStep, b: AgentStep): boolean {
+    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer
+        // A running call has no target yet.
+        && (!!b.active || a.params?.target === b.params?.target);
 }
 
 /** Status of each plan step, from the step being executed and the calls made since. */

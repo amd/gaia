@@ -235,7 +235,7 @@ struct TurnTally {
     long outputTokens = 0;
 };
 
-/// What a step list may show of a browser_type or browser_batch call. Never the typed text, under
+/// What a step list may show of a browser call that can type. Never the typed text, under
 /// any key: it can be a password.
 json shownBrowserArgs(const json& args) {
     json out = json::object();
@@ -251,7 +251,12 @@ json shownBrowserArgs(const json& args) {
 }
 
 json argsForStep(const std::string& tool, const json& args) {
-    return tool == "browser_type" || tool == "browser_batch" ? shownBrowserArgs(args) : args;
+    // Any other browser_ name can carry typed text, one the model made up too.
+    static const std::set<std::string> typesNothing = {
+        "browser_open", "browser_snapshot", "browser_click",  "browser_upload",         "browser_scroll",   "browser_find",
+        "browser_back", "browser_tabs",     "browser_browse", "browser_wait_for_login", "browser_sessions", "browser_login"};
+    const std::string name = detail::lowerAscii(tool);
+    return name.rfind("browser_", 0) == 0 && !typesNothing.count(name) ? shownBrowserArgs(args) : args;
 }
 
 // Agent console output -> the UI's canonical SSE events.

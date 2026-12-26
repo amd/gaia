@@ -43,8 +43,8 @@ import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
-    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, browserStepText, cutShort,
+    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue, sameCall,
     skillName, stageItemStatuses, stageUnderWay, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
@@ -253,12 +253,6 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
-const BROWSER_STEP_NAMED: Record<string, MessageKey> = {
-    browser_click: 'activity.clickedOn',
-    browser_type: 'activity.typedInto',
-    browser_upload: 'activity.uploadedWith',
-};
-
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 /** `settled` words a finished step in the past tense; the live line keeps its words while the next step starts. */
 export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true): string {
@@ -287,10 +281,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
-    const target = step.params?.target;
-    if (target && !step.active && ranFine(step) && bare && BROWSER_STEP_NAMED[bare]) {
-        return t(BROWSER_STEP_NAMED[bare], { name: compactDetail(target) });
-    }
+    const onPage = browserStepText(step, t);
+    if (onPage) return onPage;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         const present = tEn(`tool.${bare}.active` as MessageKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
@@ -436,12 +428,6 @@ const PLAN_BOOKKEEPING_RE = /^(?:Executing step \d+ of the plan\.?|Following the
 
 function samePlan(a?: string[], b?: string[]): boolean {
     return !!a && !!b && a.length === b.length && a.every((s, i) => s === b[i]);
-}
-
-function sameCall(a: AgentStep, b: AgentStep): boolean {
-    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer
-        // A running call has no target yet.
-        && (!!b.active || a.params?.target === b.params?.target);
 }
 
 /** Status of each plan step, from the step being executed and the calls made since. */

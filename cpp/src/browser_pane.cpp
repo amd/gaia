@@ -214,7 +214,10 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     if (role === 'link' && !name) continue;
     // A field with no label is named by what it holds, which may be what someone typed.
-    const holds = INPUT_ROLES.has(role) || tag === 'textarea' || el.isContentEditable
+    // Nobody types into a tick box or a button that opens a list: their words are the page's own.
+    const typed = INPUT_ROLES.has(role) && tag !== 'button'
+      && !(tag !== 'input' && ['checkbox', 'radio', 'switch'].includes(role));
+    const holds = typed || tag === 'textarea' || el.isContentEditable
       ? [el.innerText, el.textContent, el.getAttribute('value'), el.value].map(clean) : [];
     const namedByContent = Boolean(name) && holds.includes(name);
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
