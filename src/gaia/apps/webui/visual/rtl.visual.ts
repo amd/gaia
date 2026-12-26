@@ -1619,6 +1619,26 @@ async function withSentLongAttachment(page: Page): Promise<void> {
     );
 }
 
+for (const locale of ['ar', 'en']) for (const width of [390, 1200]) {
+    test(`a deleted message offers Undo above the message box (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        const answer = page.locator('.msg-assistant').last();
+        await answer.locator('.msg-delete').click();
+        const bar = page.locator('.input-column .undo-bar');
+        await expect(bar.locator('.undo-bar-btn')).toBeFocused();
+        await expect(answer).toHaveCount(0);
+        await shot(page, `message-deleted-${locale}-${width}`);
+        // The closed sidebar drawer waits off screen on a phone; judge the bar there.
+        const problems = (await audit(page)).filter((p) => width > 480 || /undo|scrolls sideways/.test(p));
+        expect(problems).toEqual([]);
+        const box = (await bar.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= width, 'the Undo bar runs off screen').toBe(true);
+        await bar.locator('.undo-bar-btn').click();
+        await expect(answer).toBeVisible();
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`a sent message shows a long attachment name shortened, on one line (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withSentLongAttachment);
@@ -11724,6 +11744,20 @@ for (const locale of ['ar', 'en']) {
             });
             expect(undoColor).toBe(accent);
             await checkMemory(page, locale, 'about-forgotten');
+        });
+
+        test('advanced, a deleted memory offers Undo', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            const row = page.locator('.mem-knowledge-table tbody tr').first();
+            await row.hover();
+            await row.locator('.mem-row-action-btn.delete').click();
+            const bar = page.locator('.undo-bar');
+            await expect(bar.locator('.undo-bar-btn')).toBeFocused();
+            await bar.scrollIntoViewIfNeeded();
+            await checkMemory(page, locale, 'advanced-deleted');
+            await bar.locator('.undo-bar-btn').click();
+            await expect(bar).toHaveCount(0);
         });
 
         test('about you, editing a memory', async ({ page }) => {
