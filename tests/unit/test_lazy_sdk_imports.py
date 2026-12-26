@@ -37,7 +37,13 @@ def _loaded_sdks(statement: str) -> str:
 
 @pytest.mark.parametrize(
     "module",
-    ["gaia", "gaia.llm.lemonade_client", "gaia.daemon.server", "gaia.ui.server"],
+    [
+        "gaia",
+        "gaia.llm.lemonade_client",
+        "gaia.daemon.server",
+        "gaia.ui.server",
+        "gaia.eval.claude",
+    ],
 )
 def test_importing_gaia_does_not_load_the_sdks(module):
     assert _loaded_sdks(f"import {module}") == ""
