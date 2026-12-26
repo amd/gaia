@@ -127,6 +127,32 @@ class TestApprovalCards:
         [plain] = _relay(_prompt(tool, {})).events
         assert "needs_person" not in plain
 
+    def test_a_saved_clipboard_yes_still_answers_the_native_card(
+        self, tmp_path, monkeypatch, listed
+    ):
+        from gaia.agents.base.tool_grants import grant_scope
+        from gaia.ui import saved_grants
+
+        monkeypatch.setenv(saved_grants.STORE_ENV, str(tmp_path / "always_allow.json"))
+        answered = []
+        monkeypatch.setattr(
+            _Handler,
+            "allow_relay_without_asking",
+            lambda self, confirm_id: answered.append(confirm_id) or True,
+            raising=False,
+        )
+        assert set(listed["always_words"]) == {
+            "read_clipboard",
+            "write_clipboard",
+            "list_windows",
+            "notify_desktop",
+        }
+        for tool, words in listed["always_words"].items():
+            # What the Python agent called it when it was saved.
+            assert grant_scope(tool, {}).label == words
+            saved_grants.save(tool, words, words)
+            assert not _relay(_prompt(tool, {}, always_scope=words)).events
+        assert len(answered) == 4
 
     def test_a_shell_command_is_asked_as_a_command(self):
         [card] = _relay(

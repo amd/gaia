@@ -15,7 +15,6 @@
 #include <gaia/media_tools.h>
 #include <gaia/tool_access.h>
 
-#include "mail_tools.h"
 #include "skill_packages.h"
 
 #include <functional>
@@ -98,7 +97,6 @@ inline bool needsPersonToApprove(const std::string& tool, const json& args = nul
     if (readsOnly(tool, args)) return false;
     return tool == "bookmark" || isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
            tool == "install_cli" || tool == "sign_in_cli" || tool == "browser_upload" || changesLearnedSkills(tool) ||
-           isDesktopTool(tool) || isMailRead(tool) ||
            tool == "share_engineering_context" || tool == "append_engineering_context" ||
            tool == "approve_engineering_code" || tool == "start_gaia_fix" ||
            tool == "revoke_engineering_context" || tool == "open_engineering_app";

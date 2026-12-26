@@ -1464,7 +1464,7 @@ private:
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.
             const bool ofFiles = pathAccess || card.outside;
-            ev["always_scope"] = folder.empty() && !ofFiles ? key : grantLabel(key);
+            ev["always_scope"] = folder.empty() && !ofFiles && !isDesktopTool(tool) ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
         if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);

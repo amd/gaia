@@ -710,12 +710,13 @@ See [workspace mode](/guides/tui#workspace-mode) for folder restrictions.
 ### Clipboard and open windows
 
 Interactive chat, the TUI, the Python SDK and persistent Agent UI sessions
-ask each time before sharing clipboard text or window titles with the chat
-model, or replacing the clipboard. Full access cannot grant standing permission.
+ask before sharing clipboard text or window titles with the chat model, or
+replacing the clipboard. Each has its own **Always allow**. One you saved for every
+chat in an earlier version still counts.
 Clipboard text is limited to 64 KiB. The window list includes up to 100 titles
 and process IDs.
 
-Desktop notifications also require approval each time. Windows displays a timed
+Desktop notifications ask the same way. Windows displays a timed
 message in the current session. Linux uses notify-send and macOS uses osascript.
 The requested duration is 1 to 60 seconds (default 5). The desktop may control
 how long the notification stays visible.

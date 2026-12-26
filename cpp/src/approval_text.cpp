@@ -405,6 +405,13 @@ std::string grantLabel(const std::string& key) {
         const std::string folder = key.substr(start.size(), key.size() - start.size() - 2);
         return words + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
+    // The words the Agent UI saved an "always" under before (_FAMILY_TOOLS in tool_grants.py), so it still counts.
+    for (const auto& [tool, words] : {std::pair<const char*, const char*>{"read_clipboard", "reading your clipboard"},
+                                      {"write_clipboard", "replacing your clipboard"},
+                                      {"list_windows", "listing your open windows"},
+                                      {"notify_desktop", "desktop notifications"}}) {
+        if (key.substr(0, key.find(':')) == tool) return words;
+    }
     const size_t colon = key.find(':');
     if (colon != std::string::npos) {
         const std::string scope = key.substr(colon + 1);

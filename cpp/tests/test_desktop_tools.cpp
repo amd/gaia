@@ -5,10 +5,14 @@
 
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/desktop_tools.h"
+#include "gaia/approval_text.h"
+
+#include <filesystem>
+#include <fstream>
 
 namespace gaia {
 
-TEST(DesktopTools, ReadAndWriteRequireSeparateApprovalsEvenWithPreApproval) {
+TEST(DesktopTools, EachAsksOnItsOwnUntilItsAlwaysIsKept) {
     ToolRegistry tools;
     int reads = 0, writes = 0, lists = 0, asked = 0;
     std::string clipboard = u8"café";
@@ -16,8 +20,7 @@ TEST(DesktopTools, ReadAndWriteRequireSeparateApprovalsEvenWithPreApproval) {
                                  [&](const std::string& text) { ++writes; clipboard = text; },
                                  [&] { ++lists; return json::array({{{"title", "Report"}}}); }});
     for (const char* name : {"read_clipboard", "write_clipboard", "list_windows"}) {
-        EXPECT_TRUE(needsPersonToApprove(name));
-        tools.preApprove(name);
+        EXPECT_FALSE(needsPersonToApprove(name));
         EXPECT_EQ(tools.executeTool(name, {{"text", "ignored"}})["status"], "error");
     }
     EXPECT_EQ(reads + writes + lists, 0);
@@ -35,6 +38,27 @@ TEST(DesktopTools, ReadAndWriteRequireSeparateApprovalsEvenWithPreApproval) {
     EXPECT_EQ(reads, 2);
     EXPECT_EQ(lists, 1);
     EXPECT_EQ(writes, 1);
+    tools.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(tools.executeTool("read_clipboard", json::object())["length"], 14);
+    EXPECT_EQ(asked, 5) << "the second read is covered by the first one's always";
+    EXPECT_EQ(tools.executeTool("list_windows", json::object())["count"], 1);
+    EXPECT_EQ(asked, 6) << "reading the clipboard says nothing about the windows";
+}
+
+TEST(DesktopTools, AnAlwaysIsWordedAsTheAppSavedIt) {
+    std::ifstream in(std::filesystem::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
+    ASSERT_TRUE(in);
+    const auto words = json::parse(in).at("always_words");
+    ToolRegistry tools;
+    DesktopHost host;
+    host.read = [] { return std::string(); };
+    host.write = [](const std::string&) {};
+    host.windows = [] { return json::array(); };
+    host.notify = [](const std::string&, const std::string&, int) {};
+    registerDesktopTools(tools, host);
+    ASSERT_EQ(words.size(), tools.allTools().size());
+    for (const auto& [name, info] : tools.allTools())
+        EXPECT_EQ(grantLabel(grantKeyOf(info, json::object())), words.at(name).get<std::string>()) << name;
 }
 
 TEST(DesktopTools, UnsupportedOperationsAreAbsentAndInvalidTextCannotReplaceClipboard) {
@@ -50,7 +74,7 @@ TEST(DesktopTools, UnsupportedOperationsAreAbsentAndInvalidTextCannotReplaceClip
     EXPECT_EQ(writes, 0);
 }
 
-TEST(DesktopTools, NotificationsRequireFreshConsentAndPassTextAsData) {
+TEST(DesktopTools, NotificationsAskAndPassTextAsData) {
     ToolRegistry tools;
     int requests = 0, delivered = 0;
     DesktopHost host;
@@ -61,8 +85,6 @@ TEST(DesktopTools, NotificationsRequireFreshConsentAndPassTextAsData) {
         ++delivered;
     };
     registerDesktopTools(tools, host);
-    EXPECT_TRUE(needsPersonToApprove("notify_desktop"));
-    tools.preApprove("notify_desktop");
     tools.setConfirmCallback([&](const std::string&, const json&) {
         return ++requests == 1 ? ToolConfirmResult::DENY : ToolConfirmResult::ALWAYS_ALLOW;
     });

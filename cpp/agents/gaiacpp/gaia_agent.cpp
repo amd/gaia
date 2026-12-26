@@ -46,6 +46,7 @@
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "mail_tools.h"
 #include "standalone_browser.h"
 #include "desktop_tools.h"
 #include "directory_listing.h"

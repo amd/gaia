@@ -188,7 +188,7 @@ DesktopHost systemDesktop() {
 void registerDesktopTools(ToolRegistry& registry, DesktopHost host) {
     ToolInfo tool;
     tool.policy = ToolPolicy::CONFIRM;
-    tool.allowAlways = false;
+    tool.grantScope = [](const json&) { return std::string("any"); };  // each does one thing
     if (host.read) {
         tool.name = "read_clipboard";
         tool.description = "Read plain text from the desktop clipboard when the user asks.";
