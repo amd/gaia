@@ -794,6 +794,16 @@ TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
     EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
 }
 
+TEST(WorkspaceTest, AnAccentedValueWrittenAgainstItsOptionIsRead) {
+    Dirs d;
+    const std::string work = d.work.u8string();
+    const Workspace ws({work});
+    for (const char* command : {"git commit -m\"\xC3\xA9t\xC3\xA9\"", "grep -n\xC3\xA9 f.txt", "grep -f\xE6\x97\xA5\xE6\x9C\xAC f.txt"}) {
+        EXPECT_TRUE(judgeShellCommand(command, work, {}, &ws).outsideWord.empty()) << command;
+    }
+    EXPECT_FALSE(judgeShellCommand("tee -\xC3\xA9../out/x", work, {}, &ws).outsideWord.empty());
+}
+
 // The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader
 // may read a read-only root, and any other program naming it, or run from inside it, is outside.
 TEST(WorkspaceTest, ReadOnlyRootsAreReadButNotChangedThroughTheShellGuard) {
