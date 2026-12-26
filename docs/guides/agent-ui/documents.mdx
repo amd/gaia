@@ -363,7 +363,8 @@ Items an undo removed show as **Undone**.
 it.
 
 - **Review changes** shows each file as one diff, from before the chat's
-  first turn to after its last.
+  first turn to after its last. Type part of a filename or folder to narrow
+  the list. Filtering the review leaves the commit selection unchanged.
 - **Undo all** puts back the files GAIA edited, as they were before the
   chat, after you confirm. Like undoing one turn, it is all or nothing: if a
   file changed outside GAIA since, it names the file and changes nothing
@@ -372,6 +373,7 @@ it.
   [Undo a turn](#undo-a-turn).
 - When the files are in a git repository, **Commit** and **Create PR** open
   a message drafted from your requests in this chat, which you can edit.
+  Expand the file count to check the paths in a large change.
   Nothing runs until you press the button in that dialog, whatever the
   permission mode. Commit includes only the files this chat changed, and
   leaves out any that git ignores (the dialog names them) or that sit in a

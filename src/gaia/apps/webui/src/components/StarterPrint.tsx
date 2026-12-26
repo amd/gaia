@@ -73,17 +73,44 @@ function subject(topic: string) {
     }
 }
 
+function Setting({ topic }: { topic: string }) {
+    if (topic === 'research-report' || topic === 'check-in') {
+        return <>
+            <circle cx="207" cy="30" r="17" fill="#ffdf95" />
+            <path d="M0 51 32 39 70 53 113 25 173 60 236 40 266 52V92H0Z" opacity=".17" />
+            <path d="M0 67Q33 43 87 63T181 57T266 61V92H0Z" opacity=".32" />
+            <path d="M23 25q10-8 16 0 6-6 13 0M196 51h26" stroke="currentColor" fill="none" opacity=".65" />
+            <path d="M0 76Q50 70 99 77T188 75T266 74V92H0Z" opacity=".88" />
+        </>;
+    }
+    if (topic === 'cards.try.recipe' || topic === 'cards.try.bill') {
+        return <>
+            <path d="M0 66h266v26H0Z" opacity=".17" />
+            <path d="M0 77h266M0 89h266M7 78h252" stroke="currentColor" strokeWidth="6" opacity=".15" />
+            <path d="M0 79h266" stroke="currentColor" strokeDasharray="9 9" strokeWidth="25" opacity=".22" />
+            <path d="M205 62V28h37v34Z" fill="#fff6dc" />
+            <path d="M203 26h41v6h-41zM206 45h35v16h-35z" opacity=".55" />
+            <ellipse cx="142" cy="78" rx="62" ry="5" opacity=".24" />
+        </>;
+    }
+    return <>
+        <path d="M0 0h90L0 77Zm266 92h-90l90-77Z" opacity=".13" />
+        <g transform="rotate(16 203 47)">
+            <path d="M172 23h58v72h-58z" fill="#fff8e4" opacity=".58" />
+            <path d="M183 34h30m-30 10h38m-38 8h38m-38 8h32" stroke="currentColor" strokeWidth="3" opacity=".38" />
+        </g>
+        <path d="m34 79 44-60 6 5-44 60-10 7Z" fill="#d68438" />
+        <path d="m78 19 6 5-5 7-6-5ZM30 91l4-12 6 5Z" />
+    </>;
+}
+
 export function StarterPrint({ topic }: { topic: string }) {
     const image = subject(topic);
     if (!image) return null;
     return (
         <svg aria-hidden="true" viewBox="0 0 266 92" preserveAspectRatio="xMidYMid slice" fill="currentColor">
-            <circle cx="207" cy="30" r="17" fill="#ffdf95" />
-            <path d="M0 51 32 39 70 53 113 25 173 60 236 40 266 52V92H0Z" opacity=".17" />
-            <path d="M0 67Q33 43 87 63T181 57T266 61V92H0Z" opacity=".32" />
+            <Setting topic={topic} />
             <g transform="translate(13 5) scale(.9)">{image}</g>
-            <path d="M0 76Q50 70 99 77T188 75T266 74V92H0Z" opacity=".88" />
-            <path d="M23 25q10-8 16 0 6-6 13 0M196 51h26" stroke="currentColor" fill="none" opacity=".65" />
         </svg>
     );
 }

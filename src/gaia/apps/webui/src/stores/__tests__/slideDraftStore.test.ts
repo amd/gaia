@@ -51,10 +51,20 @@ describe('slideDraftStore', () => {
     it('takes an unnamed result after a build call as that build, and no other', () => {
         send({ type: 'tool_args', tool: 'load_skill', args: { name: 'slide-decks' } });
         send({ type: 'tool_result', success: true, path: 'C:/notes.txt' });
-        expect(draft().status).toBe('preparing');
+        expect(draft()).toBeUndefined();
         build();
         send({ type: 'tool_result', success: true, path: 'C:/decks/ferry.pptx' });
         expect(draft()).toMatchObject({ status: 'done', path: 'C:/decks/ferry.pptx' });
+    });
+
+    it('leaves a completed deck in place when the skill only verifies a file', () => {
+        build();
+        send({ type: 'tool_result', tool: TOOL, success: true, path: 'ferry.pptx' });
+        const completed = draft();
+        send({ type: 'tool_args', tool: 'load_skill', args: { name: 'slide-decks' } });
+        send({ type: 'tool_result', tool: 'slide-decks/verify_deck', success: true });
+        settleSlideDraft('s1');
+        expect(draft()).toBe(completed);
     });
 
     it("leaves another tool's result alone", () => {

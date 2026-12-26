@@ -85,9 +85,8 @@ export function followSlideEvent(sessionId: string, event: StreamEvent): boolean
         }
         return true;
     }
-    if (event.type === 'tool_args' && event.tool === 'load_skill' && args.name === SLIDE_SKILL) {
-        begin(sessionId, { status: 'preparing' });
-    } else if (event.type === 'tool_args' && event.tool === DRAFT_TOOL && typeof args.markdown === 'string') {
+    // Loading the skill to verify or edit an existing deck is not a new build.
+    if (event.type === 'tool_args' && event.tool === DRAFT_TOOL && typeof args.markdown === 'string') {
         begin(sessionId, { status: 'building', markdown: args.markdown });
     } else if (event.type === 'tool_args' && event.tool === OUTLINE_TOOL) {
         const markdown = outlineToMarkdown(args.outline);

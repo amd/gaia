@@ -937,6 +937,8 @@ constexpr SectionEntry kSections[] = {
          "  chat shows there too (**+1** means there is one more), and opens the chat's\n"
          "  folders in the session panel. With the\n"
          "  internet off, an open chat says so in a line above the box, with **Turn on**.\n"
+         "- **Attached files** fold into a count once five or more finish uploading.\n"
+         "  Click the count to check or remove files. Failed uploads stay visible.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
@@ -945,16 +947,16 @@ constexpr SectionEntry kSections[] = {
          "  size, and, once the chat has answered, **Context**: how full the model's\n"
          "  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n"
          "  narrow window puts them on two lines. A new chat also says there whether it will\n"
-         "  be remembered (**Remember across chats: on**); click it to choose **Private\n"
+         "  be remembered (**Memory \302\267 On**). Click it to choose **Private\n"
          "  chat**, or, when memory is off, to open the setting.\n"
-         "- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n"
-         "  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:\n"
-         "  Balanced**. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272",
+         "- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)",
      "",
-     "settings.features"},
+     ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
-     "  Features** and **Settings \342\200\272 Models \342\200\272 Agent**.\n"
+     "  or **Full-featured** (`gaiapy`). Click it to see the feature level, switch\n"
+         "  agents, or open **Settings \342\200\272 Abilities \342\200\272\n"
+         "  Features** and **Settings \342\200\272 Models \342\200\272 Agent**.\n"
          "- **Research:** in the **+** menu. While it is on,\n"
          "  each message in that chat is researched: GAIA searches the web, reads the\n"
          "  sources and writes a report that cites each page it read. Turned on before a\n"
@@ -963,7 +965,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
      "",
-     "settings.agent"},
+     "settings.features|settings.agent"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 Run a skill with /name",
      "Type `/` at the start of the box or after a space, anywhere in your message,\n"
@@ -1190,7 +1192,15 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Cards for recipes, workouts, plans and calculators \342\200\272 The cards and what you can do with each",
-     "Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,\n"
+     "On a wide screen, drag a starter into place or focus it and press\n"
+         "`Alt+Left` or `Alt+Right`. Click it to put its prompt in the message box.\n"
+         "You can edit it before sending.\n"
+         "\n"
+         "When the slide-decks skill shares a draft, open the session panel to see\n"
+         "**Slide preview**. In decks with four or more slides, choose a title to jump\n"
+         "to that slide. Open the PowerPoint file to check the final layout.\n"
+         "\n"
+         "Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,\n"
          "a tip split or a loan payment, and the answer arrives as a card you can use\n"
          "rather than a wall of text. A new chat offers up to three starters under the\n"
          "message box: up to two tasks for what this PC is set up for, such as asking about\n"
@@ -1871,7 +1881,8 @@ constexpr SectionEntry kSections[] = {
          "it.\n"
          "\n"
          "- **Review changes** shows each file as one diff, from before the chat's\n"
-         "  first turn to after its last.\n"
+         "  first turn to after its last. Type part of a filename or folder to narrow\n"
+         "  the list. Filtering the review leaves the commit selection unchanged.\n"
          "- **Undo all** puts back the files GAIA edited, as they were before the\n"
          "  chat, after you confirm. Like undoing one turn, it is all or nothing: if a\n"
          "  file changed outside GAIA since, it names the file and changes nothing\n"
@@ -1880,6 +1891,7 @@ constexpr SectionEntry kSections[] = {
          "  Undo a turn.\n"
          "- When the files are in a git repository, **Commit** and **Create PR** open\n"
          "  a message drafted from your requests in this chat, which you can edit.\n"
+         "  Expand the file count to check the paths in a large change.\n"
          "  Nothing runs until you press the button in that dialog, whatever the\n"
          "  permission mode. Commit includes only the files this chat changed, and\n"
          "  leaves out any that git ignores (the dialog names them) or that sit in a\n"
