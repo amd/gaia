@@ -26,6 +26,17 @@ const char* const kHandedOn = " \t\n'\"`;|&()<>";  // quoted, these make a word 
 // a substitution, a here-document, a comment. `at` places each character in the line. A line whose quotes
 // can't be read is one word with nothing quoted.
 void readWords(const std::string& text, const std::vector<size_t>& at, int depth, bool runs, std::vector<CmdWord>& words) {
+    if (kDropsReturns && text.find('\r') != std::string::npos) {
+        std::string read;
+        std::vector<size_t> places;
+        for (size_t k = 0; k < text.size(); ++k) {
+            if (text[k] == '\r') continue;
+            read += text[k];
+            places.push_back(at[k]);
+        }
+        readWords(read, places, depth, runs, words);
+        return;
+    }
     std::vector<Token> tokens;
     Lexer lexer(text);
     if (depth > 6 || !lexer.run(tokens)) {
@@ -168,6 +179,7 @@ std::vector<NamedPath> pathsNamed(const std::string& line, const std::vector<Cmd
         const std::string& t = w.text;
         const bool climbs = code && t.find("..") != std::string::npos;
         const size_t handedOn = t.find_first_of(kHandedOn);
+        const size_t lastClimb = t.rfind("..");
         std::vector<size_t> wordEnds(t.size() + 1, t.size());
         for (size_t k = t.size(); k-- > 0;) wordEnds[k] = std::string_view(kEnds).find(t[k]) != std::string_view::npos ? k : wordEnds[k + 1];
         [[maybe_unused]] size_t drive = std::string::npos;  // where the last C:/ started, its letters written side by side
@@ -216,7 +228,8 @@ std::vector<NamedPath> pathsNamed(const std::string& line, const std::vector<Cmd
                 continue;
             }
             if (!taken.insert(from).second) continue;
-            paths.push_back({from, path, cut});
+            const bool unread = path.size() >= kLongestPath && lastClimb != std::string::npos && lastClimb > k;
+            paths.push_back({from, path, cut, false, unread});
             // Code may use only the first word of the text, and a text that is no one path is judged by it too.
             const bool leaves = cut.size() > 2 && cut.compare(cut.size() - 3, 3, "/..") == 0;
             if (path != cut && (leaves || path.size() > 1024 || path.find("://") != std::string::npos)) cuts.push_back({from, cut, cut, true});

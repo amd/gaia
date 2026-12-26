@@ -580,15 +580,17 @@ public:
             hide("it nests commands too deep to read");
             return;
         }
+        if (kDropsReturns && text.find('\r') != std::string::npos) {
+            std::string read = text;
+            read.erase(std::remove(read.begin(), read.end(), '\r'), read.end());
+            script(read, st, depth);
+            return;
+        }
         if (depth > 0) out_.compound = true;
         std::vector<Token> tokens;
         Lexer lexer(text);
         if (!lexer.run(tokens)) {
             hide("its quoting can't be read");
-            // Git Bash drops a carriage return: the places it would then reach are named too.
-            std::string dropped = text;
-            dropped.erase(std::remove(dropped.begin(), dropped.end(), '\r'), dropped.end());
-            if (dropped.size() < text.size()) script(dropped, st, depth + 1);
             return;
         }
         if (lexer.processSubstitution) out_.compound = true;
@@ -1288,7 +1290,11 @@ private:
         const bool whole = argument && code.size() <= 1024 && code.find('\n') == std::string::npos &&
                            code.find("://") == std::string::npos;
         for (const NamedPath& p : pathsNamed(code, bashWords(code, true), true)) {
-            if (p.path.size() < 2 || p.path.size() > 1024) continue;
+            if (p.unread) {
+                outside(p.path.substr(0, 80) + "...", "", "That path is too long to check.");
+                continue;
+            }
+            if (p.path.size() < 2 || (p.path.size() > 1024 && p.path.find("..") == std::string::npos)) continue;
             if (++checked > 256) {
                 opaque("it names too many places to check");
                 return;

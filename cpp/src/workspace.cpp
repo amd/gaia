@@ -1281,7 +1281,10 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         return starts || cmdRelative;
     };
     if (posixShell) {
-        for (const auto& p : detail::shell::pathsNamed(command, cmdLine)) pathWords.emplace_back(p.at, p.path);
+        for (const auto& p : detail::shell::pathsNamed(command, cmdLine)) {
+            if (p.unread && !looksLikePattern(p.path)) return refused(outsideRefusal(p.path.substr(0, 80) + "...", "That path is too long to check."));
+            pathWords.emplace_back(p.at, p.path);
+        }
     } else {
         // cmd.exe's own words, quotes taken out; within one, a path may also start after = : , ; and the like.
         static const std::string kBefore = "'=(:,`;", kEnds = "'`;()<>,";

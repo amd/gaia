@@ -893,6 +893,10 @@ void GaiaAgent::registerTools() {
         }
 #ifdef _WIN32
         if (BashTools::detectShell().empty()) return;  // cmd and PowerShell don't expand $name in quotes this way
+        // Git Bash drops these. Gone here, the checks, the card and the run all have the same line.
+        std::string command = args["command"].get<std::string>();
+        command.erase(std::remove(command.begin(), command.end(), '\r'), command.end());
+        args["command"] = command;
 #endif
         std::string ran;  // the shell session keeps what earlier commands exported
         for (const auto& c : turnToolCalls()) {

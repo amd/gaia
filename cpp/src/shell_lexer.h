@@ -70,16 +70,19 @@ inline bool isName(const std::string& s) {
     return !s.empty() && isNameStart(s[0]) && std::all_of(s.begin(), s.end(), isNameChar);
 }
 
+// Whether bash drops a carriage return before it reads a line. Git Bash does, everywhere; elsewhere it is a letter.
+#ifdef _WIN32
+constexpr bool kDropsReturns = true;
+#else
+constexpr bool kDropsReturns = false;
+#endif
+
 class Lexer {
 public:
     explicit Lexer(const std::string& s) : s_(s) {}
 
     // False when the line can't be read for sure (an unclosed quote or bracket, a `case` in a substitution).
     bool run(std::vector<Token>& out) {
-        // Git Bash drops every carriage return and other bashes keep it, so only one that ends a line reads the same.
-        for (size_t at = s_.find('\r'); at != npos; at = s_.find('\r', at + 1)) {
-            if ((at + 1 < s_.size() && s_[at + 1] != '\n') || (at > 0 && s_[at - 1] == '\\')) return false;
-        }
         size_t i = 0;
         return read(i, out, false);
     }
@@ -129,7 +132,7 @@ private:
         int groups = 0;
         while (i < n) {
             const char c = s_[i];
-            if (c == ' ' || c == '\t' || c == '\r') {
+            if (c == ' ' || c == '\t') {
                 ++i;
             } else if (c == '\\' && peek(i + 1) == '\n') {
                 i += 2;
@@ -201,7 +204,6 @@ private:
                         text += part.text;
                         if (part.quoted) out.back().bodyExpands = false;
                     }
-                    if (peek(i) == '\r') text += '\r';
                     pending.push_back({out.size() - 1, text, op == "<<-", out.back().bodyExpands});
                     out.back().delimiter = std::move(delimiter);
                 }
@@ -444,7 +446,7 @@ private:
         const size_t n = s_.size();
         while (i < n) {
             const char c = s_[i];
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';' || c == '|' || c == '&' || c == ')') break;
+            if (c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' || c == ')') break;
             if ((c == '<' || c == '>') && peek(i + 1) == '(') {
                 // Process substitution: the command runs, and the word is a pipe's name.
                 const size_t end = commandEnd(i + 2);
@@ -511,6 +513,7 @@ struct NamedPath {
     std::string path;
     std::string cut;  // `path` up to its first space or shell character: the program, where a shell runs the text
     bool also = false;  // the first word of a path already named at `at`
+    bool unread = false;  // cut at the longest length read, and its text climbs (..) somewhere
 };
 
 // The absolute and ~/ paths written in `line`, whose words are `words`, each to its end. In `code` also those
