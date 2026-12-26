@@ -164,3 +164,20 @@ def test_resent_plan_without_plain_lines_keeps_the_saved_ones(monkeypatch):
     assert len(plans) == 1
     assert plans[0].currentStep == 1
     assert plans[0].planNarrations == ["Reading file: a.txt", "Reading file: b.txt"]
+
+
+def test_a_reopened_chat_still_names_what_a_browser_step_clicked(monkeypatch):
+    def script(handler):
+        handler._emit({"type": "tool_start", "tool": "browser_click"})
+        handler._emit(
+            {
+                "type": "tool_result",
+                "tool": "browser_click",
+                "success": True,
+                "target": '"MENU"',
+            }
+        )
+
+    steps = _run_turn(monkeypatch, script)
+    clicked = next(s for s in steps if s.tool == "browser_click")
+    assert clicked.params == {"target": '"MENU"'}
