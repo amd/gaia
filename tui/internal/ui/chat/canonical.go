@@ -307,11 +307,19 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		}
 		content = StripVerificationScope(content)
 		m.buffer = ""
-		// A stopped turn never answered on the new model; the next reply saves it.
-		if !m.cancelPending {
+		// Usage is optional. Only an answer, not a switch confirmation, shows
+		// that the provider can serve the model and a pending pick can be saved.
+		completed := !m.cancelPending && !e.Failed
+		if completed && !m.awaitingModelSwitch && strings.TrimSpace(content) != "" {
+			delete(m.missingModels, m.modelID)
 			m.confirmRelayedSwitch()
+		} else if refusal := e.ProviderError; !m.cancelPending && e.Failed && refusal != nil && refusal.StatusCode == 404 && refusal.Model != "" {
+			if m.missingModels == nil {
+				m.missingModels = make(map[string]bool)
+			}
+			m.missingModels[refusal.Model] = true
 		}
-		if m.awaitingModelSwitch && m.switchTarget != "" && sameModelID(m.switchedTo.model, m.switchTarget) {
+		if completed && m.awaitingModelSwitch && m.switchTarget != "" && sameModelID(m.switchedTo.model, m.switchTarget) {
 			m.rememberModel(m.switchedTo)
 			if m.startup.inFlight && sameModelID(m.switchTarget, m.startup.model) {
 				m.startup.confirmed = true

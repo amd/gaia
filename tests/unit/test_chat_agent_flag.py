@@ -41,6 +41,9 @@ _AGENT_SRC = textwrap.dedent("""
                 silent_mode=silent_mode, debug=debug, streaming=streaming,
                 show_prompts=show_prompts, show_stats=show_stats,
                 use_claude=use_claude, device=device))
+            self.silent_mode = silent_mode
+            self.output_dir = os.getcwd()
+            self.console = self._create_console()
 
         @staticmethod
         def _log(kind, payload):
@@ -195,6 +198,84 @@ class TestRunsRegisteredAgent:
         code = _run_main([*_BASE, "--agent", "jarvis", "--list-tools"], monkeypatch)
         assert code == 0
         assert [e["kind"] for e in _events(gaia_home)] == ["init", "list_tools"]
+
+
+_ANSWER = "Hello, Ada! Welcome to GAIA."
+
+# The real Agent loop, with only the model scripted.
+_REAL_AGENT_SRC = textwrap.dedent("""
+    from gaia.agents.base.agent import Agent
+    from gaia.agents.base.console import AgentConsole, SilentConsole
+    from gaia.testing import ScriptedLLMClient
+    from gaia.testing.fixtures import _inject_model
+
+
+    class GreeterAgent(Agent):
+        AGENT_ID = "greeter"
+        AGENT_NAME = "Greeter"
+        AGENT_DESCRIPTION = "test fixture"
+
+        def __init__(self, **kwargs):
+            super().__init__(skip_lemonade=True, **kwargs)
+            _inject_model(self, ScriptedLLMClient(["{answer}"] * 2))
+
+        def _get_system_prompt(self):
+            return "fixture"
+
+        def _register_tools(self):
+            pass
+    """)
+
+_CONSOLE_OVERRIDES = {
+    "default": "",
+    "own AgentConsole": "return AgentConsole()",
+    "own printing SilentConsole": "return SilentConsole()",
+}
+
+
+class TestAnswerReachesStdout:
+    @staticmethod
+    def _write(home: Path, console: str):
+        d = home / "agents" / "greeter"
+        d.mkdir(parents=True)
+        src = _REAL_AGENT_SRC.format(answer=_ANSWER)
+        if _CONSOLE_OVERRIDES[console]:
+            src += (
+                "\n    def _create_console(self):\n"
+                f"        {_CONSOLE_OVERRIDES[console]}\n"
+            )
+        (d / "agent.py").write_text(src, encoding="utf-8")
+
+    @pytest.mark.parametrize("console", list(_CONSOLE_OVERRIDES))
+    @pytest.mark.parametrize("extra", [[], ["--debug"]])
+    def test_one_shot_prints_the_answer_once(
+        self, gaia_home, monkeypatch, capsys, console, extra
+    ):
+        self._write(gaia_home, console)
+        argv = [*_BASE, "--agent", "greeter", "-q", "Greet Ada", *extra]
+        assert _run_main(argv, monkeypatch) == 0
+        assert capsys.readouterr().out.count(_ANSWER) == 1
+
+    def test_streamed_answer_prints_once(self, gaia_home, monkeypatch, capsys):
+        self._write(gaia_home, "default")
+        argv = [*_BASE, "--agent", "greeter", "-q", "Greet Ada", "--stream"]
+        assert _run_main(argv, monkeypatch) == 0
+        assert capsys.readouterr().out.count(_ANSWER) == 1
+
+    @pytest.mark.parametrize("console", list(_CONSOLE_OVERRIDES))
+    def test_interactive_prints_each_answer_once(
+        self, gaia_home, monkeypatch, capsys, console
+    ):
+        self._write(gaia_home, console)
+        argv = [*_BASE, "--agent", "greeter"]
+        stdin = "Greet Ada\nGreet Ada again\n/quit\n"
+        assert _run_main(argv, monkeypatch, stdin=stdin) == 0
+        assert capsys.readouterr().out.count(_ANSWER) == 2
+
+    def test_failed_turn_prints_its_explanation(self, gaia_home, monkeypatch, capsys):
+        _write_agent(gaia_home, "jarvis", status="failed")
+        assert _run_main([*_BASE, "--agent", "jarvis", "-q", "hi"], monkeypatch) == 1
+        assert capsys.readouterr().out.strip() == "ok"
 
 
 class TestFailsLoudly:

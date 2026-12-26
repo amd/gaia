@@ -216,6 +216,7 @@ _USER_DATA_NAMES = (
     "slack",
     "slack.pid",
     "telegram.pid",
+    "mcp.pid",
     "engineering",
     # Keys and tokens that let a phone or another app in.
     "devices",
