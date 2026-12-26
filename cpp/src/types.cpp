@@ -263,11 +263,12 @@ int localMaxOutputTokens(int contextSize) {
 }
 
 int AgentConfig::budgetWindow() const {
-    return usersServer && loadedContextSize > 0 ? loadedContextSize : contextSize;
+    // A window below reloadBelowWindow is reloaded at contextSize before the first request.
+    return usersServer && loadedContextSize > 0 && loadedContextSize >= reloadBelowWindow ? loadedContextSize : contextSize;
 }
 
 int AgentConfig::servedWindow() const {
-    return usersServer && loadedContextSize > 0 ? loadedContextSize : std::max(contextSize, loadedContextSize);
+    return usersServer ? budgetWindow() : std::max(contextSize, loadedContextSize);
 }
 
 bool AgentConfig::shortPrompt() const {

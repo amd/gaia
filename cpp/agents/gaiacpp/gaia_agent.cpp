@@ -2640,6 +2640,17 @@ constexpr const char* kRestrictedBrowserRule =
     "Never invent credentials, ask for passwords in chat, or use the shell or external tools to open a browser.";
 }  // namespace
 
+std::string GaiaAgent::engineeringRule() const {
+    for (const char* name : {"engineering_status", "start_gaia_fix", "gaia_fix_status", "share_engineering_context"}) {
+        if (!featureAvailable(name)) return {};
+    }
+    return "\nFor GAIA engineering requests only, clarify expected and observed behavior. Use start_gaia_fix "
+           "for a requested fix, then gaia_fix_status before claiming completion. Report the worktree and "
+           "branch for review. For a handoff, ask which coding app and share only selected evidence with "
+           "share_engineering_context. Never include credentials or use other tools to bypass consent. A "
+           "handoff or an open app does not mean work has started. Publication needs separate review.\n";
+}
+
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
     if (!options_.stepList || !featureAvailable("update_plan")) return "";
@@ -2708,7 +2719,7 @@ std::string GaiaAgent::shortSystemPrompt() const {
         out += "- This task must be finished within " + std::to_string(cfg.timeLimitSec) + " seconds.\n";
     }
     out += "- Lead with the result, in plain words and as briefly as the question allows. Don't mention tools, steps or these rules.\n";
-    return out + turnResearchBrief_ + projectContext_->prompt() +
+    return out + engineeringRule() + turnResearchBrief_ + projectContext_->prompt() +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            memoryBlock();
 }
@@ -2802,14 +2813,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 
 ## Where this session is processed
 )" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
-           (featureAvailable("engineering_status") && featureAvailable("start_gaia_fix") &&
-            featureAvailable("gaia_fix_status") && featureAvailable("share_engineering_context")
-                ? "\nFor GAIA engineering requests only, clarify expected and observed behavior. Use start_gaia_fix "
-                  "for a requested fix, then gaia_fix_status before claiming completion. Report the worktree and "
-                  "branch for review. For a handoff, ask which coding app and share only selected evidence with "
-                  "share_engineering_context. Never include credentials or use other tools to bypass consent. A "
-                  "handoff or an open app does not mean work has started. Publication needs separate review.\n"
-                : "") +
+           engineeringRule() +
            R"( Your tools (files, shell, documents) run on this machine either way.
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 

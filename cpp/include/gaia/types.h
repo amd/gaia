@@ -713,7 +713,7 @@ struct AgentConfig {
     std::string nativeToolsRemedy;
 
     /// The window tool output and history are sized to: the loaded one on the user's own
-    /// server when known, else contextSize.
+    /// server when known and not about to be reloaded (reloadBelowWindow), else contextSize.
     GAIA_API int budgetWindow() const;
 
     /// The window the model serves: the loaded one on the user's own server when known,

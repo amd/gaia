@@ -3278,10 +3278,10 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     std::ofstream(dir_ / "work" / "second.txt") << "another file, so the prompt states how much there is to read";
     fs::create_directories(dir_ / "gaia-home");
     const auto configure = [&](const json& cfg) { std::ofstream(dir_ / "gaia-home" / "config.json") << cfg.dump(); };
-    const auto attempt = [&](const std::string& args, const std::map<std::string, std::string>& env) {
+    const auto attempt = [&](const std::string& args, const std::map<std::string, std::string>& env, bool loaded = false) {
         bench::MockLlmServer mock;
         // Exercise a fresh load. A running server's window would win over saved settings.
-        mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+        if (!loaded) mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
         mock.setModelsList(R"({"data":[
             {"id":"mock-model","recipe":"llamacpp","downloaded":true},
             {"id":"other-model","recipe":"llamacpp","downloaded":true},
@@ -3310,6 +3310,8 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     EXPECT_EQ(attempt(" -m Qwen4-35B-A3B-GGUF", pinned), "50000") << "and rescues a saved size that can't be used";
     EXPECT_EQ(attempt("", {{"GAIA_CTX_SIZE", "50000"}, {"GAIA_CONTEXT_SIZE", "20000"}}), "20000");
     EXPECT_EQ(attempt(" --ctx-size 24000", pinned), "24000") << "a flag wins over both";
+    EXPECT_EQ(attempt("", none, true), "16384") << "someone else's loaded model keeps its window";
+    EXPECT_EQ(attempt(" --ctx-size 24000", none, true), "24000") << "unless this run asked for a larger one";
     EXPECT_EQ(attempt(" -m fireworks.big", pinned), "65536") << "a hosted model keeps its provider's window, capped";
     EXPECT_EQ(attempt(" -m venice.fast", pinned), attempt(" -m venice.fast", none))
         << "nor does it size one only the catalogue says is hosted";

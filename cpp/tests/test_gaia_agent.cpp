@@ -8166,6 +8166,15 @@ TEST(GaiaAgentTest, OnTheUsersServerTheLoadedWindowIsTheBudgetLargerOrSmaller) {
     EXPECT_EQ(c.budgetWindow(), 65536) << "an unknown loaded window leaves GAIA's own";
     EXPECT_EQ(c.servedWindow(), 65536);
 
+    // A window the user asked for reloads a smaller one, so it is what the first prompt is built for.
+    c.loadedContextSize = 8192;
+    c.reloadBelowWindow = c.contextSize;
+    EXPECT_EQ(c.budgetWindow(), 65536);
+    EXPECT_EQ(c.servedWindow(), 65536);
+    EXPECT_FALSE(c.shortPrompt());
+    c.reloadBelowWindow = 0;
+    EXPECT_TRUE(c.shortPrompt());
+
     // GAIA's own server: only a larger loaded window counts, and tool output stays at contextSize.
     c.usersServer = false;
     c.loadedContextSize = 8192;
@@ -10683,6 +10692,32 @@ TEST(GaiaAgentTest, TheShortPromptDoesNotSuggestAWithheldRecallTool) {
     const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
     EXPECT_NE(prompt.find("run remember through call_tool"), std::string::npos);
     EXPECT_EQ(prompt.find("recall, with"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, EveryPromptSizeKeepsTheEngineeringRuleWhileItsToolsAreOn) {
+    testsupport::EnvGuard developer("GAIA_DEVELOPER_MODE"), helper("GAIA_ENGINEERING_PYTHON");
+    developer.set("1");
+    helper.set((fs::temp_directory_path() / "no-such-interpreter").u8string());
+    for (const auto* size : {"short", "full"}) {
+        for (const bool withheld : {false, true}) {
+            SCOPED_TRACE(std::string(size) + (withheld ? " without a tool" : ""));
+            Workdir w;
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer("Hi."));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.modelId = "fireworks.deepseek-v4p1-flash-1214";
+            cfg.promptSize = size;
+            cfg.featureTier = "full";
+            if (withheld) cfg.disallowedTools = {"start_gaia_fix"};
+            auto options = optionsFor(w);
+            options.desktop = true;
+            GaiaAgent agent(cfg, options);
+            agent.applyLaunchConfig();
+            agent.processQuery("Hello");
+            const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+            EXPECT_EQ(prompt.find("For GAIA engineering requests only") == std::string::npos, withheld);
+        }
+    }
 }
 
 TEST(GaiaAgentTest, TheMemoryFooterMentionsOnlyAllowedRetrievalTools) {

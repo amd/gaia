@@ -395,6 +395,7 @@ protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
     std::string toolCallRule() const override;
+    std::string engineeringRule() const;
     /// The prompt for a small window or a host with its own style (AgentConfig::shortPrompt).
     std::string shortSystemPrompt() const;
     bool listsToolNames(const AgentConfig& cfg) const override { return !cfg.compactFeatures() && !cfg.shortPrompt(); }

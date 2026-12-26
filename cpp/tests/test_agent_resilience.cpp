@@ -692,6 +692,7 @@ TEST(AgentResilience, ASharedWindowFilledByAnotherChatNeverReloadsTheModel) {
             agent.initForTest();
             const json r = agent.processQuery("go");
             EXPECT_EQ(r["status"], recovers ? "success" : "error") << r.dump();
+            EXPECT_FALSE(r.contains("context_full")) << r.dump();
             EXPECT_EQ(mock.loadRequestCount(), 0);
             EXPECT_EQ(mock.unloadRequestCount(), 0);
             EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
