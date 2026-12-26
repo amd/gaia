@@ -33,6 +33,7 @@ from gaia.automations.timing import (
     in_quiet_hours,
     next_slot,
     on_allowed_day,
+    parse_clock,
     quiet_end,
 )
 from gaia.logger import get_logger
@@ -73,6 +74,11 @@ class Automation:
     quiet: str = ""
     #: ``"mon,tue,wed,thu,fri"``: a run due on another day is skipped.
     days: str = ""
+    #: Local time (``"02:30:00"``) a whole-day repeat keeps; ``""`` derives
+    #: it from ``next_at``. Kept apart from ``next_at`` because a
+    #: spring-forward gap pushes that day's slot an hour late, and the
+    #: intended time would otherwise be lost for every later run.
+    clock: str = ""
     paused: bool = False
     created_at: float = 0.0
     last_run_at: float = 0.0
@@ -88,6 +94,8 @@ class Automation:
 
     @property
     def repeats(self) -> bool:
+        if not _is_number(self.every_seconds):
+            return self.kind != KIND_REMINDER  # A hand edit, like "1d".
         return self.every_seconds > 0
 
 
@@ -161,6 +169,7 @@ def add(item: Automation) -> Automation:
                 f"An automation is already called {item.name!r}. Pick another name, "
                 "or edit that one."
             )
+        item.clock = _clock(item)
         item.id = item.id or uuid.uuid4().hex[:8]
         item.created_at = item.created_at or time.time()
         items.append(item)
@@ -232,6 +241,13 @@ def take_due(now: float) -> List[Automation]:
         kept: List[Automation] = []
         changed = False
         for item in items:
+            if not item.paused and (broken := _schedule_error(item)):
+                # Paused so it says so once, and returned so the runner says why.
+                log.error("%s", broken)
+                item.paused, changed = True, True
+                kept.append(item)
+                due.append(replace(item))
+                continue
             ready = not item.paused and item.next_at <= now
             if ready and item.repeats and _quiet(item, local):
                 ready = False
@@ -261,7 +277,8 @@ def _due_at(item: Automation, now: float) -> float:
     slot = item.next_at
     if not item.repeats:
         return slot
-    while (following := next_slot(slot, item.every_seconds)) <= now:
+    clock = _clock(item)
+    while (following := next_slot(slot, item.every_seconds, clock)) <= now:
         slot = following
     local = datetime.fromtimestamp(slot).astimezone()
     if _quiet(item, local):
@@ -278,16 +295,124 @@ def _quiet(item: Automation, local: datetime) -> bool:
         return False
 
 
+def _clock(item: Automation) -> str:
+    """The local time *item*'s whole-day repeat keeps, derived from
+    ``next_at`` for a record written before the field existed."""
+    if item.clock != "":
+        try:
+            parse_clock(item.clock)
+        except TimingError as e:
+            raise AutomationError(
+                f"Automation {item.name!r} in {path()} has a clock of "
+                f"{item.clock!r}, which is not a time like 02:30:00, so it does "
+                "not run until its time is set again: `gaia automation edit "
+                f'"{item.name}" --at <time>`, then `gaia automation resume '
+                f'"{item.name}"`'
+            ) from e
+        return item.clock
+    if not item.repeats or item.every_seconds % 86400:
+        return ""
+    return datetime.fromtimestamp(item.next_at).strftime("%H:%M:%S")
+
+
+#: What a hand edit must leave in each field the scheduler computes with.
+_FIELDS = {
+    "every_seconds": "a number of seconds like 86400",
+    "next_at": "a time in seconds since 1970",
+    "quiet": 'text like "22:00-07:00"',
+    "days": 'text like "mon,tue"',
+    "runs": "a number",
+}
+
+
+def _is_number(value: Any) -> bool:
+    """Python counts ``True`` as 1, which here would mean "every second"."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _unreadable(item: Automation) -> List[str]:
+    """The :data:`_FIELDS` of *item* that a hand edit left unusable."""
+    numbers = ("next_at", "every_seconds", "runs")
+    bad = [name for name in numbers if not _is_number(getattr(item, name))]
+    for name, start in (("next_at", 0), ("every_seconds", time.time())):
+        if name in bad:
+            continue
+        try:  # A number too large to be a date is no use either.
+            datetime.fromtimestamp(start + getattr(item, name))
+        except (ValueError, OverflowError, OSError):
+            bad.append(name)
+    for name in ("quiet", "days"):
+        value = getattr(item, name)
+        if value and not isinstance(value, str):  # null means none, like "".
+            bad.append(name)
+    return bad
+
+
+def readable(item: Automation) -> Automation:
+    """A copy to show: each field that can't be read is at its default."""
+    bad = _unreadable(item)
+    return replace(
+        item,
+        **{
+            name: getattr(Automation, name)
+            for name in _FIELDS
+            if name in bad or not getattr(item, name)
+        },
+    )
+
+
+def _blocking(item: Automation) -> List[str]:
+    """The unreadable fields that keep *item* from running."""
+    bad = _unreadable(item)
+    if item.repeats:
+        return bad
+    # A one-time reminder has neither, so it still fires.
+    return [name for name in bad if name not in ("quiet", "days")]
+
+
+def may_be_due(item: Automation, now: float) -> bool:
+    """Whether :func:`take_due` has something to do for *item*."""
+    return not item.paused and (bool(_blocking(item)) or item.next_at <= now)
+
+
+def check_fields(item: Automation) -> None:
+    """Raise :class:`AutomationError` when a field *item* needs can't be read."""
+    for name in _blocking(item):
+        raise AutomationError(
+            f"Automation {item.name!r} in {path()} has {name!r} set to "
+            f"{getattr(item, name)!r}, which is not {_FIELDS[name]}, so it does "
+            "not run until that is corrected in the file and it is resumed: "
+            f'`gaia automation resume "{item.name}"`'
+        )
+
+
+def check_schedule(item: Automation) -> None:
+    """Raise :class:`AutomationError` when *item* cannot be scheduled."""
+    if broken := _schedule_error(item):
+        raise broken
+
+
+def _schedule_error(item: Automation) -> Optional[AutomationError]:
+    try:
+        check_fields(item)
+        _clock(item)
+    except AutomationError as e:
+        return e
+    return None
+
+
 def _next_run(item: Automation, now: float) -> float:
-    slot = _after(item.next_at, item.every_seconds, now)
-    return on_allowed_day(slot, item.every_seconds, item.days)
+    # Pin a legacy record's clock before a gap day can move its slot.
+    item.clock = _clock(item)
+    slot = _after(item.next_at, item.every_seconds, now, item.clock)
+    return on_allowed_day(slot, item.every_seconds, item.days, item.clock)
 
 
-def _after(slot: float, every: int, now: float) -> float:
+def _after(slot: float, every: int, now: float, clock: str = "") -> float:
     """The first slot after *now*. Whole days step in local time, so
     "every day at 8" stays at 8 across a daylight-saving change."""
     while slot <= now:
-        slot = next_slot(slot, every)
+        slot = next_slot(slot, every, clock)
     return slot
 
 
@@ -348,13 +473,19 @@ def describe(item: Automation, now: Optional[float] = None) -> Dict[str, Any]:
     from gaia.automations.timing import format_interval
 
     now = now or time.time()
-    when = datetime.fromtimestamp(item.next_at).astimezone()
+    bad = _unreadable(item)
+    item = readable(item)
+    when = "unknown"
+    if "next_at" not in bad:
+        moment = datetime.fromtimestamp(item.next_at).astimezone()
+        when = moment.strftime("%a %d %b %H:%M")
+    status = "paused" if item.paused else "active"
     out: Dict[str, Any] = {
         "id": item.id,
         "name": item.name,
         "kind": item.kind,
-        "status": "paused" if item.paused else "active",
-        "next": when.strftime("%a %d %b %H:%M"),
+        "status": f"{status}; can't read its {', '.join(bad)}" if bad else status,
+        "next": when,
     }
     if item.repeats:
         out["every"] = format_interval(item.every_seconds)

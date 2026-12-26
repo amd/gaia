@@ -467,7 +467,8 @@ export interface BridgeOps {
   };
   screenshot: {
     req: { sessionId: string; tabId: TabRef; clip: { frameId: string | null; selector: string } | null; maxWidth: number; allowedOrigins: AllowedOrigins };
-    res: { png: string; width: number; height: number; url: string };
+    /** cut: the element was larger than one picture shows, so its far end is missing. */
+    res: { png: string; width: number; height: number; url: string; cut: boolean };
   };
   logs: {
     req: {

@@ -109,7 +109,176 @@ on:
         default: false
 
 jobs:
+  # Builds the C++ agent and the terminal app when a same-repo PR changes cpp/ or tui/,
+  # with the commands build_cpp.yml and build_tui.yml use (#10789). It is a job of its
+  # own so the build runs with no secrets and a read-only token, and it is the only job
+  # here that reaches the Go module proxy. The run job fetches its binaries and logs.
+  native-build:
+    if: inputs.generate_evidence && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.fork == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
+    steps:
+      - name: Block network egress outside the allowlist
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
+          allowed-endpoints: >
+            github.com:443 api.github.com:443 codeload.github.com:443
+            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443 results-receiver.actions.githubusercontent.com:443
+            productionresultssa0.blob.core.windows.net:443 productionresultssa1.blob.core.windows.net:443
+            productionresultssa2.blob.core.windows.net:443 productionresultssa3.blob.core.windows.net:443
+            productionresultssa4.blob.core.windows.net:443 productionresultssa5.blob.core.windows.net:443
+            productionresultssa6.blob.core.windows.net:443 productionresultssa7.blob.core.windows.net:443
+            productionresultssa8.blob.core.windows.net:443 productionresultssa9.blob.core.windows.net:443
+            productionresultssa10.blob.core.windows.net:443 productionresultssa11.blob.core.windows.net:443
+            productionresultssa12.blob.core.windows.net:443 productionresultssa13.blob.core.windows.net:443
+            productionresultssa14.blob.core.windows.net:443 productionresultssa15.blob.core.windows.net:443
+            productionresultssa16.blob.core.windows.net:443 productionresultssa17.blob.core.windows.net:443
+            productionresultssa18.blob.core.windows.net:443 productionresultssa19.blob.core.windows.net:443
+            proxy.golang.org:443 sum.golang.org:443
+            azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
+            esm.ubuntu.com:443 packages.microsoft.com:443
+
+      # Same-repo PRs only (the job's if:). No token is left in .git/config.
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List the PR's changed files
+        id: files
+        if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.fork == false
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --name-status "$BASE_SHA...HEAD" > pr-files.txt
+
+      # Each native tree builds with its own toolchain, so its build is gated on its own
+      # tree: a Python-only PR pays for neither. Same filter as the run job's surface step.
+      - name: Find the native trees the PR changes
+        id: trees
+        if: steps.files.outcome == 'success'
+        run: |
+          changed=$(grep -E '^[AM]' pr-files.txt 2>/dev/null \
+                    | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' || true)
+          native=false
+          for tree in cpp tui; do
+            if printf '%s\n' "$changed" | grep -qE "^[AM][[:space:]]+${tree}/"; then
+              echo "${tree}=true" >> "$GITHUB_OUTPUT"
+              native=true
+            else
+              echo "${tree}=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP:-.}/native/bin"
+
+      # continue-on-error: a broken build is itself the evidence, and must never stop
+      # the review. The run job's prompt tells the evidence run to quote the failing log.
+      - name: Install OpenSSL for the C++ build
+        id: cpp_deps
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true'
+        run: sudo apt-get install -y libssl-dev
+
+      - name: Configure the C++ agent
+        id: cpp_configure
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/native/cpp-configure.log"
+          cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release -DGAIA_BUILD_INTEGRATION_TESTS=OFF 2>&1 | tee "$log"
+          grep -q "GAIA SSL: enabled" "$log" || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
+
+      - name: Build the C++ agent
+        id: cpp_build
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true' && steps.cpp_configure.outcome == 'success'
+        run: |
+          set -o pipefail
+          cmake --build cpp/build --config Release --parallel 4 2>&1 | tee "$RUNNER_TEMP/native/cpp-build.log"
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          [ -n "$bin" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          cp "$bin" "$RUNNER_TEMP/native/bin/gaiacpp"
+
+      - name: Test the C++ agent
+        id: cpp_test
+        continue-on-error: true
+        if: steps.trees.outputs.cpp == 'true' && steps.cpp_build.outcome == 'success'
+        run: |
+          set -o pipefail
+          ctest --test-dir cpp/build -C Release --output-on-failure 2>&1 | tee "$RUNNER_TEMP/native/ctest.log"
+
+      - name: Set up Go for the terminal app
+        id: tui_setup
+        continue-on-error: true
+        if: steps.trees.outputs.tui == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: tui/go.mod
+          # No cache: under pull_request_target the cache is keyed in the base branch's
+          # scope, where later builds on main would restore it.
+          cache: false
+
+      - name: Build the terminal app
+        id: tui_build
+        continue-on-error: true
+        if: steps.trees.outputs.tui == 'true' && steps.tui_setup.outcome == 'success'
+        working-directory: tui
+        run: |
+          set -o pipefail
+          go build -o "$RUNNER_TEMP/native/bin/gaia-cli" ./cmd/gaia 2>&1 | tee "$RUNNER_TEMP/native/tui-build.log"
+
+      - name: Test the terminal app
+        id: tui_test
+        continue-on-error: true
+        if: steps.trees.outputs.tui == 'true' && steps.tui_build.outcome == 'success'
+        working-directory: tui
+        run: |
+          set -o pipefail
+          { go test ./... -v -count=1 -race -timeout=15m && go vet ./...; } 2>&1 | tee "$RUNNER_TEMP/native/go-test.log"
+
+      - name: Record the build outcomes
+        if: "!cancelled() && steps.trees.outputs.native == 'true'"
+        env:
+          CPP_DEPS: ${{ steps.cpp_deps.outcome }}
+          CPP_CONFIGURE: ${{ steps.cpp_configure.outcome }}
+          CPP_BUILD: ${{ steps.cpp_build.outcome }}
+          CPP_TEST: ${{ steps.cpp_test.outcome }}
+          TUI_SETUP: ${{ steps.tui_setup.outcome }}
+          TUI_BUILD: ${{ steps.tui_build.outcome }}
+          TUI_TEST: ${{ steps.tui_test.outcome }}
+        run: |
+          {
+            echo "cpp_deps=${CPP_DEPS:-skipped}"
+            echo "cpp_configure=${CPP_CONFIGURE:-skipped}"
+            echo "cpp_build=${CPP_BUILD:-skipped}"
+            echo "cpp_test=${CPP_TEST:-skipped}"
+            echo "tui_setup=${TUI_SETUP:-skipped}"
+            echo "tui_build=${TUI_BUILD:-skipped}"
+            echo "tui_test=${TUI_TEST:-skipped}"
+          } > "$RUNNER_TEMP/native/outcomes.txt"
+
+      - name: Upload the builds and logs for the evidence run
+        id: upload
+        if: "!cancelled() && steps.trees.outputs.native == 'true'"
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-evidence
+          path: ${{ runner.temp }}/native/
+          retention-days: 1
+          if-no-files-found: error
+
   run:
+    needs: native-build
+    # native-build is skipped unless a same-repo PR asks for evidence.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       HAS_SECONDARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY != '' }}
@@ -322,9 +491,11 @@ jobs:
           # HTTP routes, but the old cli.py|api|mcp list skipped it — #2390). The gaia-testing
           # skill is the source of truth for surface→evidence and writes "N/A" itself when
           # nothing runnable changed, so this only decides "is there product code in the diff".
-          if grep -E '^[AM]' pr-files.txt 2>/dev/null \
-             | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' \
-             | grep -qE '(src/gaia/|hub/agents/)'; then
+          # cpp/ and tui/ are product code too: the C++ agent is the flagship and the
+          # terminal app is a shipped surface (#10789).
+          changed=$(grep -E '^[AM]' pr-files.txt 2>/dev/null \
+                    | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' || true)
+          if printf '%s\n' "$changed" | grep -qE '(src/gaia/|hub/agents/|cpp/|tui/)'; then
             echo "testable=true" >> "$GITHUB_OUTPUT"
             echo "Runnable source changed → evidence stage runs; the skill picks the surface."
           else
@@ -345,6 +516,31 @@ jobs:
         if: steps.surface.outputs.testable == 'true'
         continue-on-error: true
         run: pip install -e ".[dev]"
+
+      # The C++ agent and the terminal app are built by the native-build job above
+      # (#10789); this job only fetches the binaries and logs it uploaded.
+      - name: Fetch the C++ and terminal app builds (evidence lane)
+        id: native_fetch
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && needs.native-build.outputs.uploaded == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: native-evidence
+          path: ${{ runner.temp }}/native
+
+      - name: Point the evidence run at the native builds
+        if: steps.native_fetch.outcome == 'success'
+        run: |
+          dir="$RUNNER_TEMP/native"
+          echo "GAIA_NATIVE_DIR=$dir" >> "$GITHUB_ENV"
+          for pair in GAIA_CPP_BIN:gaiacpp GAIA_TUI_BIN:gaia-cli; do
+            var="${pair%%:*}"
+            bin="$dir/bin/${pair#*:}"
+            if [ -f "$bin" ]; then
+              chmod +x "$bin"
+              echo "$var=$bin" >> "$GITHUB_ENV"
+            fi
+          done
 
       # Generate evidence with a cheaper model; it ONLY writes the bundle, never comments.
       # Run the Claude CLI DIRECTLY (not claude-code-action): the action always initializes
@@ -370,6 +566,24 @@ jobs:
             CLI (the real `gaia <subcommand>` + its output), HTTP-API contract, and MCP tool
             responses. Actually RUN the commands and capture their real output — never fabricate.
 
+            The C++ agent and the terminal app are built by a separate job when the PR
+            changes cpp/ or tui/. Its logs are in $GAIA_NATIVE_DIR (outcomes.txt names
+            each step's result; cpp-configure.log, cpp-build.log, ctest.log,
+            tui-build.log, go-test.log). Drive the real artifacts, do not describe them:
+            - gaiacpp ($GAIA_CPP_BIN, set when the build succeeded): no model is
+              available here, so cover startup, --version, --help, flags, and a
+              --stdio handshake under `timeout`, and defer real chat turns with the
+              one line "pending strix-halo lane (real inference not available on this
+              runner)". Fold in ctest.log as the C++ unit evidence.
+            - gaia-cli ($GAIA_TUI_BIN, set when the build succeeded): drive it
+              through its loopback control API per the driving-the-tui skill (start
+              it with --control-port, wait on state, read /control/v1/screen as text
+              or SVG). Defer only the chat turns that need a model, with that same
+              line. Fold in go-test.log as the Go unit evidence.
+            Do not build cpp/ or tui/ yourself. A failed build is itself the evidence:
+            quote the failing step from its log, and never claim a binary ran that did
+            not.
+
             A UI-backed change is NOT wholly deferrable here. The Agent UI surface the PR touches
             is almost always driven by an HTTP route (`src/gaia/ui/routers/**`), a CLI command, or
             an API this runner CAN boot and hit with no model. Exercise that underlying layer for
@@ -394,8 +608,8 @@ jobs:
 
             Write the result as GitHub-flavoured markdown to `evidence-bundle.md` in the repo root.
             If nothing testable on this lane changed, write exactly:
-            "N/A — no CLI/API/MCP surface changed in this PR." Do NOT review the code, and do NOT
-            post any PR comment — writing the file is your only output.
+            "N/A, no CLI/API/MCP/gaiacpp/TUI surface changed in this PR." Do NOT review the code, and
+            do NOT post any PR comment: writing the file is your only output.
         run: |
           # pipefail: the default `bash -e` would report tee's status, not claude's.
           set -o pipefail
