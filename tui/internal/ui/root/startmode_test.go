@@ -360,7 +360,7 @@ func TestTheTrustQuestionNamesTheProjectsToolServers(t *testing.T) {
 			if !strings.Contains(asked, "Trust this project? It has its own "+tc.title+".") {
 				t.Errorf("wrong question:\n%s", asked)
 			}
-			const guidance = "GAIA can load project instructions when your model and settings allow it. Local models skip them by default."
+			const guidance = "GAIA can use this project's skills and instructions. Local models skip the instructions by default."
 			if strings.Contains(asked, guidance) != (tc.title == "instructions for agents") {
 				t.Errorf("the question misstates when project instructions load:\n%s", asked)
 			}
