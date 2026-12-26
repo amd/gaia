@@ -203,6 +203,23 @@ def test_html_schema_error_retries_before_checking_omissions(bad_reply, reason):
     assert pages == 1 and [entry.quote for entry in entries] == ["Alpha"]
 
 
+@pytest.mark.parametrize("unused", [None, [], "", {}])
+def test_an_empty_extra_fields_value_needs_no_retry(unused):
+    item = {"text": "Alpha", "quote": "Alpha", "fields": unused}
+    ask = MagicMock(
+        side_effect=[
+            json.dumps({"complete": True, "items": [item]}),
+            json.dumps({"complete": True, "items": []}),
+        ]
+    )
+    entries, pages = extract_pages(
+        "<li>Alpha</li>", "List every item", ask, lambda: None
+    )
+    assert pages == 1 and [entry.quote for entry in entries] == ["Alpha"]
+    assert ask.call_count == 2
+    assert json.loads(ask.call_args.args[1])["already_found"] == ["Alpha"]
+
+
 def test_repeated_invalid_fields_fail_without_publishing_partial_items(
     tmp_path, caplog
 ):

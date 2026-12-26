@@ -378,6 +378,9 @@ def parse_page(reply, page, base, fields=()):
         if isinstance(text, str):
             text = text.replace("\r\n", "\n").replace("\r", "\n")
         values = item.get("fields", {})
+        if not fields and not values:
+            # Some models add an empty placeholder to a text-only reply.
+            values = {}
         if not isinstance(values, dict):
             raise ValueError('Item "fields" must be a JSON object')
         for value in (text, quote, *values.values()):
