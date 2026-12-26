@@ -1528,7 +1528,12 @@ constexpr SectionEntry kSections[] = {
          "| **Documents** | PDF, Word, PowerPoint, Excel, TXT, Markdown |\n"
          "| **Data** | CSV, JSON, XML, YAML, HTML |\n"
          "| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |\n"
-         "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |",
+         "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |\n"
+         "\n"
+         "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
+         "the values of settings named like a password, token or key before it indexes them.\n"
+         "The setting's name stays searchable. A secret under another name isn't recognized,\n"
+         "so keep files that hold real secrets out of the library.",
      "",
      ""},
     {"agent_ui",

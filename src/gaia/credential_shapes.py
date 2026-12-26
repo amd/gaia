@@ -339,43 +339,154 @@ def redact_file_text(text: str) -> str:
     return mask_private_keys(text)
 
 
-#: ``name = value`` / ``name: value`` / ``name value`` where the name ends in a
-#: word for a secret. The bare-space form counts only when one word follows.
-#: A value continues over lines that end in a backslash. Its cases are in
-#: tests/fixtures/config_secret_cases.json.
-_CONFIG_SECRET = re.compile(
-    r"((?:^|(?<=\r))[ \t]*(?:[#;!]+[ \t]*)?(?:-[ \t]+)?(?:(?:export|set)[ \t]+)?"
-    r"[\"']?[\w.\-\[\]/]*?"
-    r"(?:password|passwd|passphrase|pwd|secret|token|credentials?|requirepass|masterauth"
-    r"|(?:api|access|account|auth|private|secret|encryption|signing|shared)[_.\-]?key)"
-    r"[\"']?(?:[ \t]*[=:][ \t]*|[ \t]+(?=[^ \t\r\n=:][^ \t\r\n]*[ \t]*(?:[\r\n]|\Z))))"
-    r"((?=[^ \t\r\n])(?:[^\r\n]*\\\r?\n)*[^\r\n]*)",
-    re.IGNORECASE | re.MULTILINE,
+_CONFIG_LINE = re.compile(r"([^\r\n]*)(\r\n|\n|\r|\Z)")
+
+#: The start of a setting: comment marks, "- ", "export"/"set", then its name.
+_CONFIG_NAME = re.compile(
+    r"\ufeff?[ \t]*(?:([#;!]+)[ \t]*)?(?:-[ \t]+)?(?:(?:export|set)[ \t]+(?=[^ \t=:]))?"
+    r"[\"']?([\w.\-\[\]/]+)[\"']?",
+    re.IGNORECASE,
+)
+
+#: ``name: value`` inside a line: an inline table, or "Server=x;Password=y".
+_INLINE_SETTING = re.compile(
+    r"[{,;\"'][ \t]*[\"']?([\w.\-\[\]/]+)[\"']?[ \t]*[:=][ \t]*"
+    r"(\"[^\"]*\"|'[^']*'|[^,;}\"']*)"
+)
+
+_SECRET_NAME = re.compile(
+    r"(?:password|passwd|passphrase|pwd|secret|token|credential|requirepass|masterauth"
+    r"|(?:api|access|account|auth|private|secret|encryption|signing|shared)[_.\-]?key"
+    r"|(?:^|[^a-z])pass)s?$",
+    re.IGNORECASE,
 )
 
 #: Values that switch a setting on or off, or leave it empty.
 _CONFIG_SWITCHES = frozenset(
-    {"true", "false", "yes", "no", "on", "off", "none", "null", "~"}
+    {"true", "false", "yes", "no", "on", "off", "none", "null", "~", "read", "write"}
 )
 
+#: How far to look for the end of a value in brackets or triple quotes.
+_MAX_VALUE_LINES = 200
 
-def _mask_config_value(match: "re.Match[str]") -> str:
-    value = match.group(2).strip(" \t\r\n\"';,")
-    if (
-        not value
-        or value.lower() in _CONFIG_SWITCHES
-        or _PLACEHOLDER_SHAPE.match(value)
-    ):
-        return match.group(0)
-    return match.group(1) + REDACTED
+
+def _secret_name(name: str) -> bool:
+    return bool(_SECRET_NAME.search(name)) or name.endswith("Pass")
+
+
+def _secret_value(name: str, value: str) -> bool:
+    """False for a switch, a template, an empty value or a token count."""
+    value = value.strip(" \t\"';,")
+    if name.lower().endswith("tokens") and re.fullmatch(r"[0-9]+", value):
+        return False
+    return bool(value) and not (
+        value.lower() in _CONFIG_SWITCHES or _PLACEHOLDER_SHAPE.match(value)
+    )
+
+
+def _config_setting(line: str) -> Optional[Tuple[str, int, bool]]:
+    """The setting on *line*: its name, where its value starts, if commented out."""
+    match = _CONFIG_NAME.match(line)
+    if not match:
+        return None
+    rest = line[match.end() :]
+    value = rest.lstrip(" \t")
+    if value[:1] in ("=", ":"):
+        value = value[1:].lstrip(" \t")
+    elif value == rest or not re.fullmatch(r"[^ \t]+[ \t]*", value):
+        # "requirepass VALUE": a bare space separates only when one word follows.
+        return None
+    return match.group(2), len(line) - len(value), bool(match.group(1))
+
+
+def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
+    """How many lines, from *at*, the value that begins at *start* covers."""
+    line = lines[at][0]
+    value = line[start:]
+    ahead = lines[at + 1 : at + _MAX_VALUE_LINES]
+    if value.endswith("\\"):
+        count = 1
+        while at + count < len(lines) and lines[at + count - 1][0].endswith("\\"):
+            count += 1
+        return count
+    if value[:3] in ('"""', "'''"):
+        if value[:3] in value[3:]:
+            return 1
+        for count, (text, _) in enumerate(ahead, 2):
+            if value[:3] in text:
+                return count
+        return 1
+    if value[:1] == "[":
+        depth = value.count("[") - value.count("]")
+        for count, (text, _) in enumerate(ahead, 2):
+            if depth <= 0:
+                break
+            depth += text.count("[") - text.count("]")
+            if depth <= 0:
+                return count
+        return 1
+    # A value goes on over the lines indented below its name.
+    indent = len(line) - len(line.lstrip(" \t"))
+    count = 1
+    for offset in range(at + 1, len(lines)):
+        text = lines[offset][0]
+        body = text.lstrip(" \t")
+        if not body:
+            continue
+        if len(text) - len(body) <= indent:
+            break
+        if count == 1 and not value.strip(" \t\"'"):
+            if re.match(
+                r"(?:-[ \t]+)?[^ \t:=]+[ \t]*(?::(?:[ \t]|$)|=[ \t]*[^= \t])", body
+            ):
+                return 1  # settings of their own, each judged by its name
+        count = offset - at + 1
+    return count
+
+
+def _mask_inline_settings(line: str) -> str:
+    out, copied, at = [], 0, 0
+    while match := _INLINE_SETTING.search(line, at):
+        at = match.start(2)
+        if _secret_name(match.group(1)) and _secret_value(*match.groups()):
+            out += [line[copied:at], REDACTED]
+            copied = at = match.end(2)
+    return "".join(out) + line[copied:]
 
 
 def redact_config_secrets(text: str) -> str:
-    """*text* of a settings file (``.conf``, ``.properties``), secret values masked.
+    """``redact_file_text`` for a settings file: also mask named secret values.
 
-    The names stay, so a search still finds which settings a file holds.
+    ``db.password = hunter2`` keeps its name and loses its value, over as many
+    lines as the value takes. Best effort: a secret under an ordinary name stays.
+    The cases are in tests/fixtures/config_secret_cases.json.
     """
-    return redact_file_text(_CONFIG_SECRET.sub(_mask_config_value, text or ""))
+    lines = _CONFIG_LINE.findall(redact_file_text(text or ""))
+    out = []
+    at = 0
+    names_next_value = False  # after "- name: DB_PASSWORD" comes "value: ..."
+    while at < len(lines):
+        line, end = lines[at]
+        found = _config_setting(line)
+        name, start, commented = found or ("", len(line), False)
+        value = line[start:]
+        secret = _secret_name(name) or (names_next_value and name.lower() == "value")
+        if line.strip(" \t"):
+            names_next_value = name.lower() in ("name", "key") and _secret_name(
+                value.strip(" \t\"',")
+            )
+        plain = value.strip(" \t\"';,") != "" and not _secret_value(name, value)
+        if not secret or plain or value.strip(" \t") == "{":
+            out.append(_mask_inline_settings(line) + end)
+            at += 1
+            continue
+        count = 1 if commented else _value_line_count(lines, at, start)
+        if count == 1 and not _secret_value(name, value):
+            out.append(line + end)
+        else:
+            out.append(line[:start] + REDACTED + lines[at + count - 1][1])
+        at += count
+    return "".join(out)
 
 
 def redact_file_content(value: Any) -> Any:
