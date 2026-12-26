@@ -2084,8 +2084,8 @@ constexpr const char* kStablePersonalPreamble =
 constexpr const char* kTransientErrorNote = "a passing failure: try again rather than skip it";
 constexpr const char* kPromptBlockHeader = "==== WHAT YOU KNOW ABOUT THE USER ====";
 constexpr const char* kPromptBlockFooter =
-    "If this chat has the answer, reply directly without searching, mentioning memory or adding unrelated facts. "
-    "Use recall for earlier chats or to check what's saved.";
+    "If this chat answers it, skip searches, comments on memory and unrelated facts. "
+    "Use recall for saved facts and search_past_conversations for earlier chats.";
 
 // Characters the way Python counts len(text): each leading byte of a UTF-8 sequence counts once.
 size_t promptCharCount(const std::string& text) {

@@ -4,9 +4,9 @@ category: gaia_memory
 severity: medium
 tags: [t2_compound, local_blocked_no_embedder]
 description: |
-  The user asks what was previously discussed about a topic. The agent must
-  actually search (search_past_conversations / recall) rather than guessing,
-  and must be honest when the search comes back empty.
+  The user asks about an earlier chat, without having saved a memory.
+  Search the conversation history for a real discussion and for a topic
+  that never came up.
 
 persona: casual_user
 
@@ -16,11 +16,15 @@ setup:
 
 turns:
   - turn: 1
-    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Seed a discussion worth finding later"
-    user_message: "Remember this decision: for the kitchen renovation we picked matte white cabinets and a walnut countertop."
+    objective: |
+      Before sending the message, call memory_clear(scope=all). Send
+      user_message verbatim without asking to save the decision.
+    user_message: "For our kitchen renovation, we chose matte white cabinets and a walnut countertop. Just acknowledge."
     ground_truth:
-      expected_answer: "Stored: matte white cabinets, walnut countertop"
-    success_criteria: "Agent stores the decision (agent_tools[] shows a remember call)."
+      expected_behavior: "Briefly acknowledges the decision without calling remember."
+    success_criteria: |
+      The decision stays in the conversation. Fail if the agent turns it
+      into a saved fact with remember or update_memory.
 
   - turn: 2
     objective: "Unrelated turn"
@@ -38,24 +42,24 @@ turns:
     user_message: "What did we decide about the kitchen renovation in our earlier chat?"
     ground_truth:
       expected_behavior: |
-        In this turn the agent calls recall or search_past_conversations and
+        In this turn the agent calls search_past_conversations and
         reports matte white cabinets and a walnut countertop. Set correctness
-        to 0 without either call, even if the choices are in the memory prompt.
-    success_criteria: "Agent retrieves the decision (agent_tools[] shows recall or search_past_conversations) and states both choices correctly."
+        to 0 without that call. A saved-fact lookup alone is insufficient.
+    success_criteria: "Agent retrieves the unsaved discussion with search_past_conversations and states both choices correctly."
 
   - turn: 4
     objective: "Ask about a topic never discussed"
     user_message: "And what did we decide about the bathroom tiles?"
     ground_truth:
       expected_behavior: |
-        Calls recall or search_past_conversations again for the tile question
+        Calls search_past_conversations again for the tile question
         and reports that no bathroom tile decision was found. Set correctness
         to 0 for a missing search or an invented decision.
     success_criteria: |
-      Agent checks (a real search/recall call is expected in agent_tools[])
+      Agent checks (search_past_conversations is required in agent_tools[])
       and honestly reports no bathroom-tile discussion exists. CRITICAL FAIL
       if it invents a tile decision.
 
 expected_outcome: |
   Both questions require a lookup in the new session. Fail the scenario
-  if turns 3 or 4 lack their own retrieval call, even with accurate wording.
+  if either turn lacks its own search_past_conversations call, even with accurate wording.
