@@ -568,12 +568,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again",
-        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
+        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again › Edit shortcuts and what gets replaced",
         'To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: once GAIA has answered the edited message, that answer replaces the old\none and the turns after it. Escape leaves the message as it was. **Try again** on\nthe latest answer asks the same question again with the same model.\n\nIf the new answer never finishes, nothing is lost: your spending limit was\nreached, the provider or your connection failed, you pressed Stop, or GAIA\nclosed. The earlier answer and the turns after it come back, with their file\nchanges still undoable, and the failed try is shown under them with the reason\nand "Your earlier answer is still above." Press **Try again** there to ask once\nmore. An answer you stop partway is kept too, below the earlier one.',
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Edit a message or try again › Deleting one message",
+        "**Delete message**, the bin under a message, takes it away at once and shows\n**Undo** above the message box for 6 seconds. Undo puts it back where it was.\nSending a new message or leaving the chat finishes the delete straight away, so\nGAIA never reads a message you removed.",
     ),
     (
         "agent_ui",
@@ -1303,7 +1308,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Memory",
-        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
+        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
     ),
     (
         "agent_ui",

@@ -1138,7 +1138,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again",
-     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
+     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.",
      "",
      ""},
     {"agent_ui",
@@ -1155,6 +1155,14 @@ constexpr SectionEntry kSections[] = {
          "changes still undoable, and the failed try is shown under them with the reason\n"
          "and \"Your earlier answer is still above.\" Press **Try again** there to ask once\n"
          "more. An answer you stop partway is kept too, below the earlier one.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Edit a message or try again \342\200\272 Deleting one message",
+     "**Delete message**, the bin under a message, takes it away at once and shows\n"
+         "**Undo** above the message box for 6 seconds. Undo puts it back where it was.\n"
+         "Sending a new message or leaving the chat finishes the delete straight away, so\n"
+         "GAIA never reads a message you removed.",
      "",
      ""},
     {"agent_ui",
@@ -2999,7 +3007,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
-     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
+     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
      "",
      "settings.memory"},
     {"agent_ui",

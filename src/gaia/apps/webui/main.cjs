@@ -109,6 +109,7 @@ const {
   quitOnTermSignal,
   RESTART_FOR_UPDATE,
 } = require("./services/quit-guard.cjs");
+const { finishPageWork } = require("./services/quit-settle.cjs");
 const AgentProcessManager = require("./services/agent-process-manager.cjs");
 const NotificationService = require("./services/notification-service.cjs");
 const KeepAwake = require("./services/keep-awake.cjs");
@@ -1612,10 +1613,17 @@ function askAboutRunningWork(action) {
 }
 
 /** Restarting into an update: the installer starts at once, so ask first. */
-function confirmUpdateRestart() {
-  return workCanBeLost() || busyTerminals() > 0
-    ? askAboutRunningWork(RESTART_FOR_UPDATE)
-    : Promise.resolve(true);
+async function confirmUpdateRestart() {
+  if (!workCanBeLost() && busyTerminals() === 0) return true;
+  if (!(await askAboutRunningWork(RESTART_FOR_UPDATE))) return false;
+  await settlePage();
+  return true;
+}
+
+/** Finish what the page still owes the backend, while both are up. */
+async function settlePage() {
+  const failed = await finishPageWork(mainWindow);
+  if (failed.length > 0) dialog.showErrorBox("GAIA", failed.join("\n\n"));
 }
 
 // Every quit asks first while an answer or index job would be lost; an
@@ -1625,6 +1633,7 @@ const quitGuard = installQuitGuard({
   updater: electronAutoUpdater,
   shouldAsk: () => !fatalQuitting && (workCanBeLost() || busyTerminals() > 0),
   confirm: () => askAboutRunningWork(QUIT),
+  settle: settlePage,
   onQuitting: () => {
     isQuitting = true;
     // Mark any subsequent backend exit as intentional so we don't pop the
