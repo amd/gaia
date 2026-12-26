@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNotificationStore } from '../stores/notificationStore';
+import { finishBeforeQuit } from '../utils/beforeQuit';
 import { REMOVE_UNDO_MS } from '../utils/undo';
 
 function notifyFailed(title: string): void {
@@ -83,7 +84,9 @@ export function useUndoableDelete<T>(
         const leave = () => void flush(true);
         window.addEventListener('pagehide', leave);
         viewOpen.current = true;
+        const quitting = finishBeforeQuit(() => flush());
         return () => {
+            quitting();
             viewOpen.current = false;
             window.removeEventListener('pagehide', leave);
             leave();

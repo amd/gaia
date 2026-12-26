@@ -138,6 +138,26 @@ describe('deleting a message', () => {
             .toEqual([expect.stringContaining("Couldn't delete the message")]));
     });
 
+    it('finishes the delete when the desktop app is about to quit, and says so if it failed', async () => {
+        let finish: () => void = () => {};
+        mockedApi.deleteMessage.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+        await deleteFirstAnswer();
+        let answer: string[] | null = null;
+        await act(async () => { void window.gaiaFinishBeforeQuit!().then((a) => { answer = a; }); });
+        expect(mockedApi.deleteMessage).toHaveBeenCalledTimes(1);
+        expect(answer).toBeNull();
+        await act(async () => { finish(); });
+        expect(answer).toEqual([]);
+
+        mockedApi.deleteMessage.mockRejectedValueOnce(new Error('disk full'));
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[0]);
+        await act(async () => {
+            expect(await window.gaiaFinishBeforeQuit!()).toEqual([expect.stringContaining("Couldn't delete the message")]);
+        });
+        cleanup();
+        expect(await window.gaiaFinishBeforeQuit!()).toEqual([]);
+    });
+
     it('sends the delete when the chat is left', async () => {
         await deleteFirstAnswer();
         cleanup();
