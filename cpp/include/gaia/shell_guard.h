@@ -21,6 +21,8 @@
 #pragma once
 
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -75,6 +77,17 @@ struct ShellJudgement {
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;
+    /// `opaque`, leaving out a web request that only prints its answer and a server of a workspace
+    /// folder that only this PC can reach.
+    std::string unchecked;
+    /// Python written on the line is all that `unchecked` is about.
+    bool inlineCodeOnly = false;
+    /// Ports on this PC where the command serves a workspace folder to this PC alone.
+    std::set<std::string> served;
+    /// It also starts such a server for a folder outside the workspace, or one holding Python modules.
+    bool servesOther = false;
+    /// Addresses such a request goes to.
+    std::vector<std::string> requested;
     /// The command on the line that made it opaque, roughly as written. "" = the whole line.
     std::string opaqueAt;
     /// Set when what runs is decided while the command runs (a program name from a
@@ -102,6 +115,34 @@ struct ShellJudgement {
 
     bool inside() const { return outsideWord.empty() && opaque.empty(); }
 };
+
+/// A curl command that prints its answer or drops it: no file read or written, no redirect
+/// followed, no proxy. nullopt for any other command.
+struct PlainRequest {
+    std::vector<std::string> urls;
+    bool sends = false;  // it carries a body, a header or a method of its own
+};
+GAIA_API std::optional<PlainRequest> plainRequest(const std::vector<std::string>& words);
+
+/// What follows a port's name in a grant (`curl localhost:8765`) that also covers requests which send something.
+constexpr const char* kAnyRequest = " (any request)";
+/// The grant for a server that only this PC can reach.
+constexpr const char* kLoopbackServer = "python -m http.server on 127.0.0.1";
+
+/// Where `python -m http.server` listens when only this PC can reach it and it serves the folder it
+/// runs in, or one below: its port. "" for any other command.
+GAIA_API std::string loopbackServerPort(const std::vector<std::string>& words);
+
+/// The one port on this PC a plain curl reaches, by one of this PC's own names. "" for any other
+/// address or command, a second port, and a usual port of GAIA's own services.
+GAIA_API std::string loopbackPort(const std::vector<std::string>& words);
+
+/// Tells loopbackPort of a port GAIA itself answers on, chosen when it started. Kept until this process ends.
+GAIA_API void noteOwnPort(int port);
+GAIA_API void forgetOwnPortsForTests();
+
+/// Whether an environment variable sends curl's requests through somewhere else.
+GAIA_API bool reroutesRequests(const std::string& variable);
 
 /// Judge `command` as bash would run it standing in `cwd`, with `env` laid over
 /// this process's environment. With no workspace, paths are not judged: only

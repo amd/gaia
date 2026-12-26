@@ -20,8 +20,8 @@
 #include <set>
 #include <sstream>
 
-#include <gaia/approval_text.h>
 #include <gaia/agent_events.h>
+#include <gaia/approval_text.h>
 #include <gaia/context_eviction.h>
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
@@ -96,6 +96,9 @@ std::string memoryPrompt(MemoryStore& store) {
         throw std::runtime_error(notice);
     }
 }
+
+// The MCP servers and messaging health checks: src/gaia/mcp/ports.py.
+const std::vector<std::string> kAddOnPorts = {"8765", "8766", "8767", "8768", "8769"};
 
 }  // namespace
 
@@ -1094,11 +1097,23 @@ void GaiaAgent::registerTools() {
                                               });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
-        sh.callback = [ws, shell, runShell](const json& args) -> json {
+        sh.callback = [this, ws, shell, runShell](const json& args) -> json {
             if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
+            const std::string line = args.value("command", "");
+            for (const auto& port : kAddOnPorts) {
+                if (line.find(port) != std::string::npos) addOnPorts_.emplace(port, WebTools::localPortAnswers(port));
+            }
+            const auto quiet = [](const std::string& port) { return !WebTools::localPortAnswers(port); };
+            for (auto it = servedPorts_.begin(); it != servedPorts_.end();) it = quiet(*it) ? servedPorts_.erase(it) : std::next(it);
+            // A port another program holds is not this chat's server, whatever the command reports.
+            std::vector<std::string> starts;
+            for (const auto& port : judgeShell(line).served) {
+                if (quiet(port)) starts.push_back(port);
+            }
             json result = runShell(args);
+            if (result.is_object() && result.value("exit_code", -1) == 0) servedPorts_.insert(starts.begin(), starts.end());
             const std::string left = returnShellInside(*ws, session);
             if (!left.empty() && result.is_object()) {
                 result["cwd"] = session.cwd();
@@ -1106,6 +1121,15 @@ void GaiaAgent::registerTools() {
                                  "use, so the shell was moved back to " + session.cwd() + ".";
             }
             return result;
+        };
+        // The smaller grant is for a server of this chat's folders; any other counts as running code.
+        sh.grantScope = [this, base = sh.grantScope](const json& args) {
+            std::string scope = base(args);
+            const size_t at = scope.rfind("chat:", 0) == 0 ? scope.find(kLoopbackServer) : std::string::npos;
+            if (at == std::string::npos) return scope;
+            const ShellJudgement judged = judgeShell(args.value("command", ""));
+            if (judged.served.empty() || judged.servesOther) scope.replace(at, std::strlen(kLoopbackServer), "python -m http.server");
+            return scope;
         };
         sh.needsConfirm = [this, proven](const json& args) {
             return !proven(args) && grantedGh(args.value("command", "")).access != GhAccess::Read;
@@ -2288,7 +2312,7 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace
     if (BashTools::detectShell().empty()) {
         // cmd.exe: only its plain reads are understood.
         ShellJudgement out;
-        if (!isReadOnlyShellCommand(command, false)) out.opaque = "cmd.exe runs it, and GAIA reads only bash commands";
+        if (!isReadOnlyShellCommand(command, false)) out.opaque = out.unchecked = "cmd.exe runs it, and GAIA reads only bash commands";
         return out;
     }
     return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
@@ -2303,11 +2327,36 @@ std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
     return "";
 }
 
-std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
+// A page server often takes one of these ports too, so it is GAIA's only when the chat found it in use.
+bool GaiaAgent::addOnHolds(const std::string& port) const {
+    if (std::find(kAddOnPorts.begin(), kAddOnPorts.end(), port) == kAddOnPorts.end()) return false;
+    const auto named = addOnPorts_.find(port);
+    return named != addOnPorts_.end() ? named->second : WebTools::localPortAnswers(port);
+}
+
+std::string GaiaAgent::shellApprovalNote(const std::string& command, std::string* reason) const {
+    std::string unused, &word = reason ? *reason : unused;
     if (!workspace_) return "";
     const ShellJudgement judged = judgeShell(command);
-    if (judged.opaque.empty()) return "";
-    return "GAIA can't check where this command reads or writes: " + judged.opaque +
+    const auto ours = [&](const std::string& port) {
+        return (servedPorts_.count(port) || judged.served.count(port)) && WebTools::localPortAnswers(port) == (servedPorts_.count(port) > 0);
+    };
+    const std::string privateFetch = shellPrivateFetchNote(command, ours);
+    word = "local_address";
+    if (!privateFetch.empty()) return privateFetch;
+    word = "forwards_address";
+    for (const auto& url : judged.requested) {
+        if (const std::string forwards = forwardingNote(url); !forwards.empty()) return forwards;
+    }
+    word = "local_address";
+    const bool offline = options_.webOff || (options_.internetOff && options_.internetOff->load());
+    for (const auto& url : judged.requested) {
+        if (offline || !loopbackPort({"curl", url}).empty()) continue;
+        if (const std::string found = shellLookupNote(url); !found.empty()) return found;
+    }
+    word = judged.unchecked.empty() ? "" : judged.inlineCodeOnly && !options_.webOff ? "inline_code" : "unchecked";
+    if (judged.unchecked.empty()) return "";
+    return "GAIA can't check where this command reads or writes: " + judged.unchecked +
            ". It can reach files outside the folders this chat may use" +
            (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
 }
@@ -2341,13 +2390,29 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
             return "Allow sending the generated file to this chat if the upload settings permit it.";
         }
         if (std::string outside = outsideFileNote(tool.name); !outside.empty()) return outside;
-        // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
+        // A shell fetch to this PC or the local network asks every time, unless a grant for this chat names the port.
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
+            const std::string key = grantKeyOf(tool, args) + ",", chat = tool.name + ":chat:";
+            const auto env = (options_.shell ? *options_.shell : BashTools::defaultSession()).environment();
+            const bool direct = std::none_of(env.begin(), env.end(), [](const auto& set) { return reroutesRequests(set.first); });
+            const auto named = [&](const std::string& port) {
+                const auto holds = [&](const std::string& name) {
+                    return key.rfind(chat + name, 0) == 0 || key.find(", " + name) != std::string::npos;
+                };
+                const std::string name = "curl localhost:" + port;
+                return direct && !addOnHolds(port) && key.rfind(chat, 0) == 0 && (holds(name + ",") || holds(name + kAnyRequest + ","));
+            };
             const std::string privateFetch = shellPrivateFetchNote(
-                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>(), named);
             if (!privateFetch.empty()) return privateFetch;
         }
-        const auto sends = egress::outbounds(tool.name, args);
+        auto sends = egress::outbounds(tool.name, args);
+        if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
+            // curl follows the same checks as page reads.
+            for (const auto& url : judgeShell(args["command"].get<std::string>()).requested) {
+                for (auto& sent : egress::outbounds("web_fetch", {{"url", url}})) sends.push_back(std::move(sent));
+            }
+        }
         if (sends.empty()) return "";
         std::lock_guard<std::mutex> lock(egressMu_);
         const auto& calls = turnToolCalls();

