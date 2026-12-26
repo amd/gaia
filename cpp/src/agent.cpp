@@ -2433,9 +2433,13 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                    (retryAfter ? " (Retry-After)" : ""));
             // Woken by the clock, not by counting naps: a runner that oversleeps each nap (macOS
             // timer coalescing) turned a 2.5 s wait into 4 s.
-            const auto wakeAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
-            for (auto now = std::chrono::steady_clock::now(); now < wakeAt && !cancelRequested();
-                 now = std::chrono::steady_clock::now()) {
+            const auto wakeAt = turnClock() + std::chrono::milliseconds(waitMs);
+            for (auto now = turnClock(); now < wakeAt && !cancelRequested(); now = turnClock()) {
+                if (skipRetryWaits_) {
+                    clockSkew_ += wakeAt - now;
+                    skippedRetryWait_ += wakeAt - now;
+                    break;
+                }
                 std::this_thread::sleep_for((std::min)(std::chrono::steady_clock::duration(std::chrono::milliseconds(100)),
                                                        wakeAt - now));
             }

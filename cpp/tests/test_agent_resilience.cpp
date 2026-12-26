@@ -44,7 +44,12 @@ public:
     std::string shownFile = R"(From the docs: {"tool": "add", "tool_args": {"a": 1, "b": 2}})";
     json shownResult;  // when set, returned instead of shownFile as content
 
-    void initForTest() { init(); }
+    void initForTest() {
+        init();
+        skipRetryWaitsForTest();
+    }
+    void initWithRealRetryWaits() { init(); }
+    using Agent::skippedRetryWaitForTest;
     using Agent::turnToolCalls;
 
 protected:
@@ -87,6 +92,20 @@ protected:
             {});
     }
     std::string getSystemPrompt() const override { return "test"; }
+};
+
+/// The seconds a person would have waited since this was made: real time plus the retry waits skipped.
+class UserClock {
+public:
+    explicit UserClock(const ResilienceAgent& agent) : agent_(agent) {}
+    double seconds() const {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - started_ +
+                                             agent_.skippedRetryWaitForTest()).count();
+    }
+
+private:
+    const ResilienceAgent& agent_;
+    std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 
 AgentConfig cfgFor(const bench::MockLlmServer& mock) {
@@ -2041,9 +2060,9 @@ TEST(AgentResilience, AnUnreachableServerGetsThreeRetriesAtMost) {
     cfg.llmRetries = 6;
     ResilienceAgent agent(cfg);
     agent.initForTest();
-    const auto started = std::chrono::steady_clock::now();
+    const UserClock clock(agent);
     json r = agent.processQuery("go");
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double secs = clock.seconds();
     EXPECT_EQ(r["status"], "error");
     EXPECT_LT(secs, 30.0) << "2+4+8 s of waits, not 2+4+8+16+30+30";
     EXPECT_GT(secs, 10.0) << "it still retried";
@@ -3099,7 +3118,7 @@ TEST(AgentStreaming, StopEndsTheWaitBeforeADroppedReplyIsRetried) {
         cfg.llmRetries = 3;
         if (closing) cfg.maxSteps = 1;
         ResilienceAgent agent(cfg);
-        agent.initForTest();
+        agent.initWithRealRetryWaits();  // a skipped wait would end early whether Stop was seen or not
         std::vector<std::string> said;
         std::chrono::steady_clock::time_point stopped{};
         agent.setOutputHandler(std::make_unique<WarningsConsole>(&said, [&] {
@@ -4659,9 +4678,9 @@ TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
     cfg.timeLimitSec = 3;
     ResilienceAgent agent(cfg);
     agent.initForTest();
-    const auto started = std::chrono::steady_clock::now();
+    const UserClock clock(agent);
     agent.processQuery("fix it");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = clock.seconds();
     EXPECT_LT(took, 7.0) << "the call waited past the 3 s limit";
 }
 
@@ -4685,9 +4704,9 @@ TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     cfg.timeLimitSec = 4;
     ResilienceAgent agent(cfg);
     agent.initForTest();
-    const auto started = std::chrono::steady_clock::now();
+    const UserClock clock(agent);
     const json r = agent.processQuery("fix it");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = clock.seconds();
     EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
@@ -4740,9 +4759,9 @@ TEST(AgentHeadlessChecks, RetriesNeverWaitPastTheTimeLimit) {
     cfg.timeLimitSec = 5;
     ResilienceAgent agent(cfg);
     agent.initForTest();
-    const auto started = std::chrono::steady_clock::now();
+    const UserClock clock(agent);
     const json r = agent.processQuery("tune it");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = clock.seconds();
     EXPECT_LT(took, 5.0) << "each wait is cut to a quarter of the time left: " << r.dump();
     EXPECT_GE(mock.requestCount(), 2) << "with seconds left, a short retry is still made";
     EXPECT_LE(mock.requestCount(), 4) << "none with under 3 s left";
@@ -4784,10 +4803,11 @@ TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     cfg.timeLimitSec = 100;
     JumpAgent agent(cfg);
     agent.initForTest();
-    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 97));
-    const auto started = std::chrono::steady_clock::now();
+    // Past the step's cutoff at 75 s, with real seconds left for the closing answer on a busy PC.
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 90));
+    const UserClock clock(agent);
     const json r = agent.processQuery("write the parser");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = clock.seconds();
     EXPECT_NE(r.value("status", ""), "error") << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << "the closing answer is kept: " << r.dump();
@@ -4811,9 +4831,9 @@ TEST(AgentHeadlessChecks, AStepsRetryNeverSleepsIntoTheClosingReserve) {
     JumpAgent agent(cfg);
     agent.initForTest();
     agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 71));
-    const auto started = std::chrono::steady_clock::now();
+    const UserClock clock(agent);
     const json r = agent.processQuery("write the parser");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = clock.seconds();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
     EXPECT_EQ(mock.requestCount(), 3) << "the failed step, its one retry, then the closing request";
@@ -4835,9 +4855,9 @@ TEST(AgentHeadlessChecks, ARetryWaitIsCutToAQuarterOfTheStepsTimeLeft) {
     JumpAgent agent(cfg);
     agent.initForTest();
     agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 63));
-    const auto started = std::chrono::steady_clock::now();
+    const UserClock clock(agent);
     const json r = agent.processQuery("write the parser");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = clock.seconds();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
     EXPECT_EQ(mock.requestCount(), 3) << "two failures, then the answer";
     EXPECT_LT(took, 5.4) << "2 s then a cut wait of 2 s, not 2 s then 4 s";
