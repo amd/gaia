@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
+### Changed
+
+- **One question for a command that reaches outside the chat's folders.** `gaiacpp`
+  no longer sends an `allow_path_access` for each place first: the command's own
+  prompt lists them all in `prompt_context.places`. `allow` opens them for that run
+  only; `always` opens them for the chat.
+
 ### Fixed
 
 - **`gaiacpp` says where a file it writes lands.** When the model gives a relative

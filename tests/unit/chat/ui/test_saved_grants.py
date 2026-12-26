@@ -657,20 +657,69 @@ class TestConfirmEverywhereRelayed:
             changes_scope=None,
         )
         assert card["always_scope"] == "reading files in /out"
-        assert relayed.handler.relay_path_access("c-files") == reads["paths"]
+        assert list(relayed.handler.relay_path_access("c-files")) == reads["paths"]
         assert self._answer(client, relayed, everywhere=True).status_code == 409
         assert self._answer(client, relayed).status_code == 200
         assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
 
+    def test_a_commands_places_are_open_once_gaia_says_so(self, client, relayed):
+        from gaia.ui import session_environment
+
+        def opened():
+            return session_environment._approved(relayed.session_id)
+
+        places = ["/out/a.md", "/other"]
+        card = self._files_card(
+            relayed,
+            action="bash_execute",
+            args={"command": "cp /out/a.md /other"},
+            always_scope="these places",
+            changes_scope=None,
+            prompt_context={"places": places, "risk_note": "reaches outside"},
+        )
+        assert card["args"]["_places"] == places
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        answer = client.post(
+            "/api/chat/confirm-tool",
+            json={
+                "session_id": relayed.session_id,
+                "approved": True,
+                "always": True,
+                "confirm_id": "c-files",
+            },
+        )
+        assert answer.status_code == 200
+        assert opened() == [], "a click is not the final answer"
+        said = {"type": "status", "message": "", "opened_places": places}
+        try:
+            relay._dispatch_one(relayed.handler, said, session_id=relayed.session_id)
+            assert opened() == places
+        finally:
+            session_environment.forget_session(relayed.session_id)
+
+    def test_an_opened_place_counts_only_while_it_leads_where_it_did(self, monkeypatch):
+        from gaia.ui import session_environment as env
+
+        now = {"/later": "/later", "/moved": "/far"}
+        monkeypatch.setattr(env.os.path, "realpath", lambda p: now[p])
+        try:
+            env.note_approved_path("s-link", "/later")
+            env.note_approved_path("s-link", "/moved", "/moved")
+            assert env._approved("s-link") == ["/later"]
+            now["/later"] = "/far"
+            assert env._approved("s-link") == []
+        finally:
+            env.forget_session("s-link")
+
     def test_the_model_cannot_name_the_site_a_page_read_shows(self, relayed):
         asked = {
             "action": "browser_snapshot",
-            "args": {"_site": "http://localhost:1"},
+            "args": {"_site": "http://localhost:1", "_places": ["/fake"]},
             "always_scope": "",
             "changes_scope": None,
         }
         card = self._files_card(relayed, prompt_context={}, **asked)
-        assert "_site" not in card.get("args", {})
+        assert not {"_site", "_places"} & set(card.get("args", {}))
         site = "https://example.com"
         card = self._files_card(relayed, prompt_context={"site": site}, **asked)
         assert card["args"]["_site"] == site

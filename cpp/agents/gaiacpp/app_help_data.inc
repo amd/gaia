@@ -2671,6 +2671,22 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 A command that reaches outside the chat's folders",
+     "GAIA asks once per command, not once per folder. The question shows the command,\n"
+         "every place it reaches outside the chat's folders, and why it asks:\n"
+         "\n"
+         "- **Allow once** lets this command use those places, this time only. The next\n"
+         "  command that needs them asks again\n"
+         "- **Allow these places for this chat** also opens them for the rest of the chat.\n"
+         "  It isn't offered when one of them is a system folder, a hidden or private one\n"
+         "  such as `.ssh`, or a whole drive or your home folder\n"
+         "- **Deny** refuses all of them, and GAIA doesn't ask about them again in that turn\n"
+         "\n"
+         "If the command would reach a different place by the time you answer, GAIA asks\n"
+         "again with the new list.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Several files in one question",
      "When GAIA saves files in a folder this chat can't use yet, one question covers\n"
          "them. If it writes them in one step, the card lists every file: open a name to\n"
@@ -2749,7 +2765,7 @@ constexpr SectionEntry kSections[] = {
          "  a file or a web page can't talk it into a yes. When you asked for that exact\n"
          "  action, it usually runs, though a delete may still get a question.\n"
          "- **No check needed.** Saving in the chat's folders and a command that only\n"
-         "  waits (`sleep 45`) just run.\n"
+         "  waits (`sleep 45`), for up to 5 minutes, just run.\n"
          "- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,\n"
          "  Auto asks about some routine commands too. It errs toward asking, never\n"
          "  toward running something risky.\n"

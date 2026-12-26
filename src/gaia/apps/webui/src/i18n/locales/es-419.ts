@@ -2166,6 +2166,8 @@ const messages: Messages = {
     'perm.chipAriaUnread': 'Modo de permisos: {state}',
     'prompt.allowOnce': 'Permitir una vez',
     'prompt.allowForChat': 'Permitir en este chat',
+    'prompt.allowPlaces': 'Permitir estos lugares en este chat',
+    'prompt.places': 'Accede a estos lugares fuera de las carpetas del chat:',
     'prompt.alwaysAllow': 'Permitir siempre {scope} en este chat',
     'prompt.alwaysAllowEverywhere': 'Permitir siempre {scope} en todos los chats',
     'prompt.everywhere': 'Guardar para todos los chats, incluso después de reiniciar GAIA',

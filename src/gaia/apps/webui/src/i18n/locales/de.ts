@@ -1981,6 +1981,8 @@ const messages: Messages = {
     'perm.chipAriaUnread': 'Berechtigungsmodus: {state}',
     'prompt.allowOnce': 'Einmal erlauben',
     'prompt.allowForChat': 'Für diesen Chat erlauben',
+    'prompt.allowPlaces': 'Diese Orte für diesen Chat erlauben',
+    'prompt.places': 'Er greift auf diese Orte außerhalb der Ordner des Chats zu:',
     'prompt.alwaysAllow': 'In diesem Chat immer erlauben: {scope}',
     'prompt.always.file': '{action}: {name}',
     'prompt.always.folder': '{action} in {folder}',

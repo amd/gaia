@@ -2208,6 +2208,8 @@ const messages: Messages = {
     // The permission prompt above the composer
     'prompt.allowOnce': 'السماح مرة واحدة',
     'prompt.allowForChat': 'السماح في هذه المحادثة',
+    'prompt.allowPlaces': 'السماح بهذه الأماكن في هذه المحادثة',
+    'prompt.places': 'يصل إلى هذه الأماكن خارج مجلدات المحادثة:',
     'prompt.alwaysAllow': 'السماح دائمًا بـ {scope} في هذه المحادثة',
     'prompt.alwaysAllowEverywhere': 'السماح دائمًا بـ {scope} في كل المحادثات',
     'prompt.everywhere': 'الاحتفاظ به لكل المحادثات، حتى بعد إعادة تشغيل GAIA',

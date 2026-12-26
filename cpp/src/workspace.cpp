@@ -26,6 +26,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <utility>
 #include <map>
 #include <mutex>
 #include <random>
@@ -963,6 +964,32 @@ void Workspace::addRoot(const std::string& path) {
     }
 }
 
+bool Workspace::leadsToItself(const std::string& place) {
+    const std::string now = normalized(fs::u8path(place));
+    return !now.empty() && now == spelled(fs::u8path(place));
+}
+
+bool Workspace::openPlace(const std::string& place) {
+    if (!leadsToItself(place)) return false;
+    const std::vector<std::string> kept = withinCeiling(spelled(fs::u8path(place)));
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& root : kept) {
+        if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    }
+    return true;
+}
+
+std::shared_ptr<Workspace> Workspace::view() const {
+    auto copy = std::make_shared<Workspace>(std::vector<std::string>{"."});
+    std::lock_guard<std::mutex> lock(mu_);
+    copy->ceiling_ = ceiling_;
+    copy->roots_ = roots_;
+    copy->readOnly_ = readOnly_;
+    copy->readOnlyRoots_ = readOnlyRoots_;
+    copy->remedy_ = remedy_;
+    return copy;
+}
+
 void Workspace::setRemedy(std::string remedy) {
     std::lock_guard<std::mutex> lock(mu_);
     remedy_ = std::move(remedy);
@@ -973,19 +1000,15 @@ void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provi
     readOnly_ = std::move(provider);
 }
 
+std::shared_ptr<const Workspace> Workspace::with(const std::vector<std::string>& places) const {
+    auto open = view();
+    for (const auto& place : places) open->openPlace(place);
+    return open;
+}
+
 std::shared_ptr<const Workspace> Workspace::forReading() const {
-    std::vector<std::string> roots;
-    std::function<std::vector<std::string>()> provider;
-    std::string remedy;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        roots = roots_;
-        provider = readOnly_;
-        remedy = remedy_;
-    }
-    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
-    auto view = std::make_shared<Workspace>(std::move(roots));
-    view->setRemedy(std::move(remedy));
+    const auto view = this->view();
+    const std::function<std::vector<std::string>()> provider = std::exchange(view->readOnly_, nullptr);
     if (!provider) return view;
     for (const auto& extra : provider()) {
         if (extra.empty()) continue;

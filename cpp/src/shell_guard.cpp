@@ -736,7 +736,8 @@ private:
                 pieces.push_back("0");
             } else {
                 if (part.kind == Part::Sub) subs.push_back(part.text);
-                else if (part.text.find("$(") != std::string::npos || part.text.find('`') != std::string::npos) {
+                else if (part.text.find("$(") != std::string::npos || part.text.find('`') != std::string::npos ||
+                         part.text.find("<(") != std::string::npos || part.text.find(">(") != std::string::npos) {
                     hide("it uses an expansion that runs a command GAIA can't read");
                 }
                 pieces.push_back(std::string(1, kUnknown));
@@ -1271,11 +1272,15 @@ private:
         const bool whole = argument && code.size() <= 1024 && code.find('\n') == std::string::npos &&
                            code.find("://") == std::string::npos;
         for (const NamedPath& p : pathsNamed(code, bashWords(code, true), true)) {
-            if (p.path.size() < 2 || p.path.size() > 1024 || ++checked > 256) continue;
+            if (p.path.size() < 2 || p.path.size() > 1024) continue;
+            if (++checked > 256) {
+                opaque("it names too many places to check");
+                return;
+            }
             // (a+b)/n or xs[i]/n divides, so a lone word after ) or ] names no place.
             const char before = p.at > 0 ? code[p.at - 1] : '\0';
             if ((before == ')' || before == ']') && p.cut.find('/', 1) == std::string::npos) continue;
-            pathIfLikely(whole && p.at == 0 ? code : p.path, st);
+            pathIfLikely(whole && p.at == 0 && !p.also ? code : p.path, st);
         }
     }
 

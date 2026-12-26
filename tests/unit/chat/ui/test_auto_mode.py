@@ -131,6 +131,10 @@ class TestFixedRoutes:
         [
             ("run_shell_command", {"command": "sleep 45"}, True),
             ("run_shell_command", {"command": " sleep 1.5m "}, True),
+            ("run_shell_command", {"command": "sleep 5m"}, True),
+            ("run_shell_command", {"command": "sleep 301"}, False),
+            ("run_shell_command", {"command": "sleep 1h"}, False),
+            ("run_shell_command", {"command": "sleep " + "9" * 400}, False),
             ("run_shell_command", {"command": "sleep 5; rm -rf x"}, False),
             ("run_shell_command", {"command": "sleep 5\nrm x"}, False),
             ("run_shell_command", {"command": "sleep $(rm x)"}, False),

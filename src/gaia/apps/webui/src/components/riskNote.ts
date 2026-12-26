@@ -14,6 +14,12 @@ export function isForwardedNote(note: string): boolean {
     return FORWARDED.test(note.trim());
 }
 
+/** The note less its sentence on the *places* a command reaches (cpp `outsidePlacesNote`): the card lists them itself. */
+export function withoutPlaces(note: string, places: string[]): string {
+    const sentence = `This command reaches outside this chat's folders: ${places.map((p) => `\`${p}\``).join(', ')}.`;
+    return places.length && note.startsWith(sentence) ? note.slice(sentence.length).trim() : note;
+}
+
 /** Its most common reasons; a program name is the only part that varies. */
 const REASONS: Array<[RegExp, MessageKey]> = [
     [/^(\S+) runs code, which can read and write anywhere you can$/, 'prompt.unchecked.why.runsCode'],
