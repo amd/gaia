@@ -1465,6 +1465,18 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
     const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
 
+    // A new NPU chat can take a long time to read its first prompt. Report it here,
+    // after indexing, waiting for other agents and loading the model have all finished.
+    if (turnStep_ == 1 && chatCall_ && sideCallTimeoutSec_ == 0 && allowTools &&
+        npuTurnLock_ && npuTurnLock_->held()) {
+        bool newChat;
+        {
+            std::lock_guard<std::mutex> lock(configMutex_);
+            newChat = conversationHistory_.empty();
+        }
+        if (newChat) console_->printToolProgress("reading", "Reading the prompt on the NPU");
+    }
+
     // ---- Streaming path ----
     if (cfg.streaming) {
         std::string accumulated;

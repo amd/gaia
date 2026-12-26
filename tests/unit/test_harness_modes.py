@@ -372,7 +372,21 @@ def test_config_set_takes_json_switches_from_the_command_line(cfg_path):
     assert cfg.harness_switches == {"computer_use": True}
     with pytest.raises(GaiaConfigError) as e:
         GaiaConfig.save_keys({"harness_switches": "computer_use=on"}, cfg_path)
-    assert '{"computer_use": true}' in str(e.value)
+    assert '{"computer_use":true}' in str(e.value)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_bad_switches_show_an_example_for_this_shell(monkeypatch, platform):
+    monkeypatch.setattr("gaia.config.sys.platform", platform)
+    with pytest.raises(GaiaConfigError) as caught:
+        GaiaConfig().set("harness_switches", "{computer_use:true}")
+    said = str(caught.value)
+    assert """'{"computer_use":true}'""" in said
+    if platform == "win32":
+        assert r"""'{\"computer_use\":true}' in Windows PowerShell""" in said
+        assert r'"{\"computer_use\":true}" in Command Prompt' in said
+    else:
+        assert "PowerShell" not in said and "\\" not in said
 
 
 def test_a_switch_from_a_newer_gaia_is_dropped_on_load(cfg_path):
@@ -393,10 +407,35 @@ def test_a_bad_switch_in_the_file_is_a_load_error_naming_the_key(cfg_path):
     assert "harness_switches.computer_use" in str(e.value)
 
 
-def test_bad_json_parts_say_how_to_write_them(cfg_path):
+def _bad_parts_error(monkeypatch, platform, value):
+    monkeypatch.setattr("gaia.config.sys.platform", platform)
     with pytest.raises(GaiaConfigError) as e:
-        GaiaConfig.save_keys({"harness_parts": "web=false"}, cfg_path)
-    assert '{"web": false}' in str(e.value)
+        GaiaConfig().set("harness_parts", value)
+    return str(e.value)
+
+
+def test_bad_json_parts_say_how_to_write_them(monkeypatch):
+    said = _bad_parts_error(monkeypatch, "linux", "web=false")
+    assert """'{"web":false}'""" in said
+    assert "\\" not in said and "PowerShell" not in said
+
+
+# What gaia receives when PowerShell 5.1 and cmd.exe are given the bash quoting.
+@pytest.mark.parametrize("received", ["{web:false}", "'{web:false}'"])
+def test_bad_json_parts_on_windows_show_each_shells_quoting(monkeypatch, received):
+    said = _bad_parts_error(monkeypatch, "win32", received)
+    assert r"""'{\"web\":false}' in Windows PowerShell""" in said
+    assert r""""{\"web\":false}" in Command Prompt""" in said
+    assert """'{"web":false}' in PowerShell 7.3+ and Git Bash""" in said
+
+
+@pytest.mark.parametrize("doc", ["guides/features.mdx", "reference/cli.mdx"])
+def test_the_docs_show_the_windows_quoting(doc):
+    text = (_ROOT / "docs" / doc).read_text(encoding="utf-8")
+    # A space would make cmd.exe split the bash form before gaia can explain it.
+    assert """harness_parts '{"memory":true}'""" in text
+    assert r"""'{\"memory\":true}'""" in text
+    assert r'"{\"memory\":true}"' in text
 
 
 def test_the_saved_chat_model_follows_image_reading(cfg_path, monkeypatch):

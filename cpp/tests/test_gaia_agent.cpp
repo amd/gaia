@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/recording_console.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -8704,6 +8705,10 @@ TEST(GaiaAgentTest, AnNpuModelCallWaitsForTheOneAlreadyRunning) {
     GaiaAgent agent(c, optionsFor(w));
     struct WaitProbe : SilentConsole {
         std::atomic<bool> waiting{false};
+        std::atomic<int> promptReads{0};
+        void printToolProgress(const std::string& phase, const std::string& message) override {
+            if (phase == "reading" && message == "Reading the prompt on the NPU") ++promptReads;
+        }
         void printWarning(const std::string& message) override {
             if (message.find("NPU") != std::string::npos && message.find("waiting") != std::string::npos)
                 waiting = true;
@@ -8722,6 +8727,7 @@ TEST(GaiaAgentTest, AnNpuModelCallWaitsForTheOneAlreadyRunning) {
         EXPECT_TRUE(testsupport::waitUntil([&] { return seen->waiting.load() || done.load(); },
                                            "the agent to contend for the NPU"));
         EXPECT_TRUE(mock.receivedBodies().empty());
+        EXPECT_EQ(seen->promptReads.load(), 0);
     });
     EXPECT_TRUE(testsupport::waitUntil([&] { return held.load(); }, "the other holder to take the NPU lock"));
     EXPECT_NO_THROW(agent.processQuery("hello"));
@@ -8729,6 +8735,40 @@ TEST(GaiaAgentTest, AnNpuModelCallWaitsForTheOneAlreadyRunning) {
     holder.join();
     EXPECT_TRUE(seen->waiting.load());
     EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(seen->promptReads.load(), 1);
+
+    mock.pushResponse(answer("Still here."));
+    EXPECT_NO_THROW(agent.processQuery("are you still there?"));
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(seen->promptReads.load(), 1) << "a follow-up has the earlier chat";
+}
+
+TEST(GaiaAgentTest, RetakingTheNpuAfterAToolDoesNotAnnounceANewChat) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("wait_for_input", json::object()));
+    mock.pushResponse(answer("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "qwen4-35b-a3b-FLM";
+    GaiaAgent agent(cfg, optionsFor(w));
+    bool released = false;
+    ToolInfo wait;
+    wait.name = "wait_for_input";
+    wait.description = "Wait for approval.";
+    wait.policy = ToolPolicy::ALLOW;
+    wait.callback = [&](const json&) {
+        agent.releaseNpu();
+        released = true;
+        return json{{"status", "success"}};
+    };
+    agent.toolRegistry().registerTool(std::move(wait));
+    auto* seen = bench::RecordingConsole::attach(agent);
+
+    agent.processQuery("wait for approval");
+    EXPECT_TRUE(released);
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    const auto progress = seen->progress();
+    EXPECT_EQ(std::count(progress.begin(), progress.end(), "reading|Reading the prompt on the NPU"), 1);
 }
 
 TEST(GaiaAgentTest, AMissingFileTheUserNamedIsNotAFactToHuntFor) {

@@ -266,6 +266,24 @@ HYBRID_MODEL_KEYS = (
 )
 
 
+def _harness_json_example(example: str) -> str:
+    """Quote one compact JSON example for the shells on this OS."""
+    plain = f"'{example}'"
+    if sys.platform != "win32":
+        return plain
+    # Windows PowerShell 5.1 and cmd.exe drop unescaped inner quotes.
+    escaped = example.replace('"', '\\"')
+    return (
+        f"'{escaped}' in Windows PowerShell, "
+        f'"{escaped}" in Command Prompt, '
+        f"or {plain} in PowerShell 7.3+ and Git Bash"
+    )
+
+
+_HARNESS_PARTS_EXAMPLE = '{"web":false}'
+_HARNESS_SWITCHES_EXAMPLE = '{"computer_use":true}'
+
+
 @dataclass
 class GaiaConfig:
     """Persistent GAIA configuration.
@@ -1357,7 +1375,7 @@ class GaiaConfig:
                 except json.JSONDecodeError as e:
                     raise GaiaConfigError(
                         "gaia config: harness_parts takes JSON, for example "
-                        "'{\"web\": false}'. Or choose parts in the Agent UI "
+                        f"{_harness_json_example(_HARNESS_PARTS_EXAMPLE)}. Or choose parts in the Agent UI "
                         "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
@@ -1370,7 +1388,7 @@ class GaiaConfig:
                 except json.JSONDecodeError as e:
                     raise GaiaConfigError(
                         "gaia config: harness_switches takes JSON, for example "
-                        "'{\"computer_use\": true}'."
+                        f"{_harness_json_example(_HARNESS_SWITCHES_EXAMPLE)}."
                     ) from e
             setattr(self, key, self._check_harness_switches(raw, "gaia config"))
             return

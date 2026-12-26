@@ -10,11 +10,12 @@ Main entry point for `gaia init` command that:
 2. Downloads required models for the selected profile
 3. Verifies setup is working
 
-The server starts without a context size; the verify step loads each model at
-the profile's min_context_size, which is where that requirement is enforced.
+Verification sizes each chat model for this PC. A model already running on
+the user's own server keeps its window.
 """
 
 import base64
+import functools
 import importlib.util
 import json
 import math
@@ -1300,6 +1301,11 @@ class ServerCrashed(CheckTimedOut):
 
 class WrongAnswer(str):
     """The model loaded but its answer was empty or wrong: not a damaged file."""
+
+
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# A saved "Use mine" server will not be resized at the first chat turn.
+_SMALLEST_SHARED_WINDOW = 8192
 
 
 class WindowTooSmall(str):
@@ -3725,13 +3731,16 @@ class InitCommand:
             "picks for this PC."
         )
 
-    def _test_model_inference(self, client, model_id: str) -> tuple:
+    def _test_model_inference(
+        self, client, model_id: str, *, original_ctx: Optional[int] = None
+    ) -> tuple:
         """
         Test a model with a small inference request.
 
         Args:
             client: LemonadeClient instance
             model_id: Model ID to test
+            original_ctx: The owner's loaded ctx_size before testing other models.
 
         Returns:
             Tuple of (success: bool, error_message: str or None). A load refused
@@ -3760,22 +3769,24 @@ class InitCommand:
             if is_llm and min_ctx:
                 from gaia.llm.lemonade_client import (
                     PIN_UNLOAD_SETTLE_DEADLINE_S,
+                    is_cloud_model_entry,
                     resolve_ctx_size,
+                )
+                from gaia.llm.model_server_info import (
+                    entry_ctx_size,
+                    entry_request_window,
                 )
 
                 min_ctx = resolve_ctx_size(
                     model=model_id, device="npu" if self.profile == "npu" else "gpu"
                 )
-                # A user's own server keeps its models and saved options; one
-                # saved with "Use mine" is never unloaded either.
-                users_server = bool(self._lemonade_base_url)
-                # Unload just this model so its recipe_options are saved; the
-                # embedder stays loaded instead of being reloaded after it.
-                # Wait until it is gone, or the load's free-memory check would
-                # count its memory as neither free nor its own.
-                if not self._uses_saved_server() and client.check_model_loaded(
-                    model_id
-                ):
+                requested_ctx = original_ctx or min_ctx
+                already_loaded = client.check_model_loaded(model_id)
+                # Even /load without /unload can replace the owner's window.
+                users_server = self._uses_saved_server()
+                keep_window = already_loaded and users_server
+                if already_loaded and not keep_window:
+                    # The next load's memory check needs the old one to be gone.
                     client.unload_model(model_id)
                     client._wait_model_state(
                         model_id,
@@ -3783,57 +3794,75 @@ class InitCommand:
                         deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S,
                     )
 
-                client.load_model(
-                    model_id,
-                    auto_download=False,
-                    prompt=False,
-                    ctx_size=min_ctx,
-                    save_options=not users_server,
-                )
+                if not keep_window:
+                    client.load_model(
+                        model_id,
+                        auto_download=False,
+                        prompt=False,
+                        ctx_size=requested_ctx,
+                        save_options=not self._lemonade_base_url,
+                    )
 
                 # Read the window back from the loaded entry; /models holds the
                 # saved options, which a user's own server leaves unchanged.
                 try:
-                    from gaia.llm.lemonade_client import loaded_ctx_size
-
                     loaded = client.health_check().get("all_models_loaded") or []
-                    if not any(
-                        model_choice.ids_match(m.get("model_name"), model_id)
-                        for m in loaded
-                        if isinstance(m, dict)
-                    ):
+                    entry = next(
+                        (
+                            m
+                            for m in loaded
+                            if isinstance(m, dict)
+                            and not is_cloud_model_entry(m)
+                            and model_choice.ids_match(
+                                m.get("model_name") or m.get("id"), model_id
+                            )
+                        ),
+                        None,
+                    )
+                    if entry is None:
                         return (
                             False,
-                            f"Lemonade accepted the load of {model_id}, but its "
-                            f"/health does not list it as loaded, so its context "
-                            f"window is unknown",
+                            f"Lemonade's /health does not list {model_id} as "
+                            "loaded, so its context window is unknown",
                         )
 
-                    actual_ctx = loaded_ctx_size(loaded, model_id)
-
-                    if actual_ctx and actual_ctx >= min_ctx:
-                        # Success - context verified
-                        # Store for success message, and flag if larger than expected
-                        self._ctx_verified = actual_ctx
-                        if actual_ctx > min_ctx:
-                            self._ctx_warning = (
-                                f"(configured: {actual_ctx}, required: {min_ctx})"
-                            )
-                    elif actual_ctx:
-                        # Context was set but is too small
+                    # /load takes total context. A parallel server may give a
+                    # single chat only part of that window.
+                    actual_ctx = entry_ctx_size(entry)
+                    window = entry_request_window(entry) if users_server else actual_ctx
+                    if users_server and window and window < _SMALLEST_SHARED_WINDOW:
                         return (
                             False,
                             WindowTooSmall(
-                                f"Context {actual_ctx} < {min_ctx} required"
+                                f"Your server gives this model {window} tokens per request. "
+                                "Reload it on your Lemonade server with at least "
+                                f"{_SMALLEST_SHARED_WINDOW} tokens per request, then run setup again."
                             ),
                         )
+                    if actual_ctx and not keep_window and actual_ctx < requested_ctx:
+                        return (
+                            False,
+                            WindowTooSmall(
+                                f"Context {actual_ctx} < {requested_ctx} required"
+                            ),
+                        )
+                    if window:
+                        self._ctx_verified = window
+                        if window < min_ctx:
+                            self._ctx_warning = (
+                                f"(your server has a {window}-token window per request. "
+                                "Raise ctx_size there if long chats don't fit.)"
+                            )
+                        elif window > min_ctx:
+                            self._ctx_warning = (
+                                f"(configured: {window}, required: {min_ctx})"
+                            )
                     else:
                         # Inference still runs, so warn rather than fail.
                         log.warning(
-                            "Lemonade did not report ctx_size for %s after loading "
-                            "it with ctx_size=%s; context is unverified",
+                            "Lemonade did not report ctx_size for %s. "
+                            "The context window is unverified.",
                             model_id,
-                            min_ctx,
                         )
                         self._ctx_verified = None
                 except Exception as e:
@@ -4118,7 +4147,7 @@ class InitCommand:
             True if verification passes, False on failure
         """
         try:
-            from gaia.llm.lemonade_client import LemonadeClient
+            from gaia.llm.lemonade_client import LemonadeClient, loaded_ctx_size
 
             client = LemonadeClient(verbose=self.verbose)
 
@@ -4141,11 +4170,16 @@ class InitCommand:
             # Ensure proper context size for this profile
             profile_config = INIT_PROFILES[self.profile]
             min_ctx = profile_config.get("min_context_size")
-            # Loading an undownloaded model makes Lemonade pull it, unannounced.
+            users_server = self._uses_saved_server()
+            # Testing Gemma can evict the chat model on a single-slot server.
+            # Keep the owner's original load size even if it has to come back.
+            original_models = health.get("all_models_loaded") if users_server else None
+            # Respect --skip-models: a load can make Lemonade download a missing model.
             if (
                 min_ctx
                 and not self.skip_chat_model
                 and not self.skip_models
+                and not users_server
                 and not model_choice.is_skipped(
                     self._chat_model(client), self._skip_list()
                 )
@@ -4257,13 +4291,34 @@ class InitCommand:
             chat_id = None if self.skip_chat_model else self._chat_model(client)
 
             try:
-                for model_id in model_ids:
-                    job = self._test_job(model_id, chat_id)
+                checks = [(model_id, False) for model_id in model_ids]
+                vision = self._vision_test_model(client)
+                if vision:
+                    checks.append((vision, True))
+                if users_server and chat_id:
+                    # Leave chat in the last slot. A separate image model could
+                    # otherwise evict it, losing the window we just verified.
+                    checks.sort(
+                        key=lambda check: model_choice.ids_match(check[0], chat_id)
+                    )
+
+                for model_id, image_test in checks:
+                    if image_test and any(
+                        model_choice.ids_match(m, model_id) for m, _ in models_failed
+                    ):
+                        # Don't overwrite a failed load with the image test.
+                        continue
+                    job = (
+                        model_choice.ROLE_VISION
+                        if image_test
+                        else self._test_job(model_id, chat_id)
+                    )
                     # Check if model is available first
                     if not client.check_model_available(model_id):
-                        self.console.print(
-                            f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
-                        )
+                        if not image_test:
+                            self.console.print(
+                                f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
+                            )
                         self._emit_test(job, model_id, "skipped")
                         continue
 
@@ -4277,15 +4332,29 @@ class InitCommand:
                     self._ctx_warning = None
 
                     # Test the model
+                    if image_test:
+                        vision_tested = True
+                        test = self._test_vision
+                    else:
+                        test = self._test_model_inference
+                        original_ctx = loaded_ctx_size(original_models, model_id)
+                        if original_ctx:
+                            test = functools.partial(test, original_ctx=original_ctx)
                     success, error = self._run_test(
                         job,
                         model_id,
                         self._test_alone_when_short,
-                        self._test_model_inference,
+                        test,
                         client,
                         model_id,
                     )
-                    if success:
+                    if success and image_test:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{model_id}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
+                        models_passed += 1
+                    elif success:
                         # Show context only when verification was attempted
                         # (LLM models with a min_ctx requirement).
                         ctx_msg = ""
@@ -4294,7 +4363,7 @@ class InitCommand:
                                 # Context successfully verified
                                 ctx_msg = f" [dim](ctx: {self._ctx_verified})[/dim]"
 
-                                # Warn if context is larger than required
+                                # Explain any difference from the requested size.
                                 if self._ctx_warning:
                                     ctx_msg = f" [yellow]{self._ctx_warning}[/yellow]"
                                     self._ctx_warning = None
@@ -4312,44 +4381,14 @@ class InitCommand:
                             f"   [red]❌[/red] [cyan]{model_id}[/cyan] [dim]- {error}[/dim]"
                         )
                         # An optional extra failing is reported, but chat still works.
-                        if model_choice.optional_role(model_id):
+                        if not image_test and model_choice.optional_role(model_id):
                             extras_failed.append((model_id, error))
                         else:
                             models_failed.append((model_id, error))
-
-                vision = self._vision_test_model(client)
-                # A vision-only model already failed its load test on this row.
-                load_failed = vision and any(
-                    model_choice.ids_match(m, vision) for m, _ in models_failed
-                )
-                if load_failed:
-                    pass
-                elif vision and client.check_model_available(vision):
-                    success, error = self._run_test(
-                        model_choice.ROLE_VISION,
-                        vision,
-                        self._test_alone_when_short,
-                        self._test_vision,
-                        client,
-                        vision,
-                    )
-                    vision_tested = True
-                    if success:
-                        self.console.print(
-                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
-                            "[dim]- reads images[/dim]"
-                        )
-                        models_passed += 1
-                    else:
-                        self.console.print(
-                            f"   [red]❌[/red] [cyan]{vision}[/cyan] [dim]- {error}[/dim]"
-                        )
-                        models_failed.append((vision, error))
-                        # It loaded and answered; it's the image test that failed.
-                        if not isinstance(error, (MemoryShortfall, CheckTimedOut)):
-                            vision_failed = (vision, error)
-                elif vision:
-                    self._emit_test(model_choice.ROLE_VISION, vision, "skipped")
+                        if image_test and not isinstance(
+                            error, (MemoryShortfall, CheckTimedOut)
+                        ):
+                            vision_failed = (model_id, error)
 
             except KeyboardInterrupt:
                 self.console.print()
@@ -4369,7 +4408,9 @@ class InitCommand:
             broken = [
                 (m, e)
                 for m, e in models_failed
-                if not isinstance(e, (MemoryShortfall, CheckTimedOut, ServerRefused))
+                if not isinstance(
+                    e, (MemoryShortfall, CheckTimedOut, ServerRefused, WindowTooSmall)
+                )
                 and (m, e) != vision_failed
             ]
             if models_failed:
@@ -4530,7 +4571,8 @@ class InitCommand:
                 )
                 return False
 
-            return True
+            # WindowTooSmall already explains how to reload on the model's row.
+            return not models_failed
 
         except Exception as e:
             self._print_error(f"Verification failed: {e}")
