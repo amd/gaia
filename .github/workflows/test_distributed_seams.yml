@@ -208,7 +208,7 @@ jobs:
           GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
           GAIA_TEST_HARNESSES: ${{ steps.gaiacpp.outputs.harnesses }}
         run: |
-          uv pip install --system --quiet -e ".[ui]"
+          uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           python -m pytest tests/integration/test_harness_surface_contract.py \
             tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
 
