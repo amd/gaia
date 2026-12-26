@@ -246,6 +246,8 @@ type SubprocessClient struct {
 	// acceptEdits is the session's "accept edits" mode, carried into a
 	// respawned child's argv the same way fullAccess is.
 	acceptEdits bool
+	// auto is the session's Auto mode, carried the same way.
+	auto bool
 	// workspace is the session's workspace mode, carried the same way.
 	workspace bool
 	// respawned records that the child now backing this client is a REPLACEMENT
@@ -290,7 +292,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	out := make([]string, 0, len(s.args)+1)
 	for _, a := range s.args {
-		if a == FullAccessFlag || a == AcceptEditsFlag || a == WorkspaceFlag {
+		if a == FullAccessFlag || a == AcceptEditsFlag || a == AutoFlag || a == WorkspaceFlag {
 			continue
 		}
 		out = append(out, a)
@@ -300,6 +302,9 @@ func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	}
 	if s.acceptEdits {
 		out = append(out, AcceptEditsFlag)
+	}
+	if s.auto {
+		out = append(out, AutoFlag)
 	}
 	if s.workspace && !fullAccess {
 		out = append(out, WorkspaceFlag)
@@ -890,24 +895,30 @@ func (s *SubprocessClient) SetFullAccess(enabled bool) error {
 // SetAcceptEdits turns "accept edits" on or off for the session. Recorded on the
 // client like SetFullAccess, so a respawned child comes back in the same mode.
 func (s *SubprocessClient) SetAcceptEdits(enabled bool) error {
+	return s.setMode("accept_edits", &s.acceptEdits, enabled)
+}
+
+// SetAuto turns Auto on or off for the session, recorded the same way.
+func (s *SubprocessClient) SetAuto(enabled bool) error {
+	return s.setMode("auto", &s.auto, enabled)
+}
+
+func (s *SubprocessClient) setMode(verb string, mode *bool, enabled bool) error {
 	s.mu.Lock()
 	started := s.started
 	if !enabled || !started {
-		s.acceptEdits = enabled
+		*mode = enabled
 	}
 	s.mu.Unlock()
 	if !started {
 		return nil
 	}
-	if err := s.writeControl(map[string]interface{}{
-		controlKey: "accept_edits",
-		"enabled":  enabled,
-	}); err != nil {
+	if err := s.writeControl(map[string]interface{}{controlKey: verb, "enabled": enabled}); err != nil {
 		return err
 	}
 	if enabled {
 		s.mu.Lock()
-		s.acceptEdits = true
+		*mode = true
 		s.mu.Unlock()
 	}
 	return nil

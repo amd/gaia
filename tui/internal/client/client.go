@@ -166,6 +166,13 @@ type AcceptEditsSetter interface {
 	SetAcceptEdits(enabled bool) error
 }
 
+// AutoSetter is implemented by transports that can put the agent into Auto: the
+// agent checks each gated call itself and asks only about what could do lasting
+// harm. As with WorkspaceSetter, the agent says whether it offers the mode.
+type AutoSetter interface {
+	SetAuto(enabled bool) error
+}
+
 // WorkspaceSetter is implemented by transports that can put the agent into
 // workspace mode: file edits inside the workspace run without asking, and so
 // do shell commands that start there, inside an OS sandbox that can write only

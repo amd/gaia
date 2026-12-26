@@ -126,6 +126,14 @@ func (m ChatModel) toWorkspace() (tea.Model, tea.Cmd) {
 			return cm, nil
 		}
 	}
+	if cm.auto {
+		updated, _ := cm.setAuto(false)
+		cm = updated.(ChatModel)
+		if cm.auto {
+			return cm, nil
+		}
+	}
+	cm.wantsAuto = false
 	next, _ := cm.setWorkspace(true)
 	out := next.(ChatModel)
 	out.refreshConfirmationModeHint()

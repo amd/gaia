@@ -317,6 +317,9 @@ type ChatModel struct {
 	// acceptEdits is the "accept edits" permission mode: file edits in the
 	// workspace run unasked. Set only after the transport confirmed it.
 	acceptEdits bool
+	// auto mirrors the agent's Auto mode; wantsAuto is a new session that takes
+	// it once the agent says it has the mode.
+	auto, wantsAuto bool
 	// workspace is the workspace permission mode: file edits in the workspace
 	// and shell commands that start there run unasked, the commands inside the
 	// OS sandbox. Set only after the transport confirmed it.

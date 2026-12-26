@@ -562,6 +562,8 @@ type ConfirmationModel struct {
 	// rerunQuestion says this call repeats an effect the user declined earlier
 	// in the turn (#9855). Empty on an ordinary prompt.
 	rerunQuestion string
+	// autoReason is why Auto asks about this call instead of running it.
+	autoReason string
 	// modeHint is the line naming the permission mode and the key that changes
 	// it. The chat view owns the mode, so it supplies the words.
 	modeHint string
@@ -650,6 +652,19 @@ func (m ConfirmationModel) WithFullSummary(full string) ConfirmationModel {
 	return m
 }
 
+// WithAutoReason says why Auto stopped to ask, in the agent's own words.
+func (m ConfirmationModel) WithAutoReason(reason string) ConfirmationModel {
+	m.autoReason = textutil.SanitizeTerminal(strings.Join(strings.Fields(reason), " "))
+	return m
+}
+
+func (m ConfirmationModel) autoSaid() string {
+	if m.autoReason == "" {
+		return ""
+	}
+	return "Auto stopped to ask: " + m.autoReason
+}
+
 // body is the text the card shows: the uncut call when there is one, never
 // carrying a terminal control from the agent.
 func (m ConfirmationModel) body() string {
@@ -724,13 +739,16 @@ func (m ConfirmationModel) textLines() []string {
 }
 
 // leadIn is what a scrolling prompt says above the call: whose calendar it
-// changes, and that the user declined it before.
+// changes, that the user declined it before, and why Auto asks about it.
 func (m ConfirmationModel) leadIn() []string {
 	var lead []string
 	if m.calendarAccount != "" {
 		lead = append(lead, "Calendar: "+m.calendarAccount)
 	}
 	if said := m.rerunSaid(); said != "" {
+		lead = append(lead, said)
+	}
+	if said := m.autoSaid(); said != "" {
 		lead = append(lead, said)
 	}
 	return lead
@@ -1090,6 +1108,10 @@ func (m ConfirmationModel) fullView() string {
 	}
 	if said := m.rerunSaid(); said != "" {
 		// Said first: why this call is unusual, before what it would run.
+		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
+	}
+
+	if said := m.autoSaid(); said != "" {
 		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
 	}
 

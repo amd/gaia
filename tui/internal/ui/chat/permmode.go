@@ -14,9 +14,10 @@ import (
 
 // Permission modes, cycled with Shift+Tab the way Claude Code cycles its own:
 //
-//	ask → accept edits → workspace → full access → ask
+//	ask → accept edits → auto → workspace → full access → ask
 //
-// A new session starts in accept edits where preflight.ReadStartMode allows it.
+// A new session starts in accept edits where preflight.ReadStartMode allows it,
+// and moves on to auto as soon as the agent says it has that mode.
 // "ask" prompts for every gated tool. "accept edits" lets file edits inside the
 // workspace run unasked; commands and code still ask. "workspace" adds shell
 // commands that start in the workspace, run inside an OS sandbox that can
@@ -32,6 +33,7 @@ type permissionMode int
 const (
 	modeAsk permissionMode = iota
 	modeAcceptEdits
+	modeAuto
 	modeWorkspace
 	modeFullAccess
 )
@@ -40,6 +42,8 @@ func (p permissionMode) label() string {
 	switch p {
 	case modeAcceptEdits:
 		return "accept edits"
+	case modeAuto:
+		return "auto"
 	case modeWorkspace:
 		return "workspace"
 	case modeFullAccess:
@@ -57,6 +61,8 @@ func (m ChatModel) permissionMode() permissionMode {
 		return modeFullAccess
 	case m.workspace:
 		return modeWorkspace
+	case m.auto:
+		return modeAuto
 	case m.acceptEdits:
 		return modeAcceptEdits
 	default:
@@ -75,6 +81,8 @@ func (m ChatModel) permissionModeStatus() string {
 	switch m.permissionMode() {
 	case modeAcceptEdits:
 		return "⏵⏵ accept edits (shift+tab)"
+	case modeAuto:
+		return "⏵⏵ auto (shift+tab)"
 	case modeWorkspace:
 		return "⏵⏵ workspace (shift+tab)"
 	case modeFullAccess:
@@ -87,6 +95,7 @@ func (m ChatModel) permissionModeStatus() string {
 // cyclePermissionMode is Shift+Tab.
 func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 	var next tea.Model
+	m.wantsAuto = false // the person is choosing now
 	switch m.permissionMode() {
 	case modeAsk:
 		switch {
@@ -110,11 +119,20 @@ func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 			next = cm
 			break
 		}
-		if cm.canWorkspace() && !startedTooBroad() {
-			next, _ = cm.setWorkspace(true)
+		if cm.canAuto() && !startedTooBroad() {
+			next, _ = cm.setAuto(true)
 			break
 		}
-		next, _ = cm.toFullAccess()
+		next, _ = cm.pastAuto()
+	case modeAuto:
+		updated, _ := m.setAuto(false)
+		cm := updated.(ChatModel)
+		if cm.auto {
+			// Could not leave auto; setAuto already said why.
+			next = cm
+			break
+		}
+		next, _ = cm.pastAuto()
 	case modeWorkspace:
 		updated, _ := m.setWorkspace(false)
 		cm := updated.(ChatModel)
@@ -131,6 +149,9 @@ func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 		if cm := updated.(ChatModel); !cm.fullAccess && cm.acceptEdits {
 			next, _ = cm.setAcceptEdits(false)
 		}
+		if cm := next.(ChatModel); !cm.fullAccess && cm.auto {
+			next, _ = cm.setAuto(false)
+		}
 		if cm := next.(ChatModel); !cm.fullAccess && cm.workspace {
 			next, _ = cm.setWorkspace(false)
 		}
@@ -138,6 +159,55 @@ func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 	cm := next.(ChatModel)
 	cm.refreshConfirmationModeHint()
 	return cm, nil
+}
+
+// pastAuto is the step after auto: workspace where the agent has it.
+func (m ChatModel) pastAuto() (tea.Model, tea.Cmd) {
+	if m.canWorkspace() && !startedTooBroad() {
+		return m.setWorkspace(true)
+	}
+	return m.toFullAccess()
+}
+
+// canAuto reports whether the agent offers auto over this connection.
+func (m ChatModel) canAuto() bool {
+	_, ok := m.client.(client.AutoSetter)
+	return ok && livePermissionsAvailable(m.client) && m.offersPermissionMode("auto")
+}
+
+// setAuto turns auto on or off. Like setAcceptEdits, the local flag only
+// follows a transport that confirmed it.
+func (m ChatModel) setAuto(enabled bool) (tea.Model, tea.Cmd) {
+	setter, ok := m.client.(client.AutoSetter)
+	if m.auto == enabled || !ok {
+		return m, nil
+	}
+	if err := setter.SetAuto(enabled); err != nil {
+		return m.statusNote("Could not change permission mode: " + err.Error()), nil
+	}
+	m.auto = enabled
+	if !enabled {
+		return m, nil
+	}
+	return m.statusNote("[✓] Auto on — GAIA checks each action itself and asks only before one that " +
+		"could do lasting harm. Shift+Tab to change."), nil
+}
+
+// takeAuto moves a session that is waiting for auto from accept edits into it.
+// The status bar says so. An agent without the mode stays in accept edits.
+func (m ChatModel) takeAuto() ChatModel {
+	if !m.wantsAuto || m.permissionMode() != modeAcceptEdits || !m.canAuto() {
+		return m
+	}
+	m.wantsAuto = false
+	if m.client.(client.AutoSetter).SetAuto(true) != nil {
+		return m
+	}
+	m.auto = true
+	if m.client.(client.AcceptEditsSetter).SetAcceptEdits(false) == nil {
+		m.acceptEdits = false
+	}
+	return m
 }
 
 // toFullAccess is the full-access step of the cycle: on at once once unlocked
@@ -209,9 +279,17 @@ func (m ChatModel) setAcceptEdits(enabled bool) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// StartInAcceptEdits puts a new session in accept edits where the connection
-// can carry it. Said by the status bar, not the transcript.
-func (m ChatModel) StartInAcceptEdits() ChatModel {
+// StartUnasked puts a new session in auto, or in accept edits with an agent that
+// has no auto. Which one is known once the agent has started.
+func (m ChatModel) StartUnasked() ChatModel {
+	m = m.startInAcceptEdits()
+	m.wantsAuto = m.acceptEdits
+	return m.takeAuto()
+}
+
+// startInAcceptEdits turns accept edits on where the connection can carry it.
+// Said by the status bar, not the transcript.
+func (m ChatModel) startInAcceptEdits() ChatModel {
 	if !m.CanStartInAcceptEdits() ||
 		m.client.(client.AcceptEditsSetter).SetAcceptEdits(true) != nil {
 		return m
@@ -238,13 +316,16 @@ func (m ChatModel) trustProject() (tea.Model, tea.Cmd) {
 		return m.statusNote("Could not trust this project: " + err.Error()), nil
 	}
 	if acceptEdits, _ := preflight.ReadStartMode(folder); acceptEdits {
-		m = m.StartInAcceptEdits()
+		m = m.StartUnasked()
 	}
 	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
-	if m.permissionMode() == modeAsk {
+	switch m.permissionMode() {
+	case modeAsk:
 		note += "It still asks before saving files (Shift+Tab to change)."
-	} else {
+	case modeAcceptEdits:
 		note += "It saves files here without asking; commands still ask."
+	default:
+		note += "It saves files here without asking."
 	}
 	return m.statusNote(note + " gaia trust forget undoes it."), nil
 }
@@ -256,7 +337,10 @@ func (m ChatModel) WithModeOf(old ChatModel, sameSession bool) ChatModel {
 	m.fullAccessUnlocked = m.fullAccessUnlocked || (sameSession && old.fullAccessUnlocked)
 	switch old.permissionMode() {
 	case modeAcceptEdits:
-		return m.StartInAcceptEdits()
+		m = m.startInAcceptEdits()
+		m.wantsAuto = m.acceptEdits && old.wantsAuto
+	case modeAuto:
+		return m.StartUnasked()
 	case modeWorkspace:
 		if s, ok := m.client.(client.WorkspaceSetter); ok && !m.workspace && s.SetWorkspace(true) == nil {
 			m.workspace = true

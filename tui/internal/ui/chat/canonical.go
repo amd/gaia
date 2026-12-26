@@ -96,6 +96,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Replaced too: what a respawned build offers is what it says now.
 			m.permissionModes = e.PermissionModes
 			m.commandsAsk = e.CommandsAsk
+			m = m.takeAuto()
 			if e.LemonadeReachable != nil {
 				m.lemonadeKnown = true
 				m.lemonadeUp = *e.LemonadeReachable
@@ -254,7 +255,8 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		cm := components.NewConfirmationModel(e.RunID, e.Action, e.Summary, e.ConfirmURL).
 			WithRisk(e.Risk).
 			WithRerunQuestion(e.RerunQuestion).
-			WithFullSummary(e.FullSummary)
+			WithFullSummary(e.FullSummary).
+			WithAutoReason(e.AutoReason)
 		if m.canRespondToPermission() {
 			var scope, changes string
 			if !e.NeedsPerson && strings.TrimSpace(e.AlwaysScope) != "" {
