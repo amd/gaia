@@ -837,7 +837,7 @@ def _flag_value(text: str, flag: "re.Match[str]", row_end: int) -> Tuple[int, in
     before = before[max(before.rfind("\n"), before.rfind("\r")) + 1 :]
     name_end = flag.end()
     quoted = text[name_end : name_end + 1] in ('"', "'")
-    in_list = not quoted and "[" in before
+    in_list = not quoted and before.count("[") > before.count("]")
     after = _FLAG_GAP.match(text, name_end + quoted)
     at = after.end()
     comma = bool(after.group(1))

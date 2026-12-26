@@ -1583,7 +1583,7 @@ std::pair<size_t, size_t> flagValue(View text, size_t flag, size_t nameEnd, size
     size_t pos = nameEnd;
     const bool quoted = pos < text.size() && settingQuote(text[pos]);
     if (quoted) ++pos;
-    const bool inList = !quoted && before.find('[') != View::npos;
+    const bool inList = !quoted && std::count(before.begin(), before.end(), '[') > std::count(before.begin(), before.end(), ']');
     const auto gap = pos;
     skipSettingSpace(text, pos);
     const bool comma = pos < text.size() && text[pos] == ',';
