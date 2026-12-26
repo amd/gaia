@@ -249,6 +249,8 @@ def test_the_intel_mac_build_is_tested_with_an_intel_python():
     assert step["if"] == "${{ !inputs.version && matrix.platform == 'darwin-x64' }}"
     assert 'm == "x86_64"' in step["run"]
     assert '>> "$GITHUB_PATH"' in step["run"]
+    # The suite's `uv pip install --system` skips uv's own Pythons without this.
+    assert '"UV_PYTHON=$py" >> "$GITHUB_ENV"' in step["run"]
     _loud(job, step)
 
 
