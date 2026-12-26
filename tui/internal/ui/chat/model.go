@@ -553,6 +553,8 @@ type ChatModel struct {
 	// discordSetup is the in-flight Discord setup: the token prompt, then the
 	// pairing step it watches. Nil when no setup is open.
 	discordSetup *discordSetupState
+	// turnsAsked counts the questions typed here, so the Discord tip can wait.
+	turnsAsked int
 	// discordOffered stops a second launch-time offer within one run.
 	discordOffered bool
 	// automationRefs are the ids /automations last listed, so
@@ -2180,6 +2182,7 @@ func (m ChatModel) sendQuery(query string) (tea.Model, tea.Cmd) {
 		Role:    RoleUser,
 		Content: query,
 	})
+	m.turnsAsked++
 	return m.startTurn(query)
 }
 
@@ -3806,7 +3809,7 @@ func (m ChatModel) agentIdentity() string {
 			version = live
 		}
 	}
-	identity := "agent " + strings.ToLower(m.agentID)
+	identity := m.agentLabel()
 	if version != "" {
 		identity += " v" + version
 	}
@@ -3816,6 +3819,10 @@ func (m ChatModel) agentIdentity() string {
 	}
 	return identity
 }
+
+// agentLabel is the status bar's name for the agent. The header has the version
+// and program; repeating them here left no room for the permission mode.
+func (m ChatModel) agentLabel() string { return "agent " + strings.ToLower(m.agentID) }
 
 // versionMax caps a reported version so a broken agent cannot crowd the header.
 const versionMax = 32
@@ -3844,7 +3851,7 @@ func (m ChatModel) renderIdentityChip() string {
 // renderStatusBar is the one-row bar at the foot of the chat screen.
 func (m ChatModel) renderStatusBar() string {
 	barState := components.StatusBarState{
-		AgentName:        m.agentIdentity(),
+		AgentName:        m.agentLabel(),
 		Connected:        m.connected,
 		Streaming:        m.streaming,
 		AwaitingDecision: m.confirmation != nil && m.confirmation.Pending(),

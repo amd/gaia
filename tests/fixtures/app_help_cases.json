@@ -57,7 +57,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1544
           },
           {
             "app": "GAIA terminal app",
@@ -93,7 +93,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1544
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -623,7 +623,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1072
+            "text_bytes": 1115
           },
           {
             "app": "GAIA desktop app",
@@ -659,15 +659,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › When GAIA asks permission",
+            "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1505
+            "text_bytes": 848
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
+            "title": "Terminal UI › When GAIA asks permission",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1505
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -693,7 +693,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1072
+            "text_bytes": 1115
           },
           {
             "app": "GAIA desktop app",

@@ -143,6 +143,7 @@ func TestStreamedTokensAppearBeforeTheFinalEvent(t *testing.T) {
 func TestTheStatusBarAdvertisesScrolling(t *testing.T) {
 	m := newTestChat(t)
 	m.streaming = false
+	m.width = 110 // at 80 the permission mode takes the room
 	if out := ansi.Strip(m.View()); !strings.Contains(out, "scroll") {
 		t.Errorf("nothing on screen tells the user they can scroll:\n%s", out)
 	}

@@ -21,4 +21,4 @@
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
-  ● agent gaia streaming            ↑↓/wheel scroll · keep typing · Esc to interrupt · Ctrl+C quit
+  ● agent gaia streaming       ask mode (shift+tab) · keep typing · Esc to interrupt · Ctrl+C quit

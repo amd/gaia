@@ -1024,12 +1024,23 @@ giving up on something you never saw.
 
 #### Permission modes
 
-`Shift+Tab` cycles the mode, and the status bar always shows which one is on:
+A new session starts in `accept edits`, so GAIA saves the files you ask for
+without a question and still asks before commands and anything risky. It starts in
+`ask` instead when:
+
+- the `ask_mode` setting is on (`gaia config set ask_mode true`)
+- you started it in your home folder or a drive root
+- the folder is a code project you haven't trusted. `gaia trust add` trusts it,
+  which also lets GAIA read the project's own instructions
+- GAIA runs through the background service, which has no `accept edits`
+
+`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you
+pick stays for the session, also when the agent restarts:
 
 | Mode | What asks first |
 |---|---|
-| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |
+| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
 | `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See [Workspace mode](#workspace-mode) |
 | `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
 

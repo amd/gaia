@@ -772,6 +772,24 @@ func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
 	return saved.WorkspaceTrusted(folder)
 }
 
+// startMode is the permission mode of a new session: accept edits, unless the
+// ask_mode setting or the folder says to ask first.
+func startMode(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
+	folder, err := os.Getwd()
+	if err != nil || agent.ID != catalog.FlagshipID {
+		return c
+	}
+	acceptEdits, untrusted := preflight.ReadStartMode(folder)
+	if acceptEdits {
+		return c.StartInAcceptEdits()
+	}
+	if untrusted && c.CanStartInAcceptEdits() {
+		return c.WithNotice("GAIA asks before saving files here, because you haven't trusted this project. " +
+			"Shift+Tab changes that for this session, gaia trust add for good.")
+	}
+	return c
+}
+
 func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea.Model, tea.Cmd) {
 	resuming := m.resumeID != ""
 	m.settleChatModel(agent)
@@ -785,8 +803,8 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 			DeveloperMode: preflight.ReadDeveloperMode().Enabled,
 			Model:         m.launchModel(agent),
 			Trace:         m.trace,
-			FullAccess:    m.fullAccess,
-			Workspace:     m.launchWorkspace(agent),
+			FullAccess:    m.fullAccess && (m.chat == nil || m.chat.InFullAccess()),
+			Workspace:     m.launchWorkspace(agent) && (m.chat == nil || m.chat.InWorkspace()),
 			UseClaude:     m.useClaude,
 			ClaudeModel:   m.claudeModel,
 			HistoryFile:   plan.file,
@@ -847,6 +865,12 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, setupVerified).
 		WithHubClient(m.hub()).
 		WithAgentPrograms()
+	// Full access confirmed by hand was for the session it was confirmed in.
+	if m.chat == nil || (m.chat.InFullAccess() && (resuming || agent.ID != m.agent.ID)) {
+		chatModel = startMode(agent, chatModel)
+	} else {
+		chatModel = chatModel.WithModeOf(*m.chat)
+	}
 	if len(m.pendingTranscript) > 0 {
 		// Set only on the switch path (switchAgent) — a fresh launch never
 		// has one, so this is a no-op there.
