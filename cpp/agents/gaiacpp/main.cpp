@@ -1260,9 +1260,15 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.historyCompaction = explicitTarget ? gaia::history_summary::envOverride().value_or(true)
                                                  : gaia::historyCompactionEnabled();
     }
-    if ((cli.thinking == "on" || cli.thinking == "off") && gaia::isHostedModel(s.cfg.modelId, s.cfg.baseUrl)) {
-        usageError("--thinking applies to local models, and " + s.cfg.modelId +
-                   " is a hosted one: set how much it reasons with --effort instead");
+    if (s.cfg.thinking != "auto" && gaia::isHostedModel(s.cfg.modelId, s.cfg.baseUrl)) {
+        if (!cli.thinking.empty()) {
+            usageError("--thinking applies to local models, and " + s.cfg.modelId +
+                       " is a hosted one: set how much it reasons with --effort instead");
+        }
+        // A shared file can also serve local models. Keep it usable and explain
+        // why this run cannot honor the saved template switch.
+        std::cerr << "gaiacpp: warning: " << settingsFrom << ": thinking applies to local models. "
+                  << "For the hosted model " << s.cfg.modelId << ", use --effort instead.\n";
     }
     // With no limit given anywhere, the reply limit follows the loaded window.
     if (!merged.contains("maxTokens")) {

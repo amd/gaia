@@ -1306,6 +1306,25 @@ TEST_F(GaiacppCli, ThinkingIsRefusedWhereItCannotWork) {
     EXPECT_NE(daemon.stderr_output.find("Settings > Models > Agent"), std::string::npos) << daemon.stderr_output;
 }
 
+TEST_F(GaiacppCli, SavedThinkingWarnsOnHostedModelsUnlessOverridden) {
+    std::ofstream(dir_ / "work" / "settings.json") << json{{"thinking", "off"}}.dump();
+    for (bool overrideWithAuto : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        std::string args = " -m fireworks.some-model --config settings.json";
+        if (overrideWithAuto) args += " --thinking auto";
+        const auto r = run(mock, "", args);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const bool warned = r.stderr_output.find("thinking applies to local models") != std::string::npos;
+        EXPECT_EQ(warned, !overrideWithAuto) << r.stderr_output;
+        if (!overrideWithAuto) EXPECT_NE(r.stderr_output.find("--effort"), std::string::npos);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_FALSE(bodies.empty());
+        EXPECT_FALSE(json::parse(bodies.back()).contains("chat_template_kwargs"));
+        EXPECT_TRUE(json::parse(r.stdout_output).is_object());
+    }
+}
+
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& args, const std::map<std::string, std::string>& env,
