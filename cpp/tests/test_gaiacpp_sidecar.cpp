@@ -7731,36 +7731,6 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
 }
 
-TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
-    const fs::path discovery = root_ / "home" / "run" / "browser-pane.json";
-    fs::create_directories(discovery.parent_path());
-#ifdef _WIN32
-    const long long pid = _getpid();
-#else
-    const long long pid = getpid();
-#endif
-    std::ofstream(discovery) << json{{"port", 1}, {"token", "sidecar-browser-test"},
-                                     {"pid", pid}, {"protocol", 1}}
-                                    .dump();
-
-    mock().pushResponse(toolReply(
-        "browser_wait_for_login", {{"url", "https://example.com/login"}, {"reason", "Sign in to Example"}}));
-    mock().pushResponse(answerReply("Sign-in cancelled."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
-
-    Turn t(port_, queryBody("run-login-summary", "sign in", {{"session_id", "chat-login-summary"}}));
-    auto card = t.waitType("needs_confirmation");
-    ASSERT_TRUE(card) << t.describe();
-    EXPECT_EQ(card->value("action", ""), "browser_wait_for_login");
-    EXPECT_EQ(card->value("summary", ""), "Open https://example.com/login in GAIA Browser for sign-in");
-    EXPECT_EQ(card->value("risk", ""), "read");
-    EXPECT_EQ(card->value("always_scope", ""), "browser_site:site:https://example.com");
-
-    auto r = decideFor("run-login-summary", "deny", (*card)["confirm_id"].get<std::string>());
-    ASSERT_TRUE(r && r->status == 200);
-    ASSERT_TRUE(t.waitDone()) << t.describe();
-}
-
 // ---- Browser cards name what they click ----
 
 namespace {
@@ -7787,6 +7757,7 @@ public:
             if (windowNeeded) reply["windowNeeded"] = true;
             return reply;
         });
+        on("checkUrl", [](const json&, int&) { return json{{"refusal", ""}}; });
         on("origin", [this](const json&, int&) { return json{{"tabId", "t1"}, {"origin", site.load()}}; });
         on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
@@ -7835,6 +7806,26 @@ json pageElement(const std::string& ref, const std::string& role, const std::str
 }
 
 } // namespace
+
+TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
+    FakePane pane(root_ / "home", {json::array()});
+    mock().pushResponse(toolReply(
+        "browser_wait_for_login", {{"url", "https://example.com/login"}, {"reason", "Sign in to Example"}}));
+    mock().pushResponse(answerReply("Sign-in cancelled."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-login-summary", "sign in", {{"session_id", "chat-login-summary"}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_EQ(card->value("action", ""), "browser_wait_for_login");
+    EXPECT_EQ(card->value("summary", ""), "Open https://example.com/login in GAIA Browser for sign-in");
+    EXPECT_EQ(card->value("risk", ""), "read");
+    EXPECT_EQ(card->value("always_scope", ""), "browser_site:site:https://example.com");
+
+    auto r = decideFor("run-login-summary", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(r && r->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+}
 
 TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
     const std::string denied = "or open pages in the browser pane";

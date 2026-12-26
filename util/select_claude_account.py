@@ -286,7 +286,7 @@ def _failure(what, verdict, code, headline, cause, fix, probes) -> Selection:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--model", default=os.environ.get("CLAUDE_PROBE_MODEL") or "claude-opus-5-5"
+        "--model", default=os.environ.get("CLAUDE_PROBE_MODEL") or "claude-opus-5-6"
     )
     parser.add_argument(
         "--what",

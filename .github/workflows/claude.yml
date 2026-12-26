@@ -29,15 +29,15 @@
 # action via the reusable workflow .github/workflows/claude-run.yml — which also adds a
 # retry for the upstream install-phase ENOENT crash and verifies output was produced.
 # auto-fix still calls the action inline. Every invocation pins the same
-# SHA; the version is in the `# v1.0.x` comment on each `uses:` line, and Dependabot bumps
-# them together. v1's API replaces `direct_prompt` / `custom_instructions` / `model` /
+# SHA; the version and its CLI are in the comment on each `uses:` line, and Dependabot
+# bumps them together (it won't update the CLI version in the comment; do that by hand). v1's API replaces `direct_prompt` / `custom_instructions` / `model` /
 # `max_turns` with `prompt` + `claude_args`.
 #
 # MODEL SUPPORT IS GATED BY THE ACTION VERSION — bumping a model string alone is not
-# enough. The action bundles the Claude Code CLI that resolves model names, so a model
-# released after the pinned build is unresolvable. When moving to a newer model, bump this
-# SHA in the SAME change and prove it first with
-# `gh workflow run claude-auth-canary.yml -f model=<new-id>` before trusting other jobs.
+# enough. The action bundles the Claude Code CLI, and a CLI older than the model still
+# runs it, with a 32K output cap and its own default effort. Nothing goes red. When moving
+# to a newer model, bump this SHA in the SAME change and prove it first with
+# `gh workflow run claude-auth-canary.yml -f model=<new-id>`, which fails on that cap.
 # claude-run.yml fails a run whose model-usage map lacks the requested model, so a CLI
 # that quietly substitutes another model shows up red instead of as a weaker review.
 #
@@ -49,6 +49,10 @@
 # consistent grep. To bump every model: `git grep -n 'claude-opus-' .github/workflows`
 # (the 6 `--model` lines here, AUDIT_MODEL, WALKTHROUGH_*_MODEL, the canary default,
 # claude-run.yml's evidence stage, and the other scheduled Claude jobs).
+# EFFORT is explicit on every job, next to `--model`: left out, the CLI picks it, and the
+# pick has changed between CLI versions. `medium` is Anthropic's documented starting point
+# for Opus 5.6. Raise a job only on a measured gain.
+#
 # The eval workflows' EVAL_MODEL is deliberately NOT in that list: it drives and judges
 # the scenario eval, so it is read from the flagship baseline's meta.json (eval_model)
 # and moves only when a baseline is captured under a new one. Moving it changes what a
@@ -477,15 +481,17 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
 
   # Lightweight re-review on each push (synchronize): same model as the full review, but a
   # prompt that flags only NEW regressions and stays silent otherwise.
-  # (A true per-push delta isn't available — the pull_request event carries no before/after
-  # SHA — so it scans the full diff but is told to flag only what's new, not repeat the
-  # first review. cancel-in-progress collapses rapid pushes to the latest.)
+  # (A true per-push delta isn't passed to Claude, so it scans the full diff and is told to
+  # flag only what's new, not repeat the first review. pr-rereview-gate debounces rapid
+  # pushes for 180s and skips pure base-branch merges whose patch-id --verbatim matches the
+  # latest non-blocking review-verdict artifact.)
   #
   # ESCALATION (STEP 0 in the prompt): fork/external PRs are held for maintainer approval,
   # so if approval lands after a push the `opened` full pr-review never runs and this
@@ -493,9 +499,273 @@ jobs:
   # job checks for a prior Claude review and, finding none, does a full first review instead
   # of the silent lightweight pass. --max-turns is raised to 80 for that path (a ceiling, so
   # it costs nothing extra on ordinary re-reviews).
-  pr-rereview:
-    # Dependabot excluded for the same reason as pr-review above.
+  # Debounces rapid pushes and skips pure base-branch merges before spending an Opus
+  # re-review (#8576). Lives in its own concurrency group so a newer push cancels
+  # the sleeping gate before pr-rereview starts (never sharing a group with
+  # pr-rereview, which would let one job cancel the other).
+  # Trade-off: a pure base-branch merge skips semantic conflicts (e.g., main renamed a
+  # symbol this PR calls). REVIEW.md and scripts/audit/missed_bug_classes.md changes on
+  # base still trigger a re-review, and a latest verdict of Request changes is never
+  # skipped so PR review verdict can clear.
+  pr-rereview-gate:
     if: |
+      github.repository == 'amd/gaia' &&
+      github.event_name == 'pull_request_target' &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.action == 'synchronize' &&
+      (github.event.pull_request.draft == false ||
+       contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # read the review-verdict artifact uploaded by claude-run.yml
+    concurrency:
+      group: claude-pr-rereview-gate-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    outputs:
+      skip: ${{ steps.check.outputs.skip || 'false' }}
+    steps:
+      - name: Check latest review-verdict artifact
+        id: preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          from urllib.parse import quote
+
+          SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+          ZERO_SHA = "0" * 40
+          SKIPPABLE_VERDICTS = {"Approve", "Approve with suggestions", "clear"}
+          ARTIFACT = "review-verdict"
+          MAX_RUNS_TO_CHECK = 20
+          GH_TIMEOUT = 60
+
+
+          def emit(needs_git: bool, reason: str) -> None:
+              print(f"{reason}; {'checking git diff' if needs_git else 'running re-review'}.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"needs_git={'true' if needs_git else 'false'}\n")
+              raise SystemExit(0)
+
+
+          def gh(*args: str) -> str:
+              result = subprocess.run(
+                  ["gh", *args],
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  check=False,
+                  timeout=GH_TIMEOUT,
+              )
+              if result.returncode != 0:
+                  raise RuntimeError(
+                      f"gh {' '.join(args[:2])} failed (rc={result.returncode}): {result.stderr.strip()}"
+                  )
+              return result.stdout
+
+
+          def latest_review(repo: str, pr_number: int, head_ref: str, head_repo: str):
+              pages = gh(
+                  "api",
+                  "--paginate",
+                  f"repos/{repo}/actions/workflows/claude.yml/runs"
+                  f"?event=pull_request_target&branch={quote(head_ref, safe='')}&per_page=100",
+                  "--jq",
+                  ".workflow_runs[] | {id, created_at, conclusion, head: .head_repository.full_name}",
+              )
+              runs = [json.loads(line) for line in pages.splitlines() if line.strip()]
+              runs = [
+                  r
+                  for r in runs
+                  if r.get("head") == head_repo and r.get("conclusion") in ("success", "failure")
+              ]
+              runs.sort(key=lambda r: (r.get("created_at", ""), r.get("id", 0)), reverse=True)
+              for run in runs[:MAX_RUNS_TO_CHECK]:
+                  run_id = run["id"]
+                  expired = gh(
+                      "api",
+                      f"repos/{repo}/actions/runs/{run_id}/artifacts?name={ARTIFACT}",
+                      "--jq",
+                      "(.artifacts // [])[] | .expired",
+                  ).split()
+                  if not expired:
+                      continue
+                  # Never let an older record stand in for an expired review artifact.
+                  if "false" not in expired:
+                      return "expired"
+                  with tempfile.TemporaryDirectory() as tmp:
+                      gh("run", "download", str(run_id), "--repo", repo, "-n", ARTIFACT, "-D", tmp)
+                      verdict_path = Path(tmp) / "verdict.json"
+                      if not verdict_path.is_file():
+                          continue
+                      data = json.loads(verdict_path.read_text(encoding="utf-8"))
+                  if not isinstance(data, dict):
+                      continue
+                  pr = data.get("pr")
+                  sha = data.get("sha")
+                  verdict = data.get("verdict")
+                  if (
+                      isinstance(pr, int)
+                      and not isinstance(pr, bool)
+                      and pr == pr_number
+                      and isinstance(sha, str)
+                      and SHA_RE.match(sha)
+                      and isinstance(verdict, str)
+                  ):
+                      return (sha, verdict)
+              return None
+
+
+          before_sha = os.environ.get("BEFORE_SHA", "")
+          after_sha = os.environ.get("AFTER_SHA", "")
+          if (
+              not SHA_RE.match(before_sha)
+              or not SHA_RE.match(after_sha)
+              or before_sha == ZERO_SHA
+              or before_sha == after_sha
+          ):
+              emit(False, "Missing, zero, unchanged, or invalid before/after SHA")
+
+          repo = os.environ.get("REPO", "")
+          head_ref = os.environ.get("HEAD_REF", "")
+          head_repo = os.environ.get("HEAD_REPO", "")
+          pr_raw = os.environ.get("PR_NUMBER", "")
+          if not repo or not head_ref or not head_repo or not pr_raw.isdigit():
+              emit(False, "Missing PR metadata for review-verdict lookup")
+
+          try:
+              review = latest_review(repo, int(pr_raw), head_ref, head_repo)
+          except (
+              RuntimeError,
+              subprocess.TimeoutExpired,
+              KeyError,
+              TypeError,
+              ValueError,
+              OSError,
+          ) as exc:
+              print(f"::warning title=pr-rereview-gate preflight failed::{exc}")
+              emit(False, "Could not verify latest review-verdict artifact")
+
+          if review is None:
+              emit(False, "No prior review-verdict artifact found")
+          if review == "expired":
+              emit(False, "Latest review-verdict artifact expired")
+          reviewed_sha, verdict = review
+          if reviewed_sha != before_sha:
+              emit(False, f"Previous head ({before_sha}) != latest reviewed SHA ({reviewed_sha})")
+          if verdict not in SKIPPABLE_VERDICTS:
+              emit(False, f"Latest review verdict '{verdict or '<none>'}' is not skippable")
+          emit(True, f"Previous head ({before_sha}) has skippable verdict '{verdict}'")
+          PY
+
+      - name: Check out base repo without PR head code
+        if: steps.preflight.outputs.needs_git == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Skip merge-base-only pushes
+        id: check
+        if: steps.preflight.outputs.needs_git == 'true'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Fail-safe default: re-review unless every check below proves nothing changed.
+          skip=false
+          finish() {
+            echo "skip=$skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # Fetch public refs only (safe under pull_request_target).
+          git fetch --no-tags origin "refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" || {
+            echo "Failed to fetch base ref origin/$BASE_REF; running re-review."
+            finish
+          }
+          git cat-file -e "${AFTER_SHA}^{commit}" 2>/dev/null ||
+            git fetch --no-tags origin "refs/pull/$PR_NUMBER/head" 2>/dev/null ||
+            git fetch --no-tags origin "$AFTER_SHA" 2>/dev/null || true
+          git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null ||
+            git fetch --no-tags origin "$BEFORE_SHA" 2>/dev/null || true
+          if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null ||
+             ! git cat-file -e "${AFTER_SHA}^{commit}" 2>/dev/null; then
+            echo "Could not resolve before/after commits locally; running re-review."
+            finish
+          fi
+          # Require AFTER to be a 2-parent merge commit with BEFORE as one parent and
+          # the other parent an ancestor of origin/$BASE_REF (a real base-branch merge).
+          read -r -a parents <<< "$(git rev-list --parents -n 1 "$AFTER_SHA")"
+          if [ "${#parents[@]}" -ne 3 ]; then
+            echo "Commit $AFTER_SHA has $(( ${#parents[@]} - 1 )) parent(s), not 2; running re-review."
+            finish
+          fi
+          p1="${parents[1]}"
+          p2="${parents[2]}"
+          if [ "$p1" = "$BEFORE_SHA" ]; then
+            other="$p2"
+          elif [ "$p2" = "$BEFORE_SHA" ]; then
+            other="$p1"
+          else
+            echo "Previous head $BEFORE_SHA is not a parent of $AFTER_SHA; running re-review."
+            finish
+          fi
+          if ! git merge-base --is-ancestor "$other" "origin/$BASE_REF"; then
+            echo "Merged parent $other is not an ancestor of origin/$BASE_REF; running re-review."
+            finish
+          fi
+          mb_before=$(git merge-base "origin/$BASE_REF" "$BEFORE_SHA") || finish
+          mb_after=$(git merge-base "origin/$BASE_REF" "$AFTER_SHA") || finish
+          # Re-review when the base review policy changed across the merge.
+          if ! git diff --no-ext-diff --no-textconv --quiet "$mb_before" "$mb_after" -- REVIEW.md scripts/audit/missed_bug_classes.md; then
+            echo "Base review policy (REVIEW.md or scripts/audit/missed_bug_classes.md) changed on origin/$BASE_REF across merge; running re-review."
+            finish
+          fi
+          # Compare each head's diff against its merge-base with origin/$BASE_REF using
+          # --verbatim patch-id so whitespace, indentation, string spaces, and EOF-newline
+          # changes are NOT ignored while line-number shifts still match.
+          pid_before=$(git diff --no-ext-diff --no-textconv --full-index --binary "$mb_before" "$BEFORE_SHA" | git patch-id --verbatim | awk '{print $1}') || finish
+          pid_after=$(git diff --no-ext-diff --no-textconv --full-index --binary "$mb_after" "$AFTER_SHA" | git patch-id --verbatim | awk '{print $1}') || finish
+          if [ -n "$pid_before" ] && [ "$pid_before" = "$pid_after" ]; then
+            echo "Pure merge of origin/$BASE_REF with unchanged verbatim PR patch-id ($pid_after); skipping re-review."
+            skip=true
+          else
+            echo "PR diff changed across merge (before=${pid_before:-empty}, after=${pid_after:-empty}); running re-review."
+          fi
+          finish
+
+      - name: Debounce rapid pushes
+        if: steps.check.outputs.skip != 'true'
+        env:
+          DEBOUNCE_SECONDS: "180"
+        run: sleep "$DEBOUNCE_SECONDS"
+
+  pr-rereview:
+    needs: pr-rereview-gate
+    # Dependabot excluded for the same reason as pr-review above.
+    # Run when the gate succeeded without skipping, or if the gate failed transiently.
+    if: |
+      !cancelled() &&
+      (needs.pr-rereview-gate.result == 'success' ||
+       needs.pr-rereview-gate.result == 'failure') &&
+      needs.pr-rereview-gate.outputs.skip != 'true' &&
       github.repository == 'amd/gaia' &&
       github.event_name == 'pull_request_target' &&
       github.actor != 'dependabot[bot]' &&
@@ -624,7 +894,8 @@ jobs:
         - ~150 words max. No Summary / Strengths scaffolding — this is a re-review, not a full review.
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
 
@@ -747,7 +1018,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
         --permission-mode default
@@ -1059,7 +1331,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
 
@@ -1205,7 +1478,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools "Read,Grep,Glob,Write,Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh issue edit:*)"
         --disallowedTools Agent,Task
 
@@ -1407,7 +1681,7 @@ jobs:
       - name: Attempt auto-fix
         if: steps.existing.outputs.fix == ''
         id: claude   # referenced by the Notify step's execution_file check below
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           # Prefer subscription OAuth, fall back to API key — see "Authentication" in the file header.
           anthropic_api_key: ${{ steps.claude_account.outputs.account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -1724,7 +1998,8 @@ jobs:
 
           claude_args: |
             --max-turns 100
-            --model claude-opus-5-5
+            --model claude-opus-5-6
+            --effort medium
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
             --disallowedTools Agent,Task
 
