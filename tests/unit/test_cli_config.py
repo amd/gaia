@@ -12,6 +12,7 @@ Covers:
 
 import json
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -381,39 +382,50 @@ class TestModelInjection:
         # None is filtered out of kwargs, so the key is simply absent.
         assert "model" not in captured["kwargs"]
 
-    def test_chat_uses_config_default_model(self, monkeypatch, tmp_path):
-        from gaia import config as config_mod
+    @pytest.mark.parametrize(
+        "options,expected",
+        [
+            ([], "Configured-GGUF"),
+            (["--model", "Flag-GGUF"], "Flag-GGUF"),
+            (["--device", "npu"], "NPU-model"),
+        ],
+        ids=["default", "explicit-model", "explicit-device"],
+    )
+    def test_chat_native_model_selection(
+        self, monkeypatch, tmp_path, options, expected
+    ):
+        from gaia import cli, harness_cli
         from gaia.config import GaiaConfig
 
-        monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
-        monkeypatch.setattr(config_mod, "GAIA_CONFIG_DIR", tmp_path)
-        GaiaConfig(default_model="Configured-GGUF").save()
-
-        captured = self._capture_run_cli(monkeypatch)
-        monkeypatch.setattr(sys, "argv", ["gaia", "chat", "--query", "hi"])
-        from gaia.cli import main
-
-        main()
-        assert captured["kwargs"].get("model") == "Configured-GGUF"
-
-    def test_chat_explicit_device_skips_config_default(self, monkeypatch, tmp_path):
-        # An explicit `chat --device` selects a device-specific model and must
-        # take precedence over the config default (model stays unset here).
-        from gaia import config as config_mod
-        from gaia.config import GaiaConfig
-
-        monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
-        monkeypatch.setattr(config_mod, "GAIA_CONFIG_DIR", tmp_path)
-        GaiaConfig(default_model="Configured-GGUF").save()
-
-        captured = self._capture_run_cli(monkeypatch)
-        monkeypatch.setattr(
-            sys, "argv", ["gaia", "chat", "--query", "hi", "--device", "npu"]
+        config_path = tmp_path / "config.json"
+        GaiaConfig(default_model="Configured-GGUF").save(config_path)
+        binary = tmp_path / "gaiacpp"
+        launch = Mock(return_value=0)
+        resolve_device = Mock(return_value=("npu", "NPU-model"))
+        monkeypatch.setattr(cli, "resolve_device_run", resolve_device)
+        monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: binary)
+        monkeypatch.setattr(harness_cli, "run_program", launch)
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(
+                [
+                    "chat",
+                    "--config",
+                    str(config_path),
+                    "--no-lemonade-check",
+                    "--query",
+                    "hi",
+                    *options,
+                ]
+            )
+        assert stopped.value.code == 0
+        launch.assert_called_once_with(
+            [str(binary), "--model", expected, "-p", "--deny-gated", "--", "hi"]
         )
-        from gaia.cli import main
-
-        main()
-        assert "model" not in captured["kwargs"]
+        if "--device" in options:
+            resolve_device.assert_called_once()
+            assert resolve_device.call_args.args[:2] == ("npu", True)
+        else:
+            resolve_device.assert_not_called()
 
     def test_corrupt_config_fails_loudly_on_model_command(
         self, monkeypatch, tmp_path, capsys
@@ -703,7 +715,7 @@ class TestLastModelSetting:
         path = tmp_path / "config.json"
         path.write_text(
             '{"last_provider": "fireworks", '
-            '"last_model": "fireworks.deepseek-v4p1-flash"}',
+            '"last_model": "fireworks.deepseek-v4p1-flash-1214"}',
             encoding="utf-8",
         )
         config = self._cfg().load(path)
@@ -711,4 +723,4 @@ class TestLastModelSetting:
         config.save(path)
         reloaded = self._cfg().load(path)
         assert reloaded.last_provider == "fireworks"
-        assert reloaded.last_model == "fireworks.deepseek-v4p1-flash"
+        assert reloaded.last_model == "fireworks.deepseek-v4p1-flash-1214"

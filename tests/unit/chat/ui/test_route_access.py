@@ -182,6 +182,7 @@ UNLISTED = {
     "DELETE /api/gpu-memory/pending",
     "DELETE /api/memory/all",
     "DELETE /api/memory/knowledge/{knowledge_id}",
+    "DELETE /api/memory/knowledge/{knowledge_id}/suggestion",
     "DELETE /api/providers/local/custom/{model_id}",
     "DELETE /api/providers/{provider}",
     "DELETE /api/schedules/{name:path}",
@@ -423,6 +424,9 @@ def _routes(app):
                     materialised = True
             if materialised:
                 continue
+            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
+            if not hasattr(route, "methods"):
+                route = getattr(route, "original_route", route)
             if isinstance(route, Mount):
                 found[f"MOUNT {route.path}"] = route
             elif isinstance(route, APIRoute) or hasattr(route, "original_route"):
@@ -700,6 +704,8 @@ def test_memory_profile_scan_stays_on_the_pc(setup, monkeypatch, method, path, b
 
     monkeypatch.setattr(discovery, "SystemDiscovery", _Discovery)
     monkeypatch.setattr(memory, "_get_store", _Store)
+    # Inference checks for a local model before it scans; there's no Lemonade here.
+    monkeypatch.setattr(memory, "local_chat_model", lambda: "local-model")
     ui = {"X-Gaia-UI": "1"}
     resp = clients["device"].request(method, path, json=body, headers=ui)
     assert resp.status_code == 403, resp.text

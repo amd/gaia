@@ -13,7 +13,6 @@ echoing the reply.
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,6 +21,8 @@ from gaia.agents.base.inferred_insights import (
     normalize_confidence,
     parse_inferred_insights,
 )
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME as DEFAULT
+from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 
 ONE = {"content": "Primarily a Python developer", "confidence": 0.9, "domain": "work"}
 TWO = {"content": "Uses VS Code daily", "confidence": 0.8, "domain": "technical"}
@@ -216,6 +217,26 @@ class _FakeStore:
         pass
 
 
+class _FakeDiscovery:
+    """Every scanner finds nothing, except installed apps; records what ran."""
+
+    ran = []
+
+    def __getattr__(self, name):
+        def scan(**_kwargs):
+            _FakeDiscovery.ran.append(name)
+            if name == "scan_installed_apps":
+                return [{"content": "Installed app: VS Code"}]
+            return []
+
+        return scan
+
+
+def _list_models(monkeypatch, *, downloaded):
+    catalog = {"data": [{"id": DEFAULT, "downloaded": downloaded}]}
+    monkeypatch.setattr(LemonadeClient, "list_models", lambda *_a, **_k: catalog)
+
+
 @pytest.fixture
 def run_infer(monkeypatch):
     """Run the real ``--infer`` path with *reply* as the LLM's answer.
@@ -227,15 +248,14 @@ def run_infer(monkeypatch):
     import gaia.agents.base.memory_store as memory_store
 
     _FakeStore.instances = []
+    _FakeDiscovery.ran = []
     monkeypatch.setattr(memory_store, "MemoryStore", _FakeStore)
-    monkeypatch.setattr(discovery, "SystemDiscovery", lambda: MagicMock())
+    monkeypatch.setattr(discovery, "SystemDiscovery", lambda: _FakeDiscovery())
     monkeypatch.setattr(
-        cli,
-        "_collect_signal",
-        lambda name, _scan: (
-            [{"content": "Installed app: VS Code"}] if name == "installed_apps" else []
-        ),
+        "gaia.llm.lemonade_client.resolve_default_chat_model", lambda: DEFAULT
     )
+    monkeypatch.setattr("gaia.llm.lemonade_client.resolve_chat_model", lambda: DEFAULT)
+    _list_models(monkeypatch, downloaded=True)
     answers = iter(["n"])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers, "y"))
 
@@ -250,7 +270,9 @@ def run_infer(monkeypatch):
             def chat(*_a, **_k):
                 return reply
 
-        monkeypatch.setattr(cli, "create_client", lambda: SimpleNamespace(chat=chat))
+        monkeypatch.setattr(
+            cli, "create_client", lambda model: SimpleNamespace(chat=chat)
+        )
         cli._handle_memory_bootstrap(
             SimpleNamespace(
                 reset_system=False,
@@ -376,3 +398,56 @@ def test_a_missing_confidence_still_defaults(run_infer, capsys):
     stored = run_infer(json.dumps([{"content": "Uses Vim"}]))
     assert stored == ["Uses Vim"]
     assert "[70%] Uses Vim" in capsys.readouterr().out
+
+
+# ------------------------------------------------- which model, and what is read
+
+
+def _refused(run_infer, capsys):
+    with pytest.raises(SystemExit) as exc:
+        run_infer(AssertionError("the model was asked"))
+    assert exc.value.code == 1
+    assert _FakeDiscovery.ran == [], "nothing may be read without a model to use"
+    out = capsys.readouterr().out
+    assert "the model was asked" not in out
+    return out
+
+
+def test_a_model_not_on_this_pc_is_refused_not_downloaded(
+    run_infer, monkeypatch, capsys
+):
+    """Lemonade downloads a missing model (gigabytes) on its first request."""
+    _list_models(monkeypatch, downloaded=False)
+
+    out = _refused(run_infer, capsys)
+
+    assert f"'{DEFAULT}' isn't downloaded on this PC" in out
+    assert "gaia init" in out
+
+
+def test_a_cloud_model_never_gets_the_scan(run_infer, monkeypatch, capsys):
+    for name in ("resolve_default_chat_model", "resolve_chat_model"):
+        monkeypatch.setattr(f"gaia.llm.lemonade_client.{name}", lambda: "claude-opus-5")
+
+    assert "isn't a model this PC runs" in _refused(run_infer, capsys)
+
+
+def test_an_unreadable_model_list_is_refused(run_infer, monkeypatch, capsys):
+    def down(*_a, **_k):
+        raise LemonadeClientError("connection refused")
+
+    monkeypatch.setattr(LemonadeClient, "list_models", down)
+
+    out = _refused(run_infer, capsys)
+
+    assert "couldn't be checked" in out
+    assert "connection refused" in out
+
+
+def test_personal_files_and_declined_browser_history_are_not_read(run_infer):
+    """The command asks about browser history only, so it reads nothing more."""
+    run_infer(WHOLE)
+
+    assert "scan_installed_apps" in _FakeDiscovery.ran
+    assert "scan_personal_files" not in _FakeDiscovery.ran
+    assert "scan_browser_history" not in _FakeDiscovery.ran

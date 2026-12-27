@@ -3,37 +3,47 @@
 // SPDX-License-Identifier: MIT
 
 // One line a visitor copies into their own AI agent (Claude, ChatGPT, Cursor…)
-// to have it read /llms.txt and explain GAIA. The prompt is server-rendered so
-// it can be selected and copied without JS; the script only adds the button.
+// to have it read /llms.txt and the custom-agent guide, then help build a first
+// local agent. The prompt is server-rendered so it can be selected and copied
+// without JS; the script only adds the button.
 //
-// What is copied is exactly what is shown: the button carries no text of its
-// own and reads the visible line, so the two cannot differ.
+// What is copied is exactly what is shown: the button reads the visible line,
+// so the two cannot differ.
 
-import { AGENT_PROMPT } from '../data/site';
+import { AGENT_GUIDE, AGENT_PROMPT } from '../data/site';
 
 interface Props {
   class?: string;
+  id: string;
 }
 
-const { class: className = '' } = Astro.props;
+const { class: className = '', id } = Astro.props;
+const titleId = `${id}-title`;
 ---
 
-<section aria-labelledby="agent-prompt-title" class:list={['g-card bg-g-bg2 p-[22px] sm:p-[30px]', className]}>
-  <h3 id="agent-prompt-title" class="g-h-card">Or ask your own AI agent</h3>
+<section
+  id={id}
+  data-agent-prompt-section
+  aria-labelledby={titleId}
+  class:list={['g-card bg-g-bg2 p-[22px] sm:p-[30px] scroll-mt-[86px]', className]}
+>
+  <h3 id={titleId} class="g-h-card">Or ask your own AI agent</h3>
   <p class="g-body mt-2 max-w-[640px]">
     Paste this into Claude, ChatGPT, Cursor or any agent that can read a web page. It reads
-    <a href="/llms.txt" class="prose-link">amd-gaia.ai/llms.txt</a>, a short guide written for
-    agents, and can then explain GAIA, install it once you agree, and help you build with it.
+    <a href="/llms.txt" class="prose-link">amd-gaia.ai/llms.txt</a> and the
+    <a href={AGENT_GUIDE} target="_blank" rel="noopener noreferrer" class="prose-link">custom agent guide</a>,
+    then helps you build your first local agent. It asks before running anything.
   </p>
 
-  <div class="g-cmd mt-5 items-start justify-between gap-3 py-3 pr-2">
-    <p class="min-w-0 whitespace-normal break-words leading-[1.6]" data-agent-prompt>{AGENT_PROMPT}</p>
+  <div class="g-cmd mt-5 flex-wrap items-start justify-between gap-3 py-3 pr-2">
+    <div class="min-w-0 whitespace-normal break-words leading-[1.6]" data-agent-prompt>{AGENT_PROMPT}</div>
     <button
       type="button"
       data-copy-agent-prompt
       aria-label="Copy the prompt"
-      class="flex-none rounded-g-btn border border-g-border px-2 py-1.5 text-g-code-faint transition-colors hover:border-g-code-accent/45 hover:text-g-code-text"
+      class="ml-auto flex flex-none items-center gap-1.5 rounded-g-btn border border-g-border px-2 py-1.5 text-g-code-faint transition-colors hover:border-g-code-accent/45 hover:text-g-code-text"
     >
+      <span data-copy-label class="text-[12.5px] font-medium">Copy</span>
       <svg data-icon-copy class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
         <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
       </svg>
@@ -43,18 +53,23 @@ const { class: className = '' } = Astro.props;
     </button>
   </div>
   <!-- Announces the result of the copy to screen readers; empty until pressed. -->
-  <p role="status" data-agent-prompt-status class="mt-2 min-h-[1.25rem] text-[12.5px] text-g-faint"></p>
+  <p role="status" aria-live="polite" aria-atomic="true" data-agent-prompt-status class="mt-2 min-h-[1.25rem] text-[12.5px] text-g-faint"></p>
 </section>
 
 <script>
-  const btn = document.querySelector<HTMLButtonElement>('[data-copy-agent-prompt]');
-  const line = document.querySelector<HTMLElement>('[data-agent-prompt]');
-  const status = document.querySelector<HTMLElement>('[data-agent-prompt-status]');
-  if (btn && line && status) {
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-agent-prompt]').forEach((btn) => {
+    const root = btn.closest<HTMLElement>('[data-agent-prompt-section]');
+    const line = root?.querySelector<HTMLElement>('[data-agent-prompt]');
+    const status = root?.querySelector<HTMLElement>('[data-agent-prompt-status]');
+    if (!line || !status) return;
+
     let timer = 0;
+    const label = btn.querySelector<HTMLElement>('[data-copy-label]');
     const flip = (ok: boolean) => {
       btn.querySelector('[data-icon-copy]')?.classList.toggle('hidden', ok);
       btn.querySelector('[data-icon-done]')?.classList.toggle('hidden', !ok);
+      if (label) label.textContent = ok ? 'Copied' : 'Copy';
+      btn.setAttribute('aria-label', ok ? 'Prompt copied' : 'Copy the prompt');
     };
     btn.addEventListener('click', async () => {
       clearTimeout(timer);
@@ -75,5 +90,5 @@ const { class: className = '' } = Astro.props;
         status.textContent = '';
       }, 2400);
     });
-  }
+  });
 </script>

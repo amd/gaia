@@ -966,6 +966,50 @@ def test_active_restores_the_last_model_once_per_run(client, lemonade, keys, db)
     assert len(lemonade.calls) == calls
 
 
+def test_a_retired_model_moves_to_its_replacement_with_its_chats(
+    client, lemonade, keys, db
+):
+    from gaia.ui.routers.providers import PICKED_MODEL_SETTING
+
+    old, new = "fireworks.deepseek-v4p1-flash", "fireworks.deepseek-v4p1-flash-1214"
+    db.set_setting(PICKED_MODEL_SETTING, old)
+    chat = db.create_session(title="old", model=old)["id"]
+    path_id = "fireworks.accounts/fireworks/models/deepseek-v4p1-flash"
+    by_path = db.create_session(title="path", model=path_id)["id"]
+    other = db.create_session(title="other", model="fireworks.glm-5p3-flash")["id"]
+    _write_config({"last_model": old})
+    lemonade.models = [{"id": m, "recipe": "cloud"} for m in (old, new)]
+
+    body = client.get("/api/providers/active").json()
+    assert body["model"] == new
+    assert body["restore"]["status"] == "restored"
+    assert body["restore"]["moved_from"] == "deepseek-v4p1-flash"
+    assert body["restore"]["moved_to"] == "deepseek-v4p1-flash-1214"
+    assert db.get_setting(PICKED_MODEL_SETTING) == new
+    assert db.get_session(chat)["model"] == new
+    assert db.get_session(by_path)["model"] == new
+    assert db.get_session(other)["model"] == "fireworks.glm-5p3-flash"
+
+
+def test_a_retired_model_still_runs_when_its_move_cannot_be_saved(
+    client, lemonade, keys, db, monkeypatch
+):
+    from gaia.config import GaiaConfig
+
+    old, new = "fireworks.deepseek-v4p1-flash", "fireworks.deepseek-v4p1-flash-1214"
+    _write_config({"last_model": old})
+    lemonade.models = [{"id": m, "recipe": "cloud"} for m in (old, new)]
+
+    def read_only():
+        raise PermissionError("config.json is read-only")
+
+    monkeypatch.setattr(GaiaConfig, "move_retired_models", read_only)
+    resp = client.get("/api/providers/active")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["model"] == new
+    assert resp.json()["restore"]["status"] == "restored"
+
+
 def test_a_model_picked_elsewhere_is_restored_as_the_pick(client, lemonade, keys, db):
     """Not as a Custom model ID, which Settings would then show in that field."""
     from gaia.ui.routers.providers import PICKED_MODEL_SETTING, custom_model_override
@@ -1005,8 +1049,9 @@ def test_active_never_switches_model_when_the_saved_one_cannot_run(
     assert body["restore"]["message"] == (
         "Fireworks AI no longer offers gone-model. Pick another model."
     )
-    assert db.get_setting("custom_model") == "Qwen3-4B-GGUF"
-    assert body["model"] == "Qwen3-4B-GGUF"
+    # The lost pick stays active, so messages stop until the user picks.
+    assert db.get_setting("custom_model") == "fireworks.gone-model"
+    assert body["model"] == "fireworks.gone-model"
 
 
 def test_active_restore_fails_without_a_working_key(client, lemonade, keys, db):
@@ -1871,7 +1916,7 @@ _CATALOG = [
     {"id": "bge-reranker", "downloaded": True, "labels": ["Reranker"]},
     {"id": "fireworks.zz-model", "recipe": "cloud", "labels": []},
     {
-        "id": "fireworks.accounts/fireworks/models/deepseek-v4p1-flash",
+        "id": "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214",
         "recipe": "cloud",
         "labels": [],
     },
@@ -1886,7 +1931,7 @@ def test_cloud_models_show_the_providers_window_not_lemonades_4096(client, lemon
     # Lemonade v2026.42.1: a cloud model it has "loaded" lists context_length 4096.
     lemonade.models = [
         {
-            "id": "fireworks.deepseek-v4p1-flash",
+            "id": "fireworks.deepseek-v4p1-flash-1214",
             "recipe": "cloud",
             "labels": [],
             "context_length": 4096,
@@ -1902,7 +1947,7 @@ def test_cloud_models_show_the_providers_window_not_lemonades_4096(client, lemon
     ]
     models = client.get("/api/providers/fireworks/models").json()["models"]
     assert {m["id"]: m["context_length"] for m in models} == {
-        "fireworks.deepseek-v4p1-flash": 1048576,
+        "fireworks.deepseek-v4p1-flash-1214": 1048576,
         "fireworks.glm-5p3-flash": 1048576,
     }
 
@@ -1921,6 +1966,51 @@ def test_local_models_show_their_configured_window(client, lemonade):
     models = client.get("/api/providers/local/models").json()["models"]
     (row,) = [m for m in models if m["id"] == "Qwen3-4B-GGUF"]
     assert row["context_length"] == 65536
+
+
+@pytest.mark.parametrize(
+    "skipped,installed,expect_tight",
+    [(True, False, False), (False, False, True), (True, True, True)],
+)
+def test_settings_counts_only_pending_or_installed_search(
+    client, lemonade, skipped, installed, expect_tight
+):
+    from gaia.llm.lemonade_client import (
+        DEFAULT_EMBEDDING_MODEL,
+        TINY_DEFAULT_MODEL_NAME,
+    )
+
+    _write_config(
+        {
+            "harness_mode": "full",
+            "skipped_models": [DEFAULT_EMBEDDING_MODEL] if skipped else [],
+        }
+    )
+    lemonade.answers[("GET", "system-info")] = (
+        200,
+        {
+            "Physical Memory": "16 GB",
+            "devices": {
+                "amd_gpu": [{"available": True, "integrated": True, "vram_gb": 9.0}]
+            },
+            "model_storage": {"free_bytes": 500e9},
+        },
+    )
+    lemonade.models = [
+        {"id": TINY_DEFAULT_MODEL_NAME, "recipe": "llamacpp", "downloaded": True},
+        {
+            "id": DEFAULT_EMBEDDING_MODEL.removeprefix("user."),
+            "downloaded": installed,
+            "labels": ["embeddings"],
+        },
+    ]
+    resp = client.get("/api/providers/local/models")
+    assert resp.status_code == 200, resp.text
+    chat = next(m for m in resp.json()["models"] if m["id"] == TINY_DEFAULT_MODEL_NAME)
+    assert resp.json()["capacity_gb"] == 6.4
+    assert resp.json()["memory_gb"] > resp.json()["capacity_gb"]
+    assert chat["fits"] and chat["tight"] is expect_tight
+    assert lemonade.paths("GET").count("models?show_all=true") == 1
 
 
 def test_local_models_are_downloaded_chat_models_plus_the_default(client, lemonade):
@@ -2258,11 +2348,31 @@ def test_local_models_keep_chat_models_that_also_take_audio(client, lemonade):
         assert non_chat not in ids
 
 
+def test_cloud_picker_reads_the_exact_models_last_provider_reply(
+    client, lemonade, tmp_path, monkeypatch
+):
+    from gaia.llm import gateway
+
+    monkeypatch.setattr(gateway, "GATEWAY_STATE_FILE", tmp_path / "gateway.json")
+    lemonade.models = _CATALOG
+    path = "/api/providers/fireworks/models"
+    model = "fireworks.aa-model"
+    gateway.mark_model_unavailable(model)
+    gateway.mark_model_unavailable("amd.zz-model")
+    gateway.mark_model_unavailable("fireworks.zz-model", 403)
+    rows = client.get(path).json()["models"]
+    assert [r["id"] for r in rows if r.get("provider_missing")] == [model]
+
+    gateway.clear_model_unavailable(model)
+    rows = client.get(path).json()["models"]
+    assert not any(r.get("provider_missing") for r in rows)
+
+
 def test_cloud_models_are_prefixed_and_ranked_first(client, lemonade):
     lemonade.models = _CATALOG
     models = client.get("/api/providers/fireworks/models").json()["models"]
     assert [m["id"] for m in models] == [
-        "fireworks.accounts/fireworks/models/deepseek-v4p1-flash",
+        "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214",
         "fireworks.glm-5p3-flash",
         "fireworks.aa-model",
         "fireworks.zz-model",
@@ -2636,10 +2746,10 @@ def test_provider_of_and_label(model_id, provider, label):
 
 
 def test_rank_matches_both_cloud_id_forms():
-    assert rank("fireworks.accounts/fireworks/models/deepseek-v4p1-flash")[0] == 2
-    assert rank("fireworks.deepseek-v4p1-flash")[0] == 2
-    assert rank("amd.deepseek-v4p1-flash") is None
-    assert rank("deepseek-v4p1-flash") is None
+    assert rank("fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214")[0] == 2
+    assert rank("fireworks.deepseek-v4p1-flash-1214")[0] == 2
+    assert rank("amd.deepseek-v4p1-flash-1214") is None
+    assert rank("deepseek-v4p1-flash-1214") is None
 
 
 # ── Drift against the TUI ──────────────────────────────────────────────────

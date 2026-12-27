@@ -88,6 +88,18 @@
     overflow-wrap: anywhere;
 }
 
+/* An action, not a page: it sits apart at the foot of the list. */
+.settings-nav-quit {
+    margin-block-start: auto;
+    color: var(--text-muted);
+}
+
+.settings-nav-quit kbd {
+    flex: none;
+    font-family: inherit;
+    font-size: 12px;
+}
+
 /* flex: none, over .settings-input, or the column would stretch the field. */
 .settings-nav .settings-nav-search {
     flex: none;
@@ -1403,6 +1415,10 @@
     flex-wrap: wrap;
     gap: 4px 14px;
     margin: 0;
+}
+
+.automation-when:empty {
+    display: none;
 }
 
 .automation-detail {

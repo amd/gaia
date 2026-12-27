@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -109,7 +110,7 @@ private:
 };
 
 /// RFC 4648 standard-alphabet base64 encoder (with '=' padding).
-std::string base64Encode(const std::uint8_t* data, std::size_t size);
+GAIA_API std::string base64Encode(const std::uint8_t* data, std::size_t size);
 inline std::string base64Encode(const std::vector<std::uint8_t>& v) {
     return base64Encode(v.data(), v.size());
 }
@@ -299,6 +300,18 @@ inline bool isShellTool(const std::string& name) { return name == "bash_execute"
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 
 
+/// What a tool found when it checked a call before anyone was asked about it.
+struct ToolPreview {
+    /// Set: the call can't run. Returned to the model, and no card is shown.
+    std::optional<json> refused;
+    /// False: this call runs without a card, as a read does.
+    bool asks = true;
+    /// Merged into the arguments the card gets. The tool runs with its own arguments.
+    json shown = json::object();
+    /// Kept until the call has run or was refused; dropping it forgets what was prepared.
+    std::shared_ptr<void> held;
+};
+
 struct ToolInfo {
     std::string name;
     std::string description;
@@ -334,6 +347,10 @@ struct ToolInfo {
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
+
+    /// For a CONFIRM tool: checks the call before the card. Decides whether to ask, like
+    /// needsConfirm, and what the card shows. A throw refuses the call.
+    std::function<ToolPreview(const json& args)> preview;
 
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
@@ -513,8 +530,8 @@ struct AgentConfig {
     /// size on the user's own server), limited to the user's context cap; 0 = unknown.
     int loadedContextSize = 0;
     /// Evict old tool results from the request once it passes half the loaded window:
-    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
-    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    /// "off", "on", or "auto" (on for a local model; a hosted one whose cached input is too
+    /// cheap for a cache break to pay waits until the window is full). GAIA_CONTEXT_EVICTION wins.
     std::string contextEviction = "auto";
     /// The latest step's results always stay whole; the ones before, back this many steps,
     /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
@@ -531,6 +548,9 @@ struct AgentConfig {
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
+    /// On the user's own server, a model loaded with a smaller window than this is still reloaded
+    /// (0 = never). Its new window isn't saved there. Set by the host, not JSON.
+    int reloadBelowWindow = 0;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
@@ -542,6 +562,7 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    std::optional<double> topP;  // explicit nucleus sampling override, after model-card defaults
     /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
     /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
     /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
@@ -551,14 +572,16 @@ struct AgentConfig {
     /// time left; and shortly before the end the turn stops for a closing answer. Also set by
     /// GAIA_TIME_LIMIT.
     int timeLimitSec = 0;
-    /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
-    /// be checked against every requirement the task states before it stands.
+    /// Unattended only. Check changes to task files once before giving the final answer.
     bool finalCheck = true;
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
-    /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
+    /// returned one (never otherwise). Dropped by default after the turn, and oldest first when the
     /// context is full. Off by default: it costs prompt tokens on every later step and some servers
     /// refuse the field. gaiacpp -p turns it on.
     bool resendReasoning = false;
+    /// Launch-only opt-in for an embedded conversation. Keep these fields in process memory
+    /// for the same model on following turns. Never inherited from saved agent settings.
+    bool resendReasoningAcrossRequests = false;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
     /// again up to ten times instead of once, a streamed one included, and a stream that drops
@@ -648,13 +671,15 @@ struct AgentConfig {
     int maxToolResultChars = 16000;
 
     /// Tell the model how many steps remain as the budget runs low, and ask
-    /// for a tool-free closing answer when it runs out.
+    /// for a tool-free closing answer when it runs out. Also enable the coding
+    /// plan and first-edit reminder on long coding assignments.
     bool stepBudgetNotices = true;
 
-    /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
-    /// summed over the turn's model calls (helpers' calls included), checked before each
-    /// model call; the reply that crosses the budget still has its tool calls run. Seconds
-    /// count from the turn's start and also end a model call or command in flight. A trip
+    /// Run budget for one processQuery() turn. Zero means unlimited. Tokens are input plus output,
+    /// summed over the turn's model calls (helpers included) and checked before each model call.
+    /// Ordinary replies that reach the limit still run their tool calls. A closing file batch
+    /// requires budget remaining after its proposal. Seconds count from the turn's start and
+    /// also end a model call or command in flight. A trip
     /// ends the turn with status "incomplete" and stop_reason "token_limit_reached" or
     /// "time_limit_reached"; each turn starts with the whole budget again.
     long long maxTurnTokens = 0;

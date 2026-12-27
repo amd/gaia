@@ -114,7 +114,7 @@ export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGra
     return apiFetch('DELETE', `/chat/permissions/saved${q}`);
 }
 
-/** Set the mode new chats start in (`full_access` and `auto_mode` in the config). */
+/** Set the mode new chats start in (`full_access` and `ask_mode` in the config). */
 export async function setDefaultPermissionMode(mode: DefaultPermissionMode): Promise<{ default_mode: DefaultPermissionMode }> {
     return apiFetch('PUT', '/chat/permissions', { mode });
 }

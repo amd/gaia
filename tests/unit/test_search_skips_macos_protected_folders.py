@@ -20,8 +20,8 @@ import pytest
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
-from gaia.agents.tools.filesystem_tools import FileSystemToolsMixin
 from gaia.agents.tools.protected_folders import ProtectedFolders
+from tests.unit.filesystem_tool_helpers import Sandbox, find_files_in
 
 _GUARDED = (
     "Desktop",
@@ -34,36 +34,6 @@ _GUARDED = (
     "Music",
     "Pictures/Photos Library.photoslibrary",
 )
-
-
-class _Sandbox:
-    """Stand-in for PathValidator: the paths the operator declared."""
-
-    def __init__(self, *paths):
-        self.allowed_paths = {Path(p).resolve() for p in paths}
-
-    def is_path_allowed(self, path, prompt_user=True):
-        resolved = Path(path).resolve()
-        return any(
-            resolved == root or root in resolved.parents for root in self.allowed_paths
-        )
-
-    def validate_read(self, path, prompt_user=True):
-        if not self.is_path_allowed(path, prompt_user=prompt_user):
-            return False, f"Access denied: '{path}' is not in allowed paths"
-        return True, ""
-
-    def confine_roots(self, roots):
-        """Keeps a drive-wide walk inside the temp home, off the real disk."""
-        confined = []
-        for root in map(Path, roots):
-            if self.is_path_allowed(root):
-                confined.append(root)
-            else:
-                confined.extend(
-                    a for a in sorted(self.allowed_paths) if root in a.parents
-                )
-        return confined
 
 
 @pytest.fixture
@@ -94,32 +64,9 @@ def on_linux(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
 
 
-def _find_files(*allowed):
-    class Agent(FileSystemToolsMixin):
-        def __init__(self):
-            self._web_client = None
-            self._path_validator = _Sandbox(*allowed)
-            self._fs_index = None
-            self._tools = {}
-            self._bookmarks = {}
-
-    registered = {}
-
-    def mock_tool(atomic=True, **_kwargs):
-        def decorator(func):
-            registered[func.__name__] = func
-            return func
-
-        return decorator
-
-    with patch("gaia.agents.base.tools.tool", mock_tool):
-        Agent().register_filesystem_tools()
-    return registered["find_files"]
-
-
 def _file_search_tool(name, *allowed):
     mixin = FileSearchToolsMixin()
-    mixin.path_validator = _Sandbox(*allowed)
+    mixin.path_validator = Sandbox(*allowed)
     saved = dict(_TOOL_REGISTRY)
     try:
         mixin.register_file_search_tools()
@@ -138,7 +85,7 @@ class TestFindFilesOnMacOS:
     def test_a_default_scope_does_not_enter_the_guarded_folders(
         self, home, on_macos, scope
     ):
-        out = _find_files(home)("target_*", scope=scope)
+        out = find_files_in(home)("target_*", scope=scope)
 
         assert "target_project.md" in out, out
         assert _guarded_hits(out) == [], out
@@ -153,12 +100,12 @@ class TestFindFilesOnMacOS:
             return real_scandir(path)
 
         with patch("gaia.agents.tools.filesystem_tools.os.scandir", spy):
-            _find_files(home)("target_*", scope="smart")
+            find_files_in(home)("target_*", scope="smart")
 
         assert not {home / rel for rel in _GUARDED} & set(listed), listed
 
     def test_the_result_says_what_was_skipped_and_why(self, home, on_macos):
-        out = _find_files(home)("target_*", scope="smart")
+        out = find_files_in(home)("target_*", scope="smart")
 
         assert out.splitlines()[-1] == (
             "Skipped ~/Desktop, ~/Documents, ~/Downloads, "
@@ -170,19 +117,19 @@ class TestFindFilesOnMacOS:
         ), out
 
     def test_a_miss_still_carries_the_note(self, home, on_macos):
-        out = _find_files(home)("nothing_matches_this", scope="smart")
+        out = find_files_in(home)("nothing_matches_this", scope="smart")
 
         assert out.startswith("No files found"), out
         assert "Skipped ~/" in out, out
 
     def test_a_named_folder_is_searched(self, home, on_macos):
-        out = _find_files(home)("target_*", scope=str(home / "Documents"))
+        out = find_files_in(home)("target_*", scope=str(home / "Documents"))
 
         assert "target_documents.md" in out, out
         assert "Skipped" not in out, out
 
     def test_an_allowed_folder_is_searched(self, home, on_macos):
-        out = _find_files(home, home / "Documents")("target_*", scope="smart")
+        out = find_files_in(home, home / "Documents")("target_*", scope="smart")
 
         assert "target_documents.md" in out, out
         assert "~/Documents" not in out, out
@@ -190,7 +137,7 @@ class TestFindFilesOnMacOS:
 
 class TestOtherPlatformsAreUnchanged:
     def test_linux_smart_scope_still_searches_documents(self, home, on_linux):
-        out = _find_files(home)("target_*", scope="smart")
+        out = find_files_in(home)("target_*", scope="smart")
 
         assert sorted(_guarded_hits(out)) == ["desktop", "documents", "downloads"]
         assert "Skipped" not in out, out
@@ -284,4 +231,4 @@ class TestAnAliasOfAGuardedFolder:
 
 class _FakeHost:
     def __init__(self, *allowed):
-        self._path_validator = _Sandbox(*allowed)
+        self._path_validator = Sandbox(*allowed)

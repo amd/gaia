@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "session_id": "chat",
+  "turn_id": "20260102030405-0123abcd",
+  "message_id": null,
+  "started_at": "TIME",
+  "finished_at": "TIME",
+  "restored_at": null,
+  "files": [
+    {
+      "path": "WORK/edited.txt",
+      "tool": "file_write",
+      "existed": true,
+      "before_blob": "0000.before",
+      "before_sha256": "1548d050549327accdf0d7f08c51bc871acfdd0002b6032c81ea3386c50897cc",
+      "before_size": 10,
+      "mode": "MODE",
+      "created_dirs": [],
+      "after_exists": true,
+      "after_blob": "0000.after",
+      "after_sha256": "7b9a72466d3960eb2aacccfc848939453490db0678bd4725def3f789b891c919",
+      "after_size": 6
+    },
+    {
+      "path": "WORK/sub/made.txt",
+      "tool": "file_write",
+      "existed": false,
+      "before_blob": null,
+      "before_sha256": null,
+      "before_size": null,
+      "mode": null,
+      "created_dirs": [
+        "WORK/sub"
+      ],
+      "after_exists": true,
+      "after_blob": "0001.after",
+      "after_sha256": "9ccbd3f1b19a1cdfd8d7c6ae48e9e822e2345f5be1a6187b19e41486c6941004",
+      "after_size": 5
+    },
+    {
+      "path": "WORK/gone.txt",
+      "tool": "file_write",
+      "existed": true,
+      "before_blob": "0002.before",
+      "before_sha256": "e415d2e63329e47a9307b8deebfd856245bd102c13a9ae49e64ca9038127cc98",
+      "before_size": 11,
+      "mode": "MODE",
+      "created_dirs": [],
+      "after_exists": false,
+      "after_blob": null,
+      "after_sha256": null,
+      "after_size": null
+    }
+  ],
+  "untracked": [
+    {
+      "kind": "shell",
+      "detail": "make all",
+      "paths": [],
+      "may_write": true
+    }
+  ]
+}

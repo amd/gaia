@@ -54,6 +54,15 @@ def test_the_list_carries_raw_values_for_the_app_to_word():
     assert beat["heartbeat"] is True
 
 
+def test_a_hand_edited_wrong_type_does_not_hide_the_list():
+    _add("Broken")
+    _add("Fine")
+    store.update("Broken", next_at="08:00", every_seconds="1d", days=["mon"], quiet=8)
+    response = make_client().get("/api/automations")
+    assert response.status_code == 200
+    assert [r["name"] for r in response.json()["automations"]] == ["Broken", "Fine"]
+
+
 def test_pause_then_resume_by_id():
     item = _add("Inbox digest")
     client = make_client()

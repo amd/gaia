@@ -22,7 +22,7 @@ func nativeChat(t *testing.T) ChatModel {
 	return m
 }
 
-// gaiacpp has no Claude provider. Asked for a Claude model, the chat says so
+// Changing provider requires an explicit launch. The chat explains this
 // itself, in words the user can act on, and sends the agent nothing.
 func TestAClaudeModelIsRefusedInWordsOnTheNativeAgent(t *testing.T) {
 	m := nativeChat(t)
@@ -113,5 +113,16 @@ func TestTheHeaderNamesTheNativeAgent(t *testing.T) {
 	python.agentID, python.agentVersion = setupAgentID, "0.25.4"
 	if got := python.agentIdentity(); got != "agent gaia v0.25.4" {
 		t.Errorf("the Python agent's identity changed: %q", got)
+	}
+}
+
+func TestNativeClaudeSessionCanChangeModelWithinProvider(t *testing.T) {
+	m := nativeChat(t)
+	m.claudeMode = true
+	if got := m.refuseModelSwitch(client.ExampleClaudeModelID); got != "" {
+		t.Error(got)
+	}
+	if got := m.refuseModelSwitch("local"); !strings.Contains(got, "restart GAIA") {
+		t.Errorf("provider change: %s", got)
 	}
 }

@@ -15,7 +15,7 @@ title: "RAGToolsMixin"
 
 ## Overview
 
-RAGToolsMixin provides comprehensive document retrieval and query capabilities for the Chat Agent, implementing hybrid search (semantic + keyword), document summarization, and quality evaluation tools.
+RAGToolsMixin provides comprehensive document retrieval and query capabilities for Python hosts and the retrieval benchmark, implementing hybrid search (semantic + keyword), document summarization, and quality evaluation tools.
 
 **Key Features:**
 - Hybrid semantic + keyword search for optimal retrieval
@@ -51,12 +51,10 @@ attribute (see below):
 | `self.current_session` | any, or `None` | `None` is a valid, expected value. |
 | `self.session_manager` | any, or `None` | `None` is a valid, expected value. |
 
-Nothing sets these for you — not the base `Agent` class, not `RAGToolsMixin`
-itself. `ChatAgent` ([`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py))
-is the reference implementation: it sets all five before calling
-`super().__init__()`, because `_register_tools()` runs inside that call. The
-[custom agent guide](/guides/custom-agent) shows the same pattern for a
-minimal example.
+Set these attributes before registering tools. The mixin provides the
+default `_generate_search_keys()` used by the Python retrieval benchmark.
+The [custom agent guide](/guides/custom-agent) shows how to register tools.
+The flagship uses [native document search](/reference/harnesses).
 
 A host may also override `_no_documents_message()`, the text every document
 tool reports when nothing is indexed (default: `"No documents are currently
@@ -73,6 +71,12 @@ When a background index finishes, the indexing thread records the document on
 the same as a foreground index, so no second tool call is needed. If it fails
 instead, `documents_failed_indexing(self.rag)` returns `(path, reason)` until
 the document is indexed again, and `ChatAgent` tells the model to report it.
+
+For an explicit `index_document` call that returned `in_progress`, a retained
+agent reports the finished file on its next chat turn. The Agent UI uses the
+resolved path and chunk count to add the file to the library and attach it
+to that chat. The report goes through the current output handler, including
+when the agent runs in a sidecar. A failed, removed or changed file is left out.
 
 Of the five, only `self.rag` is enforced at the point of use: `query_documents`
 and `query_specific_file` read it through a helper that raises a

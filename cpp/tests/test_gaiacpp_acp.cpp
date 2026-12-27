@@ -1087,6 +1087,23 @@ TEST_F(AcpAgent, AWriteWaitsForTheClientsPermissionAndThenRuns) {
     EXPECT_TRUE(completed) << "the approved call ends under the id its card had";
 }
 
+// Denied, so no gh runs here.
+TEST_F(AcpAgent, ACredentialCommandOffersNoAlwaysAndAnOrdinaryOneDoes) {
+    ASSERT_FALSE(sessionId_.empty());
+    size_t nth = 0;
+    for (const auto& [command, options] : std::vector<std::pair<std::string, size_t>>{{"gh auth token", 2u},
+                                                                                     {"git commit -m wip", 3u}}) {
+        mock_.pushResponse(modelToolCall("bash_execute", {{"command", command}}));
+        mock_.pushResponse(modelAnswer("Not run."));
+        const int id = prompt("run it");
+        const json asked = permissionRequest(++nth);
+        ASSERT_TRUE(asked.is_object()) << command;
+        EXPECT_EQ(asked["params"]["options"].size(), options) << asked.dump();
+        reply(asked["id"], {{"outcome", {{"outcome", "selected"}, {"optionId", "deny"}}}});
+        EXPECT_EQ(result(id)["stopReason"], "end_turn");
+    }
+}
+
 TEST_F(AcpAgent, ADeniedWriteIsNotRunAndTheTurnStillEnds) {
     ASSERT_FALSE(sessionId_.empty());
     const fs::path out = work_ / "denied.txt";

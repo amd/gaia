@@ -13,14 +13,23 @@ never touched, so approvals and grants still reach the tool that asked.
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from gaia.agents.base.tool_grants import MCP_SCOPE_PREFIX
+
 _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 
 #: gaiacpp's one card for several new files in one folder: ``{folder, files: [{path, content}]}``.
 WRITE_FILES_PROMPT = "write_files"
 
 #: What an "always" answer covers when it also opens a place outside the chat's
-#: folders. It ends with the chat, so it is never kept for every chat.
-_CHAT_ONLY_SCOPES = ("new files in ", "reading files in ")
+#: folders, runs any code of a language or uses a skill's tool. It ends with the
+#: chat, so it is never kept for every chat.
+_CHAT_ONLY_SCOPES = (
+    "new files in ",
+    "reading files in ",
+    "bash_execute:chat:",
+    "wait_for_condition:chat:",
+    "run_skill_tool:",
+)
 
 
 _CHANGES_SCOPE = "changes to files in "
@@ -33,7 +42,7 @@ def is_changes_scope(scope: Optional[str]) -> bool:
 
 def is_chat_only_scope(scope: str) -> bool:
     """Whether *scope* may be allowed for this chat but never for every chat."""
-    return scope.startswith(_CHAT_ONLY_SCOPES)
+    return scope.startswith(_CHAT_ONLY_SCOPES) or scope.startswith(MCP_SCOPE_PREFIX)
 
 
 def changes_label(scope: str) -> str:
@@ -68,6 +77,10 @@ _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
 
 #: gaiacpp tools the Python agent has no twin for, in the profile's label style.
 NATIVE_TOOL_LABELS: Dict[str, str] = {
+    "review_skill_suggestion": "Reviewing a skill correction",
+    "dismiss_skill_suggestion": "Dismissing a skill correction",
+    "undo_skill_changes": "Undoing skill changes",
+    "list_skill_suggestions": "Checking pending skill corrections",
     "git_status": "Checking git status",
     "git_diff": "Reading changes",
     "git_log": "Reading git history",
@@ -91,14 +104,16 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
     WRITE_FILES_PROMPT: "Writing files",
-    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
-    # words when it can, so this only names the wrapper itself.
+    # gaiacpp's wrapper for a held-back tool, when it doesn't say which.
     "call_tool": "Running a found tool",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
 NATIVE_MUTATING_TOOLS = frozenset(
     {
+        "review_skill_suggestion",
+        "dismiss_skill_suggestion",
+        "undo_skill_changes",
         "browser_browse",
         "create_automation",
         "edit_automation",
@@ -110,6 +125,7 @@ NATIVE_MUTATING_TOOLS = frozenset(
 
 #: Tools both agents name the same way, whose gaiacpp argument names differ.
 _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
+    "analyze_data_file": {"path": "file_path"},
     "index_document": {"path": "file_path"},
 }
 
@@ -117,8 +133,18 @@ _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
 NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_search"}
 
 
+def unwrap_call_tool(tool: str, args: Any) -> Tuple[str, Any]:
+    """The held-back tool gaiacpp's ``call_tool`` ran, with its arguments; any other call unchanged."""
+    if tool == "call_tool" and isinstance(args, dict):
+        inner, inner_args = args.get("name"), args.get("arguments")
+        if isinstance(inner, str) and inner and inner != tool:
+            return inner, inner_args if isinstance(inner_args, dict) else {}
+    return tool, args
+
+
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
     """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    tool, args = unwrap_call_tool(tool, args)
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)
@@ -190,6 +216,13 @@ def normalize_native_result(data: Any) -> Any:
     if not is_native_denied(data) or data.get("status") == "denied":
         return data
     return {**data, "status": "denied"}
+
+
+def skill_tool_result(tool: str, data: Any) -> Any:
+    """What a skill's own tool returned, out of ``run_skill_tool``'s wrapper; else *data*."""
+    if tool == "run_skill_tool" and isinstance(data, dict):
+        return data.get("result")
+    return data
 
 
 def native_command_output(

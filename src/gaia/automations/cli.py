@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -24,6 +25,7 @@ from gaia.automations.timing import (
     parse_interval,
     parse_quiet,
     parse_when,
+    typed_clock,
 )
 
 Emit = Callable[[str], None]
@@ -35,9 +37,17 @@ def _delivery_note() -> str:
     """Where the user will see what was just set up."""
     from gaia.automations.daemon_tick import discord_paired
 
-    where = "the GAIA desktop app" + (
-        " and in your Discord DM" if discord_paired() else ""
-    )
+    paired = discord_paired()
+    if not store.desktop_app_used():
+        return (
+            " It arrives in your Discord DM."
+            if paired
+            else " But nothing here can deliver it yet: the GAIA desktop app, which "
+            "shows these, has never been opened with this data folder, and Discord "
+            "isn't connected. It is saved, but it won't reach you until the GAIA "
+            "desktop app is opened."
+        )
+    where = "the GAIA desktop app" + (" and in your Discord DM" if paired else "")
     return (
         f" It arrives in {where}. If the app is closed when it is due, it shows "
         "the next time you open it."
@@ -154,7 +164,9 @@ def run_add(
             if not item.repeats:
                 raise store.AutomationError("--days is for a repeating automation.")
             item.days = parse_days(days)
-            item.next_at = on_allowed_day(item.next_at, item.every_seconds, item.days)
+            item.next_at = on_allowed_day(
+                item.next_at, item.every_seconds, item.days, item.clock
+            )
         baseline = None
         if item.check:
             # Tried now, so a check that cannot work fails here, not silently later.
@@ -227,6 +239,7 @@ def _build(name, prompt, say, every, at, check, alert, quiet, now) -> store.Auto
         next_at=first,
         check=check,
         quiet=(quiet or "").strip(),
+        clock=typed_clock(at) if at and seconds % 86400 == 0 else "",
     )
 
 
@@ -291,9 +304,6 @@ def run_edit(
                     "A one-time reminder takes --at, not --every."
                 )
             changes["every_seconds"] = parse_interval(every)
-            # Keep its time of day: the next run stays where it was, if still ahead.
-            if item.next_at <= time.time():
-                changes["next_at"] = time.time() + changes["every_seconds"]
         if at:
             # Once: when it fires. Repeating: when the next run is, which sets the
             # time of day for the rest.
@@ -317,12 +327,32 @@ def run_edit(
             changes["days"] = parse_days(days) if days.strip() else ""
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")
+        if changes.keys() & {"every_seconds", "next_at", "days"}:
+            store.check_fields(replace(item, **changes))
+        # Keep its time of day: the next run stays where it was, if still ahead.
+        if every and not at and item.next_at <= time.time():
+            changes["next_at"] = time.time() + changes["every_seconds"]
         if item.repeats and changes.keys() & {"every_seconds", "next_at", "days"}:
+            every_seconds = changes.get("every_seconds", item.every_seconds)
+            if every_seconds % 86400:
+                clock = ""
+            elif at:
+                # The time typed, which a spring-forward day can't shift.
+                clock = typed_clock(at)
+            elif "next_at" in changes:
+                clock = ""
+            else:
+                store.check_schedule(replace(item, **changes))
+                clock = item.clock
             changes["next_at"] = on_allowed_day(
                 changes.get("next_at", item.next_at),
-                changes.get("every_seconds", item.every_seconds),
+                every_seconds,
                 changes.get("days", item.days),
+                clock,
             )
+            if every_seconds % 86400 == 0 and not clock:
+                clock = datetime.fromtimestamp(changes["next_at"]).strftime("%H:%M:%S")
+            changes["clock"] = clock
         item = store.update(item.id, **changes)
     except (store.AutomationError, TimingError, checks.CheckError) as e:
         emit(f"❌ {e}")

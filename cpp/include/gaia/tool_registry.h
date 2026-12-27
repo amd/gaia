@@ -52,13 +52,22 @@ using ToolConfirmRoute =
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
+/// A connector (MCP) tool's chat-only grant key ("mcp:tide:tide_height"), or "" for any other
+/// tool. An MCP tool's next call can do something else, so it is never kept for every chat.
+GAIA_API std::string mcpGrantKey(const ToolInfo& tool);
+
 /// The key an "always" answer saves and a later call is matched on, or "" when this call
 /// can't be granted. A tool with a scope rule is granted by grantKeyOf(); one without is
-/// granted whole, except a connector (MCP) tool, whose calls differ by what they act on.
+/// granted whole, and a connector (MCP) tool by mcpGrantKey(), for this chat only.
 GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 
 /// Whether a prompt for this call may offer "always allow".
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
+
+/// The grant a card's "always" records, or "" when it offers none.
+GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
+
+class TurnRecorder;
 
 class GAIA_API ToolRegistry {
 public:
@@ -68,6 +77,10 @@ public:
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
 
+    /// Install (or clear, with {}) the check on settings that can change while a card is open. Runs
+    /// with the pre-check and again once the call is approved, so it must only read.
+    void setSettingsCheck(ToolPreCheck check) { settingsCheck_ = std::move(check); }
+
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
 
@@ -75,8 +88,15 @@ public:
     /// such as the marker that tells a program an agent started it. Empty sets none.
     void setToolChildEnv(std::map<std::string, std::string> vars) { toolChildEnv_ = std::move(vars); }
 
+    /// Where the tools' file changes are recorded for undo (see file_changes.h). Null records nothing.
+    void setChangeRecorder(std::shared_ptr<TurnRecorder> recorder) { changeRecorder_ = std::move(recorder); }
+
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// An isolated executor may handle a gated command instead of allowing the normal callback.
+    /// A result is final, including errors. nullopt leaves the approval policy unchanged.
+    void setSandboxExecutor(ToolPreCheck run) { sandboxExecutor_ = std::move(run); }
 
     /// Install (or clear, with {}) the observer told of each call that is about to run.
     void setRunObserver(ToolRunObserver observer) { runObserver_ = std::move(observer); }
@@ -101,7 +121,7 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// Resolve an unrecognized tool name to a registered one.
+    /// The registered tool a call by this name runs: the exact name first, else its one near match.
     /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
     /// Mirrors Python Agent._resolve_tool_name().
     /// @return Resolved name, or empty string if no unique match.
@@ -200,7 +220,8 @@ public:
     static std::string validateArgsAgainstSchema(const std::vector<ToolParameter>& params,
                                                  const json& args);
 
-    /// Turn whole-string numbers and "true"/"false" into the declared type.
+    /// Turn whole-string numbers and "true"/"false" into the declared type, and leave out an
+    /// optional argument sent as null, or an optional number or flag sent as "", "none" or "null".
     /// Anything else is returned unchanged for validation to judge.
     static json coerceArgsToSchema(const std::vector<ToolParameter>& params, const json& args);
 
@@ -289,10 +310,13 @@ private:
     std::string unattendedRemedy_;
 
     ToolPreCheck preCheck_;
+    ToolPreCheck settingsCheck_;
+    ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
     std::map<std::string, std::string> toolChildEnv_;
+    std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told

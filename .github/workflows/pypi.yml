@@ -45,7 +45,7 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
       - name: Clean previous builds
         run: rm -rf dist/ build/ *.egg-info
       - name: Install frontend dependencies
@@ -54,7 +54,6 @@ jobs:
         # PRs from forks. A malicious lockfile could otherwise execute
         # arbitrary postinstall code on the runner. publish.yml's build-npm
         # job, which runs only on tag pushes from main, omits this flag.
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
         run: npx -y npm@11 ci --ignore-scripts
       - name: Build frontend
         working-directory: src/gaia/apps/webui

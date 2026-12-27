@@ -76,6 +76,9 @@ std::filesystem::path gaiaConfigFile();
 /// in GAIA's config.json, on by default. Throws on any other value, naming its source.
 bool historyCompactionEnabled();
 
+/// Machine document search model from embedding_device, defaulting to GPU.
+std::string savedEmbeddingModel();
+
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);
@@ -116,7 +119,10 @@ GaiaServer startStoppedGaiaServer(GaiaServer s);
 
 /// A running GAIA daemon couldn't start GAIA's stopped server.
 struct GaiaServerStartFailed : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    GaiaServerStartFailed(const std::string& diagnostic, std::string app)
+        : std::runtime_error(diagnostic), appMessage(std::move(app)) {}
+    // what() carries the daemon detail and local log path for the terminal and logs.
+    std::string appMessage;
 };
 
 /// True when `url` is on the user's own server: lemonade_mode "external" picks the server
@@ -125,6 +131,13 @@ struct GaiaServerStartFailed : std::runtime_error {
 /// Python's is_users_server compares them. GAIA never reloads a model there.
 /// Throws when GAIA's config.json can't be read.
 bool isUsersServer(const std::string& url);
+
+/// True when `url` is a Lemonade Server other than `running`, GAIA's own: another app may be using
+/// the models loaded there, so a run of its own neither resizes them nor saves settings on it.
+bool isSharedLemonade(const std::string& url, const GaiaServer& running);
+
+/// The smallest window a run of its own accepts on a shared server before it reloads the model.
+constexpr int kSmallestSharedWindow = 8192;
 
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {

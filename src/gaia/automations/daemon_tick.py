@@ -100,7 +100,7 @@ class AutomationsTick:
                     "another daemon process holds the automations tick, so this "
                     "one runs none while it does"
                 )
-            if not any(not a.paused and a.next_at <= now for a in store.snapshot()):
+            if not any(store.may_be_due(a, now) for a in store.snapshot()):
                 self._say("")
                 return
             ran = run_due(now, discord=discord_paired())

@@ -141,6 +141,9 @@ class TestRelayOffersAlways:
             "share_engineering_context",
             "append_engineering_context",
             "approve_engineering_code",
+            "start_gaia_fix",
+            "open_engineering_app",
+            "revoke_engineering_context",
             "capture_skill",
         ],
     )
@@ -218,7 +221,7 @@ def app_client():
     app.state.db = db
     app.state.session_locks = {}
     session_id = db.create_session(agent_type="gaia")["id"]
-    yield TestClient(app), db, session_id
+    yield TestClient(app, client=("127.0.0.1", 50000)), db, session_id
     helpers._active_sse_handlers.pop(session_id, None)
     db.close()
 
@@ -420,9 +423,9 @@ def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
     pytest.importorskip("gaiapy")
     import requests
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 
@@ -620,3 +623,46 @@ def test_a_grant_from_before_the_backend_restarted_is_revoked_before_the_turn(
         e for e in events if e["type"] == "permission_request"
     ], "an unlisted grant must not approve silently"
     assert _answer(events) == "approved=False"
+
+
+class TestMcpScopeStaysInTheChat:
+    """A connector's tool is allowed for this chat, never kept for every chat."""
+
+    def test_everywhere_is_refused_and_sends_nothing(self, app_client):
+        client, _, sid = app_client
+        proxy = _Proxy()
+        handler = _parked(sid, proxy, scope="mcp:tide:tide_height")
+
+        r = client.post(
+            "/api/chat/confirm-tool",
+            json={
+                "session_id": sid,
+                "approved": True,
+                "always": True,
+                "everywhere": True,
+                "confirm_id": "c-1",
+            },
+        )
+
+        assert r.status_code == 409
+        assert "this chat only" in r.json()["detail"]
+        assert proxy.decisions == []
+        assert handler.relay_confirmation_pending()
+
+    def test_this_chat_still_gets_the_always_answer(self, app_client):
+        client, _, sid = app_client
+        proxy = _Proxy()
+        _parked(sid, proxy, scope="mcp:tide:tide_height")
+
+        r = client.post(
+            "/api/chat/confirm-tool",
+            json={
+                "session_id": sid,
+                "approved": True,
+                "always": True,
+                "confirm_id": "c-1",
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        assert proxy.decisions == [("r1", "always", "c-1")]

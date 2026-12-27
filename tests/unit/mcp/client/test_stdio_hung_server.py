@@ -13,6 +13,7 @@ import sys
 import textwrap
 import threading
 import time
+import timeit
 
 import pytest
 
@@ -1707,9 +1708,8 @@ def test_redaction_stays_linear_on_long_non_ascii_secrets():
     ]
     for secret, text in cases:
         t = StdioTransport(sys.executable, args=["--api-key", secret])
-        started = time.perf_counter()
-        t.redact(text)
-        took = time.perf_counter() - started
+        # Best of three: a busy runner slows one try, backtracking slows them all.
+        took = min(timeit.repeat(lambda: t.redact(text), number=1, repeat=3))
         assert took < 0.25, f"{took:.2f}s for a {len(secret)}-character secret"
 
 
@@ -1967,6 +1967,21 @@ def test_ordinary_escapes_beside_a_secret_shape_stay(tmp_path):
     t = StdioTransport(sys.executable, args=["--api-key", "Zq9v&Ke7wP2"])
     text = "a \\u0026 b \\/ c \\t d Zq9v and Ke7wP2 apart"
     assert t.redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "url, secret",
+    [
+        ("postgres://app:hunter@2@db/x", "hunter@2"),
+        ("postgres://app:p?ssw0rd9@db/x", "p?ssw0rd9"),
+        ("postgres://app:p#ssw0rd9@db/x", "p#ssw0rd9"),
+    ],
+)
+def test_launch_url_password_with_special_chars_is_redacted(url, secret):
+    t = StdioTransport(sys.executable, args=["--url", url])
+    redacted = t.redact(f"connecting to {url}")
+    assert secret not in redacted
+    assert "db/x" in redacted
 
 
 def test_a_stderr_line_with_no_end_does_not_grow_memory(tmp_path):

@@ -81,7 +81,7 @@ static std::string listToolNames(const gaia::ToolRegistry& tools) {
 // Returns the first matching tool name, or empty string if none found.
 static std::string findShellTool(const gaia::ToolRegistry& tools) {
     // Try exact-case-insensitive match for the canonical name first
-    std::string resolved = tools.resolveName("mcp_windows_Shell");
+    std::string resolved = tools.resolveName("mcp_windows_PowerShell");
     if (!resolved.empty()) return resolved;
 
     // Fallback: scan all tools for shell/command-related substrings

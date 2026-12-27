@@ -6,7 +6,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationsSettings, daysPhrase, everyPhrase } from '../AutomationsSettings';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { translator } from '../../../i18n/useT';
 import { REMOVE_UNDO_MS } from '../../../utils/undo';
@@ -49,7 +48,6 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ locale: 'en', settingsSection: null });
 });
 
@@ -78,6 +76,21 @@ describe('AutomationsSettings', () => {
         expect(within(card).getByText('Weekdays at 8:00 AM')).toBeTruthy();
         expect(within(card).queryByText('Every day')).toBeNull();
         expect(card.textContent).not.toMatch(/Days:/);
+    });
+
+    it('shows no made-up date or time when the next run could not be read', async () => {
+        const broken = { ...DIGEST, next_at: 0, paused: true, quiet: '' };
+        routes = { 'GET /automations': () => ({ body: { automations: [
+            { ...broken, id: 'once', name: 'Call Sam', kind: 'reminder', every_seconds: 0 },
+            { ...broken, id: 'days', name: 'Tech news', days: 'mon,tue,wed,thu,fri' },
+            { ...broken, id: 'next', name: 'Main CI', paused: false },
+        ] } }) };
+        render(<AutomationsSettings />);
+        await screen.findByText('Call Sam');
+        const when = (name: string) => screen.getByText(name).closest('li')!.querySelector('.automation-when')!.textContent;
+        expect(when('Call Sam')).toBe('');
+        expect(when('Tech news')).toBe('Every day on weekdays');
+        expect(when('Main CI')).toBe('Every day');
     });
 
     it('leads to Messaging, where Discord is connected', async () => {
@@ -243,7 +256,6 @@ describe('AutomationsSettings', () => {
     });
 
     it('keeps the ask in chat hint in the pane intro on gaiacpp', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/To add one or change what it does, ask GAIA in chat/)).toBeTruthy();
@@ -270,7 +282,6 @@ describe('AutomationsSettings', () => {
     });
 
     it('shows the chat-creation hints with no unavailable notice on gaiacpp', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/Ask GAIA in chat/)).toBeTruthy();
@@ -278,7 +289,6 @@ describe('AutomationsSettings', () => {
     });
 
     it('renders the Arabic chat-creation hints with no unavailable notice on gaiacpp', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         useChatStore.setState({ locale: 'ar' });
         routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);

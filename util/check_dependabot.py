@@ -7,9 +7,11 @@ Per #1157, every ecosystem entry MUST be live (open-pull-requests-limit != 0) an
 npm entry MUST have a `groups:` stanza (without grouping, removing limit:0 produces
 one PR per outdated package and floods the queue).
 
-Per #3525, every tracked npm lockfile and Go module MUST have a matching entry, or
-sit in EXCLUDED with a reason. Validating only the entries that exist is how the
-published TUI, both hub npm packages, the website and the workers went unwatched.
+Per #3525, every tracked npm lockfile, Go module, and exact `Dockerfile` MUST
+have a matching entry, or sit in EXCLUDED with a reason. Suffixed files such as
+`Dockerfile.build` or test fixtures are outside this check. Validating only the
+entries that exist is how the published TUI, both hub npm packages, the
+website, the workers, and the Docker base images went unwatched.
 
 Runs as part of `python util/lint.py --all`. Run directly with
 `python util/check_dependabot.py`.
@@ -30,7 +32,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = REPO_ROOT / ".github" / "dependabot.yml"
 
 # Manifest file name -> the Dependabot ecosystem that must watch its directory.
-MANIFEST_ECOSYSTEMS = {"package-lock.json": "npm", "go.mod": "gomod"}
+MANIFEST_ECOSYSTEMS = {
+    "package-lock.json": "npm",
+    "go.mod": "gomod",
+    "Dockerfile": "docker",
+}
 
 # Directories deliberately left unwatched. Every entry needs a reason; deleting a
 # lockfile's entry from dependabot.yml without adding it here fails the check.

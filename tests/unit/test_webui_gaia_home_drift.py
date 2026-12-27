@@ -82,7 +82,7 @@ def test_helper_matches_python(node, mock_home, monkeypatch, env):
         env=dict(os.environ),
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=True,
     )
     js = {key: Path(value) for key, value in json.loads(out.stdout).items()}

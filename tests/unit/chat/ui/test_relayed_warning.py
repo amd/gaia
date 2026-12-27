@@ -16,7 +16,7 @@ from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
 
-from .test_empty_answer_tail import _run, runtime  # noqa: F401  (fixture)
+from .test_empty_answer_tail import _run
 
 _NOTICE = "MCP servers not loaded: weatherbox. Loading them failed: bad JSON"
 
@@ -90,7 +90,7 @@ def test_a_relayed_reasoning_count_reads_as_the_python_engine_says_it():
 
 
 @pytest.mark.asyncio
-async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
+async def test_a_warning_is_saved_with_the_turns_steps(chat_runtime):
     """A short turn ends in seconds; the warning must still be there on reopening."""
     warning = {
         "type": "status",
@@ -103,9 +103,9 @@ async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
     result = {"type": "tool_result", "title": "Found 2 files", "success": True}
     progress = {"type": "status", "status": "working", "message": "Reading"}
 
-    sid, _events = await _run(runtime, [warning, progress, tool, result])
+    sid, _events = await _run(chat_runtime, [warning, progress, tool, result])
 
-    steps = runtime.get_messages(sid)[-1]["agent_steps"]
+    steps = chat_runtime.get_messages(sid)[-1]["agent_steps"]
     assert [(s["type"], s["label"], s.get("success")) for s in steps] == [
         ("status", _NOTICE, False),
         ("tool", "Using search_file", True),

@@ -87,6 +87,7 @@ class DeliveryMarked(WireModel):
 
 def _row(item: store.Automation) -> Dict[str, Any]:
     """Raw values; the app words and formats them in the user's language."""
+    item = store.readable(item)
     return {
         "id": item.id,
         "name": item.name,

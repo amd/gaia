@@ -72,9 +72,11 @@ The server exposes one model, `gaia` — the flagship agent. Capability that use
     uv pip install -e ".[api]"
     ```
 
-    Installs FastAPI and Uvicorn required for the API server. The `gaia` the
-    GAIA installer ships can't run it: it runs the agent as a separate
-    program, so `gaia api start` says so and exits.
+    This installs FastAPI and Uvicorn. The HTTP server runs the flagship in
+    a fresh `gaiacpp` process for each completion. Install the engine with
+    `gaia agent-program download`. If you installed GAIA from a wheel or
+    with a GAIA installer, `gaia api start` exits before opening the port
+    when the engine is missing or incompatible.
   </Card>
 
   <Card title="Lemonade Server" icon="server">
@@ -354,7 +356,7 @@ Register additional agents in `AGENT_MODELS` ([`src/gaia/api/agent_registry.py`]
 | Issue | Solution |
 |-------|----------|
 | "Model not found" | Confirm the model id is registered in `AGENT_MODELS` — `GET /v1/models` lists what's actually available |
-| "Agent processing failed" | Check the model server with `gaia daemon status`; start it with `gaia daemon start` |
+| HTTP 500 with `server_error` | The agent failed before it replied; the terminal running `gaia api` shows the cause. Check the model server with `gaia daemon status`; start it with `gaia daemon start` |
 | "Port already in use" | Stop existing server or use `--port` flag |
 | Streaming not working | Ensure `"stream": true` in request |
 

@@ -124,9 +124,10 @@ Being plain about this is part of being dependable:
   not in a patch to an old one.
 - **`main` is not a release.** Pull requests are tested before they merge, but only
   tagged stable releases pass the gate above.
-- **The default agent has fewer features.** The native `gaiacpp` harness, the
-  default agent program, has fewer features than the Python agent (`gaiapy`),
-  which stays one switch away. See [The two harnesses](/reference/harnesses).
+- **The agent requires a native build.** The desktop app, terminal UI, CLI and
+  Python client all use `gaiacpp`. A saved `gaiapy` choice resolves to the same
+  executable. See [upgrade instructions](/reference/harnesses#upgrading-an-existing-installation)
+  and [migration limits](/reference/harnesses#migration-limits).
 
 ## Supported platforms
 

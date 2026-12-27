@@ -1,4 +1,4 @@
-"""Pin the bridge's wire literals against the real ``gaiapy.stdio``.
+"""Pin the bridge's wire literals against the real ``gaia_reference.stdio``.
 
 The bridge keeps the protocol constants as its own literals rather than
 importing them, because core must not depend on a hub wheel. That is the right
@@ -14,14 +14,44 @@ Skipped only when the flagship agent package is not installed; the conftest
 redirects an existing install to this checkout but will not create one.
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 from gaia.messaging import bridge
 
 stdio = pytest.importorskip(
-    "gaiapy.stdio",
+    "gaia_reference.stdio",
     reason="the flagship agent package is not installed in this environment",
 )
+
+
+WIRE = json.loads(
+    (
+        Path(__file__).parents[2] / "fixtures" / "stdio" / "gaia_stdio_wire.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+def test_the_bridge_speaks_the_wire_both_agents_are_tested_against():
+    """gaiacpp's own tests hold it to this fixture, so this pins the bridge to it."""
+    stdin = WIRE["stdin"]
+    assert bridge.QUERY_KEY == stdin["query_key"]
+    assert bridge.CONTROL_KEY == stdin["control_key"]
+    assert {
+        bridge.CONTROL_TOOL_DECISION,
+        bridge.CONTROL_CANCEL,
+        bridge.CONTROL_CLEAR_HISTORY,
+    } <= set(stdin["control_verbs"])
+    assert bridge.VALID_DECISIONS <= set(stdin["decisions"])
+    assert bridge.SURFACE_ENV == stdin["surface_env"]
+    assert bridge.MESSAGING_SURFACE in stdin["surfaces"]
+    assert {bridge.NEEDS_CONFIRMATION, *bridge.TERMINAL_EVENTS} <= set(WIRE["events"])
+
+
+def test_the_fixture_names_the_front_ends_the_python_agent_serves():
+    assert set(WIRE["stdin"]["surfaces"]) == stdio.STDIO_SURFACES
 
 
 def test_control_key_matches():

@@ -38,6 +38,8 @@ import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
 import type { AwaitingUser, Session } from '../types';
 import type { MessageKey } from '../i18n/registry';
+import { StatusEyes } from './StatusEyes';
+import { isIndexing } from '../utils/documentLibrary.core';
 import { getT, useT } from '../i18n/useT';
 import { CHAT_ICONS, type ChatHue, type ChatIconName } from '../utils/chatIcons';
 import type { SessionSearchResult } from '../types/api.gen';
@@ -46,7 +48,10 @@ import { prefetchOnPointer } from '../services/messagePrefetch';
 import './Sidebar.css';
 import { markStrayDirection } from './CalendarApproval';
 
+export type ChatListState = 'loading' | 'ready' | 'retrying';
+
 interface SidebarProps {
+    chatListState?: ChatListState;
     onNewChat: () => void;
     onMobileAccess?: () => void;
     tunnelActive?: boolean;
@@ -349,7 +354,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     );
 });
 
-export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
+export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
     // Shown whenever paired devices can reach this PC, so the open port is never a secret.
     const devicesListening = useDeviceStore((s) => s.available === true && s.status?.listening === true);
     const t = useT();
@@ -379,6 +384,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const showMemory = useChatStore((s) => s.showMemoryDashboard);
     const showUsage = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
+    const showDocuments = useChatStore((s) => s.showDocLibrary);
     const unread = useNotificationStore(selectUnreadCount);
     const showNotifications = useNotificationStore((s) => s.showPanel);
     const setShowNotifications = useNotificationStore((s) => s.setShowPanel);
@@ -745,12 +751,14 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const pane = useSidebarWidth(collapse);
     const resizable = !phone && !isCollapsed;
 
+    const readingDocs = useChatStore((s) => s.documents.some((d) => isIndexing(d.indexing_status)));
+
     const nav = [
         { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
         { key: 'usage', hue: 'teal', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
         { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
         { key: 'connectors', hue: 'moss', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
-        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
+        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, atWork: readingDocs ? t('docs.indexingLabel') : undefined, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
@@ -802,7 +810,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     </label>
                 )}
                 <p className="sb-sr-only" role="status" aria-live="polite">
-                    {q && !pending
+                    {q && !pending && chatListState === 'ready'
                         ? results.length === 0
                             ? t('sidebar.noMatch')
                             : t.plural('sidebar.matchCount', results.length)
@@ -812,18 +820,21 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                 </button>
-                {nav.map(({ key, hue, label, icon: Icon, on, onClick }) => (
+                {nav.map(({ key, hue, label, icon: Icon, atWork, on, onClick }) => (
                     <button
                         key={key}
                         type="button"
                         className={`sb-nav-item${on ? ' is-active' : ''}`}
                         onClick={onClick}
                         aria-current={on ? 'page' : undefined}
-                        aria-label={label}
-                        title={isCollapsed ? label : undefined}
+                        aria-label={atWork ? t.hint(label, atWork) : label}
+                        title={atWork ? t.hint(label, atWork) : isCollapsed ? label : undefined}
                     >
-                        <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />
-                        {!isCollapsed && <span>{label}</span>}
+                        {atWork && isCollapsed
+                            ? <StatusEyes act="read" />
+                            : <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />}
+                        {!isCollapsed && <span className="sb-nav-label">{label}</span>}
+                        {atWork && !isCollapsed && <StatusEyes act="read" />}
                     </button>
                 ))}
             </div>
@@ -833,7 +844,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             )}
             {!isCollapsed && (
                 <nav className="sb-list" id="sb-chat-list" aria-label={t('sidebar.recent')}>
-                    {groups.length === 0 && (
+                    {chatListState !== 'ready' && (
+                        <p className="sb-empty" role="status">{t(chatListState === 'loading' ? 'app.loading' : 'sidebar.retrying')}</p>
+                    )}
+                    {chatListState === 'ready' && groups.length === 0 && (
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => (
@@ -848,8 +862,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                     <SessionRow
                                         key={s.id}
                                         session={s}
-                                        // Memory and Usage replace the chat on screen, so their row is the one selected.
-                                        active={s.id === currentSessionId && !showMemory && !showUsage}
+                                        // One row is selected: the page or dialog over the chat, else the chat.
+                                        active={s.id === currentSessionId && !nav.some((n) => n.on)}
                                         phone={phone}
                                         moved={s.id === movedId}
                                         focusPin={s.id === pinFocusId}

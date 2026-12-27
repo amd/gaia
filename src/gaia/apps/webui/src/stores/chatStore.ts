@@ -398,7 +398,7 @@ interface ChatState {
     draftPermissionMode: PermissionMode;
     /** The user picked the draft mode on the chip; the configured default no longer moves it. */
     draftPermissionModeChosen: boolean;
-    /** The mode a new chat starts in: `full_access` in config, else ask. */
+    /** The mode a new chat starts in: `full_access` in config, else `ask_mode`, else auto. */
     defaultPermissionMode: PermissionMode;
     /** The backend has answered with the configured default; until then it is a guess. */
     defaultPermissionModeKnown: boolean;
@@ -866,9 +866,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showMemoryDashboard: false,
     showUsageDashboard: false,
     showSchedules: false,
-    draftPermissionMode: 'ask',
+    draftPermissionMode: 'auto',
     draftPermissionModeChosen: false,
-    defaultPermissionMode: 'ask',
+    defaultPermissionMode: 'auto',
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,

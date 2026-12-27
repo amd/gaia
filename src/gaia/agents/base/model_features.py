@@ -109,26 +109,36 @@ def tier_override() -> Tuple[str, bool]:
     from gaia.config import GaiaConfig
 
     saved = GaiaConfig.load().feature_tier
-    # A saved tier is a developer's experiment: it applies only in developer mode.
     if saved is None or not developer_mode.is_requested():
         return "", False
+    return saved_tier(saved), False
+
+
+def saved_tier(saved: str) -> str:
+    """Validate the selected profile's tier after checking developer mode."""
     if saved not in TIERS:
         raise ValueError(
             f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is {saved!r}, not a feature "
             f"tier; set it to one of {sorted(TIERS)} in Settings › Advanced, or "
             "remove it to follow the model."
         )
-    return saved, False
+    return saved
+
+
+def tier_for_model(model_id: Optional[str]) -> str:
+    """The tier *model_id* runs on: the forced one, else the model's; unlisted is full."""
+    from gaia.llm.lemonade_client import find_model_requirement
+
+    tier, _locked = tier_override()
+    if tier:
+        return tier
+    requirement = find_model_requirement(model_id) if model_id else None
+    return requirement.feature_tier if requirement else "full"
 
 
 def features_for_model(model_id: Optional[str]) -> ModelFeatures:
     """The features *model_id* gets; a model GAIA does not list gets them all."""
-    from gaia.llm.lemonade_client import find_model_requirement
-
-    tier, _locked = tier_override()
-    if not tier:
-        requirement = find_model_requirement(model_id) if model_id else None
-        tier = requirement.feature_tier if requirement else "full"
+    tier = tier_for_model(model_id)
     try:
         return TIERS[tier]
     except KeyError as e:
