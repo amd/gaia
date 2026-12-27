@@ -5637,7 +5637,7 @@ constexpr SectionEntry kSections[] = {
          "| Mode | What asks first |\n"
          "|---|---|\n"
          "| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
-         "| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in, and a starter skill's new files such as a deck, run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
+         "| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in, and a starter skill's new files such as a deck, run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, a project's `mcp_servers.json`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
          "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
          "| `full access` | Skips most tool prompts. A local `gaiacpp` session still asks about outside locations and commands it cannot check. Deletes run only in this mode. |\n"
          "\n"

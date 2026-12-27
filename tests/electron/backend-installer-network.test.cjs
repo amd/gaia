@@ -223,3 +223,46 @@ describeTls("_checkOneHost through an HTTP CONNECT proxy", () => {
     expect(result.status).toBe(200);
   });
 });
+
+// ── invalid proxy redaction ──────────────────────────────────────────────────
+describe("_checkOneHost invalid proxy redaction", () => {
+  test.each([
+    ["http://alice:p@ssword@bad host:8080", ["alice", "p@ssword", "ssword"]],
+    ["http://alice@corp.com:s3cr3tPw9@bad host:8080", ["alice", "corp.com", "s3cr3tPw9"]],
+    ["http://alice:p#ssw0rd9@bad host:8080", ["alice", "p#ssw0rd9", "ssw0rd9"]],
+    ["http://alice:p?ssw0rd9@bad host:8080", ["alice", "p?ssw0rd9", "ssw0rd9"]],
+    ["http://alice:has space@bad host:8080", ["alice", "has space", "space"]],
+    ["://alice:p@ssword@bad host:8080", ["alice", "p@ssword", "ssword"]],
+  ])("masks full userinfo when proxy URL fails to parse: %s", async (proxy, leaks) => {
+    process.env.HTTPS_PROXY = proxy;
+    const result = await _checkOneHost("https://example.com/");
+    expect(result.ok).toBe(false);
+    expect(result.kind).toBe("connectivity");
+    expect(result.message).toContain("***@bad host:8080");
+    for (const part of leaks) {
+      expect(result.message).not.toContain(part);
+    }
+  });
+
+  test("leaves an invalid proxy URL without credentials unchanged", async () => {
+    process.env.HTTPS_PROXY = "http://bad host:8080";
+    const result = await _checkOneHost("https://example.com/");
+    expect(result.ok).toBe(false);
+    expect(result.kind).toBe("connectivity");
+    expect(result.message).toContain('invalid proxy URL "http://bad host:8080"');
+  });
+
+  test.each([
+    ["http://alice:100%zz@127.0.0.1:9", ["alice", "100%zz"]],
+    ["http://al%zz:s3cr3tPw9@127.0.0.1:9", ["al%zz", "s3cr3tPw9"]],
+  ])("returns a credential-free warning on malformed percent-encoding: %s", async (proxy, leaks) => {
+    process.env.HTTPS_PROXY = proxy;
+    const result = await _checkOneHost("https://example.com/");
+    expect(result.ok).toBe(false);
+    expect(result.kind).toBe("connectivity");
+    expect(result.message).toContain("proxy credentials are not valid percent-encoding");
+    for (const part of leaks) {
+      expect(result.message).not.toContain(part);
+    }
+  });
+});
