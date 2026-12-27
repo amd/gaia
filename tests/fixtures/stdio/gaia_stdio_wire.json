@@ -74,6 +74,7 @@
     "final": {
       "native_extension": ["status", "stop_reason"],
       "fields": ["answer", "usage", "context", "context_error"],
+      "stdio_extension": ["failed", "provider_error"],
       "not_sent_over_stdio": ["context", "context_error"]
     },
     "error": { "fields": ["detail", "status", "source"], "not_sent_over_stdio": ["source"] },

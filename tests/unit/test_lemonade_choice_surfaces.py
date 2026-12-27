@@ -415,17 +415,62 @@ class TestInit:
         with pytest.raises(ValueError, match="Choose one"):
             InitCommand(lemonade_url=USER_URL, gaia_lemonade=True)
 
-    def test_init_does_not_clobber_the_users_server(self):
-        """No unload and no saved per-model options on someone else's server."""
+    @pytest.mark.parametrize(
+        "resident,window,per_request",
+        [
+            (False, 65536, None),
+            (False, 32768, None),
+            (True, 32768, None),
+            (True, 65536, 32768),
+            (True, 65536, 8192),
+            (True, 65536, 4096),
+        ],
+    )
+    def test_init_does_not_clobber_the_users_server(
+        self, monkeypatch, resident, window, per_request
+    ):
+        """Only a missing model needs a load, and it must not save options."""
+        from gaia.installer.init_command import WindowTooSmall
+
         _save(lemonade_mode="external", lemonade_base_url=USER_URL)
+        monkeypatch.setenv("GAIA_CTX_SIZE", "65536")
+        model = "Gemma-4-E4B-it-GGUF"
         cmd = self._cmd(yes=True)
         cmd.profile = "chat"
         client = mock.Mock()
-        client.check_model_loaded.return_value = True
-        client.list_models.return_value = {"data": []}
-        cmd._test_model_inference(client, "Gemma-4-E4B-it-GGUF")
+        client.check_model_loaded.return_value = resident
+        entry = {"model_name": model, "recipe_options": {"ctx_size": window}}
+        if per_request:
+            entry["parallel"] = {
+                "requests": window // per_request,
+                "context_tokens": per_request,
+            }
+        client.health_check.return_value = {"all_models_loaded": [entry]}
+        client.chat_completions.return_value = {
+            "choices": [{"message": {"content": "ok"}}]
+        }
+        ok, error = cmd._test_model_inference(client, model)
+        available = per_request or window
+        if (not resident and window < 65536) or available < 8192:
+            assert not ok and isinstance(error, WindowTooSmall)
+            client.chat_completions.assert_not_called()
+        else:
+            assert ok and error is None
+            client.chat_completions.assert_called_once()
+            assert cmd._ctx_verified == available
+            if available < 65536:
+                assert f"{available}-token window" in cmd._ctx_warning
         client.unload_model.assert_not_called()
-        assert client.load_model.call_args.kwargs["save_options"] is False
+        if resident:
+            client.load_model.assert_not_called()
+        else:
+            client.load_model.assert_called_once_with(
+                model,
+                auto_download=False,
+                prompt=False,
+                ctx_size=65536,
+                save_options=False,
+            )
 
 
 # ---------------------------------------------------------------------------

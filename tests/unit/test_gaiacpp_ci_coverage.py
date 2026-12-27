@@ -541,6 +541,20 @@ def test_electron_tracks_the_shared_harness_modes(event):
 # ── the terminal UI ──
 
 
+def test_tui_coverage_reports_drops_before_merge_and_enforces_only_on_main():
+    job = _job("build_tui.yml", "coverage")
+    index = _running(job, "util/coverage_ratchet.py check")
+    assert _running(job, "make cover 2>&1") < index
+    check = job["steps"][index]
+    # The area comparison used to run only after merging a PR.
+    assert "if" not in check
+    assert check["env"]["ENFORCE"] == (
+        "${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}"
+    )
+    assert 'if [ "$ENFORCE" != true ]; then mode=(--report-only)' in check["run"]
+    assert '"${mode[@]}"' in check["run"]
+
+
 def test_the_tui_tests_run_the_real_gaiacpp_on_every_os():
     job = _job("build_tui.yml", "test")
     assert _matrix_values(job, "os") == {

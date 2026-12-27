@@ -122,7 +122,8 @@ jobs:
         uses: ./.github/actions/setup-venv
         with:
           python-version: '3.12'
-          install-package: '.[dev,api]'
+          # This job exercises the checkout without installing a packaged native agent.
+          install-package: '-e .[dev,api]'
 
       - name: Install additional test dependencies
         shell: powershell
