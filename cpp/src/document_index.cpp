@@ -1523,10 +1523,29 @@ class WordElements {
         return resolve(tag.fullName);
     }
 
+    // A note and its reference use the Word namespace's decimal id. Other
+    // attributes named id may belong to extensions. Separators are not notes.
+    std::string noteId(const XmlTag& tag) const {
+        size_t pos = 0;
+        std::string_view name, value;
+        std::string id;
+        while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+            if (resolve(name) != WordTag::Word) continue;
+            if (detail::endsWith(name, ":type") && decodeXmlEntities(value) != "normal") return {};
+            if (detail::endsWith(name, ":id")) id = detail::trim(decodeXmlEntities(value));
+        }
+        if (id.empty()) return {};
+        const size_t digits = id.front() == '-' || id.front() == '+' ? 1 : 0;
+        if (id.size() == digits || id.find_first_not_of("0123456789", digits) != std::string::npos) return {};
+        const size_t first = id.find_first_not_of('0', digits);
+        if (first == std::string::npos) return "0";
+        return (id.front() == '-' ? "-" : "") + id.substr(first);
+    }
+
 public:
     explicit WordElements(std::string_view root) : root_(root) {}
 
-    WordTag read(const XmlTag& tag, std::string* mathValue = nullptr) {
+    WordTag read(const XmlTag& tag, std::string* mathValue = nullptr, std::string* id = nullptr) {
         if (tag.closing) {
             if (open_.empty() || open_.back().name != tag.fullName)
                 throw std::runtime_error("Unmatched closing tag in Word document.");
@@ -1560,6 +1579,12 @@ public:
                     *mathValue = decodeXmlEntities(value);
             }
         }
+        // A self-closing reference can declare its own prefix.
+        if (visible == WordTag::Word && id &&
+            (tag.local == "footnote" || tag.local == "endnote" ||
+             tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
+            *id = noteId(tag);
+        }
         if (tag.selfClosing) aliases_.resize(before);
         else open_.push_back({tag.fullName, before, visible, hidden});
         if (deletion) return deletedRow ? WordTag::DeletedRow : WordTag::Deletion;
@@ -1574,19 +1599,10 @@ struct WordNotes {
     std::map<std::string, std::string> text;     // by kind and id, "footnote 2"; emptied once read
     std::map<std::string, std::string> problem;  // by kind: why a note is not in `text`
 
-    static std::string key(std::string_view kind, const XmlTag& tag) {
-        size_t pos = 0;
-        std::string_view name, value;
-        while (nextXmlAttribute(tag.attrs, pos, name, value)) {
-            if (name.substr(name.find(':') + 1) == "id") return std::string(kind) + " " + decodeXmlEntities(value);
-        }
-        return std::string(kind);
-    }
-
     // The line for one reference. Each note is read once, however often a crafted file refers to it.
-    std::string take(const std::string& kind, const XmlTag& reference) {
+    std::string take(const std::string& kind, const std::string& id) {
         const std::string label = kind == "footnote" ? "Footnote: " : "Endnote: ";
-        const auto found = text.find(key(kind, reference));
+        const auto found = text.find(kind + " " + id);
         if (found == text.end()) return label + "[not readable: " + problem[kind] + "]";
         const std::string note = std::exchange(found->second, {});
         return note.empty() ? "" : label + note;
@@ -1613,13 +1629,16 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
-        std::string mathValue;
-        const auto kind = elements.read(tag, &mathValue);
+        std::string mathValue, noteId;
+        const auto kind = elements.read(tag, &mathValue, &noteId);
         if (kind == WordTag::DeletedRow && blocks.back().kind == "tr") blocks.back().deleted = true;
         if (kind == WordTag::Deletion) equation.deleted();
         if (kind == WordTag::Word && (tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
             if (tag.closing || root != "document" || blocks.back().kind != "p") continue;
-            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", tag);
+            // A tracked deletion marks the row, not its contents. Leave the
+            // note for its first visible reference, including in a nested cell.
+            if (std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.deleted; })) continue;
+            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", noteId);
             budget.parsed(line.size());
             if (!line.empty()) blocks.back().notes.push_back(std::move(line));
             continue;
@@ -1643,7 +1662,8 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
                 blocks.push_back({tag.local, {}});
-                if (note) blocks.back().noteKey = WordNotes::key(tag.local, tag);
+                if (note && !noteId.empty() && tag.local == root.substr(0, root.size() - 1))
+                    blocks.back().noteKey = std::string(tag.local) + " " + noteId;
                 if (!tag.selfClosing) continue;
             }
             if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
@@ -1652,11 +1672,14 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             auto& parent = blocks.back();
             budget.parsed(part.text.size());
             if (note) {
+                if (part.noteKey.empty()) continue;
                 // On one line, so that it stays apart from the text and in its table row.
                 std::istringstream words(part.text);
                 std::string line;
                 for (std::string word; words >> word;) line += (line.empty() ? "" : " ") + word;
-                notes.text[part.noteKey] = std::move(line);
+                budget.parsed(sizeof(decltype(notes.text)::value_type) + part.noteKey.size());
+                const auto inserted = notes.text.emplace(std::move(part.noteKey), std::move(line));
+                if (!inserted.second) inserted.first->second = "[not readable: more than one note has this id]";
             } else if (part.kind == "tc") {
                 if (parent.kind != "tr") invalid();
                 if (parent.hasCell) parent.text += " | ";
@@ -1713,8 +1736,10 @@ WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::s
             const std::string relsEntry = zip.resolve("word/_rels/document.xml.rels");
             if (relsEntry.empty()) continue;
             const auto rels = parseRelationships(zip.readEntry(relsEntry), "word/");
+            const auto transitional = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + kind + "s";
+            const auto strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/" + kind + "s";
             const auto rel = std::find_if(rels.begin(), rels.end(), [&](const OoxmlRel& r) {
-                return detail::endsWith(r.type, "/" + kind + "s");
+                return r.type == transitional || r.type == strict;
             });
             const std::string entry = rel == rels.end() ? "" : zip.resolve(rel->target);
             if (entry.empty()) continue;

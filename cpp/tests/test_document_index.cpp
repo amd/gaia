@@ -2252,6 +2252,63 @@ TEST(DocxTextTest, ADeletedNoteIsNotRead) {
               "Kept.");
 }
 
+TEST(DocxTextTest, ADeletedRowLeavesItsNotesForTheLiveReferences) {
+    TempDir d;
+    const std::string old = "<w:tr><w:trPr><w:del w:id='8' w:author='me'/></w:trPr>" +
+                            wordCell(wordRun("Old") + noteRef("footnote", 1) + noteRef("endnote", 1)) + "</w:tr>";
+    const std::string live = "<w:tr>" + wordCell(wordRun("Dose")) +
+                             wordCell("<m:oMath>" + mathRun("x=2") + "</m:oMath>" + noteRef("footnote", 1)) +
+                             wordCell(wordRun("Daily")) + "</w:tr>";
+    const auto body = "<w:tbl>" + old + live + "</w:tbl><w:p>" + wordRun("Source.") + noteRef("endnote", 1) + "</w:p>";
+    EXPECT_EQ(docxNotesText(d, body, {wordRun("With food.")}, {wordRun("Chart.")}),
+              "Dose | x=2 Footnote: With food. | Daily\nSource.\nEndnote: Chart.");
+}
+
+TEST(DocxTextTest, NotesAndReferencesUseTheWordIdInScope) {
+    TempDir d;
+    const std::string body =
+        "<w:p><w:r><w:t>Rent.</w:t><w:footnoteReference xmlns:x='urn:metadata' x:id='2' "
+        "xmlns:n='http://schemas.openxmlformats.org/wordprocessingml/2006/main' n:id='007'/></w:r></w:p>";
+    const std::string notes =
+        "<w:footnotes xmlns:x='urn:metadata'><w:footnote x:id='3' w:id='7' w:type='normal'><w:p>" +
+        wordRun("Due Monday.") + "</w:p></w:footnote><w:footnote w:id='2'><w:p>" + wordRun("Other.") +
+        "</w:p></w:footnote></w:footnotes>";
+    EXPECT_EQ(docxZipText(d, buildStoredZip(docxWithNotes(body, notes, ""))), "Rent.\nFootnote: Due Monday.");
+}
+
+TEST(DocxTextTest, OnlyAnUnambiguousNoteOfTheRightKindIsRead) {
+    TempDir d;
+    const auto body = "<w:p>" + wordRun("Terms.") + noteRef("footnote", 1) + noteRef("footnote", 2) +
+                      noteRef("endnote", 1) + "</w:p>";
+    const auto part = [](const std::string& attrs, const std::string& text) {
+        return "<w:footnote " + attrs + "><w:p>" + wordRun(text) + "</w:p></w:footnote>";
+    };
+    const std::string notes = "<w:footnotes>" + part("w:id='1'", "Old.") + part("w:id='01'", "New.") +
+                              part("w:id='2'", "Kept.") + part("w:id='2' w:type='separator'", "Separator.") +
+                              "<w:endnote w:id='1'><w:p>" + wordRun("Wrong part.") + "</w:p></w:endnote></w:footnotes>";
+    const auto entries = docxWithNotes(body, notes, notesPart("endnote", {wordRun("Source.")}));
+    EXPECT_EQ(docxZipText(d, buildStoredZip(entries)),
+              "Terms.\nFootnote: [not readable: more than one note has this id]\nFootnote: Kept.\nEndnote: Source.");
+}
+
+TEST(DocxTextTest, AStrictNotesRelationshipCanPointToAnotherFolder) {
+    TempDir d;
+    const ZipEntries entries = {
+        {"word/document.xml",
+         "<d:document xmlns:d='http://purl.oclc.org/ooxml/wordprocessingml/main'><d:body><d:p>"
+         "<d:r><d:t>Fee.</d:t></d:r><d:r><d:footnoteReference d:id='0'/></d:r></d:p></d:body></d:document>"},
+        {"word/_rels/document.xml.rels",
+         "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+         "<Relationship Id='extension' Type='urn:other/footnotes' Target='notes1.xml'/>"
+         "<Relationship Id='notes' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/footnotes' "
+         "Target='../notes/terms.xml'/></Relationships>"},
+        {"word/notes1.xml", "<other/>"},
+        {"notes/terms.xml",
+         "<n:footnotes xmlns:n='http://purl.oclc.org/ooxml/wordprocessingml/main'><n:footnote n:id='0'>"
+         "<n:p><n:r><n:t>120 euros.</n:t></n:r></n:p></n:footnote></n:footnotes>"}};
+    EXPECT_EQ(docxZipText(d, buildStoredZip(entries)), "Fee.\nFootnote: 120 euros.");
+}
+
 TEST(DocxTextTest, NotesThatReferToEachOtherAreReadOnce) {
     TempDir d;
     EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Body") + noteRef("footnote", 1) + noteRef("footnote", 1) + "</w:p>",
