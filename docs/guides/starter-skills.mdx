@@ -29,9 +29,9 @@ per skill, alongside `hub/agents/` and `hub/components/`.
 takes precedence over one in `~/.gaia/skills/`. The native engine (`gaiacpp`)
 also uses the `gaia-voice` instructions.
 
-Only the standalone Python agent (`gaiapy`) bundles `gaia-harness-engineering`
-and `document-extract`. For a [document inventory](/guides/document-extraction)
-on `gaiacpp`, ask for every item directly.
+For a [document inventory](/guides/document-extraction), ask GAIA to read
+the whole file and list every occurrence with a short quote. The Python
+client (`gaiapy`) uses the same engine and starter skills as the apps.
 
 ## Find and install skills from the hub
 
@@ -144,16 +144,10 @@ The native agent looks up an installed skill and updates the session prompt.
 A disabled or unknown skill raises an error. Unloading a skill removes it from
 the prompt. Skills required by the current role stay loaded.
 
-On most agents a loaded body then renders in the prompt on every turn. The
-flagship `gaia` agent is the exception: it selects per turn which loaded
-bodies are relevant, and collapses the rest to a one-line menu entry — see
-[the skill spec](/spec/agent-skills) for the mechanics.
-
-`GaiaAgent` is the agent to target for this pack: its default config turns on
-the web, RAG, scratchpad, memory, file, and shell tools these skills consume. A
-skill loaded into a narrower agent, or into a `ChatAgent` with `enable_browser`
-and `enable_scratchpad` left at their default of off, still loads, but any tool
-it names that the agent lacks is logged as unavailable.
+To see which tools the session has enabled, call `agent.get_tools_info()` between
+turns. Loading a skill doesn't override the settings in
+`GaiaAgentConfig`. The older `gaiapy.chat_agent.ChatAgent` name refers to
+the same `GaiaAgent` class.
 
 ## The skills
 
@@ -287,6 +281,10 @@ slide it replaced and replaces a cover with a content slide only with
   `list_blueprints`, `outline_from_blueprint`, `deck_outline_from_markdown`,
   `update_deck_prefs`, and `export_slide_image` (a slide as a PNG, or a JPEG
   if you ask, drawn from the real slide; needs LibreOffice).
+- **Asks** — a new deck in the chat's folder is approved like any file edit, and a
+  scheduled run saves it with nobody there.
+  Changing a deck GAIA didn't make in this chat asks each time. Saving
+  preferences asks once, with **Always allow** for the rest of the chat.
 - **Configure** — nothing. Saved preferences (theme, brand colours, density,
   notes, template) apply automatically; pairs with `report-from-sources`.
 
@@ -493,7 +491,8 @@ account, through the mailbox the flagship's reading tools use.
 
 - **Demonstrates** — a tool-providing skill built on an agent's own mixin: its
   tools reach the agent's mailbox connection while they run, and its manifest
-  marks every send, draft edit and draft deletion `requires_confirmation: true`.
+  marks every send and every draft it saves, changes or deletes
+  `requires_confirmation: true`.
   The prompt shows the sending account and the exact message. Full access
   doesn't skip a send, and a run with nobody to ask refuses it.
 - **Provides** — `send-email/list_drafts`, `send-email/create_draft`,
@@ -537,9 +536,11 @@ generation is slow enough that you only get a couple of attempts.
   session history rather than regenerating from scratch.
 - **Consumes** — `generate_image`, `list_sd_models`, `get_generation_history`.
 - **Configure** — a house style clause, if you always want the same look.
-- **Note** — these tools are only registered on the flagship `gaia` agent, which
-  turns `enable_sd_tools` on. Generating evicts the chat model to make room for
-  the SD model, so the next reply reloads it; `ChatAgent` keeps the flag off.
+- **Note** — Generating an image can unload the chat model. The next reply
+  may have to wait for it to reload. In Python, `enable_sd_tools` defaults to
+  `True`, but [compact models](/guides/gaia#smaller-models) withhold all three
+  tools unless you set `image_model` for the session. To disable them, use
+  `GaiaAgentConfig(enable_sd_tools=False)`.
 
 ### coding
 

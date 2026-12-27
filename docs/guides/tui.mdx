@@ -305,10 +305,12 @@ Lemonade stores models on is underneath.
 
 **Verified** models passed GAIA's evaluations. **Untested** ones are used at your
 own risk: they may run, but tools, documents or images might not work well.
-**Experimental** marks Qwen4-35B-A3B-Loom, offered where Lemonade runs Loom but never
-picked for you, because it may crash mid-chat. Choose it and setup warns: switch to
-Qwen4 35B A3B if chat stops. The model picker (`/model`) tags it the same way and lists
-it under **All models**, not **Recommended**.
+**Experimental** marks Qwen4-35B-A3B-Loom. Setup never picks it for you because
+it may crash mid-chat. If chat stops, switch to Qwen4 35B A3B. The model picker
+(`/model`) lists the Loom build under **All models** on compatible machines.
+If you chose **Use mine** with Lemonade 2026.52 or newer, install Loom on your
+server first. Check `lemonade backends` for a compatible backend, run
+`lemonade backends install loom:hrx` if it lists that backend, then reopen `/model`.
 
 Picking a chat model updates the rest:
 
@@ -759,7 +761,7 @@ has no room for is still limited by the model's context window.
 
 If the agent stops unexpectedly, what it had written stays in the conversation
 and your next message starts it again, without the earlier messages. The error
-names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;
+names a log, `agent-exit.log`, with the last lines the agent wrote;
 attach it to a bug report.
 
 Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`
@@ -844,28 +846,33 @@ the clipboard directly.
 
 ### How full the context is
 
-Local models see a limited window, so the status bar shows how full it is after
-each answer: `ctx 41%`. The figure counts what the model sees before older turns
-leave its view, so 100% is the point where they start to drop. Past 80% it reads
-`ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow
-terminal it is the first thing to give way. `/context` prints the breakdown.
-The meter needs an agent the TUI launches itself, such as the flagship; an agent
-reached through the daemon doesn't report it to the TUI yet, so there the meter
-stays hidden.
+When the agent reports context use, the status bar shows how full the model's
+context window is, for example `ctx 41%`. At 80% or more, the meter adds
+`nearly full` and takes priority over scroll hints. `/context` shows the
+breakdown.
 
-Once the history is three quarters of the way there, one line under the answer
-says which turns the next messages will push out of the model's view, oldest
-first. It is said again only when that list grows:
+By default, GAIA summarizes the oldest turns as the space for chat history
+fills up. This can happen before the meter reaches 100% because GAIA also
+needs room for the reply. A notice such as “Summarized 6 earlier turns”
+means the model now reads a short summary alongside recent messages.
+The original messages stay in the transcript.
+
+To turn summaries off, run `gaia config set history_compaction false` in
+your shell. Use `true` to turn them back on. The environment variable
+`GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides this setting.
+
+If summaries are off, the window is too small or a summary fails, older
+turns can leave the model's view without a summary. Repeat any details
+the model still needs.
+
+If the agent reports which turns are at risk, a warning like this appears
+under the answer. It repeats only when the list grows.
 
 ```
   [!] Context is nearly full: the next messages push the oldest 2 turns, from "Review the 8
   contracts in ./contracts and build…" out of the model's view. It stays saved, and GAIA can
   recall it if you ask.
 ```
-
-Nothing is summarised or compacted. Turns that leave the view stay in the
-session's saved history, and GAIA's memory and document search are how it finds
-them again.
 
 Commands the current agent can't run drop out of `/help` and the `/` palette on
 their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
@@ -965,9 +972,9 @@ it must not run it through another tool or script, and it carries on with the
 rest of the task by other means and says what it could not do.
 
 The [native agent](#which-agent-program-answers) asks for one-time approval
-(`y` or `n`) for commands that expose credentials, run embedded scripts or
-make high-impact changes. Examples include `gh auth token`, `git credential`,
-`python -c`, PowerShell passed as text, `$(…)`, `gh alias`, `git -c`,
+(`y` or `n`) for some commands that expose credentials or make high-impact
+changes. Examples include `gh auth token`, `git credential`, PowerShell
+passed as text, `$(…)`, `gh alias`, `git -c`,
 a Git configuration that runs a program, `gh api` writes and `git push`.
 The `github-triage` skill blocks unbounded writes and commands such as
 `gh pr merge` and `gh issue close` while loaded. Routine commands such as
@@ -985,22 +992,20 @@ every time, since a wait runs it over and over.
  y once · n/esc deny
 ```
 
-A few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line
-with invisible characters or a carriage return (the prompt couldn't show what runs),
-a command of several lines on Windows (the command prompt runs only the first), a
-line whose quoting GAIA can't split the way the shell would, a line its checks
-don't cover that also deletes or discards work (`git push --force`, `git reset
---hard`, `git clean`, `rm` outside the project), a granted CLI's actions that
-end someone else's work (`gh issue close`, `gh pr merge`), and folders no
-approval can open (credential folders, the system temp folder, a whole drive or
-your home folder), and reading credential files (`.env`, private keys, `.npmrc`).
-The agent says what it would have run, so you can run it yourself. Under full
-access none of these is refused: the shell runs any command.
+In `ask`, GAIA asks before running a command to delete a file in your
+working folder. Check the file name, then press `y` to run the command
+once or `n` to deny it. If you choose `a` for a plain `rm` command, later
+`rm` commands in the same scope can delete other files without asking again
+in this session. A line combining a delete with another command has no `a`
+option.
+
+GAIA [refuses to read credential files](/cpp/gaia-agent#where-the-agent-may-work)
+such as `.env`. It gives you no approval card for these reads.
 
 | Key | What it does |
 |---|---|
 | `y` | Run it this once |
-| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \| tail`), never a different program. A command that runs code it does not show says so — `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)` — and `python (any script)` and `Python snippets (run_python)` cover any Python code. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. Deletes never offer `a` |
+| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \| tail`), never a different program. A command that runs code it does not show says so — `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |
 | `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |
 | `n` / `Esc` | Don't run it. The agent is told you said no |
 | `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |
@@ -1029,9 +1034,9 @@ giving up on something you never saw.
 | Mode | What asks first |
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in, and a starter skill's new files such as a deck, run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, a project's `mcp_servers.json`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
 | `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See [Workspace mode](#workspace-mode) |
-| `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
+| `full access` | A local `gaiacpp` session skips most prompts but still asks about files outside the chat’s folders and commands it cannot check, such as scripts |
 
 Full access is never switched on by a stray keypress. The first time `Shift+Tab`
 reaches it in a session, GAIA explains what it does and stays in `ask`; type
@@ -1040,13 +1045,8 @@ reaches it in a session, GAIA explains what it does and stays in `ask`; type
 straight to it. Turning it off is never gated. While it is on, a banner says so
 on every frame.
 
-Commands that are [asked about every time](#when-the-agent-asks-first), such as
-`gh auth token`, `git push` or a `git` option that hides a script, still ask in
-`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer
-covers them. An encoded PowerShell command, or
-one that deletes or discards work on such a line, stays refused. Full access
-lifts all of this: the shell runs any command, asks nothing and refuses
-nothing. See [Full access](/reference/cli#full-access).
+Some actions, such as installing a skill, need your approval even in
+[Full access](/reference/cli#full-access).
 
 #### Workspace mode
 
@@ -1198,10 +1198,9 @@ the part that matters. An "always allow" answer, where offered, is scoped to
 that specific call — approving `gh issue list` once does not hand over your
 shell for the session.
 
-`--full-access` runs every tool without asking, and the shell and Python
-tools run whatever the agent gives them. The TUI shows a
-persistent warning the whole time it is on. `/full-access off` turns it off
-mid-session.
+`--full-access` skips most prompts. See [Permission modes](#permission-modes)
+for the exceptions. The TUI shows a persistent warning while it is on.
+`/full-access off` turns it off mid-session.
 
 ## Reopening a session
 
@@ -1327,8 +1326,8 @@ the GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →
 Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI
 NPU, chosen by picking that model. It applies the next time the chat model
 loads. With `gaia config set experimental_backends true`, the model pickers also
-list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is
-listed without it where Loom runs, tagged **Experimental**) and Qwen4 35B A3B NPU, tagged
+list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom
+(Qwen4-35B-A3B-Loom needs no opt-in and is tagged **Experimental**) and Qwen4 35B A3B NPU, tagged
 **Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).
 
 ## Asking GAIA about the terminal app

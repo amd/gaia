@@ -53,12 +53,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from gaia import home as home_mod
 from gaia.env import child_env
+from gaia.home import runtime_home as gaia_home
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
+from gaia.this_pc import urlopen
 from gaia.utils.archive import ArchiveError, safe_extract
-from gaia.utils.file_lock import replace_retrying
+from gaia.utils.file_lock import (
+    read_bytes_retrying,
+    replace_retrying,
+    write_text_atomic,
+)
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -208,6 +213,19 @@ class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
     """lemond quit during start, not over its port: often damaged files."""
 
 
+class FedoraOpenSSL3Missing(EmbeddedLemonadeError):
+    """Reinstalling lemond cannot supply Fedora's missing system libraries."""
+
+    def __init__(self, message: str, *, ostree: bool):
+        self.ostree = ostree
+        tool = "rpm-ostree" if ostree else "dnf"
+        retry = "Restart your PC, then try again." if ostree else "Then try again."
+        super().__init__(
+            f"GAIA needs OpenSSL 3 on Fedora 45. Run `sudo {tool} install openssl3-libs`. "
+            f"{retry}\n{message}"
+        )
+
+
 class _PortTaken(Exception):
     """lemond exited because another program holds the port it was given."""
 
@@ -276,9 +294,7 @@ def answers_liveness(host: str, port: int, timeout: float = 1.0) -> bool:
         True when the route returns lemond's ``{"status": "ok"}``.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout
-        ) as response:
+        with urlopen(f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8")) == {"status": "ok"}
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -463,6 +479,23 @@ _STARTUP_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _STARTUP_WARNING_RE = re.compile(r"\b(?:error|failed|cannot|denied|abort)", re.I)
+# Match the boot marker used for image-based systems in gpu_memory.SystemPaths.
+_OSTREE_BOOTED = Path("/run/ostree-booted")
+
+
+def _missing_fedora_openssl3(message: str) -> bool:
+    if not re.search(
+        r"error while loading shared libraries: lib(?:ssl|crypto)\.so\.3: "
+        r"cannot open shared object file: No such file or directory",
+        message,
+    ):
+        return False
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError as exc:
+        log.warning("Could not identify the Linux distribution: %s", exc)
+        return False
+    return release.get("ID") == "fedora" and release.get("VERSION_ID") == "45"
 
 
 def _startup_output(log_path: Path, offset: int, known: Tuple[str, ...]) -> str:
@@ -551,21 +584,6 @@ def vulkan_workarounds() -> Dict[str, str]:
             )
             return {"GGML_VK_DISABLE_COOPMAT": "1"}
     return {}
-
-
-def gaia_home() -> Path:
-    """Return GAIA's state directory.
-
-    The fallback is :func:`gaia.home.default_gaia_home`, so relocating the
-    default moves this lookup too.
-
-    Returns:
-        ``$GAIA_HOME`` when set, otherwise the shared ``~/.gaia`` default.
-    """
-    override = home_mod.env_path(os.environ.get("GAIA_HOME"))
-    if override:
-        return override.resolve()
-    return home_mod.default_gaia_home()
 
 
 def is_gaias_to_start(embedded: "EmbeddedLemonade") -> bool:
@@ -1101,7 +1119,7 @@ class EmbeddedLemonade:
         log.info("Downloading %s", url)
         request = urllib.request.Request(url, headers={"User-Agent": "GAIA/1.0"})
         try:
-            with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
+            with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
                 total = int(response.headers.get("content-length", 0))
                 done = 0
                 with open(dest, "wb") as handle:
@@ -1337,7 +1355,7 @@ class EmbeddedLemonade:
         if not self.state_path.is_file():
             return None
         try:
-            return json.loads(self.state_path.read_text(encoding="utf-8"))
+            return json.loads(read_bytes_retrying(self.state_path))
         except (OSError, ValueError) as e:
             log.warning("Discarding unreadable %s: %s", self.state_path, e)
             return None
@@ -1347,9 +1365,7 @@ class EmbeddedLemonade:
 
         The file holds the API key that is the server's only protection, so on
         POSIX it is created 0600 rather than chmod-ed afterwards -- a chmod
-        leaves the key world-readable in between. The old file is removed first
-        because the mode argument only applies when ``open`` creates the file;
-        rewriting one left behind by an earlier build would keep its mode.
+        leaves the key world-readable in between.
 
         Windows ignores the mode bits; there the file is protected by the ACL
         it inherits from the user's profile directory.
@@ -1360,13 +1376,12 @@ class EmbeddedLemonade:
         self._write_private(self.state_path, json.dumps(state, indent=2))
 
     def _write_private(self, path: Path, text: str) -> None:
-        """Write *text* to a file created owner-only (0600 on POSIX)."""
+        """Write *text* to a file created owner-only (0600 on POSIX).
+
+        Swapped in whole: a client that finds no key here sends its request without one.
+        """
         self.root.mkdir(parents=True, exist_ok=True)
-        path.unlink(missing_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        descriptor = os.open(path, flags, stat.S_IRUSR | stat.S_IWUSR)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        write_text_atomic(path, text, mode=stat.S_IRUSR | stat.S_IWUSR)
 
     def _clear_state(self) -> None:
         """Remove the state and credentials files if present.
@@ -1406,7 +1421,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -2350,9 +2365,10 @@ class EmbeddedLemonade:
                     taken = False
                 if taken:
                     raise _PortTaken(port)
-                raise EmbeddedLemonadeExitedError(
-                    self._exit_message(process, port, api_key)
-                )
+                message = self._exit_message(process, port, api_key)
+                if _missing_fedora_openssl3(message):
+                    raise FedoraOpenSSL3Missing(message, ostree=_OSTREE_BOOTED.exists())
+                raise EmbeddedLemonadeExitedError(message)
             if self._health(port, api_key) is not None:
                 return
             time.sleep(0.25)
@@ -2386,7 +2402,11 @@ class EmbeddedLemonade:
             self._clear_state()
 
     def stop(
-        self, timeout: float = _STOP_TIMEOUT, allow_live_owner: bool = False
+        self,
+        timeout: float = _STOP_TIMEOUT,
+        allow_live_owner: bool = False,
+        *,
+        still_wanted: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Stop the recorded instance and its inference backends.
 
@@ -2401,9 +2421,11 @@ class EmbeddedLemonade:
             timeout: Seconds to wait for the daemon to exit.
             allow_live_owner: Stop it even while its owner daemon runs; only
                 for a restart that hands it straight back to that owner.
+            still_wanted: A conditional stop may be withdrawn after identification.
 
         Returns:
-            True if an instance was stopped, False if none was running.
+            True if an instance was stopped, False if none was running or the
+            caller withdrew the stop.
 
         Raises:
             EmbeddedLemonadeOwnedElsewhere: Another running daemon owns it.
@@ -2411,9 +2433,14 @@ class EmbeddedLemonade:
                 recorded pid could not be confirmed as GAIA's server.
         """
         with self._instance_lock():
-            return self._stop_locked(timeout, allow_live_owner)
+            return self._stop_locked(timeout, allow_live_owner, still_wanted)
 
-    def _stop_locked(self, timeout: float, allow_live_owner: bool = False) -> bool:
+    def _stop_locked(
+        self,
+        timeout: float,
+        allow_live_owner: bool = False,
+        still_wanted: Optional[Callable[[], bool]] = None,
+    ) -> bool:
         current = self.status()
         state = self._read_state()
         if state is None or not (current.running or current.unresponsive_pid):
@@ -2449,6 +2476,10 @@ class EmbeddedLemonade:
                 f"nothing. Stop the server by hand (`gaia kill --port {port}`), "
                 f"then delete {self.state_path}."
             )
+        # A caller can connect while we wait for the instance lock or identify
+        # lemond. Let it keep the server before recording a deliberate stop.
+        if still_wanted is not None and not still_wanted():
+            return False
         log.info("Stopping embedded Lemonade (pid %s, port %s)", pid, port)
 
         # Any process that finds it gone now knows the exit was deliberate.
@@ -2589,7 +2620,7 @@ class EmbeddedLemonade:
             request.add_header("Content-Type", "application/json")
         what = name or "its models"
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
             if name and getattr(e, "code", None) == 404:
@@ -2605,6 +2636,61 @@ class EmbeddedLemonade:
             current.port,
         )
         return True
+
+    def still_loading(self, settle: float = 3.0) -> bool:
+        """Whether a model is still loading just after :meth:`unload_models`.
+
+        lemond answers an unload without touching a load in progress, and
+        ``/health`` doesn't list one, so its backend process is the evidence.
+
+        Args:
+            settle: Seconds given to the backends the unload stopped to exit.
+        """
+        import psutil
+
+        pid = self.status().pid
+        if not pid:
+            return False
+        bin_root = os.path.normcase(str((self.cache_dir / "bin").resolve()))
+        loading = []
+        try:
+            for child in psutil.Process(pid).children(recursive=True):
+                try:
+                    if _inside(child.exe(), bin_root):
+                        loading.append(child)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except psutil.NoSuchProcess:
+            return False
+        return bool(psutil.wait_procs(loading, timeout=settle)[1])
+
+    def awaited(self) -> bool:
+        """Whether another program holds a connection open to the running instance.
+
+        ``/health`` doesn't count a request that waits for a model to load.
+        """
+        import psutil
+
+        current = self.status()
+        if not current.pid or not current.port:
+            return False
+
+        def connected(pid: int) -> list:
+            process = psutil.Process(pid)
+            # net_connections is psutil 6+; setup.py allows 5.9.
+            read = getattr(process, "net_connections", None) or process.connections
+            return [c for c in read(kind="tcp") if c.status == psutil.CONN_ESTABLISHED]
+
+        try:
+            mine = {c.laddr.port for c in connected(os.getpid())}
+            return any(
+                c.laddr.port == current.port and c.raddr.port not in mine
+                for c in connected(current.pid)
+            )
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied:
+            return True  # can't tell, so nothing is stopped
 
     def _terminate(self, process: subprocess.Popen) -> None:
         """Kill a daemon that never became healthy, and anything it spawned.
@@ -2680,7 +2766,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=30) as response:
                 info = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise EmbeddedLemonadeError(

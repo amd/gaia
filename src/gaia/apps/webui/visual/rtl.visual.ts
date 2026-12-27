@@ -283,6 +283,11 @@ const audit = async (page: Page): Promise<string[]> => {
             const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
             return (hi + 0.05) / (lo + 0.05);
         };
+        for (const step of document.querySelectorAll('.setup-rail-step[aria-current="step"] .setup-rail-label')) {
+            if (!shown(step)) continue;
+            const ratio = contrast(rgb(getComputedStyle(step).color), backdrop(step));
+            if (ratio < 4.5) problems.push(`current setup step reads at ${ratio.toFixed(2)}:1: ${label(step)}`);
+        }
         for (const gloss of document.querySelectorAll('.i18n-gloss')) {
             if (!shown(gloss)) continue;
             const style = getComputedStyle(gloss);
@@ -1092,6 +1097,25 @@ const GAIACPP_MISSING_TURN = [
 ];
 
 for (const locale of ['en', 'ar']) {
+    test(`the sidebar waits for saved chats before declaring the list empty (${locale})`, async ({ page }) => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        try {
+            await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/sessions', async (route) => {
+                await held;
+                await route.fallback();
+            }));
+            const list = page.locator('.sb-list');
+            await expect(list).toBeVisible();
+            await expect(list).not.toContainText(translateBare(locale, 'sidebar.empty'));
+            await expect(list.getByRole('status')).toContainText(translateBare(locale, 'app.loading'));
+            await shot(page, `sidebar-loading-${locale}`);
+        } finally {
+            release();
+        }
+        await expect(page.locator('.sb-row').filter({ hasText: SESSIONS[0].title })).toBeVisible();
+    });
+
     test(`chat titles in the sidebar use the whole row (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
@@ -1459,6 +1483,7 @@ test("a reply that makes the chat's first file opens the session panel beside it
     await expect(page.getByText('I wrote your packing list.')).toBeVisible();
     const panel = page.locator('.session-panel.is-docked');
     await expect(panel.locator('[data-section="outputs"]')).toContainText('packing-list.md');
+    await expect(panel.getByText('packing-list.md', { exact: true })).toHaveCount(1);
     expect(await page.evaluate(() => document.activeElement?.closest('.session-panel') ?? null)).toBeNull();
     expect(await audit(page)).toEqual([]);
 });
@@ -1715,6 +1740,10 @@ const RAW_MODEL_ERROR = "Failed to start the query run: Failed to preload Lemona
     + 'When registering a new model, the model name must include the `user` namespace. Received: no-such-model-xyz-123';
 
 async function withFailedTurn(page: Page): Promise<void> {
+    const model = 'no-such-model-xyz-123';
+    await page.route('**/api/providers/active', (route) => route.fulfill({
+        json: { provider: 'local', model, label: model, remote: false, is_default: false, is_custom: true, restore: { status: 'none', message: null } },
+    }));
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
         route.fulfill({
             json: {
@@ -1722,6 +1751,7 @@ async function withFailedTurn(page: Page): Promise<void> {
                     { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Say hello.', created_at: NOW.toISOString(), rag_sources: null },
                     {
                         id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: RAW_MODEL_ERROR, created_at: NOW.toISOString(), rag_sources: null,
+                        failed: true, retryable: false, stats: { model, seconds: 2 },
                         agent_steps: [{ id: 1, type: 'error', label: 'Error', detail: RAW_MODEL_ERROR, active: false, success: false }],
                     },
                 ],
@@ -1732,14 +1762,16 @@ async function withFailedTurn(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a failed turn names the cause and offers Settings, with the server error under Details (${locale})`, async ({ page }, info) => {
+    test(`a failed turn offers a model choice and clearing the failed ID, with the server error under Details (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withFailedTurn);
         const reply = page.locator('.msg-error');
         await expect(reply.locator('.msg-failed-lead')).toBeVisible();
         await expect(reply.locator('details.msg-failed-details')).not.toHaveAttribute('open', '');
         // Collapsed, the server's words are not on screen.
         await expect(reply.locator('.msg-failed-details .md-content')).toBeHidden();
-        await expect(reply.locator('.msg-try-again', { hasText: '›' })).toHaveCount(1);
+        await expect(reply.getByRole('button', { name: /Choose a model|اختيار نموذج/ })).toBeVisible();
+        await expect(reply.getByRole('button', { name: /Clear custom model ID|مسح معرّف النموذج المخصص/ })).toBeVisible();
+        await expect(reply.locator('.msg-stats')).toHaveCSS('opacity', '1');
         expect(await audit(page)).toEqual([]);
         await reply.screenshot({ path: info.outputPath(`failed-turn-${locale}.png`) });
         await reply.locator('.msg-failed-details summary').click();
@@ -3672,7 +3704,7 @@ const hiddenStatLabels = (page: Page): Promise<string[]> =>
 
 /** A reply mid-stream: a finished search card, the first words, and the model's speed so far. */
 const MID_REPLY = [
-    { type: 'tool_start', tool: 'search_documents', detail: '', narration: 'Searching your documents' },
+    { type: 'tool_start', tool: 'query_documents', detail: '', narration: 'Searching your documents' },
     { type: 'tool_result', success: true, summary: 'Found 3 matches in meeting-minutes-2026-08-28.md' },
     { type: 'chunk', content: 'The action items from the Aug 28 meeting are' },
     { type: 'speed', tokens: 90, ms: 3000 },
@@ -3698,6 +3730,17 @@ test.describe('on a touch screen', () => {
             await box.press('Enter');
             const live = page.locator('.streaming-bubble');
             await expect(live).toContainText('The action items from the Aug 28 meeting are');
+            const paragraph = live.locator('.md-content > .md-p').last();
+            const previous = page.locator('.msg-assistant .md-content > .md-p').first();
+            const leftEdge = (p: Locator) => p.evaluate((el) => {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                return Math.round(range.getClientRects()[0].left);
+            });
+            await expect(previous).toContainText('Rainier this weekend');
+            await expect(paragraph).toHaveCSS('direction', 'ltr');
+            expect(await leftEdge(paragraph)).toBe(await leftEdge(previous));
+            await expect(paragraph.locator('.cursor')).toBeVisible();
             await expect(live.locator('.flow-live-row')).toBeVisible();
             await expect(page.locator('.composer-send.is-stop')).toBeVisible();
             const strip = page.locator('section.resource-strip');
@@ -3710,6 +3753,8 @@ test.describe('on a touch screen', () => {
             await page.screenshot({ path: `visual/test-results/resource-strip-touch-mid-reply-${lang}.png` });
             await live.locator('.flow-live-row').click();
             await expect(live.locator('.flow-tool')).toHaveCount(1);
+            await expect(live.locator('.flow-tool-label')).toContainText(translateBare(lang, 'tool.query_documents.done'));
+            if (lang === 'ar') expect(await untranslated(page, '.streaming-bubble .flow-tool-label')).toEqual([]);
         });
     }
 });
@@ -6860,8 +6905,25 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => withCloudInUse(p));
         // The customize button gives way on a phone; the menu's last item is the way in.
         await expect(page.locator('.run-mode-customize')).toBeHidden();
+        // A settled screenshot misses the frame where the animation used to cancel the sideways shift.
+        const pause = await page.addStyleTag({ content: `
+            .run-mode-menu {
+                animation-duration: 1s !important;
+                animation-delay: -500ms !important;
+                animation-play-state: paused !important;
+            }
+        ` });
         await modeChip(page).click();
-        await expect(page.getByRole('dialog').getByRole('option')).toHaveCount(2);
+        const menu = page.getByRole('dialog');
+        await expect(menu.getByRole('option')).toHaveCount(2);
+        const box = await menu.evaluate((el) => {
+            const { left, right } = el.getBoundingClientRect();
+            return { left, right, paused: el.getAnimations().some(a => a.playState === 'paused') };
+        });
+        expect(box.paused).toBe(true);
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(390);
+        await pause.evaluate((el) => (el as HTMLStyleElement).remove());
         await shot(page, `run-mode-menu-phone-${locale}`);
         // The closed sidebar drawer waits off screen at this width; judge the menu and the chips.
         const problems = (await audit(page)).filter((p) => /popover|run-mode|composer|scrolls sideways/.test(p));
@@ -10147,6 +10209,24 @@ for (const locale of ['ar', 'en'] as const) {
         await shot(page, `permission-always-everywhere-${locale}`);
     });
 
+    test(`a new draft shows its text and offers "always" for this chat only (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'send-email/create_draft', tool_label: 'send-email/create draft', confirm_id: 'c-draft',
+            args: { _exact_text: 'Save this draft from you@example.com\nTo: dana@example.com\nSubject: Saturday\n\nCould you bring the ladder?' },
+            always_scope: 'run_skill_tool:send-email/create_draft', always_label: 'new drafts in your mailbox',
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('draft a note to Dana');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toContainText('dana@example.com');
+        await expect(card).toContainText('Could you bring the ladder?');
+        await expect(card.locator('.perm-btn').nth(1)).toContainText(translateBare(locale, 'prompt.always.drafts'));
+        await expect(card.getByRole('checkbox')).toHaveCount(0);
+        await shot(page, `permission-draft-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     // #7116: a backend warning with a key renders in the UI language, params kept.
     test(`a structured backend warning renders in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -10323,24 +10403,25 @@ for (const locale of ['ar', 'en'] as const) {
     });
 }
 
-// Inline code of many lines: the card shows it, so the button says "this exact command" instead of a cut of it.
+// Inline code: the button names the language, and the card says how far that reaches.
 const INLINE_CODE = 'python -c "\nimport csv\nrows=[]\nwith open(\'co2.csv\') as f:\n    rows=list(csv.DictReader(f))\nfor x in rows[:6]: print(x)\n"';
 
-for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light'], ['de', 'light']] as const) {
     test(`a permission card for inline code says its always button in words (${theme}, ${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-inline',
             timeout_seconds: 600, args: { command: INLINE_CODE },
-            always_scope: `bash_execute:exact:${INLINE_CODE}`, always_label: `Run \`${INLINE_CODE}\``,
+            always_scope: 'bash_execute:chat:python', always_label: 'Run Python code',
         }]);
         await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
         await page.locator('textarea').first().fill('which country is highest');
         await page.keyboard.press('Enter');
         const always = page.getByTestId('perm-always');
-        await expect(always).toContainText('Always allow running this exact command in this chat');
+        await expect(always).toContainText('Python');
         await expect(always).not.toContainText('import csv');
         await expect(page.locator('.perm-card-command')).toContainText('import csv');
-        await expect(page.getByTestId('perm-everywhere')).toBeVisible();
+        await expect(page.getByTestId('perm-everywhere')).toHaveCount(0);
+        await expect(page.getByTestId('perm-code-reach')).toBeVisible();
         await expect(page.locator('.perm-card-timer')).toBeVisible();
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-inline-code-${theme}-${locale}`);
@@ -10456,7 +10537,7 @@ for (const locale of ['ar', 'en']) {
         await page.keyboard.press('Enter');
         const live = page.locator('.streaming-bubble');
         await expect(live.locator('.cursor')).toBeVisible();
-        // Only the paragraph the cursor follows runs inline; the list and table keep their layout.
+        // The cursor follows the final words without changing the list or table layout.
         const shape = await live.evaluate((el) => {
             const ul = el.querySelector('.md-ul')!;
             const li = ul.querySelector('.md-li')!;
@@ -13899,7 +13980,7 @@ for (const locale of ['en', 'ar'] as const) {
         await expect(rows).toHaveCount(3);
         await expect(rows.nth(0)).toContainText('Allergic to shellfish');
         await expect(rows.nth(1)).toContainText('Coastal Path');
-        await expect(rows.nth(2)).toContainText(locale === 'en' ? 'Deleted a sensitive memory' : 'حذف ذكرى حساسة');
+        await expect(rows.nth(2)).toContainText(locale === 'en' ? 'Deleted a private memory' : 'حذف ذكرى خاصة');
         await expect(page.locator('.msg-assistant')).not.toContainText('[private]');
         if (locale === 'ar') {
             // The memory is its own left-to-right island, so a long one loses its end, not its start.
@@ -14509,6 +14590,51 @@ test('a finished chat smiles once, then shows the check, then its icon once read
     expect(await page.evaluate(() => (window as unknown as { marks: string[] }).marks)).toEqual(['happy', 'status-ring is-ready']);
     await shot(page, 'working-chats-check');
 });
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    // A long file being read is in sight everywhere: its row, the sidebar with the library closed, and its chat.
+    test(`a file still being read shows with the library open and closed (${locale}, ${theme})`, async ({ page }) => {
+        const row = (id: string, filename: string, reading: boolean) => ({
+            id, filename, filepath: `C:/${filename}`, file_size: 10_485_760, chunk_count: reading ? 0 : 44, sessions_using: 1,
+            indexing_status: reading ? 'indexing' : 'complete', indexed_at: '2026-07-01T10:00:00Z', last_accessed_at: null,
+        });
+        const listed = (reading: boolean) => json({
+            documents: [row('d1', 'river-survey.pdf', reading), row('d2', 'notes.md', false)],
+            total: 2, total_size_bytes: 20_971_520, total_chunks: 44,
+        });
+        const documents = (url: URL) => url.pathname === '/api/documents';
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            const sessions = SESSIONS.map((s) => (s.id === ANSWER_SESSION ? { ...s, document_ids: ['d1', 'd2'] } : s));
+            await p.route('**/api/sessions?**', json({ sessions, total: sessions.length }));
+            await p.route(documents, listed(true));
+            await p.route('**/api/documents/d1/status', json({
+                id: 'd1', indexing_status: 'indexing', chunk_count: 0, progress: { phase: 'embedding', done: 412, total: 1180 },
+            }));
+        }, theme);
+        const reading = (label: string) => page.locator(label).locator('.status-eyes');
+        await expect(reading('.doc-context-bar')).toHaveAttribute('data-eyes', 'read');
+        await expect(reading('.doc-pill:has-text("notes.md")')).toHaveCount(0);
+        await expect(reading('.sb-nav-item')).toHaveAttribute('data-eyes', 'read');
+        await shot(page, `reading-closed-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+
+        await page.locator('.sb-nav-item:has(.status-eyes)').click();
+        await expect(page.getByRole('dialog').getByText(/412/)).toBeVisible();
+        await shot(page, `reading-open-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+
+        await page.keyboard.press('Control+b');
+        await expect(page.locator('.sb.is-collapsed .sb-nav-item .status-eyes')).toHaveCount(1);
+        await shot(page, `reading-collapsed-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+
+        // Done while the library is closed: every mark goes without opening it.
+        await page.route(documents, listed(false));
+        await page.route('**/api/documents/d1/status', json({ id: 'd1', indexing_status: 'complete', chunk_count: 44, progress: null }));
+        await expect(page.locator('.sb-nav-item .status-eyes, .doc-context-bar .status-eyes')).toHaveCount(0, { timeout: 10_000 });
+    });
+}
 
 for (const locale of ['en', 'ar'] as const) {
     test(`documents and schedules at work show the eyes, not a spinner (${locale})`, async ({ page }) => {

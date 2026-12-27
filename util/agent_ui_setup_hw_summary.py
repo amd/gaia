@@ -3,13 +3,13 @@
 """Name the hardware and model an Agent UI Setup (Hardware) run really used.
 
 A pass or fail of that lane says little without the configuration behind it:
-the same Strix Halo SKU passes or fails depending on its graphics-memory
-carve-out and driver, and a run whose Loom backend never installed quietly
-tests the GGUF build instead (issue #10981). This reads the run's own logs and
-writes one table to the job summary:
+two Strix Halo machines may have different memory settings and drivers, and
+a run whose Loom backend never installed quietly tests the GGUF build instead
+(issue #10981). Probe the running server before teardown, then combine those
+readings with the run's own logs in the job summary.
 
 - Lemonade's version and its view of the PC's memory (from ``lemond.log``);
-- the GPU, its driver and dedicated memory (passed in by the workflow);
+- Windows driver and dedicated memory, alongside Lemonade's iGPU readings;
 - the chat models Lemonade actually loaded, and the Loom runtime if any;
 - the Loom runtime's IREE driver failures and the backend watchdog's resets.
 
@@ -18,6 +18,7 @@ Usage: python util/agent_ui_setup_hw_summary.py --gaia-home DIR [--gpu TEXT]...
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -90,10 +91,77 @@ def _cell(value: Optional[str], missing: str = "not in the log") -> str:
     return (value or missing).replace("|", "\\|")
 
 
+def _gb(value) -> str:
+    if type(value) not in (int, float) or value < 0 or not math.isfinite(value):
+        return "not reported"
+    return f"{value:g} GB"
+
+
+def igpu_memory(info: dict) -> str:
+    """Keep the reported numbers separate. Never infer the BIOS setting."""
+    devices = info.get("devices") if isinstance(info, dict) else None
+    readings = []
+    if isinstance(devices, dict):
+        for key in ("amd_gpu", "amd_igpu"):
+            entries = devices.get(key)
+            for gpu in entries if isinstance(entries, list) else [entries]:
+                if not isinstance(gpu, dict) or gpu.get("available", True) is not True:
+                    continue
+                if key == "amd_gpu" and gpu.get("integrated") is not True:
+                    continue
+                readings.append(
+                    f"VRAM {_gb(gpu.get('vram_gb'))}, "
+                    f"virtual memory {_gb(gpu.get('virtual_mem_gb'))}"
+                )
+    return " / ".join(readings) or "no integrated AMD GPU reported"
+
+
+def _probe_memory(home: Path) -> str:
+    """Use only this job's existing server. Leave setup and teardown in charge."""
+    from gaia.config import GaiaConfigError
+    from gaia.home import runtime_home
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeClient,
+        LemonadeClientError,
+        LemonadeUnresponsiveError,
+        running_embedded_lemonade_url,
+    )
+
+    try:
+        if not os.environ.get("GAIA_HOME") or runtime_home() != home.resolve():
+            return "setup home does not match"
+        url = running_embedded_lemonade_url()
+        if not url:
+            return "server not running"
+        client = LemonadeClient(base_url=url, verbose=False)
+        # Keep the client's normal cold /system-info timeout. Never copy
+        # exception text or response bodies into the workflow output.
+        return igpu_memory(client.get_system_info())
+    except GaiaConfigError:
+        return "could not read setup configuration"
+    except LemonadeAuthError:
+        return "Lemonade rejected the request credentials"
+    except LemonadeUnresponsiveError:
+        return "Lemonade did not answer before the timeout"
+    except LemonadeClientError as exc:
+        if exc.http_status is not None:
+            return f"Lemonade returned HTTP {exc.http_status}"
+        return "could not read Lemonade system information"
+    except (OSError, ValueError):
+        return "could not read local setup state"
+
+
 def render(
-    run: Optional[LemonadeRun], gpu: List[str], default_model: Optional[str]
+    run: Optional[LemonadeRun],
+    gpu: List[str],
+    default_model: Optional[str],
+    memory: Optional[str] = None,
 ) -> str:
-    rows = [("GPU", "; ".join(gpu) if gpu else "not reported")]
+    rows = [
+        ("GPU (Windows)", "; ".join(gpu) if gpu else "not reported"),
+        ("AMD iGPU (Lemonade /system-info)", _cell(memory, "probe unavailable")),
+    ]
     if run is None:
         rows.append(("Lemonade", "lemond.log was not written"))
     else:
@@ -161,6 +229,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--gaia-home", type=Path, required=True)
     parser.add_argument(
+        "--probe-memory",
+        action="store_true",
+        help="Record only the iGPU memory readings before setup stops Lemonade.",
+    )
+    parser.add_argument(
         "--gpu",
         action="append",
         default=[],
@@ -168,18 +241,33 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.probe_memory:
+        reading = _probe_memory(args.gaia_home)
+        print(f"Lemonade iGPU memory: {reading}")
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output:
+            with open(output, "a", encoding="utf-8") as fh:
+                fh.write(f"igpu_memory={reading}\n")
+        return 0
+
     log = args.gaia_home / "lemonade" / "lemond.log"
     run = (
         parse_lemond_log(log.read_text(encoding="utf-8", errors="replace"))
         if log.is_file()
         else None
     )
-    text = render(run, args.gpu, _default_model(args.gaia_home))
-    print(text)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(text + "\n")
+    # Even an unreadable config must leave the hardware evidence in the
+    # summary. Propagate its original error after recording the readings.
+    model = "config.json could not be read"
+    try:
+        model = _default_model(args.gaia_home)
+    finally:
+        text = render(run, args.gpu, model, os.environ.get("SETUP_IGPU_MEMORY"))
+        print(text)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(text + "\n")
     if run is not None and run.driver_failures:
         print(
             f"::warning::loom-serve logged {run.driver_failures} IREE driver "

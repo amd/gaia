@@ -243,18 +243,20 @@ When a scenario exceeds its budget, it receives the `BUDGET_EXCEEDED` status and
 
 ### Typical Costs
 
-| Scope | Approximate Cost | Time |
-|-------|:----------------:|:----:|
-| Single scenario | $0.01 -- $0.40 | 1 -- 10min (outliers past 20min) |
-| RAG quality category (16 scenarios) | $1.00 -- $2.00 | 60 -- 90min |
-| Context retention (4 scenarios) | $0.50 -- $1.00 | 15 -- 20min |
-| Full benchmark (all scenarios) | $20 -- $35 | 15+ hours serial |
+| Scope | Model-estimated cost in the flagship baseline (not metered) | Time in the flagship baseline |
+|-------|:-------------------------------------------------------------:|:-----------------------------:|
+| Single scenario | $0.00 -- $0.64 (median $0.09) | median about 4min; longest 21min |
+| RAG quality category (12 scenarios in the baseline, 16 now) | $1.08 total | 64min total |
+| Context retention (4 scenarios) | $0.88 total | 15min total |
+| Full benchmark (218 scenarios in the baseline) | $24.59 total | about 15 hours serial |
 | Architecture audit | $0.00 | < 1min |
 
-Figures come from the committed flagship baseline (`tests/fixtures/eval_baselines/gaia-flagship/`), captured on a Strix Halo runner with local Lemonade and a Sonnet-tier `--model`. Scenarios run one at a time, so a category's wall clock is the sum of its scenarios. Size `timeout-minutes` from the Time column with headroom, not from the low end.
+Figures come from the committed flagship baseline (`tests/fixtures/eval_baselines/gaia-flagship/`): 218 scenarios in 27 categories, run once on a Strix Halo runner with local Lemonade and `claude-sonnet-4-6` as the `--model`. Scenarios run one at a time, so a category's wall clock is the sum of its scenarios. Size `timeout-minutes` from the Time column with headroom, not from the low end.
+
+The dollar figures are baseline model cost estimates, not actual metered spend: each scenario's `cost_estimate.estimated_usd`, summed in the scorecard as `cost.estimated_total_usd`. They are the eval model's own guesses and are probably well below the real bill, because 69 of the 218 baseline scenarios report $0.00, including 39 that passed; of the 149 that recorded a nonzero estimate, the median was $0.13, 95 exceeded $0.10, and the highest was $0.64. A separate estimate puts a 343-scenario sweep at about $118 at `claude-sonnet-4-6` list prices. For RAG quality, the $1.08 estimate and the 64min cover only the 12 scenarios in the baseline, not the 16 `rag_quality` scenarios in the current suite, so a current run of that category will cost and take more than the baseline row suggests. The suite has grown since the baseline to 405 scenarios (`gaia eval agent` prints `Found 405 scenario(s)`), and the default `--model` is now `claude-opus-5`, which costs more per token, so $24.59 is not a current-run expectation. To budget a current run, use `claude_usage.total.cost_usd` from a recent `scorecard.json` of your own (the **Claude usage** table in `summary.md`), which is what the Claude CLI reported, not the `cost` field. See [What Claude spent](/reference/eval#what-claude-spent).
 
 <Note>
-  Costs depend on `--model`, which drives each scenario as well as judging it. The default is `claude-opus-5`; a Sonnet tier is roughly 5x cheaper and usually enough. Whichever you pick has to match the model your baseline was captured with — changing it changes the tool sequences and the wall clock, so the comparison stops measuring the agent and starts measuring the driver.
+  Both the model estimates above and a current run's actual spend depend on `--model`, which drives each scenario as well as judging it. The default is `claude-opus-5`; at the list prices in `MODEL_PRICING` in `src/gaia/eval/config.py`, per-token prices for `claude-sonnet-4-6` (the baseline model) are about 1.7x lower, and for `claude-sonnet-5` about 2.5x lower. Whichever you pick has to match the model your baseline was captured with, because changing it changes the tool sequences and the wall clock, so the comparison stops measuring the agent and starts measuring the driver.
 </Note>
 
 ### Cost-Optimized CI Strategy
@@ -293,7 +295,7 @@ jobs:
       - name: Architecture Audit
         run: gaia eval agent --audit-only
 
-  # PR only: run core categories (~$2.50 on a Sonnet tier)
+  # PR only: run core categories (see Typical Costs: its figures are model estimates for the 218-scenario baseline, and rag_quality has 16 scenarios now, not the 12 in that baseline)
   core-eval:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -332,7 +334,7 @@ jobs:
             eval/results/*/summary.md
           retention-days: 14
 
-  # Manual or main push: full benchmark (~$25 on a Sonnet tier)
+  # Manual or main push: full benchmark (see Typical Costs before enabling: $24.59 is the model-estimated cost of the 218-scenario claude-sonnet-4-6 baseline, not a current-run cost; the current suite has 405 scenarios on the claude-opus-5 default)
   full-eval:
     if: >
       github.event_name == 'workflow_dispatch' && github.event.inputs.full_eval == 'true'

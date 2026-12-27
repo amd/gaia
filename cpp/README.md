@@ -5,7 +5,7 @@
 
 The [GAIA](https://github.com/amd/gaia) C++ agent framework — a native C++17 port of the Python base agent. Part of AMD's open-source AI agent platform for Ryzen AI hardware. See the [Agent UI guide](../docs/guides/agent-ui.mdx) for the consumer desktop experience.
 
-The framework's main product is **`gaiacpp`** ([`agents/gaiacpp/`](agents/gaiacpp/)): the general-purpose GAIA agent as one native binary, and one of the GAIA agent's two harnesses beside the Python `gaiapy`. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The two harnesses](../docs/reference/harnesses.mdx).
+[**`gaiacpp`**](agents/gaiacpp/) is the native engine for the GAIA agent. The apps and the `gaiapy` Python client run the same engine. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The GAIA engine and its Python client](../docs/reference/harnesses.mdx).
 
 Included demos:
 
@@ -136,7 +136,7 @@ The agent will:
 
 Type `quit`, `exit`, or `q` to stop.
 
-> The Windows MCP tools (`mcp_windows_PowerShell`, `mcp_windows_Shortcut`, …) run PowerShell and drive the desktop, so the agent asks for confirmation before each call. Each call asks: an MCP tool's call can do something different every time, so it is never offered **Always allow**.
+> The Windows MCP tools (`mcp_windows_PowerShell`, `mcp_windows_Shortcut`, …) run PowerShell and drive the desktop, so the agent asks for confirmation before each call. **Always allow** covers one connector tool for this chat only: the same tool can do something different on its next call, so the answer is never kept for every chat.
 
 > If the Windows MCP server fails to connect, verify that `uvx` is on your PATH and that `uvx windows-mcp` runs without errors in a separate terminal.
 
@@ -206,7 +206,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
 | `GAIA_BROWSER_PYTHON` | gaiacpp | - | Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. Set to `off` or `0` to disable logging. |
-| `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
+| `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone leaves agent memory, the daemon and GAIA's own Lemonade Server in their usual locations. Set `GAIA_HOME` to move them too |
 | `GAIA_CONFIG_FILE` | library | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
 | `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model; an online model with very cheap cached input waits until the window is full). Read at each turn's start |
@@ -224,6 +224,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_DYNAMIC_TOOLS` | gaiacpp | on | Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable. |
 | `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_EVAL_MAILBOX` | gaiacpp | - | Evaluation only. Path to an offline mailbox fixture for read access checks and email tools |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
 | `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |
@@ -275,7 +276,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
 | `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model |
 | `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
-| `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
+| `GAIA_STEP_LOG` | gaiacpp | - | Records model and tool calls as JSON Lines. With `stream-json`, also records status messages |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |

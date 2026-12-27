@@ -137,6 +137,54 @@ describe("each chat shows its own tabs", () => {
   });
 });
 
+describe("agent tab titles", () => {
+  test.each(["list", "select"])("%s never pairs an earlier title with this chat's dev server", async (op) => {
+    const { host } = makeHost();
+    const sessionId = "chat-a";
+    const original = "https://example.com/original";
+    const destination = "http://127.0.0.1:5234/public";
+    host.setView(sessionId, true);
+    const tabId = host.activeTabId;
+    host.navigate(tabId, original);
+    const wc = wcOf(host, tabId);
+    const history = wc.navigationHistory;
+    const previous = { url: original, title: "Prior sensitive title" };
+    history.getAllEntries.mockReturnValue([previous]);
+    wc.emit("did-navigate", {}, original);
+    wc.emit("page-title-updated", {}, previous.title);
+    const handlers = createHandlers({
+      getHost: () => host,
+      devServers: { list: () => [{ port: 5234, status: "ready" }] },
+      appVersion: "x",
+    });
+    const read = async () => {
+      const reply = await handlers.tabs({ sessionId, op, tabId });
+      expect(reply.devServerOrigins).toContain(new URL(destination).origin);
+      return reply.tabs.find((t) => t.id === tabId);
+    };
+    expect(await read()).toMatchObject(previous);
+
+    host.navigate(tabId, destination);
+    const pending = { url: destination, title: "" };
+    expect(await read()).toMatchObject(pending);
+    wc.emit("page-title-updated", {}, "Late update before commit");
+    expect(await read()).toMatchObject(pending);
+    history.getAllEntries.mockReturnValue([previous, pending]);
+    history.getActiveIndex.mockReturnValue(1);
+    wc.emit("did-navigate", {}, destination);
+    expect(await read()).toMatchObject(pending);
+    wc.emit("page-title-updated", {}, "Late update after commit");
+    expect(await read()).toMatchObject(pending);
+
+    const current = { url: destination, title: "Public page" };
+    history.getAllEntries.mockReturnValue([previous, current]);
+    wc.emit("page-title-updated", {}, current.title);
+    expect(await read()).toMatchObject(current);
+    wc.emit("page-title-updated", {}, previous.title);
+    expect(await read()).toMatchObject(current);
+  });
+});
+
 describe("recently visited pages", () => {
   const visit = (host, id, url, title) => {
     wcOf(host, id).emit("did-navigate", {}, url);
@@ -323,7 +371,7 @@ describe("an agent only reaches its own chat's tabs", () => {
     await expect(call(handlers, "evaluate", { ...opsOn(own)[0][1] })).resolves.toMatchObject({ tabId: own });
   });
 
-  test("a popup from its own click is adopted only if it opened in its own chat", async () => {
+  test("a popup from its own click opens behind its tab, in its own chat", async () => {
     const { host } = await twoChats();
     host.navigate(host.state().activeTabId, `${LOCAL}/b`);
     const mine = host.state().activeTabId;
@@ -338,7 +386,8 @@ describe("an agent only reaches its own chat's tabs", () => {
       return Promise.resolve(probe ? POINT : true);
     });
     const reply = await host.agentAct("chat-b", null, { kind: "click" }, { frameId: null, selector: "button" }, [LOCAL]);
-    expect(reply.adoptedTabId).toBe(host.state().activeTabId);
+    expect(reply.after).toEqual([expect.stringContaining(`on ${LOCAL}. GAIA is still on the tab it was using`)]);
+    expect(host.listTabs("chat-b").activeTabId).toBe(mine);
     expect(host.listTabs("chat-b").tabs.map((t) => t.url)).toEqual([`${LOCAL}/b`, `${LOCAL}/b-popup`]);
     expect(host.listTabs("chat-a").tabs.map((t) => t.url)).toEqual([`${LOCAL}/secret`]);
   });
@@ -373,6 +422,9 @@ describe("live pages past the cap", () => {
   test("showing a discarded chat loads its pages again from their saved history", () => {
     const { host } = makeHost();
     fill(host, "chat-old", 4);
+    const loading = host.chatTabs("chat-old")[0];
+    loading.view.webContents.navigationHistory.getAllEntries.mockReturnValue([]);
+    loading.view.webContents.emit("page-title-updated", {}, "Title from the previous page");
     const saved = host.chatTabs("chat-old")[2];
     saved.view.webContents.navigationHistory.getAllEntries.mockReturnValue([
       { url: `${LOCAL}/chat-old/earlier`, title: "Earlier", pageState: "c2Nyb2xs" },
@@ -387,6 +439,10 @@ describe("live pages past the cap", () => {
     host.setView("chat-old", true);
 
     expect(chatPages(host, "chat-old")).toBe(4);
+    expect(loading.view.webContents.navigationHistory.restore).toHaveBeenCalledWith({
+      entries: [{ url: loading.state.url, title: "" }],
+      index: 0,
+    });
     expect(saved.view.webContents.navigationHistory.restore).toHaveBeenCalledWith({
       entries: [
         { url: `${LOCAL}/chat-old/earlier`, title: "Earlier", pageState: "c2Nyb2xs" },

@@ -101,6 +101,16 @@ def published_on_hub_message(name: str) -> str:
     )
 
 
+def _published_on_hub_error(name: str) -> SkillCaptureError:
+    return SkillCaptureError(
+        published_on_hub_message(name),
+        app_message=(
+            f"GAIA didn't capture {name!r} because it's published on the Hub. "
+            "Install it from the Hub so GAIA can check its signature."
+        ),
+    )
+
+
 def failed_verification_message(name: str) -> str:
     """The refusal for a skill whose hub install failed verification."""
     return (
@@ -223,11 +233,15 @@ def refuse_hub_url(url: str) -> None:
     if not on_hub:
         return
     if name and NAME_PATTERN.match(name):
-        raise SkillCaptureError(published_on_hub_message(name))
+        raise _published_on_hub_error(name)
     raise SkillCaptureError(
         f"{url.strip()} is on the GAIA hub. Skills published there are installed "
         "with `gaia skill install <name>` (or by asking GAIA to install them), "
-        "which checks their signature. Find the name with `gaia skill search`."
+        "which checks their signature. Find the name with `gaia skill search`.",
+        app_message=(
+            "GAIA can't capture skills from a Hub link. Find the skill on the "
+            "Hub and install it there so GAIA can check its signature."
+        ),
     )
 
 
@@ -250,7 +264,12 @@ def published_skill_names() -> FrozenSet[str]:
             "Could not read the GAIA hub catalog, so this skill was not "
             "captured: a skill published on the hub must be installed with "
             "`gaia skill install <name>`, and the catalog is how capture tells. "
-            f"Reconnect and retry, or check GAIA_HUB_URL. Details: {exc}"
+            f"Reconnect and retry, or check GAIA_HUB_URL. Details: {exc}",
+            app_message=(
+                "GAIA couldn't check the Hub catalog, so it didn't capture the "
+                "skill. Hub skills require a verified installation. Check your "
+                "connection and try again."
+            ),
         ) from exc
     names = set()
     for entry in found.entries:
@@ -285,7 +304,7 @@ def refuse_published_skill(
     published = published_skill_names()
     for name in wanted:
         if name in published:
-            raise SkillCaptureError(published_on_hub_message(name))
+            raise _published_on_hub_error(name)
 
 
 @dataclass
@@ -598,7 +617,11 @@ def capture_skill(
             raise SkillCaptureError(
                 f"Skill '{final_name}' already exists at {target}. Remove it "
                 f"first ('gaia skill remove {final_name}') or capture under a "
-                "different name."
+                "different name.",
+                app_message=(
+                    f"A skill named {final_name!r} already exists. GAIA left it "
+                    "unchanged. Choose a different name for the new skill."
+                ),
             )
 
         destination_root.mkdir(parents=True, exist_ok=True)

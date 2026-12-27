@@ -71,6 +71,10 @@ over 200 MB unpacked, 500,000 rows or 2,000,000 cells is refused before it is
 opened (`SpreadsheetReadError`, status `workbook_too_large`), so a hostile file
 can't exhaust memory.
 
+Line breaks inside Excel cells become spaces so each row stays on one line.
+In a new session, the first time you index a workbook that an older reader
+cached, the SDK reads it again to refresh the saved text.
+
 Images are indexed by the text the vision model (`RAGConfig.vlm_model`) reads
 from them. If that model isn't available on Lemonade, or `use_vlm=False`,
 indexing an image fails with an error that says how to fix it. It never
@@ -219,6 +223,11 @@ tools run this check themselves, so they never answer from an edited file's
 old text. `reindex_document(path)`, which the file watcher calls, takes the same
 path: searches keep answering from the old version while the new one embeds.
 
+After an update that changes how Word or PowerPoint files are read, the next
+`index_document()` in a new session reads an unchanged file again instead of
+loading its cached text. A PowerPoint whose images were read keeps its cached
+text until the vision model has read all of them again.
+
 Embedding dominates indexing time, so a thousand-page PDF on a CPU embedder
 takes minutes. Pass `progress_callback=lambda done, total: ...` to
 `index_document()` to follow it; the callback fires as embedding starts and
@@ -347,7 +356,7 @@ config = RAGConfig(
     embedding_model="user.embeddinggemma-300m-GGUF",  # Embedding model
 
     # === Storage ===
-    # cache_dir=...,           # Where to store the index (default: ~/.gaia/cache/rag)
+    # cache_dir=...,           # Defaults to cache/rag under the GAIA config directory
 
     # === Limits ===
     max_indexed_files=100,     # Maximum documents to index
@@ -357,8 +366,14 @@ config = RAGConfig(
 rag = RAGSDK(config)
 ```
 
+The cache follows `GAIA_CONFIG_DIR` when set, then `GAIA_HOME`, then `~/.gaia`. The default becomes an absolute path when you create `RAGConfig`. An explicit `cache_dir` is a literal path. A relative path follows the working directory each time you index or clear the cache. If your application changes directories, use an absolute path such as `str(Path.home() / "my_rag_cache")` with `Path` from `pathlib` so both operations use the same folder.
+
 <Note>
-The default embedder is `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M, 768-dim). The on-disk cache under `cache_dir` stores only extracted document text and chunks, never vectors: vectors are regenerated via Lemonade on every index, so changing `embedding_model` needs no cache clearing. A cache entry is keyed on the file's path and content plus `chunk_size`, `chunk_overlap`, `use_llm_chunking`, `json_loader` and the embedder's input limit, so changing any of those re-indexes the document instead of reusing chunks cut to the old settings. A PDF or PowerPoint indexed while the vision model was unavailable records how many pages had images it couldn't read, and the index result says so (`unread_image_pages`, `unread_images_note`). Once the vision model answers, the next index of that file re-extracts it, so those images are read without clearing the cache.
+The default embedder is `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M, 768-dim). The SDK can save extracted text, chunks and embedding vectors under `cache_dir`. It reuses a `vectors_*.npy` file when the embedding model and normalized chunk text match. Changing `embedding_model` needs no cache clearing. The old vectors can remain on disk until you clear the cache.
+
+`rag.clear_cache()` removes the cached chunks, their signatures and image retry markers, extracted Markdown and saved vectors. Use a dedicated folder for the cache. Clearing it leaves the index already loaded in memory available.
+
+The chunk cache filename includes the path and content hashes. An identical copy at a new path can reuse the same chunks. Changing `chunk_size`, `chunk_overlap`, `use_llm_chunking`, `use_vlm`, `json_loader` or the embedder's input limit changes the chunk cache key. A PDF or PowerPoint indexed while the vision model was unavailable records how many pages had images it couldn't read, and the index result says so (`unread_image_pages`, `unread_images_note`). Once the vision model answers, the next index of that file re-extracts it, so those images are read without clearing the cache.
 </Note>
 
 ### Indexing JSON records
@@ -1206,9 +1221,9 @@ config = RAGConfig(
     use_llm_chunking=False,   # Disable semantic chunking for raw speed
 )
 
-# 4. Persist index to avoid re-indexing
+# 4. Reuse chunks and embeddings on later runs
 config = RAGConfig(
-    cache_dir="./my_rag_cache"  # Index persisted here
+    cache_dir="./my_rag_cache"  # Relative to the current working directory
 )
 # Next run with the same chunking settings loads the cached chunks
 ```
@@ -1234,10 +1249,7 @@ config = RAGConfig(
     chunk_size=500,           # The maximum; fewer chunks per document
 )
 
-# 3. Clear cached embeddings when switching projects
-rag.clear_cache()
-
-# 4. Remove documents you no longer need
+# 3. Remove documents you no longer need from the in-memory index
 rag.remove_document("old_document.pdf")
 ```
 </Accordion>

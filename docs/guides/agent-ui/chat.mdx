@@ -25,8 +25,9 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   keys move through it, Enter picks and Escape closes it. Whatever is on shows
   as a chip beside **+**; click the chip to turn it off. The folder you gave the
   chat shows there too (**+1** means there is one more), and opens the chat's
-  folders in the session panel. With the
-  internet off, an open chat says so in a line above the box, with **Turn on**.
+  folders in the session panel. **Internet off for this chat** filters online
+  tools. Scripts can still use the network. Choose **Turn on** above the box
+  to remove the [filter](/guides/agent-ui/documents#the-session-panel).
 - **The one button** says what it will do: **Send**, **Queue** while GAIA is
   answering, **Answer** when it asked you something, or **Stop** when the box is
   empty. While you type during a reply, **Stop** stays beside **Queue**.
@@ -149,8 +150,8 @@ Under each answer, a line says how long it took and where it ran, for example "A
 
 - **The line under an answer** says how long it took and where it ran
   ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).
-  Time a permission prompt spent waiting for you is left out of that figure and
-  listed on its own ("Waited 1 min 20 s for you").
+  GAIA leaves out the time you spend answering a question or a permission
+  prompt and lists it separately ("Waited 1 min 20 s for you").
   Hover or click it for the rest: when the first word came, how many steps GAIA
   took, and the exact numbers, including the tokens the whole turn read and
   wrote across every model call. "Steps" is the agent's own count, the same
@@ -211,10 +212,15 @@ A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
 from there, and **Try again** asks the question afresh. The stopped answer goes away only
 once the new one is finished.
 
-If the model server stops while GAIA is answering, the reply also keeps what it
-wrote, with a line under it saying the model server stopped. Send your message
-again, or press **Try again**. If the server is still down, press **Start the
-model server** first.
+If the model server on this PC reports a crash while the model is still
+thinking, GAIA tries once more. You may see it start thinking again. Once
+the model starts writing an answer or calling a tool, GAIA won't repeat
+that request.
+
+If the server stops again or the answer breaks off, GAIA keeps any text it
+already wrote and tells you the server stopped. Send your message again or
+press **Try again**. If the server is still down, press **Start the model
+server** first.
 
 If a cloud provider drops the connection before any of the answer has arrived,
 GAIA asks it again a few times. If that doesn't help, or part of the answer
@@ -324,6 +330,8 @@ are exact even on a small local model.
 </AccordionGroup>
 
 ## Ask GAIA about the app
+
+Ask “What can you do?” for a short introduction. GAIA checks whether it can read your inbox without opening any messages. Price tracking needs the **price-watch** skill, web access and memory.
 
 Ask how to do something in GAIA itself, such as "how do I turn on dark mode?" or "where do I add an API key?". GAIA looks the answer up in this guide and puts what you need in the chat, often a control you can click.
 
@@ -551,6 +559,11 @@ and how much the new size holds:
 - GAIA summarizes older turns itself when the next message
   needs the room, so the panel says so and **Switch anyway** changes the size
   without hiding any.
+
+If a local model's window shrinks during a request on a server GAIA manages,
+the default agent tries once to restore the size and retry the same step.
+Completed tools don't run again. If the request still won't fit, GAIA tries
+to shorten earlier results to make room.
 
 A cloud model's window is its provider's, so the section shows no size to pick.
 
