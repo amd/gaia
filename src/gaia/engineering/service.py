@@ -51,7 +51,7 @@ class EngineeringService:
         return {
             "repository": self.repository.ensure_clone(),
             "apps": detect_apps(),
-            "message": "Select claude or codex, then configure its local MCP server. Login has not been checked; do not infer that either app is signed out. No conversation has been shared.",
+            "message": "GAIA source is cached. Run gaia engineering doctor to check repair and publication prerequisites. No conversation was shared.",
         }
 
     def connection(self, backend: str) -> dict:

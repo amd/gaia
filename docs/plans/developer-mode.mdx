@@ -6,9 +6,9 @@ icon: "wrench"
 
 # Developer mode
 
-> **Status:** Phase 1 built; phases 2 and 3 scoped
+> **Status** · Phase 1 shipped. Native repair and self-testing are in development.
 >
-> **Updated:** November 28, 2026
+> **Updated** · December 27, 2026
 
 ## Goal
 
@@ -47,6 +47,29 @@ work and only evaluated models should do it. A model joins the gate when it
 passes the eval below.
 
 ## Phase 2: the fix loop (scoped)
+
+### Acceptance criteria for the native workflow
+
+Keep the existing Developer switch off by default. The following design extends the
+initial plan below and takes precedence where the two differ.
+
+| Operation | Boundary | Verification |
+|---|---|---|
+| Enable | Check Git, gaiacpp and Fireworks independently of GitHub sign-in. No connector, account or cache activity for a disabled session. | Empty profile, locked-off launch, missing tools, wrong model and Local only. |
+| Learn from use | Reduce structured outcomes to known categories and counts on the PC. Raw arguments, results, log lines, screenshots and conversation content stay outside the improvement queue. | Plant unique private values in different fields and check every outgoing surface. |
+| Reproduce | Turn a finding into a scoped problem and a synthetic check. Keep the user's choice to try a fix separate from ordinary chat. | Trigger repeated failures, give feedback, inspect the proposed scope and dismiss a finding. |
+| Edit | Prepare a cached copy of official source with an opaque branch per attempt. Let the native agent edit that worktree in an isolated session. | Start outside a source checkout. Retry across a change to upstream. Check both branches and the original installation. |
+| Verify | Run checks in the host and bind their results to the candidate revision. Model prose and a clean process exit alone cannot establish success. | Reproduce before editing, run independent checks after editing, and invalidate results on any subsequent change. |
+| Try | Use controlled examples for screenshots and layout checks. Open or reload a separate candidate for local retesting. | Confirm the candidate revision, separate writable data and a working return to the original app. |
+| Contribute | Only the developer can authorize the exact outgoing patch. Restrict publication to the authenticated account's fork and a draft PR to official main. | Check author, message, filenames, added content, base, branch and destination. Refuse unexpected history and stale approvals. |
+
+Use the existing Settings → Developer pane, its switches, status text and error
+styles. Show the next action when a prerequisite is missing. Keep the feature
+out of regular settings and ordinary chat prompts when disabled.
+
+The first comparison measures native GAIA on a small set of repeatable tasks.
+Report failures, elapsed time and actual test outcomes. The historical scores
+below describe a different implementation.
 
 1. **Ask.** In a developer-mode chat the user describes the problem. GAIA
    gathers what it can see (the chat, the failing turn, logs) and shows what the
@@ -158,5 +181,5 @@ Claude Code.
 
 ## Out of scope
 
-- Fixing GAIA without the user asking (self-assessment).
-- Publishing a fix: a pull request stays a separate, approved step.
+- Unattended publication, merging and replacing the installed release.
+- Copying a person's data to a preview, benchmark, issue or pull request.

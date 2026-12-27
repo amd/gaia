@@ -50,6 +50,18 @@ def test_clone_worktree_retry_preserves_base_and_work(repo):
     assert second["path"] != first["path"]
 
 
+def test_caller_git_overrides_cannot_redirect_a_worktree(repo, monkeypatch):
+    cache, remote = repo
+    monkeypatch.setenv("GIT_DIR", str(remote / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(remote))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(remote / "unexpected-index"))
+    original = cache.ensure_clone()["head"]
+    work = cache.create_worktree("f" * 32, original)
+    assert cache.git("-C", work["path"], "rev-parse", "HEAD") == original
+    assert not (remote / "unexpected-index").exists()
+    assert cache.git("-C", str(remote), "status", "--porcelain") == ""
+
+
 def test_bad_paths_and_wrong_cached_remote_refused(repo):
     cache, _ = repo
     cache.ensure_clone()

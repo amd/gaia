@@ -32,6 +32,30 @@ def test_cli_requires_own_explicit_flag_even_with_mode_environment(tmp_path):
     assert not (tmp_path / "profile").exists()
 
 
+def test_locked_off_blocks_repairs_and_checks_before_a_store_exists(tmp_path):
+    root = tmp_path / "private"
+    for action in (["doctor"], ["setup"], ["fix", "broken"]):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "gaia.cli",
+                "engineering",
+                "--root",
+                str(root),
+                "--developer-mode",
+                *action,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            env={**os.environ, "GAIA_DEVELOPER_MODE": "0", "PYTHONPATH": _SRC},
+        )
+        assert result.returncode == 1
+        assert "locked off" in result.stderr
+    assert not root.exists()
+
+
 def test_cli_denial_then_snapshot_share_and_revoke(tmp_path):
     context = tmp_path / "selected.txt"
     context.write_text("violet-otter-92")

@@ -1,0 +1,128 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Developer mode checks never send account details or credentials to the agent."""
+
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from gaia import developer_mode
+from gaia.engineering import preflight
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    monkeypatch.setattr(preflight.shutil, "which", lambda command: command)
+    monkeypatch.setattr(preflight, "find_gaiacpp", lambda: "gaiacpp")
+    monkeypatch.setattr(preflight.local_only, "cloud_blocked", lambda: False)
+    monkeypatch.setattr(preflight.cloud_keys, "env_key", lambda _: "private-credential")
+    monkeypatch.setattr(preflight.cloud_keys, "recall_key", lambda _: None)
+
+
+def test_github_is_opt_in_and_only_returns_readiness(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        assert kwargs["env"]["GH_HOST"] == "github.com"
+        assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert "GIT_DIR" not in kwargs["env"]
+        if cmd == ["gh", "api", "user", "--jq", "{login,id}"]:
+            body = {"login": "private-user", "id": 123}
+        else:
+            assert cmd == ["gh", "api", "repos/private-user/gaia"]
+            body = dict(
+                fork=True,
+                full_name="private-user/gaia",
+                parent={"full_name": "amd/gaia"},
+                permissions={"push": True},
+                archived=False,
+            )
+        return SimpleNamespace(returncode=0, stdout=json.dumps(body))
+
+    monkeypatch.setenv("GIT_DIR", "other")
+    monkeypatch.setattr(preflight.subprocess, "run", run)
+    assert preflight.readiness()["github_signed_in"] is None
+    assert not calls
+    ready = preflight.readiness(check_github=True)
+    assert len(calls) == 2
+    assert ready["repair_prerequisites"] and ready["publication_prerequisites"]
+    assert "private-" not in json.dumps(ready)
+    assert preflight.account().email == "123+private-user@users.noreply.github.com"
+
+
+@pytest.mark.parametrize("disable", ["git", "gh", "gaiacpp", "key", "policy"])
+def test_local_work_does_not_need_a_github_login(monkeypatch, disable):
+    monkeypatch.setattr(
+        preflight.shutil, "which", lambda name: None if name == disable else name
+    )
+    if disable == "key":
+        monkeypatch.setattr(preflight.cloud_keys, "env_key", lambda _: None)
+        with pytest.raises(RuntimeError, match="FIREWORKS_API_KEY"):
+            preflight.fireworks_key()
+    if disable == "policy":
+        monkeypatch.setattr(preflight.local_only, "cloud_blocked", lambda: True)
+        monkeypatch.setattr(preflight, "github", lambda *args: pytest.fail("network"))
+        with pytest.raises(RuntimeError, match="Local only"):
+            preflight.fireworks_key()
+    if disable == "gaiacpp":
+
+        def missing():
+            raise preflight.GaiacppNotFoundError("sensitive path")
+
+        monkeypatch.setattr(preflight, "find_gaiacpp", missing)
+    result = preflight.readiness(check_github=disable == "policy")
+    assert result["repair_prerequisites"] == (disable == "gh")
+    assert result["actions"]
+    assert "sensitive" not in str(result)
+
+
+def test_credentials_and_cli_stderr_never_reach_status(monkeypatch):
+    monkeypatch.setattr(
+        preflight.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stderr="private-token"),
+    )
+    state = preflight.readiness(check_github=True)
+    assert not state["github_signed_in"] and not state["writable_fork"]
+    assert "gh auth status" in str(state)
+    assert "private-" not in str(state)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"fork": False},
+        {"full_name": "elsewhere/gaia"},
+        {"parent": {"full_name": "some/other"}},
+        {"permissions": {"push": False}},
+        {"archived": True},
+    ],
+)
+def test_publication_requires_the_owners_actual_writable_fork(monkeypatch, override):
+    owner = preflight.Account("developer", 123)
+    repo = {
+        "fork": True,
+        "full_name": "developer/gaia",
+        "parent": {"full_name": "amd/gaia"},
+        "permissions": {"push": True},
+        "archived": False,
+    }
+    monkeypatch.setattr(preflight, "github", lambda *args: json.dumps(repo | override))
+    with pytest.raises(RuntimeError, match="writable fork"):
+        owner.require_fork()
+
+
+def test_a_saved_non_boolean_never_enables_engineering(monkeypatch):
+    monkeypatch.delenv(developer_mode.ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        "gaia.config.GaiaConfig.load", lambda: SimpleNamespace(developer_mode="false")
+    )
+    with pytest.raises(ValueError, match="true or false"):
+        developer_mode.require()
+    monkeypatch.setenv(developer_mode.ENV_VAR, "0")
+    with pytest.raises(PermissionError, match="locked off"):
+        developer_mode.require(explicit=True)

@@ -14,7 +14,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from gaia.env import child_env
+from gaia.env import child_env, without_git_overrides
+from gaia.utils.terminal import windows_hidden_popen_kwargs
 
 OFFICIAL_REMOTE = "https://github.com/amd/gaia.git"
 
@@ -76,16 +77,26 @@ class Repository:
         self.timeout = timeout
 
     def git(self, *args: str) -> str:
-        result = subprocess.run(
-            ["git", *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            stdin=subprocess.DEVNULL,
-            timeout=self.timeout,
-            env=child_env({"GIT_TERMINAL_PROMPT": "0"}),
-            check=False,
-        )
+        binary = shutil.which("git")
+        if not binary:
+            raise RuntimeError("Install Git and put git on PATH, then retry setup.")
+        try:
+            result = subprocess.run(
+                [binary, *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdin=subprocess.DEVNULL,
+                timeout=self.timeout,
+                env=without_git_overrides(child_env({"GIT_TERMINAL_PROMPT": "0"})),
+                check=False,
+                **windows_hidden_popen_kwargs(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"Git timed out after {self.timeout:g}s. Check the network and retry."
+            ) from exc
         if result.returncode:
             raise RuntimeError(
                 f"GAIA repository operation failed: {result.stderr.strip()}"
@@ -93,7 +104,7 @@ class Repository:
         return result.stdout.strip()
 
     def _check_repo(self) -> None:
-        if self.repo.is_symlink():
+        if self.repo.is_symlink() or self.repo.parent.resolve() != self.repo.parent:
             raise ValueError("Source cache cannot be a symlink")
         if (
             self.git("--git-dir", str(self.repo), "rev-parse", "--is-bare-repository")
@@ -110,12 +121,21 @@ class Repository:
 
     def ensure_clone(self) -> dict:
         with repository_lock(self.root / "repository.lock", timeout=self.timeout):
+            if self.repo.parent.resolve() != self.repo.parent:
+                raise ValueError("Source cache cannot be a symlink")
             self.repo.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if not self.repo.exists():
                 staging = Path(tempfile.mkdtemp(prefix="clone-", dir=self.repo.parent))
                 try:
                     self.git(
-                        "clone", "--bare", "--", self.remote, str(staging / "gaia.git")
+                        "clone",
+                        "--bare",
+                        "--single-branch",
+                        "--no-tags",
+                        "--depth=1",
+                        "--",
+                        self.remote,
+                        str(staging / "gaia.git"),
                     )
                     os.replace(staging / "gaia.git", self.repo)
                 finally:
@@ -125,6 +145,7 @@ class Repository:
                 "--git-dir",
                 str(self.repo),
                 "fetch",
+                "--no-tags",
                 "origin",
                 "+HEAD:refs/gaia/upstream",
             )
@@ -164,8 +185,10 @@ class Repository:
                 self.git("--git-dir", str(self.repo), "update-ref", base_ref, commit)
             path = self.root / "worktrees" / job_id
             branch = f"gaia/engineering-{job_id}"
+            if path.parent.resolve() != path.parent:
+                raise ValueError("Worktree root cannot be a symlink")
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if path.is_symlink():
+            if path.is_symlink() or path.resolve() != path:
                 raise ValueError("Worktree cannot be a symlink")
             if path.exists():
                 common = Path(

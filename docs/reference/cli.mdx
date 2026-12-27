@@ -4833,20 +4833,22 @@ SPDX-License-Identifier: MIT
 
 ## Developer engineering
 
-`gaia engineering --developer-mode` manages explicit Claude Code/Codex handoffs —
-snapshot-only sharing of GAIA context, gated behind `--developer-mode` and a fresh
-consent prompt on every share. Normal mode exposes none of this. See the
+`gaia engineering` checks the development environment, prepares source, starts fixes
+and manages approved coding-app handoffs. Use the saved Developer mode switch or
+`--developer-mode` for checks, setup and fixes. Pairing and sharing still require
+the explicit flag and each share requires fresh consent. See the
 [developer engineering guide](/guides/harness-engineering) for the full workflow.
 
 ```bash
-gaia engineering --developer-mode {setup,connect,share,fix,status,append,approve-code,open,revoke} [OPTIONS]
+gaia engineering --developer-mode {doctor,setup,connect,share,fix,status,append,approve-code,open,revoke} [OPTIONS]
 ```
 
 ### Subcommands
 
 | Command | Description |
 |---------|-------------|
-| `gaia engineering setup` | Prepare the cached source repository used for worktrees |
+| `gaia engineering doctor` | Check Git, the native agent, Fireworks configuration, GitHub CLI sign-in and write access to your fork. The last two checks contact GitHub. A configured key does not prove inference works. |
+| `gaia engineering setup` | Create or refresh the private shallow clone of `amd/gaia`. Existing worktrees stay on their original commits. |
 | `gaia engineering connect <claude\|codex>` | Write a private MCP pairing configuration for the chosen coding app |
 | `gaia engineering share <claude\|codex> --summary <text> --context-file <path>` | Review and share an explicit, consent-gated context snapshot |
 | `gaia engineering fix "<problem>" [--coder gaia\|claude-code] [--model <id>] [--repo <path>] [--worktrees-dir <path>] [--time-limit <s>] [--json]` | Make a git worktree from the commit this GAIA runs (under `~/gaia-fixes`) and run a coding agent on the problem inside it: with no `--coder`, the coder chosen on the Developer screen (`developer_coder` in `~/.gaia/config.json`; GAIA on `fireworks.deepseek-v4p1-flash-1214` unless changed), or `claude -p` with `--coder claude-code`. Prints the branch, the folder and the files changed, and applies nothing to the running GAIA. The coder runs with full access (your permissions, its own tool calls approved, test runners allowed) and is told to stay in that folder and not to commit or push, so review the branch before merging it. Needs a source checkout (or `--repo`) and developer mode, which the saved switch also satisfies |

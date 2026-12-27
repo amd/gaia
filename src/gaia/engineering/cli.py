@@ -10,7 +10,7 @@ from pathlib import Path
 
 def add_parser(subparsers) -> None:
     parser = subparsers.add_parser(
-        "engineering", help="Developer-only coding-app handoffs"
+        "engineering", help="Developer mode for GAIA repairs and coding-app handoffs"
     )
     parser.add_argument(
         "--developer-mode",
@@ -21,6 +21,9 @@ def add_parser(subparsers) -> None:
         "--root", type=Path, help="Separate engineering profile directory"
     )
     commands = parser.add_subparsers(dest="engineering_action", required=True)
+    commands.add_parser(
+        "doctor", help="Check Git, gaiacpp, Fireworks and your GitHub login and fork"
+    )
     commands.add_parser("setup", help="Prepare the official repository cache")
     connect = commands.add_parser(
         "connect", help="Write a private MCP configuration for a coding app"
@@ -83,11 +86,7 @@ def _fix(args) -> None:
     from gaia import developer_mode
     from gaia.engineering import coder
 
-    if not (args.developer_mode or developer_mode.is_requested()):
-        raise PermissionError(
-            "Fixing GAIA's own code needs developer mode. Turn it on in Settings › "
-            "Advanced (or /developer in the terminal UI), or pass --developer-mode."
-        )
+    developer_mode.require(explicit=args.developer_mode)
     result = coder.start_fix(
         args.problem,
         coder=args.coder,
@@ -105,14 +104,25 @@ def _fix(args) -> None:
 
 
 def run(args) -> None:
+    from gaia import developer_mode
+
+    if args.engineering_action in ("doctor", "setup"):
+        developer_mode.require(explicit=args.developer_mode)
+        if args.engineering_action == "doctor":
+            from gaia.engineering.preflight import readiness
+
+            print(json.dumps(readiness(check_github=True), indent=2))
+            return
     if args.engineering_action == "fix":
         _fix(args)
         return
     from gaia.engineering.service import EngineeringService
     from gaia.engineering.store import clean_context
 
-    service = EngineeringService(args.root, developer_mode=args.developer_mode)
     action = args.engineering_action
+    service = EngineeringService(
+        args.root, developer_mode=args.developer_mode or action == "setup"
+    )
     if action == "setup":
         result = service.setup()
     elif action == "connect":

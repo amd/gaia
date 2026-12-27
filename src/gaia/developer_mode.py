@@ -96,7 +96,21 @@ def requested(environ: Optional[Mapping[str, str]] = None) -> Tuple[bool, bool]:
         return override, True
     from gaia.config import GaiaConfig
 
-    return bool(GaiaConfig.load().developer_mode), False
+    saved = GaiaConfig.load().developer_mode
+    if type(saved) is not bool:
+        raise ValueError(
+            "developer_mode must be true or false. Run `gaia config set developer_mode false`."
+        )
+    return saved, False
+
+
+def require(*, explicit: bool = False) -> None:
+    """A launch locked off stays off, including for nested engineering commands."""
+    if env_override() is False or not (explicit or is_requested()):
+        raise PermissionError(
+            "This action needs developer mode. Turn it on in Settings › Developer "
+            "or pass --developer-mode. Unset GAIA_DEVELOPER_MODE=0 if locked off."
+        )
 
 
 def is_requested() -> bool:
