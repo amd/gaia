@@ -33,7 +33,7 @@
     align-items: stretch;
     gap: 6px;
     font-size: var(--fs-body);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-calc__box {
@@ -46,7 +46,7 @@
     border-radius: var(--radius-md);
     background: var(--bg-tertiary);
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-calc__box input {
@@ -105,7 +105,7 @@
 .render-calc__result dd {
     margin: 0;
     font-size: var(--fs-body);
-    font-weight: 500;
+    font-weight: var(--fw-title);
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }

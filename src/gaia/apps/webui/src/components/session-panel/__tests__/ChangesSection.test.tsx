@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChangesSection, totalText } from '../ChangesSection';
+import { ChangesSection, totalText, useChanges } from '../ChangesSection';
 import type { ChatFileChange, GitRepo, SessionChanges } from '../../../types/sessionPanel';
 import { NO_CHANGES, resetPanelState, SID, stubPanelApi } from './testUtils';
 
@@ -69,8 +69,13 @@ beforeEach(() => {
     mocked.getSessionChanges.mockResolvedValue(CHANGES);
 });
 
+function Section({ busy, onJump }: { busy: boolean; onJump: (id: number) => boolean }) {
+    const data = useChanges(SID, busy);
+    return <ChangesSection sessionId={SID} busy={busy} data={data} outputPaths={new Set()} onJumpToMessage={onJump} />;
+}
+
 function renderSection(onJump = vi.fn(() => true), busy = false) {
-    return render(<ChangesSection sessionId={SID} busy={busy} onJumpToMessage={onJump} />);
+    return render(<Section busy={busy} onJump={onJump} />);
 }
 
 describe('ChangesSection', () => {
@@ -136,7 +141,7 @@ describe('ChangesSection', () => {
         const confirm = screen.getByRole('group', { name: 'Confirm undo all' });
         expect(confirm).toHaveTextContent('Put 3 files back');
         fireEvent.click(within(confirm).getByRole('button', { name: 'Undo all' }));
-        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenCalledWith(SID, false));
+        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenCalledWith(SID, false, []));
         expect(await screen.findByRole('status')).toHaveTextContent('Undone: restored 2 files, removed 1 new file.');
         expect(undone).toEqual([SID]);
         expect(mocked.listTurnChanges).toHaveBeenCalledWith(SID);
@@ -165,8 +170,28 @@ describe('ChangesSection', () => {
         fireEvent.click(within(screen.getByRole('group', { name: 'Confirm undo all' })).getByRole('button', { name: 'Undo all' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('changed after this chat last changed them');
         expect(mocked.undoAllChanges).toHaveBeenCalledTimes(1);
-        fireEvent.click(screen.getByRole('button', { name: 'Undo anyway and lose those changes' }));
-        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenLastCalledWith(SID, true));
+        fireEvent.click(screen.getByRole('button', { name: 'Undo anyway and save a copy' }));
+        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenLastCalledWith(SID, true, []));
+    });
+
+    it('offers the original of a file that also changed mid-turn, and names the saved copy', async () => {
+        mocked.getSessionChanges.mockResolvedValue({
+            ...CHANGES,
+            files: CHANGES.files.map((f, i) => (i === 0 ? { ...f, turn_start: 'restore' as const } : f)),
+        });
+        mocked.undoAllChanges.mockResolvedValueOnce({
+            turn_ids: ['t1'], restored: ['app.py'], removed: [], kept_folders: [],
+            kept_copies: ['C:\\gaia\\t1\\kept\\app.py'], untracked: [], incomplete: false,
+        });
+        mocked.listTurnChanges.mockResolvedValue({ turns: [] });
+        renderSection();
+        fireEvent.click(await screen.findByRole('button', { name: /Undo all/ }));
+        const box = screen.getByRole('checkbox', { name: /Restore the original file/ });
+        expect(box).not.toBeChecked();
+        fireEvent.click(box);
+        fireEvent.click(within(screen.getByRole('group', { name: 'Confirm undo all' })).getByRole('button', { name: 'Undo all' }));
+        expect(await screen.findByRole('status')).toHaveTextContent('saved in C:\\gaia\\t1\\kept for as long as');
+        expect(mocked.undoAllChanges).toHaveBeenCalledWith(SID, false, [CHANGES.files[0].path]);
     });
 
     it("can't undo while a reply is running", async () => {
@@ -193,8 +218,8 @@ describe('ChangesSection', () => {
     it('re-reads totals when a reply ends', async () => {
         const { rerender } = renderSection();
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(1));
-        rerender(<ChangesSection sessionId={SID} busy onJumpToMessage={() => true} />);
-        rerender(<ChangesSection sessionId={SID} busy={false} onJumpToMessage={() => true} />);
+        rerender(<Section busy onJump={() => true} />);
+        rerender(<Section busy={false} onJump={() => true} />);
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(2));
     });
 });

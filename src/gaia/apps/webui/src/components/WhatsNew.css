@@ -30,7 +30,7 @@
 
 .whats-new-title {
     font-size: 16px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .whats-new-version {
@@ -47,14 +47,14 @@
 
 .whats-new-release-title {
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .whats-new-heading {
     margin-block-end: 4px;
     color: var(--text-secondary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .whats-new-list {

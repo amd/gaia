@@ -32,6 +32,7 @@
 #pragma once
 
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -213,8 +214,9 @@ struct GAIA_API Skill {
     std::vector<std::string> toolNames() const;
 
     /// What to tell the model about tools this skill declares and the native
-    /// runtime can't run. Empty for an instruction-only skill.
-    std::string missingToolsNotice() const;
+    /// runtime can't run. Empty for an instruction-only skill. Tools named in `builtIn` are ones the
+    /// agent has itself: the model is told to call those by their plain names.
+    std::string missingToolsNotice(const std::set<std::string>& builtIn = {}) const;
 
     /// Return `<skill-name>/<tool>` — the registry key used on load.
     std::string namespacedToolName(const std::string& toolName) const;

@@ -5,6 +5,7 @@
 
 import { ApiError } from './apiErrors';
 import { apiFetch } from './apiFetch';
+import type { MemoryForgetSuggestion, MemoryKnowledgeItem } from '../types/api.gen';
 import { getApiBase } from '../utils/apiBase';
 
 function toQuery(params: Record<string, unknown>): string {
@@ -26,13 +27,13 @@ function toQuery(params: Record<string, unknown>): string {
 
 export type MemoryAgent = 'gaiapy' | 'gaiacpp';
 
-/** What the selected agent can do with the memory both agents share. */
+/** Capabilities reported by the memory store. */
 export interface MemoryStoreSupports {
-    /** Background goals run on Full-featured only. */
+    /** The native agent supports goals. Older backends may not. */
     goals: boolean;
 }
 
-/** The selected agent; both read and write the one memory the endpoints below serve. */
+/** The agent name includes the legacy alias for compatibility with older backends. */
 export interface MemoryStore {
     agent: MemoryAgent;
     supports: MemoryStoreSupports;
@@ -56,6 +57,16 @@ export async function getMemoryStore(): Promise<MemoryStore> {
 }
 
 // ── Stats & Activity ────────────────────────────────────────────────────────
+
+/** The damaged memory file no retry can load; `damaged` is false when it is sound. */
+export function getMemoryHealth() {
+    return apiFetch<{ damaged: boolean; path: string | null; reason: string | null }>('GET', '/memory/health');
+}
+
+/** Set a damaged memory file aside and keep the memories it still holds. */
+export function repairMemory() {
+    return apiFetch<{ kept_at: string; memories: number }>('POST', '/memory/repair');
+}
 
 export function getMemoryStats() {
     return apiFetch<any>('GET', '/memory/stats');
@@ -85,6 +96,10 @@ export interface KnowledgeListParams {
 
 export function getKnowledge(params: KnowledgeListParams = {}) {
     return apiFetch<any>('GET', `/memory/knowledge${toQuery(params as Record<string, unknown>)}`);
+}
+
+export function getKnowledgeItem(id: string) {
+    return apiFetch<MemoryKnowledgeItem>('GET', `/memory/knowledge/${encodeURIComponent(id)}`);
 }
 
 export interface KnowledgeCreateBody {
@@ -133,6 +148,8 @@ export interface KnowledgeDeleteResult {
     sensitive?: boolean;
     /** The other rows erased, to restore on Undo; absent when any was sensitive. */
     copies?: ForgottenCopy[];
+    /** Possible rewordings left in memory until the user picks one. */
+    suggestions?: MemoryForgetSuggestion[];
 }
 
 export interface ForgottenCopy {
@@ -144,8 +161,14 @@ export interface ForgottenCopy {
     due_at?: string | null;
 }
 
-export function deleteKnowledge(id: string) {
-    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`);
+export function deleteKnowledge(id: string, options?: { keepalive?: boolean }) {
+    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`, undefined, undefined, undefined, options?.keepalive);
+}
+
+export function forgetSuggestion({ id, revision }: MemoryForgetSuggestion) {
+    return apiFetch<{ copies: [ForgottenCopy] }>(
+        'DELETE', `/memory/knowledge/${encodeURIComponent(id)}/suggestion${toQuery({ revision })}`,
+    );
 }
 
 // ── Entities & Contexts ─────────────────────────────────────────────────────
@@ -467,6 +490,6 @@ export function retryGoal(goalId: string) {
     return apiFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/retry`);
 }
 
-export function deleteGoal(goalId: string) {
-    return apiFetch<void>('DELETE', `/goals/${encodeURIComponent(goalId)}`);
+export function deleteGoal(goalId: string, options?: { keepalive?: boolean }) {
+    return apiFetch<void>('DELETE', `/goals/${encodeURIComponent(goalId)}`, undefined, undefined, undefined, options?.keepalive);
 }

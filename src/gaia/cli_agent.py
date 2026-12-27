@@ -36,14 +36,10 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.logger import get_logger
 from gaia.version import __version__ as GAIA_VERSION
 
 log = get_logger(__name__)
-
-# Default model for a freshly scaffolded agent: the framework default.
-DEFAULT_MODEL = DEFAULT_MODEL_NAME
 
 # Mirrors gaia.hub.manifest._ID_RE so a bad name fails at init time with the
 # same vocabulary the manifest validator uses later.
@@ -1449,6 +1445,8 @@ _STARTERS_YAML = (
 
 
 def _render_manifest_yaml(names: _Names, description: str) -> str:
+    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
     return f"""\
 id: {names.id}
 name: {names.display_name}
@@ -1464,7 +1462,7 @@ tools_count: 0
 
 language: python
 min_gaia_version: "{GAIA_VERSION}"
-models: [{DEFAULT_MODEL}]
+models: [{DEFAULT_MODEL_NAME}]
 
 conversation_starters:
 {_STARTERS_YAML}
@@ -1604,6 +1602,8 @@ This file is published with the agent and rendered on its hub page.
 
 
 def _render_init_py(names: _Names, description: str) -> str:
+    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
     return f'''\
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
@@ -1652,7 +1652,7 @@ def build_registration():
         ],
         factory=factory,
         agent_dir=None,
-        models=["{DEFAULT_MODEL}"],
+        models=["{DEFAULT_MODEL_NAME}"],
         namespaced_agent_id="installed:{names.id}",
         category="general",
         tags=["{names.id}"],

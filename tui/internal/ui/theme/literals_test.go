@@ -57,6 +57,11 @@ type exemption struct {
 
 var allowed = []exemption{
 	{
+		file: "third_party/textarea/textarea.go",
+		decl: "DefaultStyles",
+		why:  "a vendored copy of the upstream composer widget, which keeps the colours it had when it was imported",
+	},
+	{
 		file: "internal/control/svg.go",
 		decl: "svgBasePalette",
 		why: "the 16 ANSI colours a TERMINAL paints, used to redraw a captured frame as a picture; " +

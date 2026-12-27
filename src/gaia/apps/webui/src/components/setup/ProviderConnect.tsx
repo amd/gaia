@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Cloud, Eye, EyeOff, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
+import { forgetProviders } from '../../services/modelReads';
 import { shortModelName, useModelStore } from '../../stores/modelStore';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
@@ -13,6 +14,7 @@ import { CloudPrices } from '../settings/CloudPrices';
 import { CustomProviderFields, NO_CUSTOM_FIELDS, PROVIDER_PRESETS, addProviderBody, customReady, type CustomFields, type ProviderPreset } from '../providers/customProvider';
 import { FIREWORKS_KEYS_URL, GATEWAY_GUIDE_URL } from './keyLinks';
 import { SetupFooter } from './SetupFooter';
+import { SetupHead } from './SetupHead';
 import type { ProviderInfo, ProviderModel } from '../../types';
 
 /** The list's last row: any OpenAI-compatible API, by name and address. */
@@ -56,6 +58,27 @@ export function serverHasProvider(usersServer: boolean, info: ProviderInfo | und
         && (info.key_source === 'lemonade' || info.key_source === 'environment');
 }
 
+/** A missing key and a key the OS has yet to release need different instructions. */
+export function gatewayKeyStatus(info?: ProviderInfo): MessageKey | null {
+    if (info?.key_state === 'waiting_for_os_permission') return 'settings.key.waitingOs';
+    if (info?.key_state === 'store_locked') return 'settings.key.storeLocked';
+    if (info?.key_source === 'stored') return 'setup.plan.gatewayWhy.saved';
+    return info?.key_source ? 'setup.plan.gatewayWhy.available' : null;
+}
+
+/** Retry the provider read without picking the surrounding card or submitting the form. */
+export function GatewayKeyRetry({ onRetry }: { onRetry: () => void }) {
+    const t = useT();
+    return (
+        <p className="setup-hint" id="setup-key-status" role="status">
+            {t('setup.key.gatewayCheckFailed')}{' '}
+            <button type="button" className="link-btn" onClick={(e) => { e.stopPropagation(); onRetry(); }}>
+                {t('setup.key.checkAgain')}
+            </button>
+        </p>
+    );
+}
+
 function isAbort(err: unknown): boolean {
     return err instanceof DOMException && err.name === 'AbortError';
 }
@@ -78,6 +101,7 @@ interface Props {
     inUse: { provider: string; model: string | null } | null;
     /** Null until the backend has said whether the gateway answers. */
     gatewayReachable: boolean | null;
+    keyReadFailed: boolean;
     connected: Connected | null;
     onConnected: (c: Connected) => void;
     /** A provider row was picked. */
@@ -95,7 +119,7 @@ interface Props {
 
 /** Connect the AMD LLM Gateway, or a third-party provider: key, live status, Cancel, then Continue. */
 export function ProviderConnect({
-    mode, providers, initial, usersServer, inUse, gatewayReachable, connected, onConnected, onChoose, onBack, onContinue,
+    mode, providers, initial, usersServer, inUse, gatewayReachable, keyReadFailed, connected, onConnected, onChoose, onBack, onContinue,
     onProvidersChanged, onRecheckGateway, runGoing, extra,
 }: Props) {
     const t = useT();
@@ -116,7 +140,8 @@ export function ProviderConnect({
     const [ask, setAsk] = useState<string | null>(null);
     const asksKey = adding || !serverHas || ask !== null;
     const savedKey = info?.key_source === 'stored' || info?.key_source === 'lemonade';
-    const envKey = info?.key_source === 'environment' && info.key_hint ? info : undefined;
+    const envKey = !usersServer && info?.key_source === 'environment' && info.key_hint ? info : undefined;
+    const keyStatus = gateway && !envKey ? gatewayKeyStatus(info) : null;
     const [key, setKey] = useState('');
     const [showKey, setShowKey] = useState(false);
     const [fields, setFields] = useState<CustomFields>(NO_CUSTOM_FIELDS);
@@ -168,6 +193,7 @@ export function ProviderConnect({
                     ctrl.signal,
                 );
             }
+            forgetProviders();
             if (!live()) return;
             setWaiting(null);
             setStage('models');
@@ -265,15 +291,27 @@ export function ProviderConnect({
                             value={key}
                             readOnly={busy}
                             onChange={(e) => setKey(e.target.value)}
-                            placeholder={savedKey ? t.bare('setup.key.placeholder') : t.bare('setup.key.placeholderNew')}
+                            aria-describedby={keyStatus ? 'setup-key-status' : undefined}
+                            placeholder={keyStatus ? undefined : t.bare(savedKey ? 'setup.key.placeholder' : 'setup.key.placeholderNew')}
                         />
                         <button type="button" className="btn-secondary setup-key-show" aria-label={t(showKey ? 'setup.key.hide' : 'setup.key.show')} title={t(showKey ? 'setup.key.hide' : 'setup.key.show')} onClick={() => setShowKey((s) => !s)}>
                             {showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
                         </button>
                     </div>
+                    {gateway && keyReadFailed ? <GatewayKeyRetry onRetry={onRecheckGateway} /> : keyStatus && (
+                        <p className="setup-hint" id="setup-key-status" role="status">
+                            {t.compose((say) => {
+                                const status = say(keyStatus);
+                                if (info?.key_state === 'store_locked') {
+                                    return `${status} ${say('setup.key.retryLocked', { action: say('setup.key.connect') })}`;
+                                }
+                                return info?.key_source ? `${status} ${say('setup.key.testAvailable')}` : status;
+                            })}
+                        </p>
+                    )}
                 </>
             )}
-            {envKey && !usersServer && !key && (
+            {envKey && !key && (
                 <p className="setup-hint" role="status">{t('setup.key.foundEnv', { name: envKey.name, hint: envKey.key_hint ?? '' })}</p>
             )}
             {extra}
@@ -327,7 +365,9 @@ export function ProviderConnect({
                 else if (ready) void connect();
             }}
         >
-            <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t(title)}</h1>
+            <SetupHead stage={mode === 'gateway' ? 'gateway' : 'key'} title={t(title)} eyes={{ phase: 'wait' }}>
+                <p className="setup-lede">{t(gateway ? 'setup.plan.gatewayWhy.short' : 'setup.plan.cloudWhy.key')}</p>
+            </SetupHead>
             {!gateway && (
                 <RadioGroup className="setup-choices" aria-label={t('setup.key.provider')}>
                     {entries.map((e) => (
@@ -341,7 +381,7 @@ export function ProviderConnect({
                             disabled={busy || blockedRow(e)}
                             title={blockedRow(e) ? t('settings.privacy.localOnlyBlocked') : undefined}
                         >
-                            <Cloud size={16} aria-hidden="true" />
+                            <Cloud size={18} className="duo" data-hue="sky" aria-hidden="true" />
                             <span>
                                 <span className="setup-choice-title">{e.other ? t('settings.providers.other') : <bdi>{e.name}</bdi>}</span>
                                 {blockedRow(e) && <span className="setup-choice-note">{t('settings.privacy.localOnlyBlocked')}</span>}
@@ -354,7 +394,7 @@ export function ProviderConnect({
             {offline && (
                 <p className="setup-hint" role="status">
                     {t('setup.key.gatewayOff')}{' '}
-                    <button type="button" className="link-btn" onClick={onRecheckGateway}>{t('setup.key.checkAgain')}</button>
+                    {(!keyReadFailed || shown) && <button type="button" className="link-btn" onClick={onRecheckGateway}>{t('setup.key.checkAgain')}</button>}
                 </p>
             )}
             {done || form}

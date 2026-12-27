@@ -49,7 +49,7 @@ def pc(tmp_path, monkeypatch):
     state = {"npu": True, "vulkan": True, "evicted": 0}
     monkeypatch.setattr(
         providers,
-        "_read_system_info",
+        "_read_hardware",
         lambda: _system_info(state["npu"], state["vulkan"]),
     )
     monkeypatch.setattr(

@@ -14,7 +14,8 @@ shows up in the others.
 
 The architecture check reads the architecture table of the exact llama.cpp
 release Lemonade reports in ``/system-info``, so it answers for the build that
-will load the model, not for llama.cpp in general.
+will load the model, not for llama.cpp in general. The tables of the pinned
+Lemonade ship in ``lemonade_model_support``, so checking needs no GitHub.
 
 A FastFlowLM NPU repo (``.q4nx`` weights) is no registration: only models in the
 FastFlowLM release Lemonade runs can load, and Lemonade already names each one.
@@ -24,6 +25,7 @@ that built-in, pulled by name like any other.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -31,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
+
+from gaia.this_pc import proxies_for
 
 #: Config key holding the user's models (a list of entry dicts).
 CONFIG_KEY = "custom_models"
@@ -316,7 +320,9 @@ def llamacpp_release(
 def _http_get(url: str, headers: Optional[Dict[str, str]] = None):
     import requests
 
-    return requests.get(url, headers=headers or {}, timeout=HTTP_TIMEOUT)
+    return requests.get(
+        url, headers=headers or {}, timeout=HTTP_TIMEOUT, proxies=proxies_for(url)
+    )
 
 
 def _arch_cache_path(tag: str) -> Path:
@@ -325,10 +331,23 @@ def _arch_cache_path(tag: str) -> Path:
     return gaia_home() / "cache" / "llamacpp-arch" / f"{tag}.json"
 
 
+def parse_architectures(source: str) -> set:
+    """The architecture names in llama.cpp's ``llama-arch.cpp``."""
+    return {n for n in _ARCH_ENTRY_RE.findall(source) if n != "(unknown)"}
+
+
 def supported_architectures(tag: str) -> frozenset:
-    """Architecture names llama.cpp release *tag* can load, cached per release."""
+    """Architecture names llama.cpp release *tag* can load.
+
+    GAIA ships the list for the Lemonade it pins. Another release's list is read
+    from llama.cpp's source on GitHub, once.
+    """
     import requests
 
+    from gaia.llm.lemonade_model_support import LLAMACPP_ARCHITECTURES
+
+    if tag in LLAMACPP_ARCHITECTURES:
+        return frozenset(LLAMACPP_ARCHITECTURES[tag])
     cache = _arch_cache_path(tag)
     if cache.is_file():
         try:
@@ -353,7 +372,7 @@ def supported_architectures(tag: str) -> frozenset:
             f"architecture list ({url}), so GAIA cannot check this model will "
             "load. Try again later."
         )
-    names = {n for n in _ARCH_ENTRY_RE.findall(resp.text) if n != "(unknown)"}
+    names = parse_architectures(resp.text)
     if not names:
         raise CustomModelError(
             f"llama.cpp {tag}'s source at {url} lists no architectures; its "
@@ -437,9 +456,14 @@ def _flm_cache_path(tag: str) -> Path:
 
 
 def flm_builds(tag: str) -> List[Dict[str, Any]]:
-    """The models FastFlowLM release *tag* runs, cached per release."""
+    """The models FastFlowLM release *tag* runs: shipped for the pinned Lemonade,
+    else read from GitHub once."""
     import requests
 
+    from gaia.llm.lemonade_model_support import FLM_BUILDS
+
+    if tag in FLM_BUILDS:
+        return copy.deepcopy(FLM_BUILDS[tag])
     cache = _flm_cache_path(tag)
     if cache.is_file():
         try:
@@ -908,8 +932,10 @@ def _inspect_npu_repo(
             "new",
             "Not already listed",
             f"{name} is one of GAIA's own models, so it is not added from a link. "
-            "Your model list shows it when this PC's NPU memory holds it and its "
-            "Lemonade lists it; download it from there.",
+            "GAIA hasn't tested it, so your model list shows it only with "
+            "Experimental backends on (Settings → Advanced → Model server), when "
+            "this PC's NPU memory holds it and its Lemonade lists it; download it "
+            "from there.",
         )
     if offered:
         return fail(

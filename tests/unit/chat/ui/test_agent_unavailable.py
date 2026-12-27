@@ -56,7 +56,7 @@ class TestAgentUnavailableMessage:
 class TestTheFlagshipPointsAtSetup:
     """The flagship has no selector to pick from and nothing to re-create, and
     ChatAgent's old ids (carried by every historical session) resolve to it.
-    Its message must send the user to Settings > Setup, not to a command.
+    Its message must send the user to Settings > Models > Setup, not to a command.
     """
 
     @pytest.mark.parametrize("agent_id", ["gaia", *sorted(LEGACY_FLAGSHIP_AGENT_IDS)])

@@ -44,6 +44,8 @@ export function GeneralSettings() {
     const setPalette = useChatStore((s) => s.setPalette);
     const custom = useChatStore((s) => s.customColors);
     const setCustom = useChatStore((s) => s.setCustomColors);
+    const chatIcons = useChatStore((s) => s.chatIcons);
+    const setChatIcons = useChatStore((s) => s.setChatIcons);
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
     const pick = (key: keyof CustomColors) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -83,6 +85,22 @@ export function GeneralSettings() {
                         </button>
                     ))}
                 </RadioGroup>
+            </div>
+            <div className="settings-field">
+                <label className="setting-row">
+                    <span>{t('settings.chatIcons')}</span>
+                    <span className="toggle-switch">
+                        <input
+                            type="checkbox"
+                            checked={chatIcons}
+                            onChange={(e) => setChatIcons(e.target.checked)}
+                            aria-label={t('settings.chatIcons')}
+                            aria-describedby="chat-icons-hint"
+                        />
+                        <span className="toggle-track" />
+                    </span>
+                </label>
+                <span className="settings-hint" id="chat-icons-hint">{t('settings.chatIconsHint')}</span>
             </div>
             <div className="settings-field">
                 <label className="setting-row">

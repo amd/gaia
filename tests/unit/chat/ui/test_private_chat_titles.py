@@ -115,22 +115,58 @@ def test_the_question_that_marks_a_fact_private_does_not_name_the_chat(store):
 
 
 def test_a_written_title_naming_the_fact_is_not_used(store):
+    question = "I take 50mg of sertraline every night"
     db = ChatDatabase(":memory:")
     sid = _chat(db)
-    db.begin_turn(sid, SAID)
+    db.begin_turn(sid, question)
     store.store(category="fact", content=FACT, sensitive=True)
 
-    _retitle(db, sid, NAMED)
+    _retitle(db, sid, NAMED, message=question)
     assert db.get_session(sid)["title"] == "New Task"
 
-    _retitle(db, sid, "Medication reminder")
+    _retitle(db, sid, "Medication reminder", message=question)
     assert db.get_session(sid)["title"] == "Medication reminder"
 
 
+def test_a_private_request_is_not_titled_after_the_turn(store):
+    """A model that skips the save or the sensitive flag still can't name the chat."""
+    db = ChatDatabase(":memory:")
+    sid = _chat(db)
+    db.begin_turn(sid, SAID)
+
+    after_turn = _retitle(db, sid, NAMED)
+
+    after_turn.assert_not_awaited()
+    assert db.get_session(sid)["title"] == "New Task"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Remember privately: I take 50mg of sertraline every night",
+        "Remember this privately: I take 50mg of sertraline every night",
+        "Please privately note that I take 50mg of sertraline every night",
+        "Save in confidence: I take 50mg of sertraline every night",
+    ],
+)
+def test_a_request_to_remember_privately_never_names_the_chat(store, question):
+    """The sidebar shows the provisional title for the whole turn, so the
+    question must not name the chat even before the fact is saved."""
+    db = ChatDatabase(":memory:")
+    sid = _chat(db)
+    db.begin_turn(sid, question)
+
+    ch._set_provisional_title(db, sid, question)
+    turn_start = _retitle(db, sid, NAMED, message=question, at_turn_start=True)
+
+    turn_start.assert_not_awaited()
+    assert db.get_session(sid)["title"] == "New Task"
+
+
 def test_a_question_title_shown_during_the_turn_goes_once_the_fact_is_saved(store):
-    """ "Remember privately" alone is not a sensitivity note, so the question
-    names the chat until the turn has saved the fact."""
-    question = "Remember privately: I take 50mg of sertraline every night"
+    """A fact the model marks sensitive though the question never said so
+    stops naming the chat once the turn saves it."""
+    question = "I take 50mg of sertraline every night"
     db = ChatDatabase(":memory:")
     sid = _chat(db)
     db.begin_turn(sid, question)

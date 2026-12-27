@@ -25,12 +25,12 @@ describe('a web page step', () => {
     it('reads in Arabic, the address kept as sent', () => {
         act(() => useChatStore.getState().setLocale('ar'));
         const text = row(page());
-        expect(text).toContain('قراءة صفحة ويب');
+        expect(text).toContain('قرأ صفحة ويب');
         expect(text).toContain('example.com');
         expect(text).not.toMatch(/Fetching/);
     });
 
-    it('says "Reading web page" in English', () => {
-        expect(row(page())).toBe('Reading web page: example.com');
+    it('says "Read web page" in English once read', () => {
+        expect(row(page())).toBe('Read web page: example.com');
     });
 });

@@ -1,0 +1,206 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#include <gtest/gtest.h>
+
+#include "../agents/gaiacpp/cli_setup.h"
+#include "../agents/gaiacpp/engineering_tools.h"
+#include "../agents/gaiacpp/mail_tools.h"
+#include "../agents/gaiacpp/python_service.h"
+#include "support/env.h"
+
+#include <filesystem>
+#include <fstream>
+#include <random>
+
+namespace gaia {
+
+TEST(MailTools, ReadingRunsOnTheConnectorsGrant) {
+    for (const char* name : {"list_connected_mailboxes", "check_mailbox_access", "list_inbox",
+                             "search_email", "read_email", "get_thread", "list_mail_folders", "list_waiting_on_you"}) {
+        EXPECT_TRUE(isMailRead(name));
+        EXPECT_FALSE(needsPersonToApprove(name));
+    }
+    testsupport::EnvGuard python("GAIA_MAIL_PYTHON");
+    python.set((std::filesystem::temp_directory_path() / "no-such-interpreter").u8string());
+    ToolRegistry tools;
+    registerMailTools(tools, [] { return json::object(); });
+    EXPECT_EQ(tools.allTools().size(), 8u);
+    for (const auto& [name, info] : tools.allTools()) EXPECT_EQ(info.policy, ToolPolicy::ALLOW) << name;
+    EXPECT_FALSE(isMailRead("send_now"));
+    EXPECT_FALSE(isMailRead("send_draft"));
+}
+
+class PythonServiceTest : public testing::Test {
+protected:
+    // The stand-in helper writes a log named after its first argument, "-I", into the working folder.
+    std::filesystem::path back = std::filesystem::current_path();
+    std::filesystem::path dir;
+    void SetUp() override {
+        const auto path = std::filesystem::temp_directory_path() / ("gaia-helper-" + std::to_string(std::random_device{}()));
+        ASSERT_TRUE(std::filesystem::create_directory(path));
+        dir = path;
+        std::filesystem::current_path(dir);
+    }
+    void TearDown() override {
+        std::filesystem::current_path(back);
+        if (!dir.empty()) std::filesystem::remove_all(dir);
+    }
+
+    static json call(PythonService& host, const json& step) {
+        return host.request("tools/call", {{"arguments", {{"script", json::array({step})}}}});
+    }
+
+    static void expectUnconfirmed(const std::string& said) {
+        EXPECT_NE(said.find("may already have succeeded"), std::string::npos) << said;
+        EXPECT_NE(said.find("before repeating"), std::string::npos) << said;
+        EXPECT_EQ(said.find("MCP"), std::string::npos) << said;
+    }
+
+    static void expectFreshRequest(PythonService& host) {
+        EXPECT_FALSE(host.running());
+        EXPECT_EQ(call(host, {{"reply", {{"ok", true}}}}), json({{"ok", true}}));
+        host.clear();
+        std::ifstream log("-I");
+        ASSERT_TRUE(log);
+        int starts = 0, requests = 0;
+        for (std::string line; std::getline(log, line);) {
+            if (line.rfind("pid ", 0) == 0) ++starts;
+            else if (json::parse(line).at("method") == "tools/call") ++requests;
+        }
+        EXPECT_EQ(starts, 2);
+        EXPECT_EQ(requests, 2) << "the failed action must never be replayed";
+    }
+};
+
+TEST_F(PythonServiceTest, AMissingInterpreterIsAStartupFailure) {
+    PythonService host("gaia-test-absent-interpreter-49231", "unused");
+    try {
+        call(host, json::object());
+        FAIL() << "missing interpreter accepted a request";
+    } catch (const std::runtime_error& e) {
+        const std::string said = e.what();
+        EXPECT_NE(said.find("did not run"), std::string::npos) << said;
+        EXPECT_EQ(said.find("may already have succeeded"), std::string::npos) << said;
+    }
+    EXPECT_FALSE(host.running());
+}
+
+TEST_F(PythonServiceTest, AHelperThatDiesIsReportedInPlainWordsAndRestarted) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    ToolRegistry tools;
+    registerEngineeringTools(tools, [] { return "fireworks.deepseek-v4p1-flash-1214"; },
+        [&](const std::string& method, const json& params) {
+            if (method == "prepare") return params.at("args");
+            return call(host, {{"exit", 3}});
+        });
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = tools.executeTool("start_gaia_fix", {{"problem", "test job"}});
+    EXPECT_EQ(result.at("status"), "error");
+    const auto said = result.at("error").get<std::string>();
+    expectUnconfirmed(said);
+    EXPECT_NE(said.find("GAIA's helper program stopped"), std::string::npos) << said;
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, ATimeoutNamesTheLimitAndKeepsTheTechnicalReasonInTheLog) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused", 1);
+    testing::internal::CaptureStderr();
+    std::string said;
+    try {
+        call(host, {{"hang", true}});
+    } catch (const ServiceUnansweredError& e) {
+        said = e.what();
+    }
+    const auto diagnostic = testing::internal::GetCapturedStderr();
+    expectUnconfirmed(said);
+    EXPECT_NE(said.find("timed out after 1 second"), std::string::npos) << said;
+    EXPECT_EQ(said.find("restart"), std::string::npos) << said;
+    EXPECT_EQ(said.find("mcp_servers.json"), std::string::npos) << said;
+    EXPECT_NE(diagnostic.find("request id"), std::string::npos) << diagnostic;
+    EXPECT_NE(diagnostic.find("within 1s"), std::string::npos) << diagnostic;
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, AnUnreadableReplyRetiresTheHelperEvenIfItIsStillRunning) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    EXPECT_THROW(call(host, {{"line", "not JSON"}}), ServiceUnansweredError);
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, AReplyWithNoResultOrErrorCannotConfirmAnAction) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    EXPECT_THROW(call(host, {{"line", R"({"jsonrpc":"2.0","id":0})"}}), ServiceUnansweredError);
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, AReportedErrorKeepsItsMeaningAndStopRemainsCancellation) {
+    bool stop = false;
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused", 3, [&] { return stop; });
+    try {
+        host.request("missing", json::object());
+        FAIL() << "the helper rejected this method";
+    } catch (const std::runtime_error& e) {
+        EXPECT_STREQ(e.what(), "no missing");
+    }
+    EXPECT_TRUE(host.running());
+    stop = true;
+    EXPECT_THROW(call(host, {{"hang", true}}), MCPCancelledError);
+    EXPECT_FALSE(host.running());
+}
+
+TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
+    EXPECT_TRUE(developerModel(" FIREWORKS.accounts/fireworks/models/deepseek-v4p1-flash-1214 "));
+    EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/models/deepseek-v4p1-flash-1214"));
+    EXPECT_FALSE(developerModel("deepseek-v4p1-flash-1214"));
+    EXPECT_FALSE(developerModel("fireworks.deepseek-v4p1-flash"));
+    EXPECT_FALSE(developerModel("fireworks.accounts/fireworks/models/deepseek-v4p1-flash"));
+    ToolRegistry tools;
+    int invoked = 0;
+    std::string model = "local";
+    auto current = [&] { return model; };
+    auto service = [&](const std::string&, const json&) {
+        ++invoked;
+        return json{{"status", "ok"}};
+    };
+    registerEngineeringTools(tools, current, service);
+    EXPECT_TRUE(tools.buildOpenAiToolSchemas().empty());
+    model = "fireworks.deepseek-v4p1-flash-1214";
+    ASSERT_TRUE(updateEngineeringTools(tools, developerModel(model)));
+    EXPECT_EQ(tools.buildOpenAiToolSchemas().size(), 8u);
+    EXPECT_EQ(tools.executeTool("engineering_status", json::object())["status"], "ok");
+    model = "local";
+    EXPECT_EQ(tools.executeTool("engineering_status", json::object())["status"], "error");
+    EXPECT_EQ(invoked, 1);
+    tools.withholdTools({"start_gaia_fix"});
+    EXPECT_TRUE(updateEngineeringTools(tools, false));
+    EXPECT_TRUE(updateEngineeringTools(tools, true));
+    EXPECT_FALSE(tools.hasTool("start_gaia_fix"));
+}
+
+TEST(EngineeringTools, ApprovalCoversThePreparedJobOnceAndRechecksTheModel) {
+    ToolRegistry tools;
+    std::string model = "fireworks.deepseek-v4p1-flash-1214";
+    int asked = 0, executed = 0;
+    registerEngineeringTools(tools, [&] { return model; }, [&](const std::string& method, const json& params) {
+        if (method == "prepare") return json{{"job_id", "job"}, {"revision", 7}};
+        EXPECT_EQ(params.at("args").at("revision"), 7);
+        ++executed;
+        return json{{"status", "ok"}};
+    });
+    for (const auto name : {"share_engineering_context", "append_engineering_context",
+                           "approve_engineering_code", "start_gaia_fix", "open_engineering_app", "revoke_engineering_context"})
+        EXPECT_TRUE(needsPersonToApprove(name));
+    const std::string tool = "approve_engineering_code";
+    tools.preApprove(tool);
+    tools.setConfirmCallback([&](const std::string&, const json& args) {
+        EXPECT_EQ(args.at("revision"), 7);
+        if (++asked == 2) model = "local";
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    EXPECT_EQ(tools.executeTool(tool, {{"job_id", "job"}})["status"], "ok");
+    EXPECT_EQ(tools.executeTool(tool, {{"job_id", "job"}})["status"], "error");
+    EXPECT_EQ(asked, 2);
+    EXPECT_EQ(executed, 1);
+}
+}  // namespace gaia

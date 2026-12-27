@@ -4,7 +4,7 @@
 import { createRef } from 'react';
 import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NpuBackdrop } from '../NpuBackdrop';
+import { NpuBackdrop, REST_AFTER_MS } from '../NpuBackdrop';
 import type { TileActivity } from '../npuTiles';
 
 function mockReducedMotion(reduce: boolean): void {
@@ -90,5 +90,66 @@ describe('NpuBackdrop', () => {
             rerender(view(activity, pulse));
         }
         expect(document.querySelector('canvas.npu-backdrop')).toBeInTheDocument();
+    });
+
+    describe('left untouched', () => {
+        let now: number;
+        let frame: FrameRequestCallback | null;
+
+        /** Run the frames the backdrop asks for; returns how many it drew before it stopped asking. */
+        function play(ms: number): number {
+            let frames = 0;
+            for (const end = now + ms; now < end; now += 1000 / 30) {
+                const due = frame;
+                if (!due) continue;
+                frame = null;
+                due(now);
+                frames++;
+            }
+            return frames;
+        }
+
+        beforeEach(() => {
+            mockReducedMotion(false);
+            now = 1000;
+            frame = null;
+            vi.spyOn(performance, 'now').mockImplementation(() => now);
+            raf.mockImplementation((cb: FrameRequestCallback) => { frame = cb; return 1; });
+            cancel.mockImplementation(() => { frame = null; });
+            const box = { left: 0, top: 0, right: 600, bottom: 300, x: 0, y: 0, width: 600, height: 300, toJSON: () => ({}) };
+            vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(box);
+        });
+
+        it('stops asking for frames after a minute', () => {
+            render(view());
+            expect(play(REST_AFTER_MS - 1000)).toBeGreaterThan(1000);
+            play(30_000);
+            expect(frame).toBeNull();
+            expect(play(60_000)).toBe(0);
+        });
+
+        it.each([
+            ['the pointer moves', () => document.querySelector('main')!.dispatchEvent(new Event('pointermove'))],
+            ['the window gets focus', () => window.dispatchEvent(new Event('focus'))],
+            ['the window is shown again', () => setHidden(false)],
+        ])('moves again when %s', (_, touch) => {
+            render(view());
+            play(REST_AFTER_MS + 30_000);
+            expect(frame).toBeNull();
+            touch();
+            expect(play(10_000)).toBeGreaterThan(200);
+        });
+
+        it('moves again when the user types or a model starts loading', () => {
+            const { rerender } = render(view());
+            play(REST_AFTER_MS + 30_000);
+            rerender(view('idle', 1));
+            expect(play(10_000)).toBeGreaterThan(200);
+            play(REST_AFTER_MS + 30_000);
+            expect(frame).toBeNull();
+            rerender(view('loading', 1));
+            // A load shows it is under way for as long as it takes.
+            expect(play(REST_AFTER_MS * 3)).toBeGreaterThan(5000);
+        });
     });
 });

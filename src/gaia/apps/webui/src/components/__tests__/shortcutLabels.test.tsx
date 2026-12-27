@@ -55,6 +55,22 @@ describe('shortcut labels', () => {
         expect(shortcutList()[0]).toBe('Ctrl+N');
     });
 
+    it('list the zoom keys in the desktop app only', () => {
+        onPlatform('Win32');
+        const { unmount } = render(<GeneralSettings />);
+        expect(shortcutList()).not.toContain('Ctrl++');
+        unmount();
+
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+        const { unmount: unmountWindows } = render(<GeneralSettings />);
+        expect(shortcutList()).toEqual(expect.arrayContaining(['Ctrl++', 'Ctrl+-', 'Ctrl+0']));
+        unmountWindows();
+
+        onPlatform('MacIntel');
+        render(<GeneralSettings />);
+        expect(shortcutList()).toEqual(expect.arrayContaining(['⌘+', '⌘-', '⌘0']));
+    });
+
     it('marks every shortcut keycap dir="ltr" so RTL does not reverse key order', () => {
         onPlatform('MacIntel');
         render(<GeneralSettings />);
@@ -85,14 +101,14 @@ describe('shortcut labels', () => {
         const { unmount: unmountMacDesktop } = render(<Sidebar onNewChat={vi.fn()} />);
         const macNewChat = screen.getByTitle('New chat (⌘N)');
         expect(macNewChat).toBeInTheDocument();
-        expect(macNewChat.querySelector('.sb-nav-kbd')).toHaveTextContent('⌘N');
-        expect(macNewChat.querySelector('.sb-nav-kbd')).toHaveAttribute('dir', 'ltr');
+        // The shortcut lives in the tooltip only, not as a box in the row.
+        expect(macNewChat).toHaveTextContent(/^New chat$/);
         unmountMacDesktop();
 
         onPlatform('Win32');
         render(<Sidebar onNewChat={vi.fn()} />);
         const winNewChat = screen.getByTitle('New chat (Ctrl+N)');
         expect(winNewChat).toBeInTheDocument();
-        expect(winNewChat.querySelector('.sb-nav-kbd')).toHaveTextContent('Ctrl+N');
+        expect(winNewChat).toHaveTextContent(/^New chat$/);
     });
 });

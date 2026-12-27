@@ -17,6 +17,8 @@ import * as api from '../../services/api';
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
+/** The question the last send asked the server to replace, if any. */
+const replacedFrom = () => (mockedApi.sendMessageStream.mock.lastCall?.[2] as api.SendExtras | undefined)?.replaceFrom;
 
 const SESSION: Session = {
     id: 'session-1', title: 'Canals', created_at: '2026-06-10T00:00:00Z', updated_at: '2026-06-10T00:00:00Z',
@@ -53,12 +55,6 @@ beforeEach(() => {
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'session', mode: 'ask', grants: [] });
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
     mockedApi.getSystemStatus.mockResolvedValue(READY);
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text) => {
         sends.push(text as string);
         return new AbortController();
@@ -76,7 +72,7 @@ describe('a stopped answer', () => {
         });
 
         await waitFor(() => expect(sends).toEqual(['Continue your answer from where it stopped.']));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
     });
 
     it('asks the question again on Try again', async () => {
@@ -87,7 +83,7 @@ describe('a stopped answer', () => {
         });
 
         await waitFor(() => expect(sends).toEqual([QUESTION]));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 1);
+        expect(replacedFrom()).toBe(1);
     });
 
     it('offers only Try again when it was stopped before writing anything', async () => {

@@ -197,3 +197,107 @@ TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     const std::string sent = systemMessage(bodies[0]);
     EXPECT_NE(sent.find(gaiaVoicePrompt(true)), std::string::npos) << sent.substr(0, 600);
 }
+
+TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone) {
+    Workdir w, home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), helper("GAIA_MAIL_PYTHON"), fixture("GAIA_EVAL_MAILBOX");
+    gaiaHome.set(home.path.u8string());
+    helper.set((home.path / "missing-interpreter").u8string());
+    fixture.clear();
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setAppSurface("agent_ui");
+    const auto ask = [&](const std::string& request) {
+        mock.pushResponse(answer("Here is a short answer."));
+        agent.processQuery(request);
+        const auto body = json::parse(mock.receivedBodies().back());
+        return body.at("messages").back().at("content").dump();
+    };
+
+    const auto clean = ask("[This chat is working in the folder /work.]\n\nhi, what can you do?");
+    EXPECT_NE(clean.find("Do not offer inbox access"), std::string::npos);
+    EXPECT_NE(clean.find("Settings > Connectors"), std::string::npos);
+    EXPECT_EQ(clean.find("in the GAIA desktop app"), std::string::npos);
+    EXPECT_EQ(clean.find("gaia connectors connect"), std::string::npos);
+    EXPECT_NE(clean.find("Do not offer price tracking"), std::string::npos);
+    const auto dir = home.path / "skills" / "price-watch";
+    fs::create_directories(dir);
+    std::ofstream(dir / "SKILL.md") << "---\nname: price-watch\ndescription: Track prices.\n---\n\nWatch a price.\n";
+    EXPECT_NE(ask("What can you help me with?").find("Price tracking is available"), std::string::npos);
+    fs::remove(dir / "SKILL.md");
+    EXPECT_NE(ask("What are your capabilities?").find("Do not offer price tracking"), std::string::npos);
+    agent.setAppSurface("tui");
+    for (const char* question : {"Hey there, what can you do?", "GAIA, what can you do?",
+                                 "What can you do for me today?", "What else can you do?"}) {
+        SCOPED_TRACE(question);
+        const auto tui = ask(question);
+        EXPECT_NE(tui.find("Do not offer inbox access"), std::string::npos);
+        EXPECT_NE(tui.find("Do not offer price tracking"), std::string::npos);
+        EXPECT_NE(tui.find("Settings > Connectors in the GAIA desktop app"), std::string::npos);
+        EXPECT_EQ(tui.find("gaia connectors connect"), std::string::npos);
+    }
+    EXPECT_EQ(ask("What can you do about this error?").find("inbox access"), std::string::npos);
+    EXPECT_EQ(ask("Translate 'What can you do?'").find("inbox access"), std::string::npos);
+    EXPECT_EQ(ask("Translate this:\nWhat can you do?").find("inbox access"), std::string::npos);
+    EXPECT_EQ(agent.systemPrompt().find("Do not offer inbox access"), std::string::npos);
+}
+
+// hub/agents/gaia/python/tests/test_skill_suggestions.py checks Python against the same file.
+TEST(GaiaVoiceTest, AdviceRequestsMatchTheSharedCases) {
+    std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/advice_requests.json");
+    ASSERT_TRUE(in) << "missing cpp/tests/fixtures/advice_requests.json";
+    const json requests = json::parse(in).at("requests");
+    ASSERT_FALSE(requests.empty());
+    for (auto it = requests.begin(); it != requests.end(); ++it) {
+        EXPECT_EQ(GaiaAgent::asksForAdvice(it.key()), it.value().get<bool>()) << "request: \"" << it.key() << "\"";
+    }
+    std::string brief = "what gift would you recommend";
+    for (int i = 0; i < 80; ++i) brief += " word";
+    EXPECT_FALSE(GaiaAgent::asksForAdvice(brief)) << "a long brief is a task, not a question";
+    std::ifstream again(std::string(GAIA_TEST_FIXTURES_DIR) + "/advice_requests.json");
+    const json preferences = json::parse(again).at("preferences");
+    ASSERT_FALSE(preferences.empty());
+    for (auto it = preferences.begin(); it != preferences.end(); ++it) {
+        EXPECT_EQ(GaiaAgent::prefersShortAnswers(it.key()), it.value().get<bool>())
+            << "preference: \"" << it.key() << "\"";
+    }
+}
+
+TEST(GaiaVoiceTest, ASavedPreferenceForShortAnswersWithholdsTheAdviceNote) {
+    Workdir w;
+    const std::string db = (w.path / "memory.db").u8string();
+    MemoryStore(db).remember("User prefers short answers, two sentences at most", "preference");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A coffee gift card each."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = db;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("what gift would you recommend for my son's two coaches?");
+    const json messages = json::parse(mock.receivedBodies().back()).at("messages");
+    EXPECT_EQ(messages.back().at("content").dump().find("The user is asking for advice."), std::string::npos)
+        << messages.back().at("content").dump();
+}
+
+TEST(GaiaVoiceTest, AnAdviceRequestIsToldBesideTheQuestionToAnswerInFull) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A coffee gift card each."));
+    mock.pushResponse(answer("Air scatters blue light the most."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto lastUserMessage = [&mock] {
+        const json messages = json::parse(mock.receivedBodies().back()).at("messages");
+        return messages.back().at("content").dump();
+    };
+
+    agent.processQuery("what gift would you recommend for my son's two coaches?");
+    EXPECT_NE(lastUserMessage().find("The user is asking for advice."), std::string::npos) << lastUserMessage();
+    EXPECT_EQ(systemMessage(mock.receivedBodies().back()).find("The user is asking for advice."), std::string::npos)
+        << "a line that changes by turn must stay out of the system prompt";
+
+    agent.processQuery("why is the sky blue?");
+    EXPECT_EQ(lastUserMessage().find("The user is asking for advice."), std::string::npos) << lastUserMessage();
+}

@@ -3,17 +3,17 @@
 
 """Per-chat permission state for the Agent UI: the permission mode and grants.
 
-A fresh ``SSEOutputHandler`` is built for every turn, so whatever the user
-decided about permissions has to live somewhere that outlives a turn. This is
-the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
-(``hub/agents/gaia/python/gaiapy/stdio.py``), with the same semantics:
+Each turn gets a fresh ``SSEOutputHandler``. The UI keeps permission decisions
+here across turns. The native GAIA agent owns its session grants and reports
+them to the UI through the sidecar relay.
 
-- **ask** (the default): every confirmation-gated tool call asks.
-- **auto**: GAIA decides which gated calls need the person
-  (:mod:`gaia.ui.auto_mode`): routine work runs, and a call that could do
-  lasting harm, reach outside the chat's folders or go beyond what was asked
-  is asked about, with the reason. A chat created in this backend run starts
-  on it when ``auto_mode`` is set in ``~/.gaia/config.json``.
+- **ask**: every confirmation-gated tool call asks. A chat created in this
+  backend run starts on it when ``ask_mode`` is set in ``~/.gaia/config.json``;
+  a chat from an earlier run reopens in it.
+- **auto** (the default for a new chat): GAIA decides which gated calls need
+  the person (:mod:`gaia.ui.auto_mode`): routine work runs, and a call that
+  could do lasting harm, reach outside the chat's folders or go beyond what
+  was asked is asked about, with the reason.
 - **workspace**: inside the chat's folders, file edits run without asking and
   so do shell commands, in the OS sandbox
   (:mod:`gaia.agents.base.workspace_sandbox`) that lets them write those
@@ -63,13 +63,13 @@ CONFIRM_TIMEOUT_SECONDS = 600
 
 
 def default_mode() -> str:
-    """The mode a new chat starts in: ``full_access``, else ``auto_mode``, in the config."""
+    """The mode a new chat starts in: ``full_access``, else ``ask_mode``, in the config, else auto."""
     from gaia.config import GaiaConfig
 
     config = GaiaConfig.load()
     if config.full_access:
         return MODE_FULL_ACCESS
-    return MODE_AUTO if config.auto_mode else MODE_ASK
+    return MODE_ASK if config.ask_mode else MODE_AUTO
 
 
 def _check_mode(mode: str) -> None:
@@ -88,9 +88,11 @@ class SessionPermissions:
         self._lock = threading.Lock()
         self._mode = mode
         self._workspace_roots: Tuple[str, ...] = ()
+        self._workspace_commands_ask: Optional[str] = None
         self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
+        self._relayed_from_saved: Set[str] = set()
         self._handler: Any = None
 
     @property
@@ -113,6 +115,15 @@ class SessionPermissions:
     def workspace_roots(self) -> Tuple[str, ...]:
         with self._lock:
             return self._workspace_roots
+
+    def set_workspace_commands_ask(self, reason: Optional[str]) -> None:
+        with self._lock:
+            self._workspace_commands_ask = reason
+
+    @property
+    def workspace_commands_ask(self) -> Optional[str]:
+        with self._lock:
+            return self._workspace_commands_ask
 
     def set_workspace_roots(self, folders: Iterable[str]) -> None:
         """The chat's folders: what workspace access covers, from the next step."""
@@ -145,6 +156,17 @@ class SessionPermissions:
         with self._lock:
             self._relayed = {str(g["key"]): str(g["label"]) for g in grants}
             self._relayed_agent = agent_id
+
+    def note_relayed_from_saved(self, scope: str) -> None:
+        """The agent holds *scope* because it was kept for every chat."""
+        with self._lock:
+            self._relayed_from_saved.add(scope)
+
+    def relayed_from_saved(self, scopes: Set[str]) -> List[str]:
+        """Keys of the agent's grants that go when saved *scopes* are removed."""
+        with self._lock:
+            mine = self._relayed_from_saved & scopes
+            return [k for k, label in self._relayed.items() if label in mine]
 
     def forget_relayed(self, key: Optional[str] = None) -> int:
         """Drop relayed grants the sidecar no longer holds. Returns the count."""

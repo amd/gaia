@@ -4,9 +4,8 @@
 
 Whoever owns the tick (see :mod:`.tick`) supplies a :class:`Sink`: how to
 post a message, and how to run an agent turn whose final answer may be
-filtered before anyone sees it. The daemon's sink queues both in the
-:mod:`.outbox` for the Discord bridge; a bridge running without a daemon
-delivers them itself. Everything about *when GAIA speaks* lives here, so
+filtered before anyone sees it. The sink in use queues both in the
+:mod:`.outbox`, which the GAIA app and the Discord bridge deliver. Everything about *when GAIA speaks* lives here, so
 each app behaves the same:
 
 * a reminder speaks once; a summary always;
@@ -65,12 +64,14 @@ def run_due(sink: Sink, now: Optional[float] = None) -> List[store.Automation]:
             run_one(item, target)
         except Exception as e:  # noqa: BLE001 - one bad run must not lose the rest
             log.exception("Automation %s (%s) failed to run", item.id, item.name)
-            if not item.repeats:
+            # A paused one is still in the store, waiting for the user to fix it.
+            again = not item.repeats and not item.paused
+            if again:
                 _requeue(item)
             try:
                 target.post(
                     f"⚠️ {_bold(item.name)} could not run: {e}. "
-                    + ("It will try again in a minute." if not item.repeats else "")
+                    + ("It will try again in a minute." if again else "")
                 )
             except Exception:  # noqa: BLE001 - logged; the rest must still run
                 log.exception("Could not tell the user %s failed", item.name)
@@ -92,6 +93,7 @@ def _requeue(item: store.Automation) -> None:
 
 
 def run_one(item: store.Automation, sink: Sink) -> None:
+    store.check_schedule(item)
     if item.kind == store.KIND_REMINDER:
         _reminder(item, sink)
     elif item.kind == store.KIND_TRIGGER:
@@ -106,9 +108,13 @@ def _bold(text: str) -> str:
     return "**" + " ".join(text.replace("*", "").split())[:90] + "**"
 
 
+def reminder_text(item: store.Automation) -> str:
+    return f"⏰ {_bold(item.say)}"
+
+
 def _reminder(item: store.Automation, sink: Sink) -> None:
     if item.say:
-        if not sink.post(f"⏰ {_bold(item.say)}"):
+        if not sink.post(reminder_text(item)):
             _requeue(item)
         return
     sink.start_turn(

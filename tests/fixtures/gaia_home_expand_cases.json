@@ -1,5 +1,5 @@
 {
-  "_comment": "GAIA_HOME and config path expansion cases shared between Python (os.path.expandvars(os.path.expanduser(raw))) and Go (tui/internal/gaiahome). tests/unit/test_gaia_home.py and tui/internal/gaiahome/gaiahome_test.go both run this table.",
+  "_comment": "How a path in GAIA_HOME, GAIA_CONFIG_DIR, GAIA_CONFIG_FILE or GAIA_DAEMON_HOME expands: Python's os.path.expandvars(os.path.expanduser(raw)). Run by Python (tests/unit/test_gaia_home.py), Go (tui/internal/gaiahome, tui/internal/daemon), C++ (cpp/tests/test_parity_guards.cpp), the desktop app (tests/electron/gaia-home.test.cjs) and the npm package (hub/agents/gaia/npm/test/home.test.ts).",
   "posix_home": "/home/alice",
   "windows_home": "C:\\Users\\alice",
   "env": {

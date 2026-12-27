@@ -35,6 +35,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -1206,6 +1207,53 @@ def test_the_user_is_told_what_changed_and_how_to_undo_it(store):
     assert result["undo_command"] == undo
 
 
+@pytest.mark.parametrize("surface", ["agent_ui", "tui"])
+def test_app_lesson_and_refusals_do_not_offer_a_terminal(store, surface):
+    agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
+    agent.config = SimpleNamespace(surface=surface)
+    for correction, detail in [
+        (" ", "delete"),
+        ("## Procedure\n\n" + "padding padding padding. " * 70, "ceiling"),
+    ]:
+        refused = agent.call(
+            skill="github-triage", section="procedure", corrected_text=correction
+        )
+        assert refused["status"] == "error", refused
+        assert detail in refused["message"]
+        assert "gaia skill" not in str(refused)
+
+    result = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=INBOX_PROCEDURE,
+        reason="use the inbox",
+    )
+    assert result["applied"] and "undo_command" not in result
+    assert "gaia skill" not in str(result)
+    assert result["message"] == agent.console.info[-1]
+    assert "use the inbox" in result["message"]
+
+
+def test_app_lesson_disabled_or_unapplied_names_no_commands(store, monkeypatch):
+    agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
+    agent.config = SimpleNamespace(surface="agent_ui")
+    lesson = dict(
+        skill="github-triage", section="procedure", corrected_text=INBOX_PROCEDURE
+    )
+    agent.learned_skills_enabled = lambda: False
+    refused = agent.call(**lesson)
+    assert "Learning is off" in refused["message"]
+    assert "--no-learned-skills" not in str(refused)
+
+    agent.learned_skills_enabled = lambda: True
+    monkeypatch.setattr(
+        "gaia.agents.base.skill_deltas.approve_delta", lambda *a, **kw: None
+    )
+    refused = agent.call(**lesson)
+    assert "couldn't activate" in refused["message"]
+    assert "gaia skill" not in str(refused)
+
+
 def test_the_undo_command_the_notice_prints_is_one_the_cli_accepts(store):
     """A notice naming a command that does not parse is worse than no notice.
 
@@ -1295,6 +1343,60 @@ def test_a_revision_replaces_the_live_correction_in_the_same_session(store):
     prompt = agent.get_skills_system_prompt()
     assert "Also skim the mentions tab." in prompt
     assert "--involves @me" in prompt
+
+
+def test_a_revision_may_quote_the_words_as_the_last_correction_left_them(store):
+    """The model sees the corrected skill, so it quotes the corrected words."""
+    agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
+    first = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=FIXED_INBOX_CMD,
+        replaces=BROKEN_INBOX_CMD,
+        reason="single quotes fail under cmd.exe",
+    )
+    assert first["status"] == "success", first
+    revised_cmd = FIXED_INBOX_CMD.replace("--limit 30", "--limit 50")
+    second = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=revised_cmd,
+        replaces=FIXED_INBOX_CMD,
+        reason="30 is too few",
+    )
+    assert second["status"] == "success", second
+    assert second["superseded"] == [first["delta_id"]]
+
+    prompt = agent.get_skills_system_prompt()
+    assert revised_cmd in prompt
+    assert FIXED_INBOX_CMD not in prompt
+    assert BROKEN_INBOX_CMD not in prompt
+
+
+def test_a_revision_back_to_the_original_words_points_at_undo(store):
+    agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
+    first = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=FIXED_INBOX_CMD,
+        replaces=BROKEN_INBOX_CMD,
+        reason="single quotes fail under cmd.exe",
+    )
+    assert first["status"] == "success", first
+    back = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=BROKEN_INBOX_CMD,
+        replaces=FIXED_INBOX_CMD,
+        reason="go back",
+    )
+    assert back["status"] == "error", back
+    assert first["delta_id"] in back["message"]
+    assert "undoing that earlier correction" in back["message"]
+
+    live = store.search_deltas(base_name="github-triage", scope=SCOPE, status="active")
+    assert [r["id"] for r in live] == [first["delta_id"]]
+    assert FIXED_INBOX_CMD in agent.get_skills_system_prompt()
 
 
 def test_the_tool_refuses_an_unloaded_skill(store):

@@ -82,16 +82,18 @@ function Glyph({ glyph, still }: { glyph: EyesGlyph; still: boolean }) {
  * strong reaction. The slot never changes size, so the label beside it never
  * moves. A `host` step plays GAIA's mood for the reply before it settles.
  */
-export function StepGlyph({ live, phase, settled, host = false }: {
+export function StepGlyph({ live, phase, settled, host = false, watchMood = false }: {
     live: boolean;
     phase: EyesPhase;
     /** The finished step's icon, or the icon a thought's eyes become. */
     settled: EyesGlyph | ReactNode;
     host?: boolean;
+    /** A step of the running turn whose eyes are on the turn's line: its icon still waits out the mood. */
+    watchMood?: boolean;
 }) {
     const hadEyes = useRef(false);
     // Only this turn's rows care about the mood; older ones never re-render for it.
-    const mood = usePlayingMood(live || host || hadEyes.current);
+    const mood = usePlayingMood(live || host || hadEyes.current || watchMood);
     // Noted in render, so the frame where the step ends already shows the grace eyes.
     const endedAt = useRef(0);
     const wasLive = useRef(live);

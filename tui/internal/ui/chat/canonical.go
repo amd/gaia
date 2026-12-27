@@ -103,6 +103,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				m.lemonadeStatus = e.LemonadeStatus
 				// The agent shows the address without its sign-in part; requests need the user's own setting.
 				if lemonade.SignInHidden(e.LemonadeBaseURL) {
 					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")
@@ -169,6 +170,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 	case event.CanonicalToolCallEvent:
 		m.stashNarration()
 		m.phase = modelPhase{}
+		if e.Tool == planTool {
+			m.showStages(e.Args)
+			break
+		}
 		m.activity = append(m.activity, ActivityItem{
 			Kind:     "tool",
 			Tool:     e.Tool,
@@ -181,7 +186,15 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		})
 
 	case event.CanonicalToolResultEvent:
+		if e.Tool == "request_user_input" {
+			// The native wait can expire before the turn ends or another tool asks for approval.
+			m.question = nil
+		}
 		m.phase = modelPhase{}
+		if e.Tool == planTool {
+			// Its call drew no row, so there is none to close; a refusal goes to the model.
+			break
+		}
 		// Read before the generic failure path: its `error` text is for the model.
 		if d, ok := delegationOf(e.Data); ok {
 			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
@@ -243,7 +256,12 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			WithRerunQuestion(e.RerunQuestion).
 			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
-			cm = cm.WithLiveChannel(e.ConfirmID, grantShown(e.AlwaysLabel, e.AlwaysScope))
+			var scope, changes string
+			if !e.NeedsPerson && strings.TrimSpace(e.AlwaysScope) != "" {
+				scope = grantShown(e.AlwaysLabel, e.AlwaysScope)
+				changes = e.ChangesScope
+			}
+			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes)
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())
@@ -289,11 +307,19 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		}
 		content = StripVerificationScope(content)
 		m.buffer = ""
-		// A stopped turn never answered on the new model; the next reply saves it.
-		if !m.cancelPending {
+		// Usage is optional. Only an answer, not a switch confirmation, shows
+		// that the provider can serve the model and a pending pick can be saved.
+		completed := !m.cancelPending && !e.Failed
+		if completed && !m.awaitingModelSwitch && strings.TrimSpace(content) != "" {
+			delete(m.missingModels, m.modelID)
 			m.confirmRelayedSwitch()
+		} else if refusal := e.ProviderError; !m.cancelPending && e.Failed && refusal != nil && refusal.StatusCode == 404 && refusal.Model != "" {
+			if m.missingModels == nil {
+				m.missingModels = make(map[string]bool)
+			}
+			m.missingModels[refusal.Model] = true
 		}
-		if m.awaitingModelSwitch && m.switchTarget != "" && sameModelID(m.switchedTo.model, m.switchTarget) {
+		if completed && m.awaitingModelSwitch && m.switchTarget != "" && sameModelID(m.switchedTo.model, m.switchTarget) {
 			m.rememberModel(m.switchedTo)
 			if m.startup.inFlight && sameModelID(m.switchTarget, m.startup.model) {
 				m.startup.confirmed = true
@@ -391,7 +417,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		// The agent is up (it pinged) and refused the opening switch: the
 		// failure line says why. An agent that died first shows its own error.
 		if m.startup.inFlight && m.startup.pinged {
-			m.startup.reason = startupFailureReason(m.startup.provider, e.Detail)
+			m.startup.reason = startupFailureReason(m.startup.provider, m.startup.model, e.Detail)
 		} else {
 			m.messages = append(m.messages, Message{Role: RoleError, Content: sanitizeErrorText(e.Detail)})
 		}
@@ -561,6 +587,8 @@ func (m ChatModel) respondToolPermission(msg components.ConfirmationDecidedMsg) 
 	case msg.TimedOut:
 		// Said as a timeout, so the agent does not tell the user they refused.
 		decision = client.PermissionTimeout
+	case msg.Always && msg.AlwaysChanges:
+		decision = client.PermissionAlwaysChanges
 	case msg.Always:
 		decision = client.PermissionAlways
 	case msg.Approved:
@@ -599,6 +627,8 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 	case msg.TimedOut:
 		return "not answered in " + components.HumanTimeout(msg.Timeout) +
 			" — skipped, and the agent was told it timed out", false
+	case msg.AlwaysChanges:
+		return "approved this session — '" + clean(msg.AlwaysScope) + "'", true
 	case msg.Always:
 		return "approved — '" + clean(msg.AlwaysScope) + "' won't ask again this session", true
 	case msg.Approved && (msg.Deliverable || msg.ConfirmURL != ""):

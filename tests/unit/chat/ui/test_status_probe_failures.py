@@ -17,6 +17,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 from gaia.ui.routers import system as system_mod
 from gaia.ui.server import create_app
 
@@ -69,6 +70,16 @@ def status_with(monkeypatch):
         monkeypatch.setattr(
             httpx, "AsyncClient", lambda *a, **k: _FakeAsyncClient(routes)
         )
+
+        def system_info(_self, **_kwargs):
+            value = routes.get("/system-info", {})
+            if isinstance(value, _Resp):
+                raise LemonadeClientError(
+                    f"Request failed with status {value.status_code}: "
+                )
+            return value
+
+        monkeypatch.setattr(LemonadeClient, "get_system_info", system_info)
         return TestClient(create_app(db_path=":memory:")).get("/api/system/status")
 
     return _get
@@ -191,7 +202,7 @@ def test_device_http_error_is_reported(status_with):
         }
     ).json()
 
-    assert any("device info" in w and "HTTP 500" in w for w in body["probe_warnings"])
+    assert any("device info" in w and "status 500" in w for w in body["probe_warnings"])
     assert body["lemonade_running"] is True
 
 

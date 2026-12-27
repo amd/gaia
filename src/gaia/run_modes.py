@@ -385,7 +385,7 @@ def apply_from_cli(mode: str) -> Tuple[str, bool]:
             if not (recall_key(provider) or env_key(provider)):
                 raise RunModeError(
                     f"Cloud needs a {CLOUD_PROVIDER_NAME} key and none is saved. "
-                    "Add one in the Agent UI under Settings › Model provider, in "
+                    "Add one in the Agent UI under Settings › Models › Model provider, in "
                     "the TUI with /provider, or set FIREWORKS_API_KEY."
                 )
 

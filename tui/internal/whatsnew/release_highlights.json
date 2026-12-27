@@ -1,6 +1,38 @@
 {
   "releases": [
     {
+      "version": "0.28.3",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.3",
+      "new": [
+        "One agent across clients",
+        "Native sessions from Python",
+        "The line under an answer says what GAIA did for you"
+      ],
+      "fixed": [
+        "Compatible installs",
+        "Equations in Word files are read",
+        "Cleared results no longer keep a digest on long reading jobs"
+      ],
+      "more": 7
+    },
+    {
+      "version": "0.28.2",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.2",
+      "new": [
+        "The desktop app is redesigned",
+        "Settings has eight pages",
+        "First-run setup shows one idea per screen",
+        "New desktop chats start in Auto",
+        "Undo and review file changes on Fast and light"
+      ],
+      "fixed": [
+        "An edited document is read again",
+        "Printing a sign-in always asks",
+        "The context cap holds during a long task on a cloud model"
+      ],
+      "more": 30
+    },
+    {
       "version": "0.28.1",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.1",
       "new": [
@@ -131,40 +163,6 @@
         "When the model server fails, the chat says so within seconds"
       ],
       "more": 55
-    },
-    {
-      "version": "0.25.3",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.3",
-      "new": [
-        "Add any GGUF chat model from Hugging Face by pasting its link",
-        "Run the GAIA agent once from a script or CI job",
-        "Search chats by anything said in them",
-        "Run now on a scheduled task",
-        "Index .epub books"
-      ],
-      "fixed": [
-        "Agents on AMD LLM Gateway models run their tool calls",
-        "The GAIA agent in the Agent UI sees the tool calls it made on earlier turns",
-        "A local model keeps its context window after another model evicts it"
-      ],
-      "more": 18
-    },
-    {
-      "version": "0.25.2",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.2",
-      "new": [
-        "The Agent UI and the terminal UI tell you when an update is out",
-        "The Agent UI streams GAIA's work as a live timeline",
-        "GAIA chats show what fills the context window",
-        "Start a new chat in a folder you pick",
-        "Settings > Skills groups skills by where they came from"
-      ],
-      "fixed": [
-        "gaia init installs the GAIA agent even when Lemonade or model setup fails",
-        "An update replaces a running agent and restarts it",
-        "gaia init replaces a release candidate's agent build with the published one"
-      ],
-      "more": 40
     }
   ]
 }

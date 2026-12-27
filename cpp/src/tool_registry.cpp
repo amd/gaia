@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
+#include "gaia/security.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -28,17 +31,57 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "web_fetch") return "Reading that web page";
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
+    if (tool == "dictate_document") return "Dictating";
+    if (tool == "text_to_speech") return "Speaking";
+    if (tool == "generate_music") return "Generating music";
+    if (tool == "generate_sound_effect") return "Generating a sound effect";
     if (tool == "generate_image") return "Generating an image";
+    if (tool == "edit_image") return "Editing an image";
+    if (tool == "upscale_image") return "Upscaling an image";
+    if (tool == "generate_3d_model") return "Generating a 3D model";
     if (tool == "create_automation") return "Creating that automation";
     if (tool == "edit_automation") return "Editing that automation";
     if (tool == "remove_automation") return "Removing that automation";
     return "This action";
 }
 
+// Argument names only GAIA sets, never the model. Python's agent.py omits the native
+// skill preview's `_grant` and `_shown` fields.
+const std::set<std::string> kReservedArgs = {
+    "_exact_text",     "_grant",              "_needs_person", "_new_files",
+    "_rerun_question", "_resolved_file_path", "_risk_note",    "_scratch_dir",
+    "_script",         "_shown",              "_site",
+};
+
+// The reserved names in `args`, comma-separated, or "".
+std::string reservedArgsIn(const json& args) {
+    std::string found;
+    if (!args.is_object()) return found;
+    for (const auto& name : kReservedArgs) {
+        if (args.contains(name)) found += (found.empty() ? "" : ", ") + name;
+    }
+    return found;
+}
+
+std::optional<json> reservedArgsRefusal(const std::string& tool, const json& args) {
+    const std::string reserved = reservedArgsIn(args);
+    if (reserved.empty()) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Unexpected argument(s) for " + tool + ": " + reserved + ". Call the tool again without them."},
+                {"executed", false}};
+}
+
 }  // namespace
 
+std::string mcpGrantKey(const ToolInfo& tool) {
+    if (!tool.mcpServer || !tool.mcpToolName) return "";
+    return "mcp:" + *tool.mcpServer + ":" + *tool.mcpToolName;
+}
+
 std::string grantKeyOf(const ToolInfo& tool, const json& args) {
-    if (!tool.allowAlways || !tool.grantScope) return "";
+    if (!tool.allowAlways) return "";
+    if (tool.mcpServer) return mcpGrantKey(tool);
+    if (!tool.grantScope) return "";
     const std::string scope = tool.grantScope(args);
     if (scope.empty()) return "";
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
@@ -46,8 +89,8 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
 
 std::string standingGrantKey(const ToolInfo& tool, const json& args) {
     if (!tool.allowAlways) return "";
-    if (tool.grantScope) return grantKeyOf(tool, args);
-    return tool.mcpServer ? "" : tool.name;
+    if (tool.mcpServer || tool.grantScope) return grantKeyOf(tool, args);
+    return tool.name;
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
@@ -134,6 +177,19 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     }
 
     return "";
+}
+
+json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
+    const ToolInfo* tool = findTool(name);
+    if (!tool) {
+        const std::string resolved = resolveName(name);
+        if (!resolved.empty()) tool = findTool(resolved);
+    }
+    if (!tool || !args.is_object()) return args;
+    // Pending calls on a declined card may still have the model's original arguments.
+    json out = tool->validateArgs || tool->parameters.empty() ? args : coerceArgsToSchema(tool->parameters, args);
+    for (const auto& key : tool->displayOnlyArgs) out.erase(key);
+    return out;
 }
 
 bool ToolRegistry::hasTool(const std::string& name) const {
@@ -280,10 +336,34 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
     return result;
 }
 
-std::string ToolRegistry::formatForPrompt() const {
+bool ToolRegistry::setListed(const std::string& name, bool listed) {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return false;
+    it->second.listed = listed;
+    return true;
+}
+
+bool ToolRegistry::isListed(const std::string& name) const {
+    const ToolInfo* tool = findTool(name);
+    return tool && tool->listed;
+}
+
+json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
+    // A tool that is already listed needs no detour: the model can call it
+    // directly, and saying so keeps one route per tool rather than two. An
+    // unknown name falls through to executeTool, which names it as missing.
+    if (tools_.count(name) && findTool(name)->listed) {
+        return json{{"status", "error"},
+                    {"error", "Tool '" + name + "' is already in your tool list: call it directly, not through call_tool."},
+                    {"executed", false}};
+    }
+    return executeTool(name, args);
+}
+
+std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
         oss << "- " << name << "(";
 
         bool first = true;
@@ -296,7 +376,9 @@ std::string ToolRegistry::formatForPrompt() const {
             oss << ": " << paramTypeToString(param.type);
         }
 
-        oss << "): " << tool.description << "\n";
+        oss << ")";
+        if (withDescriptions) oss << ": " << tool.description;
+        oss << "\n";
     }
     return oss.str();
 }
@@ -320,7 +402,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(
@@ -424,6 +506,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' is denied by policy"}};
     }
 
+    // Even a name the tool's own schema declares, as on the Python agent. GAIA adds its values below.
+    if (auto refused = reservedArgsRefusal(resolvedName, args)) return *refused;
+
     // 2. Argument validation (runs before confirmation so user sees clean args)
     json effectiveArgs = args;
     if (tool->validateArgs.has_value()) {
@@ -441,7 +526,15 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         }
     }
 
+    // The card can show a skill tool's own arguments, sent as an object or as its JSON text.
+    if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("arguments")) {
+        if (auto refused = reservedArgsRefusal(resolvedName, effectiveArgs["arguments"])) return *refused;
+    }
+
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);
+    if (settingsCheck_) {
+        if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+    }
     if (preCheck_) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
@@ -449,16 +542,56 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // A gate's note puts the call to the user even when its policy allows it.
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
+    ToolPreview preview;
+    if (tool->preview && tool->policy == ToolPolicy::CONFIRM) {
+        try {
+            preview = tool->preview(effectiveArgs);
+        } catch (const std::exception& e) {
+            return json{{"status", "error"}, {"error", e.what()}, {"executed", false}};
+        }
+        if (preview.refused) return *preview.refused;
+    }
+
     // 3. CONFIRM check
+    // A reworded title is the same call: yes and no are remembered without it.
+    const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
-        (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
+         !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
+        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
+            if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
+                // The fenced executor never enters the ordinary shell callback.
+                // Its changes cannot be replayed through the normal Undo hooks.
+                if (changeRecorder_ && executed->is_object() && executed->value("sandboxed", false)) {
+                    try {
+                        changeRecorder_->noteUntracked("shell", effectiveArgs.value("command", ""));
+                    } catch (const std::exception& e) {
+                        return json{{"status", "error"}, {"executed", true}, {"sandboxed", true},
+                                    {"error", std::string("Sandboxed command ran but Undo could not record it: ") +
+                                                  e.what()}};
+                    }
+                }
+                return *executed;
+            }
+        }
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
-        // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
-        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        // answer counts only where standingGrantKey() grants one. A connector (mcp:) grant is
+        // chat-only: it is read from this session's set, never from the disk store.
+        json cardArgs = effectiveArgs;
+        if (!preview.shown.empty()) cardArgs.update(preview.shown);
+        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
+        const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
-            (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
+            (!grantKey.empty() && allowedStore_ &&
+             (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
+                            : (allowedStore_->covers(grantKey) ||
+                               // This very command, allowed before its programs had a name.
+                               (isShellTool(tool->name) &&
+                                allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", "")))))))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -466,28 +599,34 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' requires confirmation but no callback is set"}};
             }
 
-            if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
+            const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
+            const auto put = [&](const json& shown) {
+                return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
+                                     : confirmCallback_(resolvedName, shown);
+            };
             if (!preApproved && riskNote.empty()) {
-                decision = confirmCallback_(resolvedName, effectiveArgs);
+                decision = put(cardArgs);
             } else if (!preApproved) {
-                json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
+                json shown = cardArgs.is_object() ? cardArgs : json{{"args", cardArgs}};
                 shown["_risk_note"] = riskNote;
-                decision = confirmCallback_(resolvedName, shown);
+                decision = put(shown);
                 // A grant can't cover what a later call will carry.
                 if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
-                noteApproved(resolvedName, effectiveArgs);
+                noteApproved(resolvedName, callArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
                 if (allowedStore_ && !grantKey.empty()) {
+                    // A connector grant is routed to the store's in-memory chat set:
+                    // the same tool can do something else on its next call.
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
-                noteDeclined(resolvedName, effectiveArgs);
+                noteDeclined(resolvedName, callArgs);
                 return json{{"status", "denied"},
                             {"error", deniedActionLabel(resolvedName) +
                                         " was declined by the user, so it did not run."},
@@ -501,11 +640,17 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                                           (unattendedRemedy_.empty() ? "" : " " + unattendedRemedy_)}};
             }
             // ALLOW_ONCE falls through
+            if (settingsCheck_) {
+                if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+            }
         }
     }
 
     // 4. Execute
     try {
+        const ChildEnvScope marked(toolChildEnv_);
+        const FileChangeScope recorded(changeRecorder_);
+        if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
@@ -1129,13 +1274,49 @@ void ToolRegistry::setAllowedToolsStore(std::shared_ptr<AllowedToolsStore> store
 
 std::string ToolRegistry::toLower(const std::string& s) { return detail::lowerAscii(s); }
 
+namespace {
+bool allowsNull(const json& schema) {
+    if (!schema.is_object()) return false;
+    const auto type = schema.find("type");
+    if (type != schema.end()) {
+        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
+    }
+    for (const char* key : {"anyOf", "oneOf"}) {
+        const auto branches = schema.find(key);
+        if (branches != schema.end() && branches->is_array() &&
+            std::any_of(branches->begin(), branches->end(), allowsNull)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An optional argument a model sent only to say "nothing". Text is taken as written, since '' can
+// mean an empty file or "clear it".
+bool leftBlank(const ToolParameter& param, const json& value) {
+    if (param.required || param.type == ToolParamType::UNKNOWN) return false;
+    if (value.is_null()) return !allowsNull(param.schema);
+    if (!value.is_string() || (param.type != ToolParamType::INTEGER && param.type != ToolParamType::NUMBER &&
+                               param.type != ToolParamType::BOOLEAN)) {
+        return false;
+    }
+    const std::string text = detail::lowerAscii(detail::trim(value.get<std::string>()));
+    return text.empty() || text == "none" || text == "null";
+}
+}  // namespace
+
 json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
                                       const json& args) {
     if (!args.is_object()) return args;
     json out = args;
     for (const auto& param : params) {
         auto it = out.find(param.name);
-        if (it == out.end() || !it->is_string()) continue;
+        if (it == out.end()) continue;
+        if (leftBlank(param, *it)) {
+            out.erase(it);
+            continue;
+        }
+        if (!it->is_string()) continue;
         const std::string s = it->get<std::string>();
         if (s.empty()) continue;
         try {
@@ -1163,24 +1344,6 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
     }
     return out;
 }
-
-namespace {
-bool allowsNull(const json& schema) {
-    if (!schema.is_object()) return false;
-    const auto type = schema.find("type");
-    if (type != schema.end()) {
-        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
-    }
-    for (const char* key : {"anyOf", "oneOf"}) {
-        const auto branches = schema.find(key);
-        if (branches != schema.end() && branches->is_array() &&
-            std::any_of(branches->begin(), branches->end(), allowsNull)) {
-            return true;
-        }
-    }
-    return false;
-}
-}  // namespace
 
 std::string ToolRegistry::validateArgsAgainstSchema(
     const std::vector<ToolParameter>& params, const json& args) {

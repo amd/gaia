@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
+import { forgetProviders } from '../../services/modelReads';
 import { useChatStore } from '../../stores/chatStore';
 import { syncModelAfterSettingChange, useInferencePlace, useModelStore } from '../../stores/modelStore';
 import { useT } from '../../i18n/useT';
@@ -63,6 +64,7 @@ export function PrivacySettings() {
         try {
             const settings = await api.updateSettings({ network_policy: next ? 'local_ai_only' : 'cloud_allowed' });
             setLocalOnly(settings.network_policy === 'local_ai_only');
+            forgetProviders();
             // Turning Local only on drops a cloud model for the local default.
             void syncModelAfterSettingChange(modelBefore);
             const notices = settings.policy_notices ?? [];

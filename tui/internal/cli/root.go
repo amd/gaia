@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui"
@@ -127,9 +128,7 @@ func agentChoice() (ui.AgentChoice, error) {
 	}
 	// Never run another program in place of one this build can't start.
 	if why := preflight.FlagshipAgentUnavailable(saved.Choice); why != "" {
-		return ui.AgentChoice{}, fmt.Errorf("%s: %s: %s. Pass --agent-program %s or %s for this launch, "+
-			"or choose another agent program in the Agent UI's Settings", saved.Path, preflight.FlagshipAgentKey,
-			why, preflight.FlagshipAgentPython, preflight.FlagshipAgentNative)
+		return ui.AgentChoice{}, fmt.Errorf("%s: %s: %s. Pass --agent-program %s for this launch or remove the saved key", saved.Path, preflight.FlagshipAgentKey, why, preflight.FlagshipAgentNative)
 	}
 	return ui.AgentChoice{Program: saved.Program()}, nil
 }
@@ -261,6 +260,11 @@ var rootCmd = &cobra.Command{
 		if trace != nil {
 			shown.TracePath = trace.Path()
 		}
+		if dev {
+			if shown.LogPath, err = control.LogPath(); err != nil {
+				return err
+			}
+		}
 		developer.SetLaunch(shown)
 		defer closeTrace(trace)
 		// The saved preference is the default; an explicit --full-access
@@ -335,7 +339,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&dev, "dev", false,
 		"developer mode: turn on the loopback control API (same as --control) so a "+
 			"script or assistant can drive this session, with diagnostics in "+
-			"~/.gaia/logs/. The screen does not change; for debug detail use --trace, "+
+			"~/.gaia/logs/ (under GAIA_HOME when it is set). The screen does not change; for debug detail use --trace, "+
 			"the logs, or Ctrl+O")
 	// Same variable as --dev, hidden: the previous name for this mode. Kept so
 	// existing scripts and docs do not break, out of --help so the two spellings
@@ -345,11 +349,10 @@ func init() {
 		panic(err) // only fails on a flag name that was never registered
 	}
 	rootCmd.PersistentFlags().BoolVar(&fullAccessFlag, "full-access", false,
-		"subprocess agents only: run every tool without asking for confirmation, "+
-			"with the shell guardrails off — the agent acts fully autonomously "+
-			"and can execute arbitrary code. Off by default; the TUI shows a "+
-			"persistent warning "+
-			"while it is on, and /full-access off turns it off mid-session")
+		"subprocess agents only: allow commands and file deletions without the usual prompts. "+
+			"The local GAIA agent still asks about outside folders, commands it cannot check "+
+			"and actions that require a person. Off by default. A warning stays on screen. "+
+			"Use /full-access off to turn it off mid-session")
 	// Retired name: registered only so passing it fails naming the new one.
 	rootCmd.PersistentFlags().BoolVar(&retiredBypassFlag, "bypass-permissions", false, "")
 	if err := rootCmd.PersistentFlags().MarkHidden("bypass-permissions"); err != nil {
@@ -398,18 +401,12 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&mockAgent, "mock", "",
 		"path to a stand-in agent binary, for tests (overrides the agent being launched)")
 	rootCmd.PersistentFlags().StringVar(&agentProgram, "agent-program", "",
-		"which agent program GAIA runs on: "+catalog.NativeAgentBinary+" ("+
-			catalog.HarnessLabel(catalog.NativeAgentBinary)+", the native agent), "+
-			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" ("+
-			catalog.HarnessLabel(catalog.PythonAgentChoice)+", the Python agent), or a path to either. Unset runs "+
-			"the one saved with /agent ("+preflight.FlagshipAgentKey+" in config.json), else "+
-			catalog.NativeAgentBinary+" ("+catalog.HarnessLabel(catalog.NativeAgentBinary)+") on a PC a GAIA release builds it for, "+
-			"else "+catalog.PythonAgentBinary+"; "+
-			"a named one that is missing is an error. Overrides "+catalog.AgentEnv)
+		"gaiacpp or a path to a gaiacpp build. Overrides "+catalog.AgentEnv+" and "+preflight.FlagshipAgentKey+" in config.json")
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+
 			"and timings — to a JSONL file, one event per line, for later inspection. "+
-			"Bare --trace writes ~/.gaia/traces/<timestamp>-<agent>.jsonl; --trace=<path> "+
+			"Bare --trace writes ~/.gaia/traces/<timestamp>-<agent>.jsonl (under GAIA_HOME "+
+			"when it is set); --trace=<path> "+
 			"picks the file (the path must be attached with =, not spaced). Agents the "+
 			"TUI spawns itself also log at DEBUG to ~/.gaia/logs/. The file holds "+
 			"whatever the agent read — file contents, shell output, email — so review "+

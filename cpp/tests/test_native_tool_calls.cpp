@@ -699,8 +699,9 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
     EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
 }
 
-TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
+TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanAndLeavesTheTicksToTheModel) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     // 1) Stage gate reply -> 3 stages
     mock.pushResponse(R"({
         "id":"gate-1","object":"chat.completion",
@@ -756,19 +757,18 @@ TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
     }
     EXPECT_TRUE(seededPlanInHistory);
 
-    // Three checklist emissions: initial (stage 0 in_progress), after tool (stage 1 in_progress), final (all completed).
-    ASSERT_EQ(planHistory.size(), 3u);
+    // The start and the finish. A tool that ran says nothing about which stage it finished, so only the model ticks one.
+    ASSERT_EQ(planHistory.size(), 2u);
     EXPECT_EQ(planHistory[0]["items"][0]["status"], "in_progress");
     EXPECT_EQ(planHistory[0]["items"][1]["status"], "pending");
     EXPECT_EQ(planHistory[1]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[1]["items"][1]["status"], "in_progress");
-    EXPECT_EQ(planHistory[2]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][1]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][2]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][1]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][2]["status"], "completed");
 }
 
 TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     // Stage gate says null -> simple prompt
     mock.pushResponse(R"({
         "id":"gate-1","object":"chat.completion",
@@ -828,6 +828,7 @@ const char* kTwoStageGate = R"({"id":"gate-1","object":"chat.completion","choice
 
 TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     mock.pushResponse(kTwoStageGate);
     mock.pushResponse(kPlainAnswer);
     std::vector<json> plans;
@@ -846,6 +847,7 @@ TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
 
 TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     mock.setModelsList(
         R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
     mock.pushResponse(kTwoStageGate);
@@ -865,6 +867,7 @@ TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
 TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
     for (const char* model : {"fireworks.deepseek-v4", "amd.deepseek-v4"}) {
         bench::MockLlmServer mock;
+        mock.passStageGateToQueue(true);
         mock.pushResponse(kPlainAnswer);
         std::vector<json> plans;
         AgentConfig cfg = makeCfg(mock.baseUrl(), model);
@@ -882,6 +885,7 @@ TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
 
 TEST(NativeToolCallsTest, ASimpleRequestGetsNoStagesOnAnyModel) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     mock.pushResponse(R"({"id":"gate-1","object":"chat.completion",
         "choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})");
     mock.pushResponse(kPlainAnswer);
@@ -2195,6 +2199,54 @@ TEST(LoopDetectionTest, PromptJsonLoopStillCaughtAfterLongDistinctHistory) {
 
     EXPECT_EQ(result["result"], "done differently");
     EXPECT_EQ(agent.executed.size(), 33u);
+}
+
+namespace {
+
+// "echo" whose description only titles the call, as bash_execute's does.
+class TitledToolAgent : public Agent {
+public:
+    using Agent::Agent;
+    std::vector<std::string> executed;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        ToolInfo info;
+        info.name = "echo";
+        info.description = "Echo a message back";
+        info.parameters = {{"message", ToolParamType::STRING, true, "Message to echo"},
+                           {"description", ToolParamType::STRING, false, "What it is for"}};
+        info.callback = [this](const json& args) -> json {
+            executed.push_back("echo");
+            return json{{"echoed", args.value("message", "")}};
+        };
+        info.displayOnlyArgs = {"description"};
+        toolRegistry().registerTool(info);
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+} // namespace
+
+// Rewording only the title each time is still the same call over and over.
+TEST(LoopDetectionTest, ARewordedDescriptionIsStillTheSameCall) {
+    bench::MockLlmServer mock;
+    for (int i = 1; i <= 4; ++i) {
+        mock.pushResponse(toolCallsResponse(
+            R"([{"id":"call_)" + std::to_string(i) +
+            R"(","type":"function","function":{"name":"echo","arguments":"{\"message\":\"same\",\"description\":\"Try )" +
+            std::to_string(i) + R"(\"}"}}])"));
+    }
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxSteps = 10;
+    TitledToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go", 10);
+
+    EXPECT_EQ(agent.executed.size(), 3u) << "the 4th identical call must be refused";
 }
 
 // A model that ignores the nudge is stopped, and one tool-free call asks it to wrap up.

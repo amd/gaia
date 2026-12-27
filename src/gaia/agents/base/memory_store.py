@@ -24,12 +24,15 @@ Features:
 - Dashboard aggregate queries
 """
 
+import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -50,7 +53,7 @@ from typing import (
 from uuid import uuid4
 
 from gaia.credential_shapes import redact_credentials, redact_credentials_in
-from gaia.home import make_private_dir, make_private_sqlite
+from gaia.home import default_gaia_home, make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -307,6 +310,8 @@ DEDUP_OVERLAP_THRESHOLD: float = 0.8
 #: same words in either are one memory.
 INTERCHANGEABLE_CATEGORIES: frozenset = frozenset({"fact", "preference"})
 
+RECONCILE_LABELS = ("update", "correction")
+
 #: Share of the *larger* word set two memories must share to be the same
 #: memory, so "prefers dark roast coffee" is not "prefers dark mode".
 FORGOTTEN_OVERLAP_THRESHOLD: float = 0.7
@@ -526,6 +531,17 @@ _BARE_STEMS = frozenset(word[:4] for word in _BARE_NOTES)
 
 _BRACKETED_RE = re.compile(r"\([^()]*\)")
 
+#: A request to keep what follows private ("Remember privately: ..."); the
+#: adverb alone ("a privately owned school") says nothing about a memory.
+_PRIVATE_REQUEST_RE = re.compile(
+    r"""
+    \b(?:remember|note|save|store|record|memori[sz]e)\s+(?:(?:this|that|it)\s+)?
+      (?:privately|secretly|in\s+private|in\s+confidence)\b
+    | \b(?:privately|secretly)\s+(?:remember|note|save|store|record|memori[sz]e)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
 
 def _is_sensitivity_note(clause: str) -> bool:
     """Whether *clause* only says the memory is sensitive ("private health
@@ -543,6 +559,8 @@ def says_sensitive(text: str) -> bool:
     info)", "Confidential: ..."), not part of what it states ("sensitive
     skin", "confidential projects").
     """
+    if _PRIVATE_REQUEST_RE.search(text):
+        return True
     if any(_is_sensitivity_note(m.group()) for m in _BRACKETED_RE.finditer(text)):
         return True
     start, listed = 0, False
@@ -651,6 +669,7 @@ _PLAIN_STEMS = (
 _COMMON_CAPS = frozenset("AM PM OK TV ID IT US UK EU".split())
 
 _TERM_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
+_CLOCK_SUFFIX_RE = re.compile(r"(?<=\d)\s*([ap])\.?\s*m\b", re.IGNORECASE)
 _FIGURE_RE = re.compile(r"(?<![\w.,])\d{1,3}(?:[.,]\d{3})+(?![\w,])|(?<!\w)\d+(?!\w)")
 
 
@@ -714,7 +733,8 @@ def _fact_terms(text: str) -> _Terms:
         if len(digits) > 4 or (len(digits) == 4 and not 1900 <= int(digits) <= 2100):
             figures.add(digits)
     order, key, people = [], set(), set()
-    for raw in _TERM_RE.findall(plain):
+    # A clock suffix belongs to the number even when written separately.
+    for raw in _TERM_RE.findall(_CLOCK_SUFFIX_RE.sub(r"\1m", plain)):
         word = re.sub(r"['’]s$", "", raw.lower())
         if word[0].isdigit():
             order.append(word)
@@ -828,12 +848,29 @@ CONFIDENCE_BUMP_PER_RECALL: float = 0.02
 LOW_CONFIDENCE_PRUNE_THRESHOLD: float = 0.1
 
 
-_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[a-z0-9]+", re.IGNORECASE)
+_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[^\W_]+", re.IGNORECASE)
+_DEDUP_TOKEN_RE = re.compile(
+    r"(?:(?<![a-z0-9_])[+-])?\d[\d.,:/-]*\d(?:[ap]m\b)?|"
+    + _MEMORY_SYMBOL_RE.pattern
+    + r"|\w+"
+)
+
+
+def _identity_words(pattern: re.Pattern[str], text: str) -> list[str]:
+    """Keep combining marks, including vowel signs that distinguish names."""
+    if text.isascii():
+        return pattern.findall(text)
+    text = unicodedata.normalize("NFC", text).replace("−", "-")
+    # Python's \w excludes marks. Match word boundaries on a same-length mask.
+    mask = "".join(
+        "x" if unicodedata.category(ch).startswith("M") else ch for ch in text
+    )
+    return [text[m.start() : m.end()] for m in pattern.finditer(mask)]
 
 
 def _same_words(text: str) -> str:
     """*text*'s words in order, ignoring case and punctuation but not signs."""
-    return " ".join(_SAME_WORDS_RE.findall(text.lower()))
+    return " ".join(_identity_words(_SAME_WORDS_RE, text.lower()))
 
 
 def _word_overlap(text1: str, text2: str) -> float:
@@ -876,7 +913,9 @@ def _dedup_tokens(text: str) -> List[str]:
 
     A number keeps its inner punctuation, so "10" is not a prefix of "10:30".
     """
-    words = re.findall(r"\d[\d.,:/-]*\d|\w+", text.lower())
+    # Keep "8 am" together before dropping the verb in "I am".
+    text = _CLOCK_SUFFIX_RE.sub(r"\1m", text.lower())
+    words = _identity_words(_DEDUP_TOKEN_RE, text)
     return [w for w in words if w not in _DEDUP_FILLER_WORDS]
 
 
@@ -937,12 +976,24 @@ class _Relation(NamedTuple):
 _UNRELATED = _Relation("", None, False, False)
 
 
+def _copy_qualifiers(text: str) -> list[str]:
+    """Names, signs and suffixes the ASCII stems can miss in a sensitive fact."""
+    return [
+        word
+        for word in _plain_fact_words(text)
+        if not word.isascii()
+        or word.startswith(("-", "+"))
+        or word.endswith(("+", "#"))
+    ]
+
+
 def _apart(a: str, b: str) -> bool:
     """Whether two texts with shared words are still two facts: one denies
     what the other says, or they are about different people."""
     shared = fact_key(a) & fact_key(b)
     return (
-        _negates(a, shared) != _negates(b, shared)
+        _copy_qualifiers(a) != _copy_qualifiers(b)
+        or _negates(a, shared) != _negates(b, shared)
         or _fact_terms(a).people != _fact_terms(b).people
     )
 
@@ -1061,6 +1112,90 @@ def _same_tag(a: Optional[str], b: Optional[str]) -> bool:
     if a is None or _is_user_tag(a):
         return b is None or _is_user_tag(b)
     return a == b
+
+
+def _review_words(text: str) -> Tuple[str, ...]:
+    """Equivalent phrasings for review only. Never used to group or erase rows."""
+    words = fact_words(re.sub(r"\bi['’]m\b", "I am", text, flags=re.IGNORECASE))
+    if words[:2] in {
+        ("live", "in"),
+        ("lives", "in"),
+        ("reside", "in"),
+        ("resides", "in"),
+        ("based", "in"),
+    }:
+        return ("live", *words[1:])
+    subject = words[1:] if words and words[0] in {"have", "has"} else words
+    if len(subject) >= 3 and subject[1] in {"called", "named"}:
+        return (subject[0], "name", *subject[2:])
+    return words
+
+
+def _with_region(text: str, other: Tuple[str, ...]) -> bool:
+    """A place can have a region after the comma, but not another clause."""
+    place, _, region = text.partition(",")
+    return (
+        _review_words(place) == other
+        and bool(re.fullmatch(r"[^\W\d_]+(?:[- ][^\W\d_]+){0,2}\.?", region.strip()))
+        and not set(_memory_tokens(region)) & (_FRAME_WORDS | _NEGATION_WORDS)
+    )
+
+
+def _review_match(first: Dict, other: Dict) -> bool:
+    """Whether two plain entries warrant asking the user about the second."""
+    a, b = first["content"], other["content"]
+    if not _same_tag(first["entity"], other["entity"]) or _apart(a, b):
+        return False
+    left, right = _fact_terms(a), _fact_terms(b)
+    if not left.key & right.key or left.talk or right.talk:
+        return False
+    tokens_a, tokens_b = set(_memory_tokens(a)), set(_memory_tokens(b))
+    if _has_symbol_conflict(tokens_a, tokens_b) or (
+        (tokens_a ^ tokens_b) & {"was", "were", "former", "formerly", "previously"}
+    ):
+        return False
+    x, y = _review_words(a), _review_words(b)
+    if x == y:
+        return True
+    if x[:2] == y[:2] == ("live", "in"):
+        return _with_region(a, y) or _with_region(b, x)
+
+    # A vector alone cannot tell a shared topic from a shared fact.
+    if (
+        len(left.key) < 2
+        or left.order != right.order
+        or len(x) != len(y)
+        or not _same_terms(left, right)
+    ):
+        return False
+    p, q = first["embedding"], other["embedding"]
+    if (
+        not isinstance(p, bytes)
+        or not isinstance(q, bytes)
+        or not p
+        or len(p) != len(q)
+        or len(p) % 4
+    ):
+        return False
+    u, v = memoryview(p).cast("f"), memoryview(q).cast("f")
+    norm = math.hypot(*u) * math.hypot(*v)
+    return bool(norm) and sum(i * j for i, j in zip(u, v)) / norm >= 0.85
+
+
+def _review_revision(row: Dict) -> str:
+    """Bind a click to the reviewed row without putting its text in a URL."""
+    fields = (
+        "id",
+        "content",
+        "category",
+        "context",
+        "entity",
+        "domain",
+        "due_at",
+        "source",
+        "updated_at",
+    )
+    return hashlib.sha256(json.dumps([row[key] for key in fields]).encode()).hexdigest()
 
 
 # ============================================================================
@@ -1248,6 +1383,13 @@ CREATE INDEX IF NOT EXISTS idx_proc_enabled ON procedures(enabled)
 CREATE INDEX IF NOT EXISTS idx_proc_superseded ON procedures(superseded_by)
     WHERE superseded_by IS NOT NULL;
 
+-- Source request vectors are for recall only. Keep rowids for gaia repair memory.
+CREATE TABLE IF NOT EXISTS procedure_goals (
+    procedure_id TEXT NOT NULL,
+    embedding    BLOB NOT NULL,
+    PRIMARY KEY (procedure_id, embedding)
+);
+
 -- Learned overlay on an AUTHORED skill (v4 — adaptive skills, #2674).
 -- A sibling of `procedures`, not a subtype: a procedure is standalone and
 -- recallable, a delta is an *attachment* keyed by (base identity, section
@@ -1315,7 +1457,7 @@ CREATE TABLE IF NOT EXISTS deleted_sessions (
 );
 """
 
-# Sync triggers for conversations_fts (external-content FTS5 table).
+# The first two triggers sync conversations_fts (external-content FTS5 table).
 # Only INSERT and DELETE triggers are defined because conversation turns are
 # append-only — store_turn() only ever INSERTs, never UPDATEs existing rows.
 # If UPDATE support is added in the future, a corresponding AFTER UPDATE
@@ -1332,6 +1474,17 @@ _TRIGGER_SQL = [
         VALUES ('delete', old.id, old.content);
     END
     """,
+    """
+    CREATE TRIGGER IF NOT EXISTS proc_goals_ad AFTER DELETE ON procedures BEGIN
+        DELETE FROM procedure_goals WHERE procedure_id = old.id;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS proc_goals_au AFTER UPDATE OF embedding ON procedures
+    WHEN old.embedding IS NOT new.embedding BEGIN
+        DELETE FROM procedure_goals WHERE procedure_id = old.id;
+    END
+    """,
 ]
 
 # v2-specific indexes that reference columns added in the v1 → v2 migration.
@@ -1344,6 +1497,9 @@ _V2_INDEX_SQL = [
     "ON knowledge(superseded_by) WHERE superseded_by IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_conv_not_consolidated "
     "ON conversations(session_id) WHERE consolidated_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_knowledge_reconcile "
+    "ON knowledge(updated_at DESC, category) "
+    "WHERE superseded_by IS NULL AND embedding IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_knowledge_fact "
     "ON knowledge(fact_id) WHERE fact_id IS NOT NULL",
 ]
@@ -1448,7 +1604,7 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = make_private_dir(Path.home() / ".gaia")
+    gaia_dir = make_private_dir(default_gaia_home())
     return gaia_dir / "memory.db"
 
 
@@ -1485,7 +1641,12 @@ class MemoryStore:
         self._lock = threading.Lock()
         self._closed = False
 
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            # Left open, it keeps a damaged file from being moved on Windows.
+            self._conn.close()
+            raise
         logger.debug("[MemoryStore] initialized at %s", db_path)
 
     # ------------------------------------------------------------------
@@ -2318,7 +2479,7 @@ class MemoryStore:
                 )
                 words = _same_words(content)
                 for existing_id, existing_content in cursor.fetchall():
-                    if _same_words(existing_content) == words:
+                    if words and _same_words(existing_content) == words:
                         logger.debug(
                             "[MemoryStore] dedup match across categories: id=%s",
                             existing_id,
@@ -3035,10 +3196,25 @@ class MemoryStore:
         Returns the same shape as :meth:`_row_to_knowledge_dict` (17 fields,
         embedding excluded).
         """
-        sql = f"SELECT {self._KNOWLEDGE_COLS} FROM knowledge WHERE id = ?"
         with self._locked():
-            row = self._conn.execute(sql, (knowledge_id,)).fetchone()
-        return self._row_to_knowledge_dict(row) if row else None
+            return self._get_item_locked(knowledge_id)
+
+    def _get_item_locked(
+        self, knowledge_id: str, *, with_embedding: bool = False
+    ) -> Optional[Dict]:
+        cols = (
+            self._KNOWLEDGE_COLS_WITH_EMBEDDING
+            if with_embedding
+            else self._KNOWLEDGE_COLS
+        )
+        row = self._conn.execute(
+            f"SELECT {cols} FROM knowledge WHERE id = ?", (knowledge_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        if with_embedding:
+            return self._row_to_knowledge_dict_with_embedding(row)
+        return self._row_to_knowledge_dict(row)
 
     def get_upcoming(
         self,
@@ -3522,6 +3698,9 @@ class MemoryStore:
                 words
                 and _plain_fact_words(other) == words
                 and _same_tag(entity, other_entity)
+                and not _has_symbol_conflict(
+                    set(_memory_tokens(content)), set(_memory_tokens(other))
+                )
                 and (not (flagged or other_flagged) or _one_fact(content, other))
             ):
                 found.append(kid)
@@ -3544,16 +3723,30 @@ class MemoryStore:
         unflagged copy can't leave the fact's words in ``forgotten``.
         Returns None when *knowledge_id* is not found.
         """
+        return self._forget_group(knowledge_id, contexts, allow_privileged, False)[0]
+
+    def forget_for_review(
+        self, knowledge_id: str, *, allow_privileged: bool = False
+    ) -> Tuple[Optional[ForgetOutcome], List[Dict], List[Dict]]:
+        """Forget a row, returning its plain copies for Undo and possible rewordings."""
+        return self._forget_group(knowledge_id, None, allow_privileged, True)
+
+    def _forget_group(
+        self,
+        knowledge_id: str,
+        contexts: Optional[Tuple[str, ...]],
+        allow_privileged: bool,
+        review: bool,
+    ) -> Tuple[Optional[ForgetOutcome], List[Dict], List[Dict]]:
+        restore, suggestions = [], []
         with self._locked():
             if not self._conn.in_transaction:
                 self._conn.execute("BEGIN IMMEDIATE")
             try:
-                head = self._conn.execute(
-                    "SELECT content FROM knowledge WHERE id = ?", (knowledge_id,)
-                ).fetchone()
+                head = self._get_item_locked(knowledge_id, with_embedding=review)
                 if head is None:
                     self._conn.commit()
-                    return None
+                    return None, [], []
                 copies = self._copies_of_locked(knowledge_id, contexts)
                 group = (knowledge_id, *copies)
                 sensitive = (
@@ -3564,21 +3757,92 @@ class MemoryStore:
                     ).fetchone()
                     is not None
                 )
+                if review and not sensitive:
+                    restore = [
+                        row
+                        for kid in copies
+                        if (row := self._get_item_locked(kid)) is not None
+                    ]
                 forgot = [
                     self._forget_locked(
                         kid, allow_privileged and kid == knowledge_id, sensitive
                     )
                     for kid in group
                 ]
+                if review and not any(forgot):
+                    suggestions = self._suggestions_locked(head)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-        return ForgetOutcome(
+        gone = ForgetOutcome(
             ids=[kid for kid, flag in zip(group, forgot) if flag is not None],
-            content=head[0],
+            content=head["content"],
             sensitive=any(forgot),
         )
+        return gone, [] if gone.sensitive else restore, suggestions
+
+    @staticmethod
+    def _reviewable(row: Dict) -> bool:
+        return (
+            row["category"] in {"fact", "note", "preference"}
+            and not row["sensitive"]
+            and row["superseded_by"] is None
+            and is_about_user(row)
+            and redact_credentials(row["content"]) == row["content"]
+        )
+
+    def _suggestions_locked(self, head: Dict) -> List[Dict]:
+        if not self._reviewable(head):
+            return []
+        terms = _fact_terms(head["content"])
+        words = [
+            w for w in _review_words(head["content"]) if _singular(w)[:6] in terms.key
+        ]
+        query = _sanitize_fts5_query(" ".join(words), use_and=False)
+        if not query:
+            return []
+        rows = self._conn.execute(
+            f"SELECT {self._KNOWLEDGE_COLS_WITH_EMBEDDING} FROM knowledge k "
+            "WHERE rowid IN (SELECT rowid FROM knowledge_fts WHERE knowledge_fts MATCH ?) "
+            "AND context = ? AND sensitive = 0 AND superseded_by IS NULL "
+            "AND category IN ('fact','note','preference') "
+            "AND NOT EXISTS (SELECT 1 FROM knowledge WHERE superseded_by = k.id) "
+            "ORDER BY updated_at DESC, id LIMIT 200",
+            (f"content : ({query})", head["context"]),
+        )
+        suggestions = []
+        for raw in rows:
+            row = self._row_to_knowledge_dict_with_embedding(raw)
+            if self._reviewable(row) and _review_match(head, row):
+                suggestions.append(
+                    {
+                        "id": row["id"],
+                        "content": row["content"],
+                        "revision": _review_revision(row),
+                    }
+                )
+                if len(suggestions) == 5:
+                    break
+        return suggestions
+
+    def forget_suggestion(self, knowledge_id: str, revision: str) -> Optional[Dict]:
+        """Erase only the reviewed row, or nothing if it or its history changed."""
+        with self._locked(), self._conn:
+            if not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            row = self._get_item_locked(knowledge_id)
+            if (
+                row is None
+                or not self._reviewable(row)
+                or _review_revision(row) != revision
+                or self._conn.execute(
+                    "SELECT 1 FROM knowledge WHERE superseded_by = ?", (knowledge_id,)
+                ).fetchone()
+            ):
+                return None
+            self._forget_locked(knowledge_id, allow_privileged=False, sensitive=False)
+            return row
 
     def _forgotten_rows(self, said_before: Optional[str]) -> List[tuple]:
         """``(content, sensitive)`` of what was forgotten, newest first.
@@ -4044,6 +4308,38 @@ class MemoryStore:
                     exc,
                 )
         return {"backfilled": backfilled, "total_without": total_without}
+
+    def get_reconciliation_matches(
+        self, words: Tuple[str, ...] = (), *, limit: int
+    ) -> List[Dict]:
+        """Read bounded FTS hits for an explicit revision or its topic words.
+
+        Limit the posting list before fetching blobs. The caller still checks
+        the exact wording, entity, context and cosine before classification.
+        """
+        if words:
+            query = _sanitize_fts5_query(" ".join(words))
+            if not query:
+                return []
+        else:
+            query = " OR ".join(f'^"{label}"' for label in RECONCILE_LABELS)
+        categories = sorted(INTERCHANGEABLE_CATEGORIES)
+        # Filter before LIMIT too. A burst of notes headed "Updated" can
+        # otherwise exhaust every hit for "Update" in the stemmed index.
+        types = " OR ".join(f'"{category}"' for category in categories)
+        match = f"content : ({query}) AND category : ({types})"
+        placeholders = ", ".join("?" for _ in categories)
+        sql = f"""
+            SELECT {self._KNOWLEDGE_COLS_WITH_EMBEDDING} FROM knowledge
+            WHERE rowid IN (
+                SELECT rowid FROM knowledge_fts
+                WHERE knowledge_fts MATCH ? ORDER BY rowid DESC LIMIT ?
+            ) AND superseded_by IS NULL AND embedding IS NOT NULL
+            AND sensitive = 0 AND category IN ({placeholders})
+        """
+        with self._locked():
+            rows = self._conn.execute(sql, (match, limit, *categories))
+            return [self._row_to_knowledge_dict_with_embedding(row) for row in rows]
 
     def get_items_for_reconciliation(
         self, context: str | None = None, limit: int = 100
@@ -5021,6 +5317,7 @@ class MemoryStore:
         embedding: bytes | None = None,
         skill_id: str | None = None,
         *,
+        goal_embeddings: Sequence[bytes] = (),
         erase_count: int | None = None,
     ) -> str | None:
         """Insert or update a procedure row (procedural memory).
@@ -5046,6 +5343,9 @@ class MemoryStore:
             enabled: False disables recall without deleting the row.
             embedding: 768-float32 BLOB over ``when_to_use`` (its own vector index).
             skill_id: existing procedure id to update; None inserts a new row.
+            goal_embeddings: Source request vectors from the same embedder.
+                An unchanged trigger vector retains earlier requests. Replacing or
+                clearing the trigger vector drops them.
             erase_count: :meth:`erase_count` when the work producing this
                 procedure began; if all memory was erased since, nothing is
                 written.
@@ -5152,6 +5452,12 @@ class MemoryStore:
                         ),
                     )
                     action = "stored"
+                if embedding and goal_embeddings:
+                    self._conn.executemany(
+                        "INSERT INTO procedure_goals (procedure_id, embedding) "
+                        "VALUES (?, ?) ON CONFLICT DO NOTHING",
+                        ((result_id, blob) for blob in goal_embeddings),
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -5239,6 +5545,28 @@ class MemoryStore:
         ):
             yield self._row_to_procedure_dict_with_embedding(row)
 
+    def iter_procedure_goals(self, batch_size: int = 500) -> Iterator[Dict]:
+        """Stream distinct source vectors for active procedures in bounded batches."""
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        # A live cursor between batches would prevent an erasure from scrubbing the file.
+        last = ("", b"")
+        while True:
+            with self._locked():
+                rows = self._conn.execute(
+                    "SELECT g.procedure_id, g.embedding FROM procedure_goals g "
+                    "WHERE (g.procedure_id, g.embedding) > (?, ?) "
+                    "AND EXISTS (SELECT 1 FROM procedures p WHERE p.id = g.procedure_id "
+                    "AND p.enabled = 1 AND p.superseded_by IS NULL AND p.embedding <> g.embedding) "
+                    "ORDER BY g.procedure_id, g.embedding LIMIT ?",
+                    (*last, batch_size),
+                ).fetchall()
+            for procedure_id, blob in rows:
+                yield {"id": procedure_id, "embedding": blob}
+            if len(rows) < batch_size:
+                return
+            last = rows[-1]
+
     def supersede_skill(self, skill_id: str, superseded_by: str) -> bool:
         """Mark ``skill_id`` as superseded by ``superseded_by`` (Zep-style lineage).
 
@@ -5254,6 +5582,13 @@ class MemoryStore:
                     "UPDATE procedures SET superseded_by = ? WHERE id = ?",
                     (superseded_by, skill_id),
                 ).rowcount
+                # Move the lineage's request vectors once, coalescing repeats.
+                self._conn.execute(
+                    "UPDATE OR REPLACE procedure_goals SET procedure_id = ? "
+                    "WHERE procedure_id = ? AND EXISTS "
+                    "(SELECT 1 FROM procedures WHERE id = ? AND embedding IS NOT NULL)",
+                    (superseded_by, skill_id, superseded_by),
+                )
                 self._conn.commit()
                 return rowcount > 0
             except Exception:
@@ -6348,6 +6683,9 @@ class MemoryStore:
                 self._conn.execute(
                     "UPDATE synthesis_marks SET goal = NULL, detail = NULL"
                 )
+                # Also erase the vectors derived from those messages. Learned
+                # procedures remain searchable by their descriptions.
+                self._conn.execute("DELETE FROM procedure_goals")
                 # Work begun before this must not refill memory.
                 self._conn.execute(
                     "INSERT INTO meta (key, value) VALUES (?, ?) "

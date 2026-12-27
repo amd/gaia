@@ -638,6 +638,8 @@ ORDINARY = [
     "Please do not share the draft before Friday",
     "My editor is case-sensitive",
     "Keep it private browsing when I shop for gifts",
+    "I went to a privately owned school",
+    "I spoke to my manager privately about the move",
 ]
 
 
@@ -660,6 +662,8 @@ def test_ordinary_text_typed_on_the_memory_page_is_not_hidden(store, client, con
         "Has a stoma (do not share)",
         "Takes lithium; keep it private",
         "Salary is 92,000 euros. Confidential.",
+        "Remember privately: I take 50mg of sertraline",
+        "Privately remember that I see a therapist on Mondays",
     ],
 )
 def test_a_note_about_the_memory_still_hides_it(store, client, content):

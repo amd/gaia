@@ -73,6 +73,7 @@ func TestCloudPreflightNeedsAuthenticatedLemonadeRouter(t *testing.T) {
 func isolateHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)        // os.UserHomeDir on POSIX
 	t.Setenv("USERPROFILE", home) // ... and on Windows
 	return home

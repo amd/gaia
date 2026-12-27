@@ -6,21 +6,25 @@ Evicting old tool results from the re-sent context changes the prompt prefix,
 so the next call re-reads everything after the eviction point at the uncached
 price once. Whether that pays back depends on how much cheaper a cached token
 is: the ratio here is ``cached price / uncached price`` for input tokens, and
-``context_eviction="auto"`` turns eviction on only when it is at least
-:data:`AUTO_EVICTION_MIN_RATIO`. An unknown model is not guessed at.
+``context_eviction="auto"`` turns early eviction on only when it is at least
+:data:`AUTO_EVICTION_MIN_RATIO`. Below that ratio or when unknown, ``auto``
+still runs fit-to-window clearing so a context cap holds mid-task.
 """
 
 from typing import Dict, Optional
 
+from gaia.llm.pricing import priced_ids, rate_card
+
+
+def _ratio(model: str) -> float:
+    uncached, cached, _ = rate_card(model)
+    # 0.30 / 3.00 is a hair under 0.1 in floating point, which would miss the minimum.
+    return round(cached / uncached, 4)
+
+
 #: ``cached / uncached`` input price, keyed by the bare model id (no provider prefix).
-CACHED_INPUT_PRICE_RATIO: Dict[str, float] = {
-    "kimi-k2p7-code": 0.20,
-    "kimi-k3": 0.10,
-    "glm-5p3-flash": 0.20,
-    "glm-5p3": 0.19,
-    "deepseek-v4p1-flash": 0.02,
-    "deepseek-v4-pro-0813": 0.03,
-}
+#: gaiacpp's copy is ``kRatios`` in cpp/src/context_eviction.cpp.
+CACHED_INPUT_PRICE_RATIO: Dict[str, float] = {m: _ratio(m) for m in priced_ids()}
 
 #: Below this, an eviction's cache break costs more than the tokens it saves.
 AUTO_EVICTION_MIN_RATIO = 0.1

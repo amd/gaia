@@ -14,9 +14,7 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
-// skillsCommandPrefix must match gaiapy.stdio.SKILLS_COMMAND_PREFIX: the
-// flagship's stdio loop answers `/skills` itself (run_skills_command), so it
-// rides the query channel like `/model` and never reaches the LLM.
+// The terminal handles native skill requests locally, outside the model turn.
 const skillsCommandPrefix = "/skills"
 
 // isSkillsCommand reports whether a composed line is `/skills` or `/skills
@@ -34,7 +32,7 @@ const (
 	skillsListOnlyDesc  = "List the skills this chat can run"
 	skillsListOnlyUsage = "/skills lists the skills this chat can run. Type /<skill-name> to run one."
 	skillsAddElsewhere  = "Adding a skill from a link isn't available in this chat yet. " +
-		"Add it in the Agent UI under Settings › Skills, then type /skills here to see it."
+		"Add it in the Agent UI under Settings › Abilities › Skills, then type /skills here to see it."
 )
 
 // skillsListOnly reports a chat where `/skills` lists and cannot add.
@@ -75,6 +73,20 @@ func (m ChatModel) submitSkillsCommand(query string) (tea.Model, tea.Cmd) {
 		refuse = skillsListOnlyUsage
 		if args := strings.Fields(line[len(skillsCommandPrefix):]); len(args) > 0 && args[0] == "add" {
 			refuse = skillsAddElsewhere
+		}
+	} else if m.nativeAgent() {
+		// The native status already includes the catalog. A command must
+		// never reach the model as a request to install third-party code.
+		switch {
+		case strings.HasPrefix(line, "/skills add "):
+			return m.submitSkillLink(line)
+		case line != skillsCommandPrefix:
+			refuse = "gaiacpp: " + skillLinkUsage
+		case m.skillCommands == nil:
+			refuse = "gaiacpp hasn't reported its skills yet. Try /skills again when the agent is ready."
+		default:
+			m.messages = append(m.messages, Message{Role: RoleUser, Content: line})
+			return m.showListedSkills(skillsCommandListedMsg{skills: m.skillCommands})
 		}
 	}
 	if refuse != "" {

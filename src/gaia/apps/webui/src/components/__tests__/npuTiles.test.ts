@@ -196,3 +196,41 @@ describe('TileField', () => {
         expect(paints.some((p) => p.style === PALETTE.accent)).toBe(true);
     });
 });
+
+describe('coming to rest', () => {
+    it('keeps sending idle waves until it is told to be quiet', () => {
+        const f = field();
+        run(f, 60);
+        expect(f.resting).toBe(false);
+    });
+
+    it('lets the last wave finish and fade, then rests', () => {
+        const f = field();
+        run(f, 3);
+        expect(maxEnergy(f)).toBeGreaterThan(0.1);
+        f.setQuiet(true);
+        f.step(1 / 30);
+        expect(f.resting).toBe(false);
+        run(f, 20);
+        expect(f.resting).toBe(true);
+        expect(maxEnergy(f)).toBeLessThan(0.05);
+    });
+
+    it('rests under a pointer nobody is moving', () => {
+        const f = field();
+        f.setPointer(20, 20, false);
+        f.setQuiet(true);
+        run(f, 20);
+        expect(f.resting).toBe(true);
+    });
+
+    it('never rests while a model loads or downloads', () => {
+        for (const activity of ['loading', 'download'] as const) {
+            const f = field();
+            f.setActivity(activity);
+            f.setQuiet(true);
+            run(f, 20);
+            expect(f.resting).toBe(false);
+        }
+    });
+});

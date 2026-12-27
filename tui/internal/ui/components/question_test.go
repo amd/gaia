@@ -111,6 +111,16 @@ func TestQuestionFreeTextIsReturnedVerbatim(t *testing.T) {
 	}
 }
 
+func TestQuestionLongAnswerIsReturnedWhole(t *testing.T) {
+	q := NewQuestionModel("q1", "What changed?", nil, true, false)
+	want := strings.Repeat("a pasted answer ", 1000) + "end"
+	q, _ = q.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(want), Paste: true})
+	_, cmd := q.Update(key("enter"))
+	if got := answerOf(t, cmd).Value; got != want {
+		t.Errorf("returned %d of %d characters", len(got), len(want))
+	}
+}
+
 // On the free-text row a digit is part of the answer, not a shortcut.
 func TestQuestionDigitsAreTextOnFreeTextRow(t *testing.T) {
 	q := NewQuestionModel("q1", "Which mailbox?", opts(), true, false)

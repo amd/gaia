@@ -10,6 +10,7 @@ const path = require("path");
 
 const SERVICES = path.resolve(__dirname, "../../src/gaia/apps/webui/services");
 const { daemonHostDir, daemonInstanceFile, gaiaAgentsDir, gaiaHome } = require(path.join(SERVICES, "gaia-home.cjs"));
+const cases = require("../fixtures/gaia_home_expand_cases.json");
 const uiToken = require(path.join(SERVICES, "ui-token.cjs"));
 
 const HOME = path.join(path.sep, "home", "you");
@@ -51,10 +52,31 @@ describe("daemonHostDir, as gaia.daemon.paths.host_dir()", () => {
     expect(daemonHostDir(at({ GAIA_CONFIG_DIR: "/etc/gaia" }))).toBe(path.join(HOME, ".gaia", "host"));
   });
 
-  test("GAIA_DAEMON_HOME wins, taken as written", () => {
+  test("GAIA_DAEMON_HOME is expanded, and blank is unset", () => {
+    expect(daemonHostDir(at({ GAIA_DAEMON_HOME: " ~/$SUB/d ", SUB: "work" }))).toBe(path.join(HOME, "work/d"));
+    expect(daemonHostDir(at({ GAIA_DAEMON_HOME: "  ", GAIA_HOME: "/srv/gaia" }))).toBe(path.join("/srv/gaia", "host"));
+  });
+
+  test("GAIA_DAEMON_HOME wins", () => {
     expect(daemonHostDir(at({ GAIA_DAEMON_HOME: "/tmp/d", GAIA_HOME: "/srv/gaia" }))).toBe("/tmp/d");
     expect(daemonInstanceFile(at({ GAIA_DAEMON_HOME: "/tmp/d" }))).toBe(path.join("/tmp/d", "instance.json"));
   });
+});
+
+describe("the cases shared with Python, Go, C++ and the npm package", () => {
+  // Python's Path treats either slash, single or doubled, alike.
+  const slashes = (p) => p.replace(/[\\/]+/g, "/");
+
+  for (const [platform, column, homedir] of [
+    ["linux", "posix", cases.posix_home],
+    ["win32", "windows", cases.windows_home],
+  ]) {
+    test.each(cases.cases.filter((c) => c.raw))(`${column}: $name`, (c) => {
+      const opts = (env) => ({ env: { ...cases.env, ...env }, homedir, platform });
+      expect(slashes(gaiaHome(opts({ GAIA_HOME: c.raw })))).toBe(slashes(c[column]));
+      expect(slashes(daemonHostDir(opts({ GAIA_DAEMON_HOME: c.raw })))).toBe(slashes(c[column]));
+    });
+  }
 });
 
 describe("the agent process manager", () => {

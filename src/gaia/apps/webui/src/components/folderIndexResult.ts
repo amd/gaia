@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { isolate, type MessageKey, type Say } from '../i18n/registry';
-import type { SkippedFile, SkippedFileReason } from '../types';
+import type { IndexFolderResponse, IndexJob, SkippedFile, SkippedFileReason } from '../types';
 
 /** The skipped-file detail returned by folder indexing. */
 export interface FolderSkippedFiles {
@@ -38,4 +38,14 @@ export function describeSkippedFiles(say: Say, result: FolderSkippedFiles): stri
         parts.push(say('docs.folder.skippedFiles.truncated', { n: MAX_SKIPPED_NAMES }));
     }
     return parts;
+}
+
+/** Why a folder job failed as a whole, as one sentence; null when it didn't. */
+export function folderJobFailure(say: Say, result: IndexFolderResponse | IndexJob): string | null {
+    if (!('state' in result) || result.state !== 'failed') return null;
+    return say('docs.folder.jobFailed', {
+        done: result.indexed + result.failed,
+        total: result.total,
+        reason: (result.error ?? '').replace(/[.!?]\s*$/, ''),
+    });
 }

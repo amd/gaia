@@ -83,10 +83,10 @@ The agent uses three tools:
   cd gaia
   uv venv .venv --python 3.12
   source .venv/bin/activate        # Windows: .venv\Scripts\activate
-  uv pip install -e .
+  uv pip install -e ".[api]"
   ```
 
-- **Extras required:** none. The script imports only `gaia` and its Lemonade client.
+- **Extras required:** `[api]` — the script itself imports only `gaia` and its Lemonade client, but `gaia daemon`, which starts the model server, needs FastAPI and Uvicorn from `[api]`.
 - **Model server:** nothing to start. If Lemonade isn't installed yet, run `gaia init`.
 
 <Tip>

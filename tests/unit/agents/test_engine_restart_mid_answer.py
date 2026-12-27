@@ -25,7 +25,7 @@ from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, LemonadeClientError
 from gaia.llm.providers.lemonade import MODEL_SERVER_DOWN
 from gaia.llm.retry import RetryState, attach_retry_state
 from gaia.llm.surface_hints import surface_wording
-from gaia.ui.sse_handler import SSEOutputHandler
+from gaia.ui.sse_handler import SSEOutputHandler, clean_reply_text
 from gaia.ui.sse_translation import CanonicalTranslator
 
 _PARTIAL = "The ledger bal"
@@ -134,6 +134,127 @@ def _restart_markers(events):
 
 def _final(events):
     return [e for e in events if e.get("type") == "answer"][-1]
+
+
+@pytest.mark.parametrize(
+    "pieces, expected",
+    [
+        (['{"answer":"Do', 'ne."}\nTrailing', " prose."], "Done.\nTrailing prose."),
+        (['{"answer":"Done."} More details.'], "Done. More details."),
+        (
+            ['{"thought":"private","answer":"Done."}\n<think>hidden</think>\nVisible.'],
+            "Done.\nVisible.",
+        ),
+        (
+            ['{"answer":"Done."} then {"answer":"duplicate"}\nVisible.'],
+            "Done.\nVisible.",
+        ),
+        (['<think>hm</think>{"answer":"if a < b"}'], "if a < b"),
+        (['Intro.\n{"answer":"Run `', 'ok`"}\nVisible.'], "Intro.\nRun `ok`\nVisible."),
+    ],
+)
+def test_streamed_answer_survives_the_final_event_and_history(pieces, expected):
+    _assert_streamed_answer(pieces, expected)
+
+
+_EXAMPLE = 'Intro.\n```json\n{"answer":"Hi"}\n```\nVisible.'
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (_EXAMPLE, _EXAMPLE),
+        ('Okay\n{"thought":"private"}\n{"answer":"Hi"}\nDone.', "Okay\nHi\nDone."),
+    ],
+)
+def test_prose_around_json_survives_every_split_in_history(raw, expected):
+    for cut in range(len(raw) + 1):
+        _assert_streamed_answer([raw[:cut], raw[cut:]], expected)
+    _assert_streamed_answer(list(raw), expected)
+
+
+def _assert_streamed_answer(pieces, expected):
+    def _reply(_provider):
+        for piece in pieces:
+            yield SimpleNamespace(text=piece, is_complete=False, stats=None)
+        yield SimpleNamespace(text="", is_complete=True, stats={})
+
+    result, events = _turn(False, _reply)
+
+    assert result["result"] == expected
+    assert result["model_messages"][-1]["content"] == expected
+    final = _final(events)
+    assert not final.get("streamed")
+    assert final["content"] == expected
+    assert clean_reply_text(final["content"]) == expected
+    streamed = "".join(
+        e["content"]
+        for e in events
+        if e["type"] == "chunk" or (e["type"] == "answer" and e.get("streamed"))
+    )
+    assert streamed == expected
+    assert not any(e["type"] == "chunk" for e in events[events.index(final) + 1 :])
+
+
+@pytest.mark.parametrize(
+    "prefix,suffix",
+    [
+        ("", ""),
+        ("[", "]"),
+        ('{"action":', "}"),
+        ("// invoke\n", ""),
+        ("# invoke\n", ""),
+        ("call = ", ""),
+        ("const call = ", ";"),
+        ("call =\n", ""),
+        ("dispatch(\n\t", "\n)"),
+    ],
+)
+def test_fenced_tool_after_prose_runs_once_and_records_only_narration(
+    monkeypatch, prefix, suffix
+):
+    from gaia.agents.base.tools import tool
+
+    reads = []
+
+    def register(_agent):
+        @tool
+        def read_doc(name: str) -> str:
+            """Read one document."""
+            reads.append(name)
+            return "OK"
+
+    def reply(pieces):
+        def stream(_provider):
+            for piece in pieces:
+                yield SimpleNamespace(text=piece, is_complete=False, stats=None)
+            yield SimpleNamespace(text="", is_complete=True, stats={})
+
+        return stream
+
+    monkeypatch.setattr(_PlainAgent, "_register_tools", register)
+    parts = [
+        "I'll search.\n",
+        "```",
+        "json\n",
+        prefix + '{"tool":"read_doc","tool_args":{"name":"fixture"}}' + suffix,
+        "\n```",
+    ]
+    for pieces in (parts, ["".join(parts)], list("".join(parts))):
+        reads.clear()
+        result, events = _turn(
+            False, reply(pieces), reply(['{"answer":"Ready."}\nOutput.'])
+        )
+        assert reads == ["fixture"]
+        assert [e["content"] for e in events if e["type"] == "commentary"] == [
+            "I'll search."
+        ]
+        assert (
+            "".join(e["content"] for e in events if e["type"] == "chunk")
+            == "I'll search.\nReady.\nOutput."
+        )
+        assert _final(events)["content"] == result["result"] == "Ready.\nOutput."
+        assert result["model_messages"][-1]["content"] == result["result"]
 
 
 def test_a_stopped_server_takes_the_partial_back_and_says_it_is_restarting():

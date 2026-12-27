@@ -431,6 +431,28 @@ describe('a model that failed its test with nothing wrong with the file', () => 
         expect(onRetry).toHaveBeenCalledExactlyOnceWith(GEMMA.id, 'memory_in_use');
     });
 
+    it('says the file is fine and names graphics memory when the model server failed the test', () => {
+        render(<DownloadProgress
+            status={runStatus([progress({
+                id: QWEN.id,
+                roles: ['chat'],
+                state: 'failed',
+                bytes_done: 23.3e9,
+                bytes_total: 23.3e9,
+                error_kind: 'stuck',
+                cause: 'server_crashed',
+                error: 'The model server stopped during the test',
+                can_retry: true,
+            })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={vi.fn()}
+        />);
+        const headline = rowOf(QWEN.name).querySelector('.dl-error')!;
+        expect(headline).toHaveTextContent('its file is fine');
+        expect(headline).toHaveTextContent('graphics memory');
+        expect(headline).toHaveTextContent('Nothing is downloaded again.');
+    });
+
     it('counts a row being tested again as still moving', () => {
         const retesting = runStatus([progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 })], { state: 'ready' });
         expect(downloadsActive(retesting)).toBe(true);

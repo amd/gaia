@@ -230,6 +230,19 @@ def test_the_titler_replaces_the_provisional_name():
     assert not session["title_is_custom"]
 
 
+def test_naming_a_chat_keeps_the_users_words_out_of_the_log(caplog):
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    db.begin_turn(sid, ESSAY)
+    ch._set_provisional_title(db, sid, ESSAY)
+
+    with caplog.at_level(logging.DEBUG):
+        _retitle(db, sid, CLOUD_MODEL)
+
+    assert f"Auto-titled session {sid[:8]}" in caplog.text
+    assert "essay" not in caplog.text.lower()
+
+
 def test_a_rename_during_titling_wins():
     db = ChatDatabase(":memory:")
     sid = db.create_session(title="New Task")["id"]
@@ -534,6 +547,18 @@ def test_a_cloud_reply_cut_short_is_logged_with_its_reason(lemonade, caplog):
     # A failed try, so the next turn asks again instead of keeping the question.
     assert title is None
     assert "finish_reason=length" in caplog.text
+
+
+def test_a_reply_that_is_no_title_stays_out_of_the_log(lemonade, caplog):
+    answer = "Oolong for the landlord"
+    lemonade.add(responses.POST, f"{LEMONADE}/chat/completions", json=_reply(answer))
+    with caplog.at_level(logging.DEBUG, logger="gaia.ui._chat_helpers"):
+        title = asyncio.run(
+            ch._generate_session_title(LEMONADE, CLOUD_MODEL, ESSAY, answer)
+        )
+    assert title is None
+    assert "not a title" in caplog.text
+    assert "landlord" not in caplog.text
 
 
 def test_a_greeting_waits_for_the_question_that_names_the_chat(lemonade):

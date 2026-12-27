@@ -4,7 +4,9 @@
 /** The chat-alert settings and how a saved copy is read back. Pure, so the web store and the phone app share it. */
 
 /** The chat events that can alert the user. */
-export type AlertEvent = 'needs_approval' | 'question' | 'finished';
+export type ChatAlertEvent = 'needs_approval' | 'question' | 'finished';
+/** Those, and an automation that has something for the user. */
+export type AlertEvent = ChatAlertEvent | 'automation';
 /** banner: OS notification plus badge; badge: counted on the tray/dock badge only. */
 export type AlertMode = 'banner' | 'badge' | 'off';
 
@@ -23,7 +25,7 @@ export interface AlertSettings {
 export const ALERT_SETTINGS_KEY = 'gaia_alert_settings';
 
 export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
-  modes: { needs_approval: 'banner', question: 'banner', finished: 'banner' },
+  modes: { needs_approval: 'banner', question: 'banner', finished: 'banner', automation: 'banner' },
   sound: false,
   flash: true,
   keepAwake: true,

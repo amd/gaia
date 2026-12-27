@@ -21,7 +21,7 @@ from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
 
-from .test_empty_answer_tail import _run, runtime  # noqa: F401  (fixture)
+from .test_empty_answer_tail import _run
 
 _RUNNING = "Downloading the speech model, one time — 37% of 1.6 GB"
 _DONE = "Downloaded the speech model (1.6 GB)"
@@ -84,16 +84,16 @@ def test_the_finished_download_is_a_recorded_phase():
 
 @pytest.mark.asyncio
 async def test_the_finished_download_is_saved_with_the_turns_steps(
-    runtime,  # noqa: F811
+    chat_runtime,
 ):
     tool = {"type": "tool_start", "tool": "transcribe_media", "detail": "standup.wav"}
     _, running = _over_the_wire(SPEECH_MODEL_DOWNLOAD_PHASE, _RUNNING)
     _, done = _over_the_wire(SPEECH_MODEL_DOWNLOADED_PHASE, _DONE)
     result = {"type": "tool_result", "title": "Transcribed", "success": True}
 
-    sid, _events = await _run(runtime, [tool, running, done, result])
+    sid, _events = await _run(chat_runtime, [tool, running, done, result])
 
-    steps = runtime.get_messages(sid)[-1]["agent_steps"]
+    steps = chat_runtime.get_messages(sid)[-1]["agent_steps"]
     # In time order: the download finished inside the transcription call (#7865).
     assert [(s["type"], s["label"], s.get("success")) for s in steps] == [
         ("status", _DONE, True),
@@ -104,17 +104,17 @@ async def test_the_finished_download_is_saved_with_the_turns_steps(
 
 @pytest.mark.asyncio
 async def test_a_reopened_chat_keeps_the_finished_download(
-    runtime,  # noqa: F811
+    chat_runtime,
 ):
     from gaia.ui.utils import message_to_response
 
     tool = {"type": "tool_start", "tool": "transcribe_media", "detail": "standup.wav"}
     _, done = _over_the_wire(SPEECH_MODEL_DOWNLOADED_PHASE, _DONE)
     result = {"type": "tool_result", "title": "Transcribed", "success": True}
-    sid, _events = await _run(runtime, [tool, done, result])
+    sid, _events = await _run(chat_runtime, [tool, done, result])
 
     # Read back the way a reopened chat is: without the field the API dropped it.
-    saved = message_to_response(runtime.get_messages(sid)[-1])
+    saved = message_to_response(chat_runtime.get_messages(sid)[-1])
     assert [(s.label, s.kept) for s in saved.agent_steps] == [
         (_DONE, True),
         ("Using transcribe_media", None),

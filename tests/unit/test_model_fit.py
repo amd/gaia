@@ -619,7 +619,9 @@ class TestMuseGlimmer:
         ],
     )
     def test_offered_for_download_only_where_it_fits(self, info, offered):
-        fits = lc.optional_chat_models_that_fit(capacity_from_system_info(info))
+        fits = lc.optional_chat_models_that_fit(
+            capacity_from_system_info(info), experimental=False
+        )
         assert (lc.MUSE_GLIMMER_MODEL_NAME in fits) is offered
 
 
@@ -1151,19 +1153,19 @@ def _with_loom(info, state):
 
 
 @pytest.mark.parametrize(
-    "info, want",
+    "info, loom_fits",
     [
         # Loom runs here and its ~49 GB fits beside other apps.
-        (_with_loom(STRIX_HALO_128, "installable"), lc.LOOM_DEFAULT_MODEL_NAME),
+        (_with_loom(STRIX_HALO_128, "installable"), True),
         # Loom runs, but 48 GB is left once other apps get theirs.
-        (_with_loom(STRIX_HALO_64, "installable"), lc.LARGE_DEFAULT_MODEL_NAME),
+        (_with_loom(STRIX_HALO_64, "installable"), False),
         # This GPU runs no Loom backend.
-        (_with_loom(STRIX_HALO_128, "unsupported"), lc.LARGE_DEFAULT_MODEL_NAME),
+        (_with_loom(STRIX_HALO_128, "unsupported"), False),
         # A Lemonade that says nothing about Loom is no proof it runs.
-        (STRIX_HALO_128, lc.LARGE_DEFAULT_MODEL_NAME),
+        (STRIX_HALO_128, False),
     ],
 )
-def test_qwen4_runs_on_loom_only_where_loom_runs_and_fits(info, want):
+def test_qwen4_on_loom_is_offered_where_it_runs_but_never_picked(info, loom_fits):
     class FakeClient:
         def get_system_info(self, timeout=None):
             return info
@@ -1171,7 +1173,15 @@ def test_qwen4_runs_on_loom_only_where_loom_runs_and_fits(info, want):
         def health_check(self):
             return {"version": "2026.50.10"}
 
-    assert lc.recommend_default_chat_model(FakeClient())[0] == want
+    capacity = model_fit.capacity_from_system_info(info)
+    fits, _ = lc.ladder_verdict(FakeClient(), lc.LOOM_DEFAULT_MODEL_NAME, capacity)
+    assert fits is loom_fits
+    model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
+    assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
+    assert any(
+        m == lc.LOOM_DEFAULT_MODEL_NAME and why.startswith("experimental")
+        for m, why in skipped
+    )
 
 
 def test_an_older_lemonade_never_gets_qwen4_on_loom():
@@ -1189,19 +1199,26 @@ def test_an_older_lemonade_never_gets_qwen4_on_loom():
 
 def test_a_lemonade_that_stops_answering_rules_loom_out_and_says_why():
     class FakeClient:
-        calls = 0
-
         def get_system_info(self, timeout=None):
-            self.calls += 1
-            if self.calls > 1:
-                raise lc.LemonadeClientError("connection reset")
-            return _with_loom(STRIX_HALO_128, "installable")
+            raise lc.LemonadeClientError("connection reset")
 
         def health_check(self):
             return {"version": "2026.50.10"}
 
-    model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
-    assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
-    assert [why for m, why in skipped if m == lc.LOOM_DEFAULT_MODEL_NAME] == [
-        "Lemonade did not say whether this PC runs loom models: connection reset"
-    ]
+    capacity = model_fit.capacity_from_system_info(
+        _with_loom(STRIX_HALO_128, "installable")
+    )
+    assert lc.ladder_verdict(FakeClient(), lc.LOOM_DEFAULT_MODEL_NAME, capacity) == (
+        False,
+        "Lemonade did not say whether this PC runs loom models: connection reset",
+    )
+
+
+def test_the_tui_tags_exactly_the_experimental_models(doc):
+    """The TUI picker's Experimental tag follows EXPERIMENTAL_CHAT_MODELS."""
+    tagged = {m["id"] for m in doc["models"] if m.get("experimental")}
+    assert tagged == set(lc.EXPERIMENTAL_CHAT_MODELS)
+
+
+def test_an_experimental_model_is_never_the_floor():
+    assert lc.DEFAULT_MODEL_LADDER[-1] not in lc.EXPERIMENTAL_CHAT_MODELS

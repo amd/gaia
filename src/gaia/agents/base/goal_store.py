@@ -266,6 +266,23 @@ _ADDED_GOAL_COLUMNS = {
 # ---------------------------------------------------------------------------
 
 
+_SERVER_WAIT = "Waiting for the model server: "
+_LIMIT_WAIT = "Not run: "
+
+
+def _run_note(progress: str, note: str) -> str:
+    """Replace only temporary reasons at the end of the saved progress."""
+    # The notes field also holds free text. Match the spending.limit_refusal
+    # notice used by existing clients, not arbitrary steps starting "Not run:".
+    pending = (_SERVER_WAIT, _LIMIT_WAIT + "This month's cloud chats have cost about $")
+    while progress:
+        earlier, _, last = progress.rpartition("\n")
+        if not last.startswith(pending):
+            break
+        progress = earlier
+    return f"{progress}\n{note}" if progress else note
+
+
 class GoalStore:
     """Structured store for agent goals and tasks with hierarchy and state tracking.
 
@@ -812,7 +829,8 @@ class GoalStore:
             if tries >= max_tries:
                 conn.execute(
                     "UPDATE goals SET status='failed', attempts=?, check_backs=0, "
-                    "retry_at=NULL, progress_notes=?, updated_at=? WHERE id=?",
+                    "retry_at=NULL, progress_notes=?, updated_at=? WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
                     (
                         tries,
                         f"Stopped after {tries} tries without finishing. The "
@@ -825,7 +843,8 @@ class GoalStore:
                 wait = first_wait_s * 2 ** (tries - 1)
                 conn.execute(
                     "UPDATE goals SET attempts=?, check_backs=0, retry_at=?, "
-                    "progress_notes=?, updated_at=? WHERE id=?",
+                    "progress_notes=?, updated_at=? WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
                     (
                         tries,
                         time.time() + wait,
@@ -867,7 +886,8 @@ class GoalStore:
             if max_check_backs is not None and check_backs >= max_check_backs:
                 conn.execute(
                     "UPDATE goals SET status='failed', check_backs=?, retry_at=NULL, "
-                    "progress_notes=?, updated_at=? WHERE id=?",
+                    "progress_notes=?, updated_at=? WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
                     (
                         check_backs,
                         f"Stalled: checked back {check_backs} times in a row "
@@ -879,11 +899,63 @@ class GoalStore:
             else:
                 conn.execute(
                     "UPDATE goals SET check_backs=?, retry_at=?, progress_notes=?, "
-                    "updated_at=? WHERE id=?",
+                    "updated_at=? WHERE id=? AND status IN ('queued', 'in_progress')",
                     (check_backs, time.time() + max(0, wait_s), note, now, goal_id),
                 )
             conn.commit()
         return self.get_goal(goal_id)
+
+    def note_goal(self, goal: Goal, note: str) -> None:
+        """Record a run's note only if the goal is still active and its notes unchanged.
+
+        Never write the status back from the run's snapshot. A cancellation
+        can commit after the worker stops, while the turn is being saved.
+        """
+        if goal.progress_notes == note:
+            return
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                "UPDATE goals SET progress_notes=?, updated_at=? "
+                "WHERE id=? AND status IN ('queued', 'in_progress') AND progress_notes=?",
+                (note, _now_iso(), goal.id, goal.progress_notes),
+            )
+            conn.commit()
+
+    def record_spending_limit(self, goal: Goal, reason: str) -> None:
+        """Leave the goal eligible as soon as the spending limit allows it."""
+        note = _LIMIT_WAIT + " ".join(reason.splitlines())
+        self.note_goal(goal, _run_note(goal.progress_notes, note))
+
+    def record_run_error(self, goal: Goal, error: str, *, server_down: bool) -> None:
+        """Keep prior progress and replace any temporary wait on each run."""
+        if server_down:
+            # Keep a single line even when each retry adds a new report ID.
+            detail = " ".join(error.splitlines())
+            self.note_goal(goal, _run_note(goal.progress_notes, _SERVER_WAIT + detail))
+            return
+
+        # The goals API has a separate connection. Keep its latest progress
+        # and the decision to end the goal in the same write transaction.
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT progress_notes FROM goals WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
+                    (goal.id,),
+                ).fetchone()
+                if row is None:
+                    return
+                note = _run_note(
+                    row["progress_notes"], f"The background run failed: {error}"
+                )
+                conn.execute(
+                    "UPDATE goals SET status='failed', retry_at=NULL, progress_notes=?, "
+                    "updated_at=? WHERE id=?",
+                    (note, _now_iso(), goal.id),
+                )
 
     def end_goal(self, goal_id: str, status: GoalStatus, note: str) -> Optional[Goal]:
         """Mark a queued or in-progress goal ``completed`` or ``failed`` with *note*.

@@ -34,6 +34,7 @@ from typing import Optional
 import requests
 import yaml
 
+from gaia.eval import model_log
 from gaia.eval.agent_corpus import from_env as agent_corpus_from_env
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.claude_outage import (
@@ -53,8 +54,10 @@ from gaia.eval.fixture_env import localize
 from gaia.eval.provider_fault import PROVIDER_FAULT_URL_ENV, validate_provider_fault
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
 from gaia.eval.scorecard import NOT_RUN, SKIPPED_STATUSES
+from gaia.home import gaia_home
 from gaia.llm.local_only import assert_provider_permitted, cloud_blocked
 from gaia.ports import AGENT_UI_PORT
+from gaia.this_pc import proxies_for, urlopen
 from gaia.ui.api_token import UITokenError, auth_headers, read_token, token_path
 from gaia.utils.process_tree import kill_tree as _kill_tree
 
@@ -172,8 +175,8 @@ REAL_WORLD_MANIFEST = REAL_WORLD_CORPUS_DIR / "manifest.json"
 
 # User-local directories for custom scenarios and corpus.
 # Auto-discovered if they exist; also addable via --scenario-dir / --corpus-dir.
-USER_SCENARIOS_DIR = Path.home() / ".gaia" / "eval" / "scenarios"
-USER_CORPUS_DIR = Path.home() / ".gaia" / "eval" / "corpus"
+USER_SCENARIOS_DIR = gaia_home() / "eval" / "scenarios"
+USER_CORPUS_DIR = gaia_home() / "eval" / "corpus"
 
 # Personas defined in eval/prompts/simulator.md.  validate_scenario enforces this list.
 # Custom personas are allowed — these are documented defaults.
@@ -223,7 +226,9 @@ def _read_session_agent_type(backend_url: str, session_id: str, timeout: float =
     is worth nothing.
     """
     url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
-    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response = requests.get(
+        url, timeout=timeout, headers=auth_headers(), proxies=proxies_for(url)
+    )
     response.raise_for_status()
     return response.json().get("agent_type")
 
@@ -496,7 +501,9 @@ def _read_session_model(backend_url: str, session_id: str, timeout: float = 15.0
     one the session was created with. Raises on any transport or parse failure.
     """
     url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
-    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response = requests.get(
+        url, timeout=timeout, headers=auth_headers(), proxies=proxies_for(url)
+    )
     response.raise_for_status()
     return response.json().get("effective_model")
 
@@ -568,7 +575,9 @@ def _read_session_run_status(backend_url: str, session_id: str, timeout: float =
     any transport or parse failure.
     """
     url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
-    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response = requests.get(
+        url, timeout=timeout, headers=auth_headers(), proxies=proxies_for(url)
+    )
     response.raise_for_status()
     return response.json().get("last_run_status")
 
@@ -987,6 +996,15 @@ def parse_scenario_ids(values):
     return ids or None
 
 
+def parse_categories(values):
+    """Flatten ``--category`` values (repeatable, each comma-separated).
+
+    Returns ``None`` when nothing was asked for, so callers keep "no filter"
+    distinct from "an empty selection". Order is kept and duplicates dropped.
+    """
+    return parse_scenario_ids(values)
+
+
 def find_scenarios(
     scenario_id=None, category=None, extra_dirs=None, tags=None, exclude_tags=None
 ):
@@ -995,7 +1013,8 @@ def find_scenarios(
     Args:
         scenario_id: Only return the scenario with this ID, or with any of
             these IDs when given a list.
-        category: Only return scenarios in this category.
+        category: Only return scenarios in this category, or in any of these
+            categories when given a list.
         extra_dirs: List of additional directories to scan for scenario YAML files.
             Scenarios from extra_dirs override built-in scenarios with the same ID.
         tags: List of tags to filter by. If specified, only scenarios whose ``tags``
@@ -1049,13 +1068,14 @@ def find_scenarios(
             scenarios_by_id[sid] = (path, data)
 
     wanted_ids = set(parse_scenario_ids(scenario_id) or ())
+    wanted_categories = set(parse_categories(category) or ())
 
     # Apply filters
     scenarios = []
     for sid, (path, data) in sorted(scenarios_by_id.items(), key=lambda x: x[0]):
         if wanted_ids and data.get("id") not in wanted_ids:
             continue
-        if category and data.get("category") != category:
+        if wanted_categories and data.get("category") not in wanted_categories:
             continue
         # Tag filtering: scenario must have at least one matching tag (OR logic)
         if tags:
@@ -1211,6 +1231,7 @@ def unmatched_scenario_errors(
     known = {
         data.get("id"): data for _path, data in find_scenarios(extra_dirs=extra_dirs)
     }
+    wanted_categories = parse_categories(category) or []
     errors = []
     for sid in missing:
         data = known.get(sid)
@@ -1219,8 +1240,15 @@ def unmatched_scenario_errors(
             continue
         own_category = data.get("category")
         scenario_tags = set(data.get("tags") or [])
-        if category and own_category != category:
-            errors.append(f"'{sid}' is in category '{own_category}', not '{category}'")
+        if wanted_categories and own_category not in wanted_categories:
+            if len(wanted_categories) == 1:
+                errors.append(
+                    f"'{sid}' is in category '{own_category}', not '{wanted_categories[0]}'"
+                )
+            else:
+                errors.append(
+                    f"'{sid}' is in category '{own_category}', not one of {wanted_categories!r}"
+                )
         elif tags and not scenario_tags.intersection(tags):
             errors.append(f"'{sid}' carries none of the --tag values {sorted(tags)}")
         elif exclude_tags and scenario_tags.intersection(exclude_tags):
@@ -1231,9 +1259,14 @@ def unmatched_scenario_errors(
     pool = sorted(
         sid
         for sid, data in known.items()
-        if not category or data.get("category") == category
+        if not wanted_categories or data.get("category") in wanted_categories
     )
-    where = f"in category '{category}'" if category else "in total"
+    if not wanted_categories:
+        where = "in total"
+    elif len(wanted_categories) == 1:
+        where = f"in category '{wanted_categories[0]}'"
+    else:
+        where = f"in categories {wanted_categories!r}"
     errors.append(f"Valid scenario ids {where}: {', '.join(pool)}")
     return errors
 
@@ -1488,6 +1521,11 @@ def _validate_turn_scores(result: dict) -> list:
     return warnings
 
 
+#: The step the app shows while it indexes a chat's attached documents; the
+#: model never chose it, so it is not one of the agent's tool calls.
+_APP_INDEX_STEP = "index_documents"
+
+
 def _aggregate_performance(result: dict, scenario_id: str) -> None:
     """Aggregate per-turn performance data into a scenario-level performance_summary.
 
@@ -1529,7 +1567,8 @@ def _aggregate_performance(result: dict, scenario_id: str) -> None:
     # for every turn whether or not the backend reported inference stats — so
     # this is available even when performance is flagged no_stats.
     tool_calls_per_turn = [
-        len(turn.get("agent_tools") or []) for turn in result.get("turns", [])
+        sum(1 for tool in (turn.get("agent_tools") or []) if tool != _APP_INDEX_STEP)
+        for turn in result.get("turns", [])
     ]
     total_tool_calls = sum(tool_calls_per_turn)
 
@@ -1853,7 +1892,7 @@ def preflight_check(backend_url, scenarios=None):
 
     # Check Agent UI health
     try:
-        with urllib.request.urlopen(f"{backend_url}/api/health", timeout=5) as r:
+        with urlopen(f"{backend_url}/api/health", timeout=5) as r:
             if r.status != 200:
                 errors.append(f"Agent UI returned HTTP {r.status}")
     except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
@@ -1972,7 +2011,7 @@ def _apply_mailbox_fixture(backend_url: str, scenario_data: dict) -> Optional[st
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urlopen(req, timeout=10) as r:
             body = json.loads(r.read().decode("utf-8"))
     except UITokenError as e:
         return str(e)
@@ -2037,7 +2076,7 @@ def _apply_skills_absent(scenario_data: dict) -> Optional[str]:
     every attempt, including a re-run after an account switch. Refuses the
     machine's real ``~/.gaia``. Returns ``None`` on success, or an error string.
     """
-    from gaia.home import default_gaia_home, gaia_home
+    from gaia.home import default_gaia_home
     from gaia.skills.errors import SkillError, SkillNotFoundError
     from gaia.skills.install import remove_skill
     from gaia.skills.manager import SkillManager
@@ -2084,7 +2123,7 @@ def _probe_eval_mailbox(backend_url: str) -> Optional[str]:
     url = f"{backend_url}/api/connectors/eval-mailbox"
     try:
         req = urllib.request.Request(url, headers=auth_headers())
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             if r.status != 200:
                 return (
                     f"Eval mailbox probe returned unexpected HTTP {r.status} from {url}"
@@ -2171,7 +2210,7 @@ def _reset_memory(backend_url: str, scenario_data: dict) -> Optional[str]:
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urlopen(req, timeout=30) as r:
             body = json.loads(r.read().decode("utf-8"))
     except UITokenError as e:
         return f"could not clear memory before the scenario: {e}"
@@ -2216,7 +2255,7 @@ def _probe_memory_enabled(backend_url: str) -> Optional[str]:
     )
     try:
         req = urllib.request.Request(url, headers=auth_headers())
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             settings = json.loads(r.read().decode("utf-8"))
     except UITokenError as e:
         return str(e)
@@ -2267,7 +2306,7 @@ def _probe_memory_admin(backend_url: str) -> Optional[str]:
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             if r.status == 200:
                 return None
             return (
@@ -2396,7 +2435,7 @@ def _set_scripted_user(backend_url: str, commands: list) -> Optional[str]:
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             if r.status == 200:
                 return None
             return f"Scripted-user setup returned HTTP {r.status} from {backend_url}"
@@ -2448,7 +2487,10 @@ def _apply_provider_fault(scenario_data: dict) -> Optional[str]:
         )
     try:
         response = requests.post(
-            f"{url}/__provider_fault__/arm", json=value, timeout=10
+            f"{url}/__provider_fault__/arm",
+            json=value,
+            timeout=10,
+            proxies=proxies_for(url),
         )
         response.raise_for_status()
         armed = response.json().get("armed") is True
@@ -2476,7 +2518,9 @@ def _clear_provider_fault(scenario_data: dict) -> Optional[str]:
             f"{PROVIDER_FAULT_URL_ENV} is not set, so the armed fault cannot be cleared"
         )
     try:
-        response = requests.post(f"{url}/__provider_fault__/disarm", timeout=10)
+        response = requests.post(
+            f"{url}/__provider_fault__/disarm", timeout=10, proxies=proxies_for(url)
+        )
         response.raise_for_status()
     except requests.RequestException as e:
         return f"could not disarm the provider fault proxy at {url} ({e})"
@@ -2750,6 +2794,7 @@ def run_scenario_subprocess(
                 "cost_estimate": {"turns": 0, "estimated_usd": 0.0},
             }
 
+    log_cursor = model_log.begin(scenario_data.get("tags") or [])
     print(f"\n[RUN] {scenario_id} — invoking claude -p ...", flush=True)
     start = time.time()
     cli_raw = None
@@ -2926,6 +2971,7 @@ def run_scenario_subprocess(
 
     if scenario_backend is not None:
         scenario_backend.finish(result)
+    model_log.finish(log_cursor, result)
 
     # Inject category from scenario YAML — eval agent doesn't include this field
     result.setdefault("category", scenario_data.get("category", "unknown"))
@@ -3441,7 +3487,7 @@ def backend_harness(backend_url: str) -> str:
         req = urllib.request.Request(
             f"{backend_url}/api/settings", headers=auth_headers()
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urlopen(req, timeout=5) as r:
             value = json.loads(r.read().decode("utf-8")).get("flagship_agent")
     except (UITokenError, urllib.error.URLError, OSError, ValueError) as e:
         logger.warning(
@@ -4060,8 +4106,13 @@ class AgentEvalRunner:
                 f"[WARN] Developer settings force the '{forced}' tool set on every "
                 "model, so this scorecard will not compare with the committed "
                 "baseline. Set Tools for small models back to Follow the model "
-                "(Settings > Developer) to score the shipped behaviour."
+                "(Settings > Advanced) to score the shipped behaviour."
             )
+
+        checkout_error = eval_checkout_error()
+        if checkout_error:
+            print(f"[ERROR] {checkout_error}", file=sys.stderr)
+            sys.exit(1)
 
         if audit_only:
             from gaia.eval.audit import run_audit
@@ -4069,11 +4120,6 @@ class AgentEvalRunner:
             result = run_audit()
             print(json.dumps(result, indent=2))
             return result
-
-        checkout_error = eval_checkout_error()
-        if checkout_error:
-            print(f"[ERROR] {checkout_error}", file=sys.stderr)
-            sys.exit(1)
 
         if fix_mode and resume_dir is None:
             require_clean_tree_for_fix()
@@ -4528,17 +4574,29 @@ class AgentEvalRunner:
             tags=self.tags or None,
             exclude_tags=self.exclude_tags or None,
         )
+        known_categories = {
+            data.get("category")
+            for _path, data in find_scenarios(extra_dirs=self.extra_scenario_dirs)
+        }
+        unknown = [
+            c for c in (parse_categories(category) or []) if c not in known_categories
+        ]
+        if unknown:
+            problems.append(
+                f"Unknown --category {unknown!r}. Valid categories: {', '.join(sorted(str(c) for c in known_categories))}"
+            )
         if not scenarios or problems:
             filter_desc = f"id={requested_ids}, category={category}"
             if self.tags:
                 filter_desc += f", tags={self.tags}"
             if self.exclude_tags:
                 filter_desc += f", exclude_tags={self.exclude_tags}"
-            headline = (
-                "No scenarios found"
-                if not scenarios
-                else "Not every requested --scenario would run"
-            )
+            if unknown:
+                headline = "Requested selection would not run as asked"
+            elif not scenarios:
+                headline = "No scenarios found"
+            else:
+                headline = "Not every requested --scenario would run"
             print(f"[ERROR] {headline} ({filter_desc})", file=sys.stderr)
             for line in problems:
                 print(f"  - {line}", file=sys.stderr)
@@ -4780,9 +4838,14 @@ def generate_corpus():
 
     The corpus is committed ground truth — the manifest's facts were written
     from these exact files — so nothing here rewrites it. Lists the documents,
-    then raises ``RuntimeError`` when the manifest is absent, names a file
-    that is not on disk, or a corpus file on disk is missing from it.
+    then raises ``RuntimeError`` when there is no source checkout, the manifest
+    is absent or names a file that is not on disk, or a corpus file on disk is
+    missing from it.
     """
+    checkout_error = eval_checkout_error()
+    if checkout_error:
+        raise RuntimeError(checkout_error)
+
     print("[CORPUS] Validating corpus against manifest.json...")
 
     docs_dir = CORPUS_DIR / "documents"
@@ -4858,8 +4921,6 @@ def generate_corpus():
 # --capture-session: convert a real Agent UI conversation to a YAML scenario
 # ---------------------------------------------------------------------------
 
-GAIA_DB_PATH = Path.home() / ".gaia" / "chat" / "gaia_chat.db"
-
 
 def capture_session(session_id, output_dir=None, db_path=None):
     """Convert an Agent UI session from the database into a YAML scenario file.
@@ -4867,14 +4928,16 @@ def capture_session(session_id, output_dir=None, db_path=None):
     Args:
         session_id: UUID of the session to capture
         output_dir: Directory to write the YAML (default: eval/scenarios/captured/)
-        db_path: Path to gaia_chat.db (default: ~/.gaia/chat/gaia_chat.db)
+        db_path: Path to gaia_chat.db (default: the Agent UI's own)
 
     Returns:
         Path to the written YAML file
     """
     import sqlite3
 
-    db = Path(db_path) if db_path else GAIA_DB_PATH
+    from gaia.ui.database import default_db_path
+
+    db = Path(db_path) if db_path else default_db_path()
     if not db.exists():
         print(f"[ERROR] Agent UI database not found: {db}", file=sys.stderr)
         sys.exit(1)

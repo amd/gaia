@@ -110,6 +110,11 @@ void SseParser::processData(const std::string& payload) {
         }
 
         const auto& choice = j["choices"][0];
+        // Some servers send an empty finish_reason with every piece.
+        if (const auto finish = choice.find("finish_reason");
+            finish != choice.end() && finish->is_string() && !finish->get_ref<const std::string&>().empty()) {
+            hasFinishReason_ = true;
+        }
         if (!choice.contains("delta")) return;
 
         const auto& delta = choice["delta"];
@@ -121,6 +126,7 @@ void SseParser::processData(const std::string& payload) {
         for (const char* key : {"reasoning_content", "reasoning"}) {
             if (delta.contains(key) && delta[key].is_string() && !delta[key].get_ref<const std::string&>().empty()) {
                 progress.made = true;
+                hasReasoning_ = true;
                 if (reasoning_) reasoning_(delta[key].get<std::string>());
                 break;
             }
@@ -195,13 +201,19 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
             index = unindexedSlot_;
         }
         ++positional;
-        ToolCall& tc = toolCallsByIndex_[index];
-        if (tc.id.empty() && hasId) {
+        auto [slot, inserted] = toolCallsByIndex_.try_emplace(index);
+        ToolCall& tc = slot->second;
+        const bool gainedId = tc.id.empty() && hasId;
+        if (gainedId) {
             tc.id = entry["id"].get<std::string>();
             grew = true;
         }
 
-        if (!entry.contains("function") || !entry["function"].is_object()) continue;
+        if (!entry.contains("function") || !entry["function"].is_object()) {
+            // A slot or id can arrive before the function. The call has already begun.
+            if (toolCallProgress_ && (inserted || gainedId)) toolCallProgress_(tc);
+            continue;
+        }
         const auto& fn = entry["function"];
 
         if (fn.contains("name") && fn["name"].is_string()) {

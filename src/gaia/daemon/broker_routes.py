@@ -29,6 +29,10 @@ Waits run on threads of their
 own, never the worker pool the daemon's sync routes share, so a long queue
 cannot starve ``/daemon/v1/status``.
 
+A request with ``"shares": N`` and a ``"share_key"`` may hold the slot beside
+other leases of the same caller, model and key, up to N in all (see
+:meth:`ModelSlotBroker.acquire`).
+
 A grant with ``"renewable": true`` is kept for as long as the holder calls
 ``POST /host/v1/models/lease/{id}/renew`` (every ``renew_interval_s``); one that
 stops is reclaimed after the broker's heartbeat TTL.
@@ -311,6 +315,27 @@ def build_broker_router(
                 ),
             )
 
+        shares = body.get("shares", 1)
+        if isinstance(shares, bool) or not isinstance(shares, int) or shares < 1:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Broker lease 'shares' must be an integer >= 1 (how many "
+                    f"requests the model serves at once); got {shares!r}."
+                ),
+            )
+        share_key = body.get("share_key")
+        if share_key is not None and not (
+            isinstance(share_key, str) and 0 < len(share_key) <= 128
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Broker lease 'share_key' must be a string of 1 to 128 "
+                    f"characters naming the requesting process; got {share_key!r}."
+                ),
+            )
+
         waited = {"flag": False, "reason": ""}
 
         def _on_wait(reason: str) -> None:
@@ -328,6 +353,8 @@ def build_broker_router(
                 on_wait=_on_wait,
                 renewable=body.get("renewable") is True,
                 max_hold_s=max_hold,
+                shares=shares,
+                share_key=share_key,
             )
 
         if stream:

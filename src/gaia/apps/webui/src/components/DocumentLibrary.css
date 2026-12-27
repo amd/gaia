@@ -45,7 +45,7 @@
     justify-content: center;
     gap: 12px;
     padding: 28px;
-    border: 2px dashed var(--border);
+    border: 1px dashed var(--border);
     border-radius: var(--radius-lg);
     text-align: center;
     cursor: pointer;
@@ -66,16 +66,15 @@
     border-color: var(--accent);
     background: var(--accent-dim2);
     color: var(--accent);
-    transform: translateY(-1px);
 }
 .drop-zone.uploading {
     border-color: var(--accent);
     cursor: default;
 }
 .drop-zone.is-off { cursor: not-allowed; opacity: 0.55; }
-.drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); transform: none; }
+.drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); }
 
-/* Document search is off under Settings › Features. */
+/* Document search is off under Settings › Abilities. */
 .doc-features-off {
     display: flex;
     flex-direction: column;
@@ -91,7 +90,7 @@
     border-radius: var(--radius-md);
 }
 .doc-features-off p { margin: 0; }
-.drop-zone p { margin: 0; font-size: var(--fs-body); font-weight: 600; color: var(--text-primary); font-family: var(--font-sans); }
+.drop-zone p { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-title); color: var(--text-primary); font-family: var(--font-sans); }
 .drop-zone:hover p, .drop-zone.drag-over p { color: inherit; }
 .drop-zone.is-off p { color: inherit; }
 
@@ -106,16 +105,6 @@
 }
 .drop-zone-compact .drop-zone-target { flex-direction: row; gap: 10px; min-width: 0; }
 .drop-zone-compact .drop-zone-target svg { width: 18px; height: 18px; flex-shrink: 0; }
-.drop-zone-compact .upload-spinner { width: 16px; height: 16px; border-width: 2px; }
-
-.upload-spinner {
-    width: 28px; height: 28px;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin var(--duration-spin) var(--ease-linear) infinite;
-}
-/* @keyframes spin defined in global index.css */
 
 /* Path input: the secondary way in */
 .path-input-form {
@@ -126,7 +115,7 @@
 }
 .path-label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 .path-input-row {
@@ -182,15 +171,14 @@
     color: var(--text-muted);
 }
 
-/* Document list: grouped, whitespace between rows instead of borders */
+/* Document list: grouped rows told apart by a line */
 .doc-list { display: flex; flex-direction: column; gap: 20px; }
-.doc-group { display: flex; flex-direction: column; gap: 2px; }
-.doc-group[hidden] { display: none; }
-.doc-group-title {
+.library-group { display: flex; flex-direction: column; }
+.library-group[hidden] { display: none; }
+.library-group-title {
     margin: 0 0 6px;
-    padding-inline: 12px;
     font-size: var(--fs-label);
-    font-weight: 600;
+    font-weight: var(--fw-title);
     color: var(--text-secondary);
 }
 
@@ -198,19 +186,28 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
-    padding: 10px 12px;
-    border-radius: var(--radius-md);
+    position: relative;
+    margin-inline: -10px;
+    padding: 10px;
     transition: background var(--duration) var(--ease);
+}
+.doc-row::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 10px;
+    border-block-start: 1px solid var(--border-light);
 }
 .doc-row:hover, .doc-row:focus-within { background: var(--bg-hover); }
 
 .doc-row-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 /* The status line under the name: a badge keeps its own width rather than spanning the row. */
-.doc-row > :not(.doc-row-head) { align-self: flex-start; max-inline-size: 100%; }
+.doc-row > :not(.doc-row-head) { align-self: flex-start; max-inline-size: calc(100% - 28px); margin-inline-start: 28px; }
+.doc-row-icon { flex-shrink: 0; color: var(--text-muted); }
 .doc-info { flex: 1; min-width: 0; }
 .doc-name {
     display: block;
-    font-weight: 600;
+    font-weight: var(--fw-text);
     font-size: var(--fs-body);
     color: var(--text-primary);
     overflow: hidden;
@@ -279,14 +276,6 @@
     flex-shrink: 0;
     /* Keep the name line as tall as the name, not the 28px buttons. */
     margin-block: -6px;
-    /* Always rendered for keyboard users; shown on hover or focus so rows read clean at rest. */
-    opacity: 0;
-    transition: opacity var(--duration-fast) var(--ease);
-}
-.doc-row:hover .doc-row-actions,
-.doc-row:focus-within .doc-row-actions { opacity: 1; }
-@media (hover: none) {
-    .doc-row-actions { opacity: 1; }
 }
 
 .doc-open-folder { color: var(--text-muted); }
@@ -420,7 +409,7 @@
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 .doc-undo:hover { background: var(--bg-hover); }
@@ -433,3 +422,41 @@
     flex: 1 1 220px;
     max-inline-size: 320px;
 }
+
+/* A folder being added: one line per file with its state (FolderIndexProgress) */
+.doc-folder-job {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+}
+.doc-folder-job-head { display: flex; align-items: center; gap: 8px; }
+.doc-folder-job-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.doc-folder-job-cancel { flex-shrink: 0; }
+.doc-folder-job-files {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    max-block-size: 180px;
+    overflow-y: auto;
+}
+.doc-folder-job-file {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 3px 0;
+    border-block-start: 1px solid var(--border-light);
+}
+.doc-folder-job-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A name in the other script still sits on the UI's own edge, as .doc-name does. */
+:root:not([dir="rtl"]) .doc-folder-job-name { text-align: left; }
+:root[dir="rtl"] .doc-folder-job-name { text-align: right; }
+.doc-folder-job-state { flex-shrink: 0; color: var(--text-muted); }
+.doc-folder-job-file.is-done .doc-folder-job-state { color: var(--text-secondary); }
+.doc-folder-job-file.is-failed .doc-folder-job-state { color: var(--danger); }
+.doc-folder-job-file.is-queued, .doc-folder-job-file.is-cancelled { opacity: 0.7; }
+.doc-folder-job-file.is-failed .doc-folder-job-reason { flex-basis: 100%; color: var(--danger); }

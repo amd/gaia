@@ -77,7 +77,7 @@ for (const locale of ['en', 'ar']) {
             await box.fill('List every action item in the minutes');
             await box.press('Enter');
             const reply = page.locator('.msg-assistant').last();
-            await expect.poll(() => shownText(reply.locator('.flow-tool.active .flow-tool-label'))).toContain(status[locale as 'en' | 'ar']);
+            await expect.poll(() => shownText(reply.locator('.flow-live-title'))).toContain(status[locale as 'en' | 'ar']);
             await expect(reply).toHaveScreenshot(`tool-status-${status.name}-${locale}.png`);
         });
     }

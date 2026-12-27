@@ -504,16 +504,12 @@ class TestFormatSizeBoundaries:
         assert "KB" not in result
 
     def test_one_byte_below_1_mb(self):
-        """1048575 bytes (1 MB - 1) should display as KB."""
-        result = _format_size(1024 * 1024 - 1)
-        assert "KB" in result
-        assert "MB" not in result
+        """1048575 bytes (1 MB - 1) rounds up to 1.0 MB, never 1024.0 KB."""
+        assert _format_size(1024 * 1024 - 1) == "1.0 MB"
 
     def test_one_byte_below_1_gb(self):
-        """1073741823 bytes (1 GB - 1) should display as MB."""
-        result = _format_size(1024 * 1024 * 1024 - 1)
-        assert "MB" in result
-        assert "GB" not in result
+        """1073741823 bytes (1 GB - 1) rounds up to 1.0 GB, never 1024.0 MB."""
+        assert _format_size(1024 * 1024 * 1024 - 1) == "1.0 GB"
 
     def test_exactly_1_kb(self):
         """Exactly 1 KB (1024 bytes) should display as KB."""

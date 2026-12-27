@@ -422,8 +422,8 @@ func (c *Catalog) Warnings() []string {
 }
 
 // LocalInstalls reads the ~/.gaia/agents/*/.installed sentinels — the local
-// record of what is installed. It needs no daemon and no network, which is what
-// makes `gaia tui status` answerable without a network.
+// record of what is installed. It needs no daemon and no network, so it answers
+// offline.
 //
 // The second return is warnings: every one of them makes an installed agent
 // silently disappear, which looks identical to "never installed", so callers

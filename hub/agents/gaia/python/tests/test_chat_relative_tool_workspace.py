@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.security import PathValidator

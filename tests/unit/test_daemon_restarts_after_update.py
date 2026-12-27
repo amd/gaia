@@ -859,6 +859,9 @@ def test_an_agent_ui_chat_shows_why_the_update_is_not_running_yet(monkeypatch):
     class _Done:
         agent_id = "gaia"
 
+        def capabilities(self):
+            return {}
+
         def init(self):
             return 200, {}
 

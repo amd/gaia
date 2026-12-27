@@ -143,12 +143,17 @@ jobs:
           fi
           echo "## $(grep '^selection=' <<<"$out" | cut -d= -f2-)" >> "$GITHUB_STEP_SUMMARY"
 
+  native:
+    needs: lanes
+    uses: ./.github/workflows/build_eval_gaiacpp.yml
+
   agent-eval:
     name: Gemma on Strix Point - ${{ matrix.lane }}
-    needs: [eval-gate, lanes]
+    needs: [eval-gate, lanes, native]
     if: >-
       !cancelled() && needs.eval-gate.result == 'success' &&
-      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success'
+      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      needs.native.result == 'success'
     strategy:
       fail-fast: false
       # Three machines at most: the pool's other consumers include per-PR jobs.

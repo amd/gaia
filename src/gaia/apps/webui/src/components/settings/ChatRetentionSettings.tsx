@@ -117,6 +117,7 @@ export function ChatRetentionSettings() {
                         </span>
                     </div>
                     {daysInvalid && <p id="retention-days-error" className="settings-error">{t('settings.retention.daysError')}</p>}
+                    <p className="settings-hint">{t('settings.retention.saveHint')}</p>
                     <button type="button" className="btn-primary" onClick={() => void save()} disabled={!dirty || saving}>
                         {saving ? t('settings.models.applying') : t('settings.advanced.save')}
                     </button>

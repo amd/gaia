@@ -196,6 +196,28 @@ TEST(JsonEventHandlerTest, ToolResultError) {
     EXPECT_EQ(result["summary"], "command not found");
 }
 
+TEST(JsonEventHandlerTest, AShellCommandThatFailedIsAFailedToolResult) {
+    JsonEventOutputHandler handler;
+    CoutCapture cap;
+
+    handler.printToolUsage("bash_execute");
+    handler.prettyPrintJson({{"exit_code", 7}, {"timed_out", false}, {"stdout", "partial"}, {"stderr", "boom"}},
+                            "Tool Result");
+    handler.prettyPrintJson({{"exit_code", -1}, {"timed_out", true}, {"stdout", ""}, {"stderr", ""}}, "Tool Result");
+    handler.prettyPrintJson({{"exit_code", 1}, {"timed_out", false}, {"stdout", ""},
+                             {"expected_exit", "grep exits 1 when nothing matches"}},
+                            "Tool Result");
+
+    auto events = cap.lines();
+    ASSERT_EQ(events.size(), 4);
+    EXPECT_EQ(events[1]["success"], false);
+    EXPECT_EQ(events[1]["summary"], "the command exited with code 7");
+    EXPECT_EQ(events[1]["command_output"]["stderr"], "boom") << "the output still goes with it";
+    EXPECT_EQ(events[2]["success"], false);
+    EXPECT_EQ(events[2]["summary"], "the command was stopped at its time limit");
+    EXPECT_EQ(events[3]["success"], true) << "grep finding nothing is its answer";
+}
+
 TEST(JsonEventHandlerTest, OddToolResultsDoNotThrow) {
     JsonEventOutputHandler handler;
     CoutCapture cap;
@@ -597,6 +619,12 @@ void expectStdioContract(const std::vector<std::string>& lines) {
     }
 }
 
+// The event for a warning the apps show in the reader's language, as every reader of the wire expects it.
+json keyedWarningSample() {
+    std::ifstream in(std::string(GAIA_REPO_FIXTURES_DIR) + "/stdio/gaia_stdio_wire.json");
+    return json::parse(in)["samples"]["keyed_warning"];
+}
+
 std::string reply(const json& message) {
     return json{{"choices", json::array({{{"message", message}}})},
                 {"usage", {{"prompt_tokens", 100}, {"completion_tokens", 7}, {"total_tokens", 107}}}}
@@ -629,6 +657,31 @@ protected:
                 return json{{"status", "success"}, {"message", "saved"}};
             },
             {{"path", ToolParamType::STRING, true, "The file"}}, false, ToolPolicy::CONFIRM);
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+// An agent with one CONFIRM connector (MCP) tool that counts its runs.
+class McpGatedAgent : public Agent {
+public:
+    using Agent::Agent;
+    std::atomic<int> ran{0};
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        ToolInfo info;
+        info.name = "mcp_tide_tide_height";
+        info.description = "Connector tool";
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = true;
+        info.mcpServer = "tide";
+        info.mcpToolName = "tide_height";
+        info.callback = [this](const json&) -> json {
+            ++ran;
+            return json{{"status", "success"}, {"message", "tide read"}};
+        };
+        toolRegistry().registerTool(std::move(info));
     }
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -679,6 +732,42 @@ struct GatedRun {
     }
 };
 
+// GatedRun with the connector agent: same loop, a tool carrying MCP metadata.
+struct McpGatedRun {
+    bench::MockLlmServer mock;
+    LineSink sink;
+    std::ostream out{&sink};
+    McpGatedAgent agent{mockConfig(mock)};
+    JsonEventOutputHandler* handler = nullptr;
+    std::thread turn;
+    json result;
+
+    McpGatedRun() {
+        agent.initForTest();
+        agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+        JsonEventOptions options;
+        options.schema = JsonEventSchema::Stdio;
+        options.out = &out;
+        auto h = std::make_unique<JsonEventOutputHandler>(options);
+        handler = h.get();
+        handler->attach(agent);
+        agent.setOutputHandler(std::move(h));
+    }
+    void start(const std::string& query = "read the tide") {
+        turn = std::thread([this, query] {
+            result = agent.processQuery(query);
+            handler->emitRunResult(result);
+        });
+    }
+    void join() {
+        if (turn.joinable()) turn.join();
+    }
+    ~McpGatedRun() {
+        handler->cancelConfirmations();
+        join();
+    }
+};
+
 bool isHex16(const std::string& s) {
     return s.size() == 16 && std::all_of(s.begin(), s.end(), [](char c) {
                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -720,6 +809,20 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                              {"tools_used", 1}}}}));
 }
 
+TEST(JsonEventStdio, AKeyedWarningCarriesItsLevelKeyAndParams) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json want = keyedWarningSample();
+    h.printStreamToken("Before it.");
+    static_cast<OutputHandler&>(h).printKeyedWarning(want["message"], want["key"], want["params"]);
+    const auto ev = sink.events();
+    ASSERT_EQ(ev.size(), 2u) << json(sink.lines()).dump();
+    EXPECT_EQ(ev[0]["type"], "token") << "text already said comes first";
+    EXPECT_EQ(ev[1], want);
+    expectStdioContract(sink.lines());
+}
+
 TEST(JsonEventStdio, FinalReportsClearedToolResultsOnlyWhenSomeWereCleared) {
     LineSink sink;
     std::ostream out(&sink);
@@ -748,11 +851,59 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
               "Added 7 bytes to a.txt");
     EXPECT_EQ(toolResultPreview("web_search", {{"results", json::array()}}), "No results found");
     EXPECT_EQ(toolResultPreview("x", {{"error", "nope"}, {"message", "m"}}), "nope");
-    EXPECT_EQ(toolResultPreview("x", {{"a_b", 1}, {"nested", {{"k", 1}}}}), "a b: 1");
+    EXPECT_EQ(toolResultPreview("x", {{"a_b", 1}, {"nested", {{"k", 1}}}}), "Done");
+    EXPECT_EQ(toolResultPreview("x", json::array({1, 2})), "Done");
     EXPECT_EQ(toolResultPreview("x", json::object()), "Done");
     EXPECT_EQ(toolResultPreview("x", std::string(300, 'y')), std::string(200, 'y') + "…");
     EXPECT_EQ(toolNarration("delegate_task", {{"tasks", json::array({1, 2})}}), "Handing 2 tasks to helpers");
     EXPECT_EQ(toolNarration("unknown_tool", json::object()), "");
+}
+
+// The replies these tools really send: fields for the model, with no line for a person.
+TEST(JsonEventStdio, AResultOfFieldsIsShownInWordsNeverAsItsFields) {
+    const json skill = {{"status", "success"}, {"name", "data-explore"}, {"directory", "C:\\s\\data-explore"},
+                        {"tier", "unverified"}, {"instructions", "# Data Explore\nAn LLM reading numbers"}};
+    EXPECT_EQ(toolResultPreview("load_skill", skill), "Loaded the data-explore skill");
+    EXPECT_EQ(toolResultPreview("some_new_tool", skill), "Done") << "an unknown tool shows none of its fields";
+    EXPECT_EQ(toolResultPreview("unload_skill", {{"status", "success"}, {"name", "coding"}}), "Closed the coding skill");
+    EXPECT_EQ(toolResultPreview("load_skill", {{"status", "error"}, {"error", "No skill"}}), "No skill");
+    EXPECT_EQ(toolResultPreview("search_tools", {{"status", "success"}, {"tools", json::array({"a", "b"})},
+                                                 {"skills", json::array({{{"name", "s"}}})}, {"docs", "a(x)"},
+                                                 {"next_step", "Call a tool above directly"}}),
+              "Found 2 tools and 1 skill");
+    EXPECT_EQ(toolResultPreview("search_tools", {{"status", "success"}, {"tools", json::array()},
+                                                 {"skills", json::array()}, {"message", "use search_skill_hub."}}),
+              "Nothing matches");
+    EXPECT_EQ(toolResultPreview("search_skill_hub", {{"status", "success"}, {"results", json::array({{{"name", "s"}}})}}),
+              "Found 1 skill");
+    EXPECT_EQ(toolResultPreview("remember", {{"status", "success"}, {"id", "9f"}}), "Saved to memory");
+    EXPECT_EQ(toolResultPreview("update_memory", {{"status", "success"}}), "Updated the memory");
+    EXPECT_EQ(toolResultPreview("update_memory", {{"status", "success"}, {"message", "Replaced one entry."}}),
+              "Replaced one entry.");
+    EXPECT_EQ(toolResultPreview("remember", {{"status", "skipped"}, {"message", "Not stored: tell them."}}),
+              "Not saved to memory");
+    EXPECT_EQ(toolResultPreview("recall", {{"status", "success"}, {"memories", json::array({{{"id", "9f"}}})}, {"count", 1}}),
+              "1 memory");
+    EXPECT_EQ(toolResultPreview("recall", {{"status", "success"}, {"memories", json::array()}, {"count", 0}}),
+              "No memories");
+    EXPECT_EQ(toolResultPreview("recall", {{"memories", json::array()}, {"sensitive_withheld", 1}}),
+              "1 private memory not shown");
+    EXPECT_EQ(toolResultPreview("recall", {{"memories", json::array({{{"id", "9f"}}})}, {"sensitive_withheld", 2}}),
+              "1 memory, 2 private memories not shown");
+    EXPECT_EQ(toolResultPreview("insert_data", {{"inserted", 3}, {"total_rows", 12}}), "Added 3 rows");
+    EXPECT_EQ(toolResultPreview("some_new_tool", {{"status", "error"}, {"error", json::object()}}), "Failed");
+    EXPECT_EQ(toolResultPreview("create_automation", {{"status", "success"}, {"id", "9f"}, {"message", "I'll remind you."}}),
+              "I'll remind you.");
+}
+
+TEST(JsonEventStdio, AToolRunThroughCallToolIsSummedUpAsThatTool) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printToolUsage("call_tool");
+    h.prettyPrintJson({{"name", "unload_skill"}, {"arguments", {{"name", "coding"}}}}, "Tool Args");
+    h.prettyPrintJson({{"status", "success"}, {"name", "coding"}}, "Tool Result");
+    EXPECT_EQ(sink.events().back()["preview"], "Closed the coding skill");
 }
 
 TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
@@ -768,6 +919,59 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     }
     EXPECT_EQ(said, "Hello <b> world");
     expectStdioContract(sink.lines());
+}
+
+TEST(JsonEventStdio, ReasoningIsSentOnlyToAnEmbedderThatAsksAndInOrder) {
+    {
+        LineSink sink;
+        std::ostream out(&sink);
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.printReasoningDelta("plain");
+        h.printStreamToken("<think>tagged</think>Hi");
+        h.printStreamEnd();
+        for (const auto& e : sink.events()) EXPECT_NE(e["type"], "reasoning") << "off by default";
+        expectStdioContract(sink.lines());
+    }
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions o = stdioOptions(out);
+    o.reasoningDeltas = true;
+    JsonEventOutputHandler h(o);
+    h.printStreamToken("Before. ");
+    h.printReasoningDelta("plain");
+    h.printReasoningDelta("");
+    for (const char* t : {"<thi", "nk>tag", "ged</th", "ink>After."}) h.printStreamToken(t);
+    h.printStreamEnd();
+    std::vector<std::string> said;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "reasoning") said.push_back("thought:" + e["delta"].get<std::string>());
+        if (e["type"] == "token") said.push_back("answer:" + e["delta"].get<std::string>());
+    }
+    std::string joined;
+    for (const auto& s : said) joined += s + "|";
+    EXPECT_EQ(joined.find("answer:Before. |thought:plain|"), 0u) << joined;
+    EXPECT_NE(joined.find("thought:tag"), std::string::npos) << joined;
+    EXPECT_EQ(joined.find("<"), std::string::npos) << "no tag leaks into either: " << joined;
+    std::string answer;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "token") answer += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(answer, "Before. After.");
+
+    // One token that ends the thought and starts the answer keeps that order.
+    LineSink one;
+    std::ostream oneOut(&one);
+    JsonEventOptions oo = stdioOptions(oneOut);
+    oo.reasoningDeltas = true;
+    JsonEventOutputHandler oneH(oo);
+    oneH.printStreamToken("<think>");
+    oneH.printStreamToken("plan</think>Answer");
+    oneH.printStreamEnd();
+    std::string order;
+    for (const auto& e : one.events()) {
+        if (e["type"] == "reasoning" || e["type"] == "token") order += e["type"].get<std::string>() + ":" + e["delta"].get<std::string>() + "|";
+    }
+    EXPECT_EQ(order, "reasoning:plan|token:Answer|");
 }
 
 // The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.
@@ -808,6 +1012,24 @@ TEST(JsonEventStdio, StepListCallsAreNotCountedAsToolsUsed) {
     EXPECT_FALSE(ev[1].contains("usage") && ev[1]["usage"].contains("tools_used")) << ev[1].dump();
 }
 
+TEST(JsonEventStdio, ProviderErrorAccompaniesTheReadableAnswerOnlyOnFailure) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json refusal = {{"status_code", 404}, {"model", "fireworks.gpt-oss-120b"}};
+    const std::string answer = "Fireworks AI doesn't offer gpt-oss-120b any more.";
+    h.emitRunResult({{"status", "error"}, {"result", answer}, {"provider_error", refusal}});
+    const std::string accountError = "Fireworks AI rejected the API key.";
+    h.emitRunResult({{"status", "error"}, {"result", accountError}, {"error_kind", "auth"}});
+    h.emitRunResult({{"status", "cancelled"}, {"provider_error", refusal}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 3u);
+    EXPECT_EQ(ev[0], json({{"type", "final"}, {"answer", answer}, {"failed", true}, {"provider_error", refusal}}));
+    EXPECT_EQ(ev[1], json({{"type", "final"}, {"answer", accountError}, {"failed", true}}));
+    EXPECT_EQ(ev[2], json({{"type", "final"}, {"answer", ""}}));
+}
+
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     LineSink sink;
     std::ostream out(&sink);
@@ -833,6 +1055,22 @@ TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     EXPECT_EQ(ev[5], json({{"type", "final"}, {"answer", ""}}));
     EXPECT_EQ(ev[6], json({{"type", "error"}, {"detail", "it threw"}}));
     EXPECT_THROW(h.emitRunResult("not an object"), std::invalid_argument);
+}
+
+// A `final` replaces the streamed text in the terminal UI; an `error` leaves it on screen.
+TEST(JsonEventHandlerTest, AReplyCutOffPartWayKeepsItsTextAndEndsInAPlainError) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const std::string note = "The model server stopped before it finished this answer. "
+                             "What was already written is kept above. Send your message again.";
+    h.printStreamToken("Once upon a time");
+    h.emitRunResult({{"status", "error"}, {"result", note}, {"reply_cut", {{"text", "Once upon a time"}, {"detail", "POST failed"}}}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "token"}, {"delta", "Once upon a time"}}));
+    EXPECT_EQ(ev[1], json({{"type", "error"}, {"detail", note}}));
 }
 
 // The terminal UI keeps a line in the chat only when it carries history_cut.
@@ -932,6 +1170,53 @@ TEST(JsonEventConfirm, AllowRunsTheToolAndForgedLateOrRepeatedAnswersChangeNothi
     EXPECT_EQ(run.sink.waitFor("final")["answer"], "Saved.");
     EXPECT_EQ(run.sink.count("final") + run.sink.count("error"), 1u);
     expectStdioContract(run.sink.lines());
+}
+
+TEST(JsonEventConfirm, McpToolCardCarriesServerAndTool) {
+    McpGatedRun run;
+    run.mock.pushResponse(toolCall("mcp_tide_tide_height", {{"harbour", "Whitby"}}));
+    run.mock.pushResponse(answerReply("Read."));
+    run.start();
+    const json card = run.sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("mcp_server", ""), "tide");
+    EXPECT_EQ(card.value("mcp_tool", ""), "tide_height");
+    std::string why;
+    EXPECT_TRUE(run.handler->answerConfirmation(card["confirm_id"].get<std::string>(), "allow", &why)) << why;
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 1);
+}
+
+TEST(JsonEventConfirm, PlainToolCardOmitsMcpFields) {
+    GatedRun run;
+    run.mock.pushResponse(toolCall("write", {{"path", "notes.txt"}}));
+    run.mock.pushResponse(answerReply("Saved."));
+    run.start();
+    const json card = run.sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_FALSE(card.contains("mcp_server")) << "a tool with no connector metadata names no server";
+    EXPECT_FALSE(card.contains("mcp_tool")) << "a tool with no connector metadata names no tool";
+    std::string why;
+    EXPECT_TRUE(run.handler->answerConfirmation(card["confirm_id"].get<std::string>(), "deny", &why)) << why;
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 0);
+}
+
+TEST(JsonEventConfirm, UnknownToolCardOmitsMcpFieldsAndStillAnswers) {
+    bench::MockLlmServer mock;
+    LineSink sink;
+    std::ostream out{&sink};
+    JsonEventOutputHandler h(stdioOptions(out));
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    h.attach(agent);
+    std::thread asker([&] { EXPECT_EQ(h.requestConfirmation("ghost_tool", json{{"x", "y"}}), ToolConfirmResult::DENY); });
+    const json card = sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_FALSE(card.contains("mcp_server")) << "missing tool metadata names no server";
+    EXPECT_FALSE(card.contains("mcp_tool")) << "missing tool metadata names no tool";
+    EXPECT_TRUE(h.answerConfirmation(card["confirm_id"].get<std::string>(), "deny"));
+    asker.join();
 }
 
 TEST(JsonEventConfirm, EachAnswerMapsToTheResultTheStdioServerGives) {
@@ -1237,7 +1522,15 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(toolRisk("take_screenshot"), "read");
     EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
     EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
+    EXPECT_EQ(grantLabel("bash_execute:chat:python"), "Run Python code, which can read and change any file you can, start other programs and use the internet");
+    EXPECT_EQ(grantLabel("bash_execute:chat:mkdir, python"),
+              "Run mkdir, python commands, which can read and change any file you can, start other programs and use the internet");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
+    EXPECT_EQ(grantLabel("run_skill_tool:send-email/create_draft"), "new drafts in your mailbox");
+    EXPECT_EQ(grantLabel("run_skill_tool:slide-decks/update_deck_prefs"), "changes to your saved deck style");
+    // A connector tool's chat-only grant names the tool and the server it came from.
+    EXPECT_EQ(grantLabel("mcp:tide:tide_height"), "tide_height (tide)");
+    EXPECT_EQ(grantLabel("mcp:tide"), "tide");
 }
 
 // ---- lifetimes: the handler keeps no pointer to the agent ----
@@ -1890,7 +2183,9 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
         agent->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         LineSink sink;
         std::ostream out(&sink);
-        auto events = std::make_unique<JsonEventOutputHandler>(stdioOptions(out));
+        auto wire = stdioOptions(out);
+        wire.includeRunStatus = true;  // Match the server's terminal status contract.
+        auto events = std::make_unique<JsonEventOutputHandler>(wire);
         JsonEventOutputHandler* h = events.get();
         h->attach(*agent);
         agent->setOutputHandler(std::move(events));

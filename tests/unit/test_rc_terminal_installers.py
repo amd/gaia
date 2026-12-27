@@ -6,8 +6,8 @@ Release candidates used to carry only the raw terminal binaries, and a final got
 its installers from release_components.yml, behind the Agent Hub approval -- so
 a final could sit for hours with no Windows setup. publish.yml now builds them
 for every tag (an RC around its own flagship agent, a final around the one its
-lock pins), refuses to publish unless every leg installed cleanly, and attaches
-them with no approval of their own.
+lock pins). Installers only attach after passing smoke tests. A final waits
+for them before approval. An RC can publish its packages first.
 
 These are configuration assertions plus one run of the attach script against a
 stubbed ``gh``: the publish path cannot be dry-run, so what it would upload is
@@ -16,6 +16,7 @@ proven here instead.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -124,6 +125,13 @@ def test_no_installer_ships_unless_every_package_installed(publish):
     assert "--exclude-platform win-x64 --exclude-platform darwin-x64" in run
 
 
+def test_no_tag_or_dispatch_can_exempt_a_terminal_package(publish):
+    dispatch = _triggers("publish.yml")["workflow_dispatch"] or {}
+    assert "allow_missing_installers" not in dispatch.get("inputs", {})
+    assert "allow_missing_installers" not in publish["validate"]["outputs"]
+    assert "missing" not in publish["tui-installers-complete"].get("outputs", {})
+
+
 def test_installers_ok_means_every_leg_smoke_tested():
     callee = _jobs("tui_installers.yml")
     assert callee["installers-ok"]["needs"] == "tui-installers-smoke"
@@ -169,13 +177,23 @@ def test_an_explicit_gate_still_requires_the_frozen_core(workflow, job):
 def test_the_windows_setup_waits_on_the_binaries_not_the_packages(publish):
     binaries = publish["tui-binaries"]
     assert binaries["uses"] == "./.github/workflows/tui_installers.yml"
-    # No sidecar; gaiacpp is a binary verified here for the Windows setup.
-    assert binaries["needs"] == [
-        "validate",
-        "build-gaiacpp",
-    ], "the binaries need no sidecar"
+    assert set(binaries["needs"]) == {"validate", "build-tui", "build-gaiacpp"}
+    assert "needs.build-tui.result == 'success'" in binaries["if"]
     assert binaries["with"]["installers"] is False
+    assert binaries["with"]["release_binaries"] is True
     assert not binaries["with"].get("artifact_prefix")
+
+    build = _jobs("tui_installers.yml")["tui-build"]
+    download = _step(build, "Download release binaries")
+    assert download["if"] == "inputs.release_binaries"
+    for job in ("github-release", "github-release-rc"):
+        assert download["with"] == _step(publish[job], "Download TUI binaries")["with"]
+    windows = _jobs("windows_setup.yml")["build"]
+    assert _step(build, "Upload binaries")["with"]["name"] in {
+        step.get("with", {}).get("name") for step in windows["steps"]
+    }
+    inputs = _triggers("tui_installers.yml")["workflow_call"]["inputs"]
+    assert inputs["release_binaries"]["default"] is False
 
     tui = publish["tui-installers"]
     assert tui["with"]["build_binaries"] is False
@@ -188,6 +206,92 @@ def test_the_windows_setup_waits_on_the_binaries_not_the_packages(publish):
     assert "needs.tui-binaries.outputs.binaries_ok == 'true'" in setup["if"]
     assert "needs.tui-binaries.outputs.gaiacpp_ok == 'true'" in setup["if"]
     assert "needs.tui-installers" not in setup["if"]
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "empty", "wrong-version", "exit"])
+def test_installers_stage_the_exact_release_binaries(tmp_path, publish, fault):
+    """Run the release and setup scripts with distinct payloads for all six targets."""
+    build = _jobs("tui_installers.yml")["tui-build"]
+    stage = _step(build, "Prepare all targets")
+    assert stage["env"]["RELEASE_BINARIES"] == "${{ inputs.release_binaries }}"
+    verify = _step(build, "Verify the built binary reports the release version")
+    raw = tmp_path / _step(build, "Download release binaries")["with"]["path"]
+    raw.mkdir()
+    (tmp_path / "tui").mkdir()
+    expected = {}
+    for leg in publish["build-tui"]["strategy"]["matrix"]["include"]:
+        goos, arch = leg["goos"], leg["goarch"]
+        ext = ".exe" if goos == "windows" else ""
+        name = f"gaia-cli-{goos}-{arch}{ext}"
+        platform = "win" if goos == "windows" else goos
+        target = f"gaia-{platform}-{'x64' if arch == 'amd64' else arch}{ext}"
+        data = name.encode()
+        if target == "gaia-win-x64.exe":
+            if fault == "missing":
+                continue
+            if fault == "empty":
+                data = b""
+        if target == "gaia-linux-x64":
+            version = RC_VERSION + ("0" if fault == "wrong-version" else "")
+            status = 17 if fault == "exit" else 0
+            data = (
+                f"#!/bin/sh\necho 'gaia {version} (commit: abc, built: now)'\n"
+                f"exit {status}\n"
+            ).encode()
+        (raw / name).write_bytes(data)
+        expected[target] = data
+
+    bash = "bash"
+    if sys.platform == "win32":
+        bash = str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+    setup = _step(_jobs("windows_setup.yml")["build"], "Stage the terminal payload")
+    sums = _step(publish["github-release"], "Checksum TUI binaries")
+    script = "\n".join(
+        [
+            "set -e",
+            "(\n" + stage["run"] + "\n)",
+            verify["run"],
+            "mkdir core-download && touch LICENSE.md",
+            "tar -czf core-download/gaia-core-win32-x64.tar.gz LICENSE.md",
+            setup["run"],
+            sums["run"],
+        ]
+    )
+    if sys.platform == "darwin":
+        # macOS ships shasum, while the release job runs on Ubuntu.
+        script = 'sha256sum() { shasum -a 256 "$@"; }\n' + script
+    done = subprocess.run(
+        [bash, "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "RELEASE_BINARIES": "true",
+            "VERSION": RC_VERSION,
+            "GAIACPP": "stub",
+            "SIDECAR": "stub",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if fault:
+        assert done.returncode != 0, done.stdout
+        if fault in ("missing", "empty"):
+            assert (
+                "Missing or empty ../release-assets/gaia-cli-windows-amd64.exe"
+                in done.stdout
+            )
+        elif fault == "exit":
+            assert done.returncode == 17
+        else:
+            assert f"does not report {RC_VERSION}" in done.stdout
+        return
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {p.name: p.read_bytes() for p in (tmp_path / "bin").iterdir()} == expected
+    installed = tmp_path / "stage/win-x64/gaia-cli.exe"
+    assert installed.read_bytes() == (raw / "gaia-cli-windows-amd64.exe").read_bytes()
+    assert installed.read_bytes() == (raw / "gaia-windows-amd64.exe").read_bytes()
 
 
 # ── The attach ───────────────────────────────────────────────────────────────
@@ -481,6 +585,7 @@ def test_a_missing_package_attaches_nothing_and_says_which(tmp_path, publish, dr
     packages = _package_names(RC_VERSION)
     gone = packages.pop(drop)
     ws, env = _workspace(tmp_path, packages)
+    env["MISSING_INSTALLERS"] = gone
 
     done = _run_attach(bash, ws, env, publish, windows_ok="")
     assert done.returncode != 0
@@ -489,11 +594,12 @@ def test_a_missing_package_attaches_nothing_and_says_which(tmp_path, publish, dr
 
 
 @pytest.mark.parametrize("drop", [None, 0, 1, 2])
-def test_the_prepublish_gate_fails_short_of_any_package(tmp_path, publish, drop):
+def test_rc_installer_gate_requires_every_package(tmp_path, publish, drop):
     bash = _bash()
     packages = _package_names(RC_VERSION)
     gone = packages.pop(drop) if drop is not None else None
     ws, env = _workspace(tmp_path, packages)
+    env["ALLOW_MISSING"] = "true"
     run = _step(
         publish["tui-installers-complete"], "Every terminal installer is present"
     )["run"]
@@ -505,136 +611,31 @@ def test_the_prepublish_gate_fails_short_of_any_package(tmp_path, publish, drop)
     else:
         assert done.returncode != 0
         assert gone in done.stdout and "::error::" in done.stdout
+        assert "Re-run failed jobs" in done.stdout
+        assert "nothing publishes" not in done.stdout
 
 
-# ── An RC whose tag allowed missing installers ([allow missing installers]) ──
-
-
-def _run_gate(bash: str, ws: Path, env: dict, publish: dict, allow: str):
-    out, summary = ws / "gh_output", ws / "summary"
-    env = dict(
-        env,
-        ALLOW_MISSING=allow,
-        GITHUB_OUTPUT=str(out),
-        GITHUB_STEP_SUMMARY=str(summary),
+def test_an_artifact_lookup_failure_blocks_the_gate_and_attach(tmp_path, publish):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    ws, env = _workspace(tmp_path, packages)
+    helper = ws / "installer" / "tui" / "artifacts.py"
+    helper.write_text(
+        "import sys\n"
+        "if 'linux-x64' in sys.argv: raise SystemExit('lookup failed')\n"
+        f"print({packages[0]!r})\n",
+        encoding="utf-8",
     )
-    run = _step(
+    gate = _step(
         publish["tui-installers-complete"], "Every terminal installer is present"
-    )["run"]
+    )
     done = subprocess.run(
-        [bash, "-c", run], cwd=ws, env=env, capture_output=True, text=True
+        [bash, "-c", gate["run"]], cwd=ws, env=env, capture_output=True, text=True
     )
-    output = out.read_text(encoding="utf-8") if out.exists() else ""
-    return done, output
-
-
-@pytest.mark.parametrize("drop", [[1], [0, 1], [1, 2]])
-def test_an_allowed_rc_passes_short_and_names_what_is_missing(tmp_path, publish, drop):
-    bash = _bash()
-    packages = _package_names(RC_VERSION)
-    gone = [packages[i] for i in drop]
-    ws, env = _workspace(tmp_path, [p for p in packages if p not in gone])
-    done, output = _run_gate(bash, ws, env, publish, allow="true")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert "::warning::" in done.stdout and "::error::" not in done.stdout
-    assert output == f"missing={' '.join(gone)}\n"
-
-
-def test_an_allowed_rc_with_every_package_reports_nothing_missing(tmp_path, publish):
-    bash = _bash()
-    ws, env = _workspace(tmp_path, _package_names(RC_VERSION))
-    done, output = _run_gate(bash, ws, env, publish, allow="true")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert output == "" and "::warning::" not in done.stdout
-
-
-@pytest.mark.parametrize("allow", ["false", ""])
-def test_an_rc_that_did_not_ask_still_publishes_nothing(tmp_path, publish, allow):
-    bash = _bash()
-    packages = _package_names(RC_VERSION)
-    gone = packages.pop(1)
-    ws, env = _workspace(tmp_path, packages)
-    done, output = _run_gate(bash, ws, env, publish, allow=allow)
-    assert done.returncode != 0
-    assert gone in done.stdout and "::error::" in done.stdout
-    assert "[allow missing installers]" in done.stdout
-    assert output == ""
-
-
-def test_a_final_is_never_let_through_by_the_override(tmp_path, publish):
-    # validate never sets it for a final; the gate does not consult it either.
-    bash = _bash()
-    packages = _final_packages()
-    packages.pop(1)
-    ws, env = _workspace(tmp_path, packages, version=FINAL_VERSION)
-    done, output = _run_gate(bash, ws, env, publish, allow="true")
-    assert done.returncode != 0
-    assert output == ""
-
-
-def test_an_allowed_rc_attaches_the_rest(tmp_path, publish):
-    bash = _bash()
-    packages = _package_names(RC_VERSION)
-    gone = packages.pop(1)
-    ws, env = _workspace(tmp_path, packages)
-    env["MISSING_INSTALLERS"] = gone
+    assert done.returncode != 0 and "lookup failed" in done.stderr
     done = _run_attach(bash, ws, env, publish, windows_ok="")
-    assert done.returncode == 0, done.stdout + done.stderr
-    args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
-    uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(
-        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
-    )
-    sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert gone not in sums
-
-
-def test_an_allowed_rc_still_attaches_nothing_short_of_another(tmp_path, publish):
-    bash = _bash()
-    packages = _package_names(RC_VERSION)
-    allowed = packages.pop(1)
-    other = packages.pop(0)
-    ws, env = _workspace(tmp_path, packages)
-    env["MISSING_INSTALLERS"] = allowed
-    done = _run_attach(bash, ws, env, publish, windows_ok="")
-    assert done.returncode != 0
-    assert other in done.stdout
+    assert done.returncode != 0 and "lookup failed" in done.stderr
     assert not (tmp_path / "gh.args").exists()
-
-
-def test_rc_notes_name_each_missing_installer(publish):
-    run = _step(publish["github-release"], "Extract release notes (release candidate)")[
-        "run"
-    ]
-    assert 'if [ -n "${MISSING_INSTALLERS}" ]; then' in run
-    assert "**Not attached:**" in run
-
-
-def test_rc_notes_render_the_missing_line(tmp_path, publish):
-    bash = _bash()
-    run = _step(publish["github-release"], "Extract release notes (release candidate)")[
-        "run"
-    ]
-    # Just the lines that write it, against a body the earlier lines started.
-    start = run.index("# Set only when the tag allowed")
-    end = run.index("fi", start) + 2
-    snippet = run[start:end]
-    for missing, expected in [
-        ("", None),
-        ("a.pkg", "- **Not attached:** `a.pkg`. "),
-        ("a.pkg b.deb", "- **Not attached:** `a.pkg`, `b.deb`. "),
-    ]:
-        body = tmp_path / "RELEASE_BODY.md"
-        body.write_text("", encoding="utf-8")
-        env = dict(os.environ, MISSING_INSTALLERS=missing)
-        subprocess.run(
-            [bash, "-c", snippet], cwd=tmp_path, env=env, check=True, text=True
-        )
-        text = body.read_text(encoding="utf-8")
-        if expected is None:
-            assert text == ""
-        else:
-            assert text.startswith(expected), text
 
 
 # ── A final: the platforms its flagship lock has an agent for ───────────────
@@ -966,7 +967,7 @@ def test_validate_says_whether_a_final_ships_an_intel_package(publish):
 
 
 @pytest.mark.parametrize(
-    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 30)]
+    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 45)]
 )
 def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
     freeze = _jobs(workflow)["freeze"]
@@ -977,8 +978,24 @@ def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
     assert leg["os"].startswith("macos-") and "intel" in leg["os"]
     assert leg["required"] is False
     assert 0 < leg["timeout"] <= ceiling
+    if workflow == "build_gaiapy.yml":
+        # This leg now builds and runs gaiacpp too. A stuck Intel PyInstaller
+        # must still fail before it consumes the additional build time.
+        assert 0 < _step(freeze, "Freeze one-file binary")["timeout-minutes"] <= 25
     for m in freeze["strategy"]["matrix"]["include"]:
         assert isinstance(m["timeout"], int), m["key"]
+
+
+def test_no_job_runs_on_the_intel_mac_image_that_dies_mid_job():
+    """actions/runner-images#15596: the machine stops, so no step limit can end it."""
+    workflows = WORKFLOWS.glob("*.yml")
+    using = [
+        f"{path.name}:{number}"
+        for path in workflows
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if "macos-26-intel" in line.split("#")[0]
+    ]
+    assert not using, f"use macos-15-intel: {using}"
 
 
 @pytest.mark.parametrize("workflow", ["build_core.yml", "build_gaiapy.yml"])
@@ -1041,9 +1058,12 @@ def test_the_installer_legs_follow_the_platforms_asked_for(
     assert code == 0
     assert [(leg["label"], leg["platforms"]) for leg in legs] == expected
     for leg in legs:
-        # About twice a healthy run for the Intel-only leg; today's for the rest.
-        want = (15, 10) if leg["label"] == "macos-intel" else (45, 30)
-        assert (leg["build_timeout"], leg["smoke_timeout"]) == want
+        # Whole minutes per leg; test_release_download_limits.py checks they fit.
+        want = {"macos": (75, 50), "macos-intel": (65, 35), "linux": (75, 80)}
+        assert (leg["build_timeout"], leg["smoke_timeout"]) == want[leg["label"]]
+        # Each leg downloads every platform it packages.
+        for platform in leg["platforms"].split():
+            assert fnmatch.fnmatch(platform, leg["artifacts"])
 
 
 def test_the_installer_jobs_take_their_legs_timeouts():

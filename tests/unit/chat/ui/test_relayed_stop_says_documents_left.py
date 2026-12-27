@@ -108,6 +108,9 @@ def test_a_stop_with_nothing_left_to_load_adds_no_step_result(left):
 
 
 class _FakeProxy:
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 

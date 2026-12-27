@@ -74,6 +74,10 @@ public:
     /// Why `content` must not be stored (credential-shaped), or "".
     static std::string refusalFor(const std::string& content);
 
+    /// Whether a chat's step must not quote `content`. Wider than refusalFor: also a link that carries a
+    /// login or key, which may be saved and recalled.
+    static bool holdsCredential(const std::string& content);
+
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
     /// unknown category, empty content, a credential-shaped content, domain or entity, content
     /// carrying model tool-call markup, or a due date that is not an ISO 8601 date.
@@ -85,6 +89,9 @@ public:
                          const std::string& domain = "", const std::string& entity = "",
                          bool sensitive = false, const std::string& dueAt = "", bool correction = false,
                          std::vector<MemoryEntry>* replaced = nullptr);
+
+    /// Whether the chat's remember call would refresh a private entry. Does not count as a recall.
+    bool repeatsPrivateFact(const std::string& content, const std::string& category);
 
     /// Keyword search when `query` is set, else the newest entries; filters optional.
     /// When `countAsUse` is true, each returned row bumps use_count, confidence (+0.02,
@@ -195,8 +202,16 @@ public:
     /// after saving it as a fact instead (an unknown label, or a profile category).
     static std::string chatCategoryNote(const std::string& label);
 
+    /// Whether a call is to one of the tools registerTools() adds, in any letter case, or is a
+    /// call_tool call that names one. Its arguments and result hold the user's memories, so no
+    /// log keeps them.
+    static bool isMemoryCall(const std::string& tool, const json& args);
+
     /// Whether the user's message asks to forget something ("forget my old address").
     static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to wipe all of memory ("forget everything about me",
+    /// "delete all my data"), not one fact: the test that also waives its approval card.
+    static bool asksToForgetEverything(const std::string& userText);
     /// Whether the user's message asks to change something or states that it changed.
     static bool asksToChangeMemory(const std::string& userText);
 

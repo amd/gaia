@@ -21,10 +21,10 @@ describe('MessageBubble inline code wrapping', () => {
         expect(rule('.inline-code')).toMatch(/overflow-wrap:\s*anywhere/);
     });
 
-    it('repeats the border and padding on every wrapped line', () => {
-        const css = rule('.inline-code');
-        expect(css).toMatch(/(^|[^-])box-decoration-break:\s*clone/);
-        expect(css).toMatch(/-webkit-box-decoration-break:\s*clone/);
+    it('is one box however many lines it takes, so no edge is ever cut open', () => {
+        const css = rule(':is(.inline-code, .file-path-link, .flow-note :not(pre) > code)');
+        expect(css).toMatch(/display:\s*inline-block/);
+        expect(css).toMatch(/max-width:\s*calc\(100%/);
     });
 
     it('does not stop the span from wrapping', () => {

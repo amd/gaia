@@ -36,7 +36,7 @@ for _mod in ("sentence_transformers", "pdfplumber", "pypdf", "pypdfium2"):
     sys.modules[_mod] = MagicMock()
     _stubbed.append(_mod)
 
-from gaiapy.chat_agent import (  # noqa: E402
+from gaia_reference.chat_agent import (  # noqa: E402
     MAX_TOOL_SEARCH_CHARS,
     MAX_TOOL_SEARCHES,
     ChatAgent,
@@ -44,6 +44,7 @@ from gaiapy.chat_agent import (  # noqa: E402
 )
 
 from gaia.agents.base.agent import Agent  # noqa: E402
+from gaia.agents.base.model_features import COMPACT  # noqa: E402
 from gaia.agents.base.tool_loader import ToolLoader  # noqa: E402
 from gaia.eval.tool_cost import build_doc_agent_skeleton  # noqa: E402
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT  # noqa: E402
@@ -122,7 +123,7 @@ def test_env_override_helper_none_when_unset(monkeypatch):
     """``dynamic_tools_env_override`` returns ``None`` so callers fall back to
     the persisted/config value — the single source of truth the UI router and
     the agent resolver both read (#1798)."""
-    from gaiapy.chat_agent import dynamic_tools_env_override
+    from gaia_reference.chat_agent import dynamic_tools_env_override
 
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
     assert dynamic_tools_env_override() is None
@@ -145,7 +146,7 @@ def test_env_override_helper_none_when_unset(monkeypatch):
 def test_env_override_helper_parses_truthy_set(monkeypatch, raw, expected):
     """Same truthy set the resolver used to inline — pinned so the UI toggle
     and the agent never disagree on what counts as "on"."""
-    from gaiapy.chat_agent import dynamic_tools_env_override
+    from gaia_reference.chat_agent import dynamic_tools_env_override
 
     monkeypatch.setenv("GAIA_DYNAMIC_TOOLS", raw)
     assert dynamic_tools_env_override() is expected
@@ -829,6 +830,19 @@ def test_nothing_matching_says_so_and_stays_put(searching):
         "message": "Nothing matches. Tell the user this is not available.",
     }
     assert agent.tool_loader.jumped is False
+
+
+def test_nothing_matching_on_a_compact_model_names_the_missing_skill_library(
+    searching,
+):
+    agent, _ = searching({"read_file": 0.05})
+    agent.model_features = COMPACT
+
+    message = _search(agent)["message"]
+
+    assert message.startswith("Nothing matches.")
+    assert "can't find or install skills" in message
+    assert "larger model" in message
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])

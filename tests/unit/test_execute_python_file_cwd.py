@@ -22,7 +22,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import (  # noqa: E402
+from gaia_reference.chat_agent import (  # noqa: E402
     ChatAgent,
     ChatAgentConfig,
     _python_script_run_context,
@@ -63,8 +63,8 @@ def project(tmp_path):
 
 def _build_agent(config):
     with (
-        patch("gaiapy.chat_agent.RAGSDK"),
-        patch("gaiapy.chat_agent.RAGConfig"),
+        patch("gaia_reference.chat_agent.RAGSDK"),
+        patch("gaia_reference.chat_agent.RAGConfig"),
     ):
         return ChatAgent(config)
 
@@ -154,7 +154,7 @@ class TestTheFlagshipFollowsItsProjectMap:
     def test_the_script_runs_in_the_mapped_project_after_a_chdir(
         self, project, tmp_path, monkeypatch
     ):
-        gaiapy = pytest.importorskip("gaiapy.agent")
+        gaiapy = pytest.importorskip("gaia_reference.agent")
         monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
         monkeypatch.setenv(AUTO_INDEX_ENV, "0")
         monkeypatch.chdir(project / "tests")

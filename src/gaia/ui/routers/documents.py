@@ -21,29 +21,31 @@ import tempfile
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.security import read_block
 from gaia.upload_names import reserve_copy_path, unsafe_name_char
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 
 from .._chat_helpers import (
     ModelServerIndexError,
-    UnreadableDocumentError,
     index_progress,
 )
-from ..database import ChatDatabase
-from ..dependencies import get_db, get_indexing_tasks, get_upload_locks
+from ..database import ChatDatabase, is_waiting_hash
+from ..dependencies import get_db, get_index_jobs, get_indexing_tasks, get_upload_locks
+from ..index_jobs import IndexJob, IndexJobs, JobFile, from_earlier_run
 from ..models import (
     DocumentListResponse,
     DocumentResponse,
     DocumentUploadRequest,
-    FolderFailure,
+    IndexFolderJobResponse,
     IndexFolderRequest,
-    IndexFolderResponse,
+    IndexJobCancelResponse,
+    IndexJobListResponse,
     SkippedReason,
     WireModel,
 )
@@ -51,8 +53,8 @@ from ..security import refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
     ALLOWED_EXTENSIONS,
+    EMBEDDER_MISSING_HINT,
     FOLDER_INDEX_EXTENSIONS,
-    LARGE_FILE_THRESHOLD,
     compute_file_hash,
     compute_file_hash_from_fd,
     doc_to_response,
@@ -114,6 +116,11 @@ UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KB
 
 # Length of the random hex ID in a partial upload's name.
 MANAGED_ID_LEN = 12
+
+# Longest an add waits for the outcome; a slower file answers as ``indexing``.
+_QUICK_INDEX_S = 1.0
+
+_NO_TEXT = "GAIA found no text to read in this file."
 
 # How many skipped filenames folder indexing reports before it truncates.
 _MAX_INDEX_FOLDER_SKIPPED = 50
@@ -218,6 +225,112 @@ def _sanitize_stem(stem: str, max_length: int = 80) -> str:
     return cleaned or "file"
 
 
+def _is_settled(doc: dict) -> bool:
+    """Whether *doc* is indexed or being indexed, so adding its file again changes nothing."""
+    status = doc.get("indexing_status")
+    return status in ("pending", "indexing") or (
+        status == "complete" and bool(doc.get("chunk_count"))
+    )
+
+
+def _already_added(db: ChatDatabase, file_hash: str) -> Optional[dict]:
+    """The row to answer with when this content needs no indexing: its file is there and settled."""
+    doc = db.get_document_by_hash(file_hash)
+    if doc and _is_settled(doc) and Path(doc.get("filepath") or "").is_file():
+        return doc
+    return None
+
+
+def _index_in_background(
+    db: ChatDatabase,
+    indexing_tasks: dict,
+    *,
+    source: Path,
+    filename: str,
+    filepath: str,
+    file_hash: str,
+    file_size: int,
+    file_mtime: float,
+    source_is_temp: bool = False,
+) -> Tuple[str, asyncio.Task]:
+    """List a file in the library as ``indexing``, then index it in a task.
+
+    Every single-file add goes through here, so the row is there from the
+    start: closing the window or reloading the app loses nothing, and the row
+    ends ``complete``, ``failed`` with its reason, or ``cancelled``.
+
+    *source* is what gets read; with *source_is_temp* it is deleted afterwards.
+    Runs without awaiting, so two adds of one file can't both start.
+    """
+    try:
+        doc = db.add_document(
+            filename=filename,
+            filepath=filepath,
+            file_hash=file_hash,
+            file_size=file_size,
+            file_mtime=file_mtime,
+        )
+    except sqlite3.Error:
+        # Nothing lists this copy, so nothing would ever remove it.
+        _cleanup_temp(source)
+        raise
+    doc_id = doc["id"]
+    if Path(doc["filepath"]) != source:
+        # The row has its own file. Read this checked copy, then drop it.
+        source_is_temp = True
+    running = indexing_tasks.pop(doc_id, None)
+    if running is not None:
+        running.cancel()
+    db.update_document_status(doc_id, "indexing", chunk_count=0, last_error=None)
+    index_document = _server_mod()._index_document
+
+    async def _run() -> None:
+        def settle(status: str, **fields) -> None:
+            # Cancelled, removed or added again meanwhile: the row isn't this task's.
+            if indexing_tasks.get(doc_id) is asyncio.current_task():
+                db.update_document_status(doc_id, status, **fields)
+
+        try:
+            chunks = await index_document(
+                source, display_name=filename, progress_key=doc_id
+            )
+            if chunks:
+                settle("complete", chunk_count=chunks)
+                logger.info("Indexed %s: %d chunks", filename, chunks)
+            else:
+                settle("failed", last_error=_NO_TEXT, chunk_count=0)
+                logger.warning("Indexing %s produced 0 chunks", filename)
+        except asyncio.CancelledError:
+            settle("cancelled")
+            logger.info("Indexing cancelled for %s", filename)
+        except Exception as e:  # pylint: disable=broad-except
+            settle("failed", last_error=_failure_text(e), error_kind=_failure_kind(e))
+            logger.error("Indexing failed for %s: %s", filename, e, exc_info=True)
+        finally:
+            if indexing_tasks.get(doc_id) is asyncio.current_task():
+                del indexing_tasks[doc_id]
+
+    task = asyncio.create_task(_run())
+    if source_is_temp:
+        # Not in _run: a task cancelled before it starts never gets there.
+        task.add_done_callback(lambda _: _cleanup_temp(source))
+    indexing_tasks[doc_id] = task
+    return doc_id, task
+
+
+async def _added_document(
+    db: ChatDatabase, doc_id: str, task: asyncio.Task
+) -> DocumentResponse:
+    """The added file's row: its outcome if that comes quickly, else still ``indexing``."""
+    await asyncio.wait({task}, timeout=_QUICK_INDEX_S)
+    doc = db.get_document(doc_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=404, detail="The document was removed while it was being added"
+        )
+    return doc_to_response(doc)
+
+
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
 
@@ -256,8 +369,7 @@ async def upload_by_path(
     location before indexing so downstream RAG operations work on a stable
     copy. Per-file locking serializes concurrent uploads of the same path.
 
-    Small files (<5 MB) are indexed synchronously. Larger files are
-    indexed in the background so the UI stays responsive.
+    Answers like ``upload``: see :func:`_added_document`.
     """
     # An empty path resolves to the CWD, so it would be judged by whatever
     # directory the server happens to run from. Refuse it outright.
@@ -288,142 +400,25 @@ async def upload_by_path(
             file_size = file_stat.st_size
             file_mtime = file_stat.st_mtime
             file_hash = compute_file_hash_from_fd(fd)
+            existing = _already_added(db, file_hash)
+            if existing:
+                return doc_to_response(existing)
             # Copy to temp so all downstream ops use a process-controlled file
             temp_path = _copy_fd_to_temp(fd, safe_filepath.suffix)
         # fd is auto-closed by context manager here
 
-        _index_document = _server_mod()._index_document
-
-        try:
-            if file_size <= LARGE_FILE_THRESHOLD:
-                # Small file: index synchronously
-                index_error = None
-                error_kind = None
-                try:
-                    chunk_count = await _index_document(
-                        temp_path, display_name=safe_filepath.name
-                    )
-                except Exception as e:
-                    logger.error(
-                        "Indexing failed for %s: %s",
-                        safe_filepath.name,
-                        e,
-                        exc_info=True,
-                    )
-                    chunk_count = 0
-                    index_error = str(e)
-                    error_kind = getattr(e, "kind", None)
-
-                if chunk_count == 0:
-                    doc = db.add_document(
-                        filename=safe_filepath.name,
-                        filepath=str(safe_filepath),
-                        file_hash=file_hash,
-                        file_size=file_size,
-                        chunk_count=0,
-                        file_mtime=file_mtime,
-                    )
-                    error_text = index_error or "indexing produced 0 chunks"
-                    db.update_document_status(
-                        doc["id"],
-                        "failed",
-                        last_error=error_text,
-                        error_kind=error_kind,
-                    )
-                    doc["indexing_status"] = "failed"
-                    doc["last_error"] = error_text
-                    doc["error_kind"] = error_kind
-                    return doc_to_response(doc)
-
-                doc = db.add_document(
-                    filename=safe_filepath.name,
-                    filepath=str(safe_filepath),
-                    file_hash=file_hash,
-                    file_size=file_size,
-                    chunk_count=chunk_count,
-                    file_mtime=file_mtime,
-                )
-                return doc_to_response(doc)
-
-            # Large file: create placeholder and index in background
-            doc = db.add_document(
-                filename=safe_filepath.name,
-                filepath=str(safe_filepath),
-                file_hash=file_hash,
-                file_size=file_size,
-                chunk_count=0,
-                file_mtime=file_mtime,
-            )
-            doc_id = doc["id"]
-            db.update_document_status(doc_id, "indexing")
-
-            # Transfer temp_path ownership to the background task
-            bg_temp = temp_path
-            temp_path = None  # prevent cleanup in finally below
-
-            async def _background_index(
-                doc_id: str, temp_file: Path, original_name: str
-            ):
-                try:
-                    logger.info(
-                        "Background indexing started for %s (%s)",
-                        original_name,
-                        doc_id,
-                    )
-                    chunk_count = await _index_document(
-                        temp_file, display_name=original_name, progress_key=doc_id
-                    )
-                    if doc_id in indexing_tasks:
-                        if chunk_count == 0:
-                            db.update_document_status(
-                                doc_id,
-                                "failed",
-                                chunk_count=0,
-                                last_error="indexing produced 0 chunks",
-                            )
-                            logger.warning(
-                                "Background indexing returned 0 chunks for %s",
-                                original_name,
-                            )
-                        else:
-                            db.update_document_status(
-                                doc_id, "complete", chunk_count=chunk_count
-                            )
-                            logger.info(
-                                "Background indexing complete for %s: %d chunks",
-                                original_name,
-                                chunk_count,
-                            )
-                except asyncio.CancelledError:
-                    db.update_document_status(doc_id, "cancelled")
-                    logger.info("Background indexing cancelled for %s", original_name)
-                except Exception as e:
-                    db.update_document_status(
-                        doc_id,
-                        "failed",
-                        last_error=str(e),
-                        error_kind=getattr(e, "kind", None),
-                    )
-                    logger.error(
-                        "Background indexing failed for %s: %s",
-                        original_name,
-                        e,
-                        exc_info=True,
-                    )
-                finally:
-                    indexing_tasks.pop(doc_id, None)
-                    _cleanup_temp(temp_file)
-
-            task = asyncio.create_task(
-                _background_index(doc_id, bg_temp, safe_filepath.name)
-            )
-            indexing_tasks[doc_id] = task
-            doc["indexing_status"] = "indexing"
-            return doc_to_response(doc)
-
-        finally:
-            if temp_path is not None:
-                _cleanup_temp(temp_path)
+        doc_id, task = _index_in_background(
+            db,
+            indexing_tasks,
+            source=temp_path,
+            source_is_temp=True,
+            filename=safe_filepath.name,
+            filepath=str(safe_filepath),
+            file_hash=file_hash,
+            file_size=file_size,
+            file_mtime=file_mtime,
+        )
+    return await _added_document(db, doc_id, task)
 
     # Lock entries are intentionally never removed: asyncio.Lock.release() sets
     # _locked=False before the next waiter resumes, so lock.locked() would
@@ -440,6 +435,7 @@ async def upload_by_path(
 async def upload_document_blob(
     file: UploadFile = File(...),
     db: ChatDatabase = Depends(get_db),
+    indexing_tasks: dict = Depends(get_indexing_tasks),
 ):
     """Index a document from an uploaded blob.
 
@@ -450,12 +446,11 @@ async def upload_document_blob(
     filesystem path.
 
     The blob is streamed to ``document_copies_dir()`` with an abort-on-overflow
-    size check, deduplicated by SHA-256 content hash, then indexed via the
-    standard RAG pipeline. Files are capped at ``MAX_DOCUMENT_UPLOAD_SIZE``.
+    size check, deduplicated by SHA-256 content hash, then indexed the way
+    ``upload-path`` does. Files are capped at ``MAX_DOCUMENT_UPLOAD_SIZE``.
 
-    On any failure, partial / orphaned files are cleaned up, except when the
-    model server couldn't index it: the copy then stays as a failed row that
-    is indexed again once the server is back.
+    A file that fails to index keeps its copy and a ``failed`` row with the
+    reason, for its Retry; removing the row removes the copy.
     """
     # 1. Validate filename
     if not file.filename:
@@ -530,12 +525,10 @@ async def upload_document_blob(
 
         file_hash = hasher.hexdigest()
 
-        # 5. Dedup by hash — if this content is already indexed, return the
-        # existing doc and discard the partial. Fast path for "user dropped
-        # the same file twice." A row whose file is gone falls through, so
-        # add_document re-points it at this copy.
-        existing = db.get_document_by_hash(file_hash)
-        if existing and Path(existing.get("filepath") or "").is_file():
+        # 5. Dedup by hash: content that is indexed, or being indexed, needs
+        # nothing more. A failed, stopped or gone one is indexed again below.
+        existing = _already_added(db, file_hash)
+        if existing:
             logger.info(
                 "Blob upload dedup: %s matches existing doc %s",
                 display_name,
@@ -567,73 +560,18 @@ async def upload_document_blob(
         if partial_path is not None:
             _cleanup_temp(partial_path)
 
-    # 7. Index and record. Wrap both so an indexing OR db failure unlinks
-    # the final file (no orphan rows/files). The stat() call is also inside
-    # the try so a rare filesystem hiccup post-rename doesn't leak the file.
-    _index_document = _server_mod()._index_document
-
-    try:
-        file_mtime = final_path.stat().st_mtime
-        chunk_count = await _index_document(final_path, display_name=display_name)
-        doc = db.add_document(
-            filename=display_name,
-            filepath=str(final_path),
-            file_hash=file_hash,
-            file_size=bytes_written,
-            chunk_count=chunk_count,
-            file_mtime=file_mtime,
-        )
-    except HTTPException:
-        _cleanup_temp(final_path)
-        raise
-    except UnreadableDocumentError as e:
-        _cleanup_temp(final_path)
-        logger.warning("Uploaded document %s can't be read: %s", display_name, e)
-        raise HTTPException(
-            status_code=422, detail={"status": e.kind, "message": str(e)}
-        ) from e
-    except ModelServerIndexError as e:
-        # The file is fine: keep it as a row that waits for the server.
-        # The connection error stays in the log; the client words the reason.
-        logger.warning("Could not index uploaded document %s: %s", display_name, e)
-        return _waiting_for_server(
-            db, final_path, display_name, file_hash, bytes_written, e
-        )
-    except Exception as e:
-        _cleanup_temp(final_path)
-        logger.error(
-            "Failed to index uploaded document %s: %s",
-            display_name,
-            e,
-            exc_info=True,
-        )
-        raise HTTPException(
-            status_code=500, detail=f"Failed to index document: {e}"
-        ) from e
-
-    # 8. Concurrent-drop race guard: if a simultaneous upload of the same
-    # new file beat us to add_document, it will return the OTHER doc
-    # (dedup by hash) whose filepath points at the winning file — leaving
-    # ours as an orphan on disk. Detect that and unlink.
-    try:
-        returned_path = Path(doc["filepath"]).resolve()
-        if returned_path != final_path.resolve():
-            logger.info(
-                "Blob upload race: %s lost to %s, unlinking orphan",
-                final_path,
-                returned_path,
-            )
-            _cleanup_temp(final_path)
-    except (OSError, KeyError) as e:
-        logger.warning("Could not check %s for an upload race: %s", final_path, e)
-
-    logger.info(
-        "Blob upload indexed: %s (%d bytes, %d chunks)",
-        display_name,
-        bytes_written,
-        doc.get("chunk_count", 0),
+    # 7. List it, then index it.
+    doc_id, task = _index_in_background(
+        db,
+        indexing_tasks,
+        source=final_path,
+        filename=display_name,
+        filepath=str(final_path),
+        file_hash=file_hash,
+        file_size=bytes_written,
+        file_mtime=final_path.stat().st_mtime,
     )
-    return doc_to_response(doc)
+    return await _added_document(db, doc_id, task)
 
 
 @router.get(
@@ -725,10 +663,32 @@ async def cancel_indexing(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
     indexing_tasks: dict = Depends(get_indexing_tasks),
+    jobs: IndexJobs = Depends(get_index_jobs),
 ):
-    """Cancel a running background indexing task."""
+    """Cancel a running background indexing task.
+
+    A file a folder job is still waiting to reach is taken out of the job
+    and its waiting row removed; the one it is reading now is stopped with
+    the folder's Stop adding.
+    """
     task = indexing_tasks.get(doc_id)
     if not task:
+        for job in jobs.running():
+            item = next((f for f in job.files if f.row_id == doc_id), None)
+            if item is None:
+                continue
+            if item.state != "queued":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "status": "folder_job_file_running",
+                        "message": f'"{item.path.name}" is being added now as part '
+                        "of a folder. Press Stop adding in Documents to stop it.",
+                    },
+                )
+            db.delete_document(doc_id)
+            logger.info("Took %s out of folder job %s", item.path.name, job.id)
+            return {"cancelled": True, "id": doc_id}
         raise HTTPException(
             status_code=404, detail="No active indexing task for this document"
         )
@@ -776,22 +736,33 @@ async def reindex_document(
         # Index a process-controlled temp copy opened atomically with
         # O_NOFOLLOW + fstat -- the same TOCTOU/symlink hardening the upload
         # path uses, rather than re-reading the stored path directly.
-        with safe_open_document(filepath) as (fd, _file_stat, safe_filepath):
+        with safe_open_document(filepath) as (fd, file_stat, safe_filepath):
             temp_path = _copy_fd_to_temp(fd, safe_filepath.suffix)
         chunk_count = await _index_document(
             temp_path,
             display_name=doc.get("filename") or safe_filepath.name,
             progress_key=doc_id,
         )
+        # A folder file that was never reached gets its content key now.
+        content_hash = (
+            await asyncio.to_thread(compute_file_hash, Path(temp_path))
+            if is_waiting_hash(doc.get("file_hash"))
+            else None
+        )
     except Exception as exc:
-        error_msg = str(exc)
+        error_msg = _failure_text(exc)
+        error_kind = _failure_kind(exc)
         db.update_document_status(
             doc_id,
             "failed",
             last_error=error_msg,
-            error_kind=getattr(exc, "kind", None),
+            error_kind=error_kind,
         )
         logger.error("Reindex failed for %s: %s", doc_id, exc, exc_info=True)
+        if error_kind == "embedder_missing":
+            raise HTTPException(
+                status_code=409, detail={"status": error_kind, "message": error_msg}
+            ) from exc
         raise HTTPException(
             status_code=500,
             detail="Reindex failed; see server logs for details",
@@ -800,6 +771,24 @@ async def reindex_document(
         if temp_path is not None:
             _cleanup_temp(temp_path)
 
+    if content_hash is not None:
+        holder = db.get_document_by_hash(content_hash)
+        if holder is not None:
+            # The same bytes already have a row: one row per content, so this one goes.
+            db.delete_document(doc_id)
+            logger.info(
+                "Retried %s holds the same content as %s; kept that row",
+                doc_id,
+                holder["id"],
+            )
+            return doc_to_response(holder)
+        db.reindex_document(
+            doc_id,
+            content_hash,
+            file_stat.st_mtime,
+            chunk_count=chunk_count,
+            file_size=file_stat.st_size,
+        )
     db.update_document_status(doc_id, "complete", chunk_count=chunk_count)
     logger.info("Reindex complete for %s: %d chunks", doc_id, chunk_count)
 
@@ -816,8 +805,12 @@ async def reindex_document(
     response_model=DocumentDeleteResponse,
     response_model_exclude_unset=True,
 )
-async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
-    """Remove a document from the library.
+async def delete_document(
+    doc_id: str,
+    db: ChatDatabase = Depends(get_db),
+    indexing_tasks: dict = Depends(get_indexing_tasks),
+):
+    """Remove a document from the library, stopping its indexing if it is running.
 
     For blob-uploaded documents (files the server owns under
     ``document_copies_dir()``), the on-disk file is also unlinked as a
@@ -829,6 +822,10 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     doc = db.get_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
+
+    running = indexing_tasks.pop(doc_id, None)
+    if running is not None:
+        running.cancel()
 
     if not db.delete_document(doc_id):
         # Row vanished between fetch and delete (concurrent delete).
@@ -842,7 +839,8 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
 
     # Its extracted text, chunks and vectors would otherwise outlive it.
     try:
-        await asyncio.to_thread(forget_document_cache, doc["file_hash"])
+        if not is_waiting_hash(doc["file_hash"]):
+            await asyncio.to_thread(forget_document_cache, doc["file_hash"])
     except (OSError, ValueError) as e:
         logger.error(
             "Deleted document %s, but its search cache could not be removed: %s. "
@@ -855,52 +853,31 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
 
 
 _SERVER_OUT = {
+    "embedder_missing": EMBEDDER_MISSING_HINT,
     "model_server_down": "GAIA's model server isn't answering. GAIA adds this "
     "document once it is back.",
     "model_server_busy": "GAIA's model server was too busy to add this "
     "document. Retry it.",
+    "model_server_failed": "GAIA's model server stopped while reading this "
+    "document. Retry it.",
 }
 
 
-def _waiting_for_server(
-    db: ChatDatabase,
-    copy: Path,
-    display_name: str,
-    file_hash: str,
-    file_size: int,
-    error: ModelServerIndexError,
-) -> DocumentResponse:
-    """Record a dropped file the model server couldn't index as a failed row.
+def _failure_text(error: BaseException) -> str:
+    """A failed row's reason: one plain sentence when the model server failed.
 
-    The app retries a ``model_server_down`` row by itself once the server is
-    back; a ``model_server_busy`` one waits on the row's Retry. The copy stays.
+    The server's raw error (often its JSON body) belongs in the log, not the UI.
     """
-    try:
-        doc = db.add_document(
-            filename=display_name,
-            filepath=str(copy),
-            file_hash=file_hash,
-            file_size=file_size,
-            chunk_count=0,
-            file_mtime=copy.stat().st_mtime,
-        )
-    except (OSError, sqlite3.Error):
-        _cleanup_temp(copy)
-        raise
-    if Path(doc["filepath"]).resolve() != copy.resolve():
-        # The same content went in meanwhile; that row stands for this file.
-        _cleanup_temp(copy)
-    if doc.get("indexing_status") in ("pending", "indexing") or (
-        doc.get("indexing_status") == "complete" and doc.get("chunk_count")
-    ):
-        return doc_to_response(doc)
-    db.update_document_status(
-        doc["id"],
-        "failed",
-        last_error=_SERVER_OUT.get(error.kind, str(error)),
-        error_kind=error.kind,
-    )
-    return doc_to_response(db.get_document(doc["id"]))
+    if isinstance(error, ModelServerIndexError) and error.kind in _SERVER_OUT:
+        return _SERVER_OUT[error.kind]
+    if is_disk_full(error):
+        return disk_full_message(full_drive(error))
+    return str(error)
+
+
+def _failure_kind(error: BaseException) -> Optional[str]:
+    """The named cause a failed row carries, for the UI to word; None without one."""
+    return DISK_FULL if is_disk_full(error) else getattr(error, "kind", None)
 
 
 def _record_failed_document(
@@ -920,36 +897,41 @@ def _record_failed_document(
         file_mtime=file_stat.st_mtime if file_stat else None,
     )
     # The same bytes indexed fine, or are indexing, from elsewhere: leave that row.
-    if doc.get("indexing_status") in ("pending", "indexing") or (
-        doc.get("indexing_status") == "complete" and doc.get("chunk_count")
-    ):
+    if _is_settled(doc):
         return
     db.update_document_status(
         doc["id"],
         "failed",
-        last_error=str(error),
-        error_kind=getattr(error, "kind", None),
+        last_error=_failure_text(error),
+        error_kind=_failure_kind(error),
     )
 
 
 @router.post(
     "/api/documents/index-folder",
-    response_model=IndexFolderResponse,
+    response_model=IndexFolderJobResponse,
     dependencies=[
         Depends(refuse_on_device_listener),
         Depends(refuse_documents_when_off),
     ],
 )
-async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(get_db)):
-    """Index all supported documents in a folder.
+async def index_folder(
+    request: IndexFolderRequest,
+    db: ChatDatabase = Depends(get_db),
+    jobs: IndexJobs = Depends(get_index_jobs),
+):
+    """Start adding every supported document in a folder to the library.
 
-    Scans the given folder for files with extensions in
-    FOLDER_INDEX_EXTENSIONS and indexes each one using the RAG pipeline.
+    Scans the folder for files with extensions in FOLDER_INDEX_EXTENSIONS
+    and answers at once with a job whose files are all ``queued``. A task
+    then indexes them one at a time; ``GET /api/documents/index-jobs/{id}``
+    reports each file's state. Every file new to the library gets a
+    ``pending`` row at once, which becomes ``complete`` or ``failed`` as it
+    finishes, or interrupted if GAIA ends first. Refused with 409 while
+    another folder job runs.
     Images are skipped and counted apart: they index only when picked one by
     one. A file that fails gets a ``failed`` library row with the reason, so
     it can be retried, and is left out of ``documents``.
-    Indexing runs in a thread-pool executor to avoid blocking the
-    event loop.
 
     Args:
         request: Contains folder_path and recursive flag.
@@ -980,6 +962,20 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
 
     if not resolved.is_dir():
         raise HTTPException(status_code=400, detail="Path is not a directory")
+
+    # One folder at a time: they would only queue for the one embedder anyway.
+    busy = jobs.running()
+    if busy:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "folder_job_running",
+                "message": f'A folder is already being added ("{busy[0].folder}"). '
+                "Wait for it to finish, or press Stop adding in Documents, then "
+                "add this one.",
+                "folder": busy[0].folder,
+            },
+        )
 
     # Collect all candidate files
     candidate_files: List[Path] = []
@@ -1020,91 +1016,245 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
             detail="Permission denied while scanning folder",
         )
 
-    if not candidate_files:
-        return IndexFolderResponse(
-            indexed=0,
-            failed=0,
+    job = jobs.add(
+        IndexJob(
+            folder=str(resolved),
+            recursive=request.recursive,
+            files=[
+                JobFile(file=item.relative_to(resolved).as_posix(), path=item)
+                for item in sorted(candidate_files)
+            ],
             skipped=skipped,
             skipped_files=skipped_files,
             skipped_files_truncated=skipped_files_truncated,
             skipped_images=skipped_images,
-            documents=[],
-            errors=[],
         )
+    )
+
+    if not candidate_files:
+        job.finish("done")
+        return job.snapshot()
+
+    # Rows first, so however this process ends, the files it never reached
+    # show in the library as interrupted, with Retry.
+    waiting = db.add_waiting_documents(
+        [(item.path.name, str(item.path), _size_of(item.path)) for item in job.files]
+    )
+    for item in job.files:
+        item.row_id = waiting.get(str(item.path))
 
     logger.info(
-        "Indexing %d files from %s (recursive=%s)",
+        "Indexing %d files from %s (recursive=%s) as job %s",
         len(candidate_files),
         resolved,
         request.recursive,
+        job.id,
     )
+    job.task = asyncio.create_task(_run_index_job(job, db))
+    return job.snapshot()
 
+
+def _size_of(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        # Its turn in the job reports why it can't be read.
+        return 0
+
+
+def _drop_waiting_row(db: ChatDatabase, item: JobFile) -> None:
+    """Remove the job's waiting row for *item* if nothing took it over.
+
+    Its file's content may already have a row elsewhere, or the user stopped
+    the job before reaching it.
+    """
+    if item.row_id is None:
+        return
+    row = db.get_document(item.row_id)
+    if row is not None and is_waiting_hash(row.get("file_hash")):
+        db.delete_document(item.row_id)
+    item.row_id = None
+
+
+async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
+    """Index a job's files one at a time, recording each one's outcome on it.
+
+    Each file new to the library already has a ``pending`` row (see
+    ``index_folder``), which its outcome replaces. Cancelling the task stops
+    the file being indexed and marks it and the queued ones ``cancelled``;
+    files already added stay. The user's Stop drops the rows of the rest; when
+    GAIA is closing they stay, and the next start marks them interrupted, with
+    Retry. The embedder is loaded once for the whole folder. An error outside
+    any one file ends the job ``failed`` with its ``error``, and the files it
+    never reached get ``failed`` rows with that reason, so they can be retried.
+    """
     from .._chat_helpers import one_embedder_load
 
     _index_document = _server_mod()._index_document
-    indexed_docs: List[DocumentResponse] = []
-    errors: List[str] = []
-    failures: List[FolderFailure] = []
-
-    with one_embedder_load():
-        for filepath in candidate_files:
-            file_hash = None
-            try:
-                file_hash = await asyncio.get_running_loop().run_in_executor(
-                    None, compute_file_hash, filepath
-                )
-                file_stat = filepath.stat()
-                file_size = file_stat.st_size
-                file_mtime = file_stat.st_mtime
-
-                chunk_count = await _index_document(filepath)
-                if chunk_count == 0:
-                    raise ValueError("indexing produced 0 chunks")
-
-                doc = db.add_document(
-                    filename=filepath.name,
-                    filepath=str(filepath),
-                    file_hash=file_hash,
-                    file_size=file_size,
-                    chunk_count=chunk_count,
-                    file_mtime=file_mtime,
-                )
-                indexed_docs.append(doc_to_response(doc))
-            except Exception as e:
-                error_msg = f"{filepath.name}: {e}"
-                logger.warning("Failed to index %s: %s", filepath, e)
-                errors.append(error_msg)
-                failures.append(
-                    FolderFailure(file=filepath.name, kind=getattr(e, "kind", None))
-                )
-                # Unhashable means unreadable: no content key to file a row under.
-                if file_hash is not None:
+    loop = asyncio.get_running_loop()
+    try:
+        with one_embedder_load():
+            for index, item in enumerate(job.files):
+                if item.row_id is not None and db.get_document(item.row_id) is None:
+                    # Its waiting row was removed: the user doesn't want it added.
+                    item.state = "cancelled"
+                    item.row_id = None
+                    continue
+                item.state = "running"
+                file_hash = None
+                try:
+                    file_hash = await loop.run_in_executor(
+                        None, compute_file_hash, item.path
+                    )
+                    file_stat = item.path.stat()
+                    chunk_count = await _index_document(
+                        item.path, progress_key=job.progress_key(index)
+                    )
+                    if chunk_count == 0:
+                        raise ValueError(_NO_TEXT)
+                    doc = db.add_document(
+                        filename=item.path.name,
+                        filepath=str(item.path),
+                        file_hash=file_hash,
+                        file_size=file_stat.st_size,
+                        chunk_count=chunk_count,
+                        file_mtime=file_stat.st_mtime,
+                    )
+                    # A row an earlier failure or interruption left says failed until now.
+                    if doc.get("indexing_status") != "complete":
+                        db.update_document_status(
+                            doc["id"], "complete", chunk_count=chunk_count
+                        )
+                        doc = db.get_document(doc["id"])
+                    if doc["id"] != item.row_id:
+                        _drop_waiting_row(db, item)
+                    item.state = "done"
+                    item.doc_id = doc["id"]
+                    item.chunk_count = chunk_count
+                    job.documents.append(doc_to_response(doc))
+                except asyncio.CancelledError:  # pylint: disable=try-except-raise
+                    raise
+                except Exception as e:  # pylint: disable=broad-except
+                    # One file's failure ends that file, not the folder.
+                    logger.warning("Failed to index %s: %s", item.path, e)
+                    item.state = "failed"
+                    item.error = _failure_text(e)
+                    item.error_kind = _failure_kind(e)
+                    job.errors.append(f"{item.path.name}: {item.error}")
+                    job.failures.append(
+                        {"file": item.path.name, "kind": item.error_kind}
+                    )
                     try:
-                        _record_failed_document(db, filepath, file_hash, e)
+                        if file_hash is not None:
+                            _record_failed_document(db, item.path, file_hash, e)
+                            _drop_waiting_row(db, item)
+                        elif item.row_id is not None:
+                            # Unreadable, so no content key: its waiting row says why.
+                            db.update_document_status(
+                                item.row_id,
+                                "failed",
+                                last_error=item.error,
+                                error_kind=item.error_kind,
+                            )
                     except Exception as record_err:  # pylint: disable=broad-except
-                        # One file's failure must not lose the folder's results.
                         logger.error(
                             "Could not record the failed row for %s: %s",
-                            filepath,
+                            item.path,
                             record_err,
                             exc_info=True,
                         )
-                        errors[-1] += f" (no library row: {record_err})"
+                        job.errors[-1] += f" (no library row: {record_err})"
+    except asyncio.CancelledError:
+        if not job.closing:
+            for item in job.files:
+                if item.state in ("queued", "running"):
+                    _drop_waiting_row(db, item)
+        job.finish("cancelled")
+        logger.info(
+            "Folder job %s %s: %d indexed, %d failed",
+            job.id,
+            "interrupted by shutdown" if job.closing else "cancelled",
+            len(job.documents),
+            len(job.errors),
+        )
+        raise
+    except Exception as e:  # pylint: disable=broad-except
+        # The task is the job's boundary: it must end, or the dialog polls forever.
+        logger.error(
+            "Folder job %s for %s failed: %s", job.id, job.folder, e, exc_info=True
+        )
+        left = [item for item in job.files if item.state in ("queued", "running")]
+        job.error = _failure_text(e) or type(e).__name__
+        # Not added to ``errors``: those count the files the job actually tried.
+        for item in left:
+            item.state = "failed"
+            item.error = job.error
+        job.finish("failed")
+        for item in left:
+            if item.row_id is None:
+                continue
+            try:
+                db.update_document_status(item.row_id, "failed", last_error=job.error)
+            except Exception as record_err:  # pylint: disable=broad-except
+                logger.error(
+                    "Could not mark %s failed after folder job %s broke: %s",
+                    item.path,
+                    job.id,
+                    record_err,
+                    exc_info=True,
+                )
+    else:
+        job.finish("done")
+        logger.info(
+            "Folder job %s complete: %d indexed, %d failed",
+            job.id,
+            len(job.documents),
+            len(job.errors),
+        )
 
-    logger.info(
-        "Folder indexing complete: %d indexed, %d failed",
-        len(indexed_docs),
-        len(errors),
-    )
 
-    return IndexFolderResponse(
-        indexed=len(indexed_docs),
-        failed=len(errors),
-        skipped=skipped,
-        skipped_files=skipped_files,
-        skipped_files_truncated=skipped_files_truncated,
-        skipped_images=skipped_images,
-        documents=indexed_docs,
-        errors=errors,
-        failures=failures,
-    )
+@router.get("/api/documents/index-jobs", response_model=IndexJobListResponse)
+async def list_index_jobs(jobs: IndexJobs = Depends(get_index_jobs)):
+    """The folder jobs this server knows: running ones first, then recent finished ones."""
+    return {"jobs": [job.snapshot() for job in jobs.all()]}
+
+
+@router.get("/api/documents/index-jobs/{job_id}", response_model=IndexFolderJobResponse)
+async def get_index_job(job_id: str, jobs: IndexJobs = Depends(get_index_jobs)):
+    """How far a folder job has got, file by file."""
+    job = jobs.get(job_id)
+    if job is None:
+        if from_earlier_run(job_id):
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "status": "folder_job_interrupted",
+                    "message": "GAIA closed while this folder was being added, "
+                    "so it stopped partway. The files it hadn't added are in the "
+                    "library marked interrupted; click Retry on each to add it.",
+                },
+            )
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "status": "folder_job_expired",
+                "message": "This folder job ended more than ten minutes ago; "
+                "the library lists what it added.",
+            },
+        )
+    return job.snapshot()
+
+
+@router.post(
+    "/api/documents/index-jobs/{job_id}/cancel",
+    response_model=IndexJobCancelResponse,
+)
+async def cancel_index_job(job_id: str, jobs: IndexJobs = Depends(get_index_jobs)):
+    """Stop a folder job: the file it is on and the rest are left. Files already added stay in the library."""
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No such folder job")
+    if not job.cancel():
+        raise HTTPException(status_code=409, detail="This folder job has already ended")
+    logger.info("Folder job %s cancelled by the user", job_id)
+    return {"cancelled": True, "job_id": job_id}

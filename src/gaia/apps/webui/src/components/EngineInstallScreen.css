@@ -10,14 +10,29 @@
 }
 
 .engine-inner {
-    max-width: 620px;
+    max-width: 640px;
     margin: 0 auto;
+}
+
+/* The eyes as setup draws them, whose styles aren't loaded here. */
+.engine .setup-eyes {
+    inline-size: 48px;
+    block-size: 30px;
+    margin-block-end: 8px;
+    margin-inline-start: -8px;
+}
+
+.engine .setup-eyes .gaia-eyes {
+    zoom: 3;
 }
 
 .engine-title {
     color: var(--text-primary);
-    font-size: 22px;
-    font-weight: 500;
+    font-size: 27px;
+    font-weight: var(--fw-title);
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    text-wrap: balance;
 }
 
 .engine-lede {
@@ -50,7 +65,7 @@
 .engine-bar {
     width: 100%;
     height: 6px;
-    accent-color: var(--accent-solid);
+    accent-color: var(--status-working);
 }
 
 .engine-failure {
@@ -72,8 +87,10 @@
     overflow-wrap: anywhere;
 }
 
-.engine-retry {
-    align-self: flex-start;
+.engine-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
 .engine-details {

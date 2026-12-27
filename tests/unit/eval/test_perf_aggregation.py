@@ -62,6 +62,31 @@ class TestPerformanceSpread:
         assert result["tool_usage"]["total_tool_calls"] == 3
         assert result["tool_usage"]["max_tool_calls_in_a_turn"] == 2
 
+    def test_app_indexing_step_is_not_an_agent_tool_call(self):
+        """The app indexes attached documents itself; the model's own
+        ``index_document`` still counts."""
+        result = {
+            "turns": [
+                _turn(tps=10.0, tools=["index_documents", "query_documents"]),
+                _turn(tps=10.0, tools=["index_documents", "index_document"]),
+            ]
+        }
+        _aggregate_performance(result, "s")
+        assert result["tool_usage"]["total_tool_calls"] == 2
+        assert result["tool_usage"]["max_tool_calls_in_a_turn"] == 1
+        assert result["performance_summary"]["total_tool_calls"] == 2
+
+
+class TestAppIndexingRubric:
+    @pytest.mark.parametrize(
+        "load", [runner._load_judge_turn_content, runner._load_simulator_content]
+    )
+    def test_prompts_exempt_app_indexing_from_scoring(self, load):
+        text = load()
+        assert "`index_documents` (plural)" in text
+        assert "`index_document` (singular)" in text
+        assert "Never lower `tool_selection` or `efficiency`" in text
+
 
 class TestNoStatsBackend:
     def test_tool_calls_survive_when_no_inference_stats(self):

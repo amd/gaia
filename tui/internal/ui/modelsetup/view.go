@@ -207,7 +207,14 @@ func (m Model) askFooter(w int) []string {
 func (m Model) askText() (q, yes, no string) {
 	switch m.ask {
 	case askNoFit:
-		return noFitAsk(deref(m.askRow.needGB), deref(m.askRow.haveGB)), "download anyway", "pick another"
+		if m.askRow.tight {
+			return tightLine, "use it anyway", "change models"
+		}
+		question := noFitAsk(deref(m.askRow.needGB), deref(m.askRow.haveGB))
+		if m.askRow.downloaded {
+			return question, "use it anyway", "pick another"
+		}
+		return question, "download anyway", "pick another"
 	case askBackendNoFit:
 		if m.askAck != nil {
 			return m.askAck.Message, "use it anyway", "pick another"
@@ -539,7 +546,7 @@ func (m Model) recommendedFor(it item) bool {
 	r := it.row
 	switch it.job {
 	case jobChat:
-		return sameID(r.id, m.sel.recommended)
+		return !r.tight && (r.fits == nil || *r.fits) && sameID(r.id, m.sel.recommended)
 	case jobVision:
 		return !m.builtInVision() && r.gaiaModel && r.support == setupapi.SupportVerified
 	}
@@ -564,6 +571,9 @@ func (m Model) caveat(it item) string {
 func (m Model) marks(it item, avail int) string {
 	r := it.row
 	var parts []string
+	if r.experimental {
+		parts = append(parts, warnStyle.Render("[!] "+labelExperimental))
+	}
 	if r.backendUntested {
 		parts = append(parts, accentStyle.Render(labelUntestedBackend))
 	}
@@ -622,7 +632,7 @@ func (m Model) noteLines(w int) []string {
 	if m.shortPurpose() && r.supportText() != "" {
 		line = r.supportText() + ". " + line
 	}
-	if r.fits != nil && *r.fits && r.needGB != nil && r.haveGB != nil {
+	if r.fits != nil && *r.fits && !r.tight && r.needGB != nil && r.haveGB != nil {
 		line += " " + fitLine(*r.needGB, *r.haveGB)
 	}
 	add(dimStyle, line)
@@ -678,7 +688,9 @@ func (m Model) modelsBottom(w int) []string {
 			hint = ""
 		}
 		out = append(out, components.Pad(dimStyle.Render("Default chat: ")+textStyle.Render(chat)+dimStyle.Render(hint)))
-		if ok && r.support == setupapi.SupportUntested {
+		if ok && r.experimental {
+			out = append(out, components.IndentAll(wrapStyled(warnStyle, "[!] "+experimentalPicked, width), indentW)...)
+		} else if ok && r.support == setupapi.SupportUntested {
 			out = append(out, components.IndentAll(wrapStyled(warnStyle, "[!] "+untestedPicked, width), indentW)...)
 		}
 	}
@@ -1693,7 +1705,9 @@ func (m Model) detailLines(w int) []string {
 			raw = append(raw, "Memory for models: unknown")
 		}
 		// The figure is the recommendation's: say it only while that is the pick.
-		if p.LeftForAppsGB != nil && !p.ChatModel.UserSet && p.RecommendedModel != nil && sameID(m.sel.chat, *p.RecommendedModel) {
+		chat, found := m.sel.find(m.sel.chat)
+		if found && !chat.tight && chat.fits != nil && *chat.fits && p.LeftForAppsGB != nil &&
+			!p.ChatModel.UserSet && p.RecommendedModel != nil && sameID(m.sel.chat, *p.RecommendedModel) {
 			raw = append(raw, leftForAppsLine(*p.LeftForAppsGB))
 		}
 		if p.Disk.Path != nil {

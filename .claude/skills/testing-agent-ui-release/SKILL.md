@@ -1,6 +1,6 @@
 ---
 name: testing-agent-ui-release
-description: Release-test the GAIA desktop Agent UI end to end. Plan from what merged since the last RC or final release, drive the real desktop app over DevTools (computer use for the window, tray and native dialogs), hunt for what CI can't see (claims checked against what was stored, every model and backend the release offers, real-size inputs, the TUI and gaia -p too), keep a live report of what passed, failed and was never tested, file GitHub issues for what broke, fix them in parallel sessions, merge, retest until a round finds nothing, and optionally run the ai-pc-evals benchmark through the window. Use when asked to test, QA, validate or bug-bash a GAIA release, an RC, or the desktop app as a whole. For a single UI change use reviewing-agent-ui; for one feature's tiered proof use gaia-testing.
+description: Release-test the GAIA desktop Agent UI end to end. Plan from what merged since the last RC or final release, drive the real desktop app over DevTools (computer use for the window, tray and native dialogs), verify stored results across models, readers, the TUI and gaia -p with realistic inputs, check for existing fixes before opening a PR, keep a live report of what passed, failed and was never tested, file GitHub issues for what broke, fix them in parallel sessions, merge, retest until a round finds nothing, and optionally run the ai-pc-evals benchmark through the window. Use when asked to test, QA, validate or bug-bash a GAIA release, an RC, or the desktop app as a whole. For a single UI change use reviewing-agent-ui; for one feature's tiered proof use gaia-testing.
 ---
 
 # Release-testing the Agent UI
@@ -21,7 +21,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `test_report.py` | The live report: items, findings, rounds, benchmark, `gate` |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
-| `cdp.py` | Drive the page over DevTools: `shot`, `click "<text>"`, `eval`, `text` (the fallback driver) |
+| `cdp.py` | Drive the isolated desktop page with `shot`, `click "<text>"`, `eval` and `text` |
 | `app_state.py` | Read the backend behind the window: answer text, tool steps, idle/busy |
 | `pc_evals.py` | Optional ai-pc-evals benchmark through the window |
 
@@ -143,10 +143,11 @@ They read the backend's API token from `GAIA_UI_HOME` (or `--home`) the same way
 
 ## 4. Drive it
 
-**Drive the app over DevTools first.** `cdp.py` acts on the real desktop app and is many
-times faster than computer use: `type textarea "…"`, `press Enter`, `click "<text>"`,
-`eval`, `shot`. Use computer use for what DevTools can't reach (window controls, tray,
-native dialogs, the installer) and for one look at each screen you test.
+**Start with the isolated app's DevTools port.** To read the page text on the default
+port, run `python $SK/cdp.py --port 9333 text`. Use the port you passed to `--cdp`
+if you changed it. Use computer use for window controls, the tray, native dialogs,
+the installer and one look at each screen. Say how you drove each check. A scripted
+click can reach a control hidden under another window.
 
 Load the `anthropic-skills:computer-use` skill before the first computer-use step.
 
@@ -178,12 +179,11 @@ granted by its exe name. The Claude app itself is never grantable.
 | Press a native dialog's default button through UI Automation, or `SetForegroundWindow` then Enter, when computer use can't reach it | The crash dialog's buttons are panes with no invoke pattern; say in the report that it was driven this way |
 | To simulate a crash, end the process listening on the UI port | Killing the `gaia.exe` launcher leaves its Python child answering, so "may still finish" is then true and the test proves nothing |
 
-**Check every chat result twice: the pixels and the backend.**
-`app_state.py last` prints the answer text, every tool step and whether it
-succeeded, and timing. A reply that looks right on screen but shows no tool call
-behind it was made up. To prove retrieval, plant facts nobody could guess, for
-example a passphrase like `violet-otter-92`. Then `app_state.py grep violet-otter-92`
-exits non-zero when the answer lacks it.
+**Check the answer on screen and in the backend.** `app_state.py last --full`
+prints the full answer, step labels, reported success and timing. A correct answer
+alone does not identify its source. For a retrieval check, plant a unique phrase
+that the user never typed. Confirm the source text was retrieved and check the
+answer with `app_state.py grep <phrase>`.
 
 **Cover states, not just the happy path.** For each screen, check:
 
@@ -194,12 +194,9 @@ exits non-zero when the answer lacks it.
 
 What to check in each language is in the `reviewing-agent-ui` skill.
 
-**When computer use is denied:** dev builds and the taskbar have been denied before.
-DevTools still drives the page, and it also reaches a control the app hides from a person,
-such as a link under the window buttons: record that as a bug. The window controls, tray,
-native dialogs and installer are then out of reach, so mark those items `not-tested` with
-"computer use denied". A run in the built-in browser pane
-(`http://127.0.0.1:<port>/`) is not a desktop test; never call it one.
+**Record gaps in access.** Mark inaccessible checks `not-tested` and give the
+reason. Respect the scope of the access granted. A browser run covers the web
+page only. It cannot verify tray behavior, native dialogs or the installer.
 
 Record each result the moment you have it, not in a batch at the end. `add` prints the
 new item's id; use that id:
@@ -223,22 +220,27 @@ early and update it as you go.
 
 ## 4b. Hunt for what CI can't see
 
-CI stubs the model, runs on warm machines and covers a few of the combinations users
-run. The bugs that reach users live in the gaps, so every pass spends real time on them.
-Each method below found a release blocker that every unit test passed.
+Some CI jobs use scripted replies. Test the shipped app with a real model, record
+the build, reader, model, backend, time and cost when available, and keep these
+results separate from fixture tests.
 
-- **Check every claim where it lands, not in the reply.** "I've remembered that" is
-  proved by the Memory page or a recall in a new chat. "Erased everything" means the
-  Memory page is empty. "Reminder set" means Scheduled lists it. "Saved report.md" means
-  the file exists. A claim with no tool call behind it (`app_state.py last`, or
-  `num_tool_calls` from `gaiacpp -p --output-format json`) is a finding. The NPU's Gemma
-  claimed saves, wipes and reminders it never made (#10983, #10991).
-- **Run the same task on every model and backend the release offers on this PC.** That
-  covers the GPU build, the NPU build and Loom, plus each harness the apps can pick. A
-  task that works on one and not another is a finding, and the comparison tells you
-  whether the bug is GAIA's or the model's. For quick A/B runs use the shipped agent in
-  the test profile:
-  `HOME=<home> gaiacpp -p "<task>" -m <model> --output-format json`.
+- **Check each claim where the change should appear.** "I remembered that" needs a
+  recall in a new chat. "Reminder set" needs a matching entry in Scheduled. Open a
+  saved file and check the contents. A model can say the right word after a failed
+  tool. Use `app_state.py last --full` to check step labels, success and the answer.
+  Open the tool details to verify the inputs and results. The NPU's Gemma claimed
+  saves, wipes and reminders it never made (#10983, #10991).
+- **Vary one thing at a time.** Run the same input on the available GPU, NPU and Loom
+  models and each supported harness. Check which model answered. A difference tells
+  you where to investigate. For command-line checks, use the shipped executable with
+  the same isolated profile settings and cleared overrides as `launch_isolated.py`.
+  Setting only `HOME` on Windows leaves `USERPROFILE` pointing at the real profile.
+- **Test upgrades too.** Index the same file in the last release and reopen that
+  profile with the candidate. Compare a fresh import with the upgraded one. When
+  readers share a parser, include another format that calls it.
+- **Check the assertion.** Read the submitted tests for the exact combination that
+  failed. Record whether that case ran on the PR head and when its result arrived.
+  Add a neighboring case that should keep working.
 - **Repeat stateful tasks at least three times.** The NPU's fake reminder showed on one
   try in three. One pass proves little about a small model.
 - **Use real-size inputs.** That means a real 1400×900 screenshot, a phone photo, a long
@@ -253,8 +255,9 @@ Each method below found a release blocker that every unit test passed.
   `driving-the-tui` skill, on its own daemon and memory file) and as one-shot
   `gaia -p` runs. A `-p` run once answered GAIA's internal check instead of the
   person (#10992).
-- **Tell a regression from old behaviour.** Re-run a finding on the previous release's
-  agent binary before filing it as new.
+- **Tell a regression from old behaviour.** Repeat the same steps with the previous
+  release's app and matching agent in a separate profile. Reusing the current backend
+  can hide a failure in the previous release.
 - **Read red CI before blaming a PR.** Check whether the same job fails on main and on
   other branches. When a hardware lane fails and this PC passes, replay the exact
   request here. The CI runner's Loom was the outlier in #10981, and a stronger setup test
@@ -308,12 +311,12 @@ when asked.
 When the first round is done (`status` shows no `planned` or `in-progress` items), turn
 findings into issues:
 
-1. **Search first, closed issues included:**
-   `gh issue list -R amd/gaia --state all --search "<2-3 key terms>"`.
-   For a match, comment on it or reopen it, and record it with
-   `link F3 --issue <url>` (or `--status duplicate --note "same as #NNNN"`).
-2. **One issue per root cause, not per symptom.** Three screens failing from one bug is
-   one issue that lists all three.
+1. **Search open and closed issues first.** Use
+   `gh issue list -R amd/gaia --state all --search "<key terms>"`. Record a match with
+   `test_report.py link $RUN F3 --issue <url>`. Before filing or reopening anything,
+   check the PRs and release builds in step 7.
+2. **Group symptoms by root cause.** Three screens failing from one shared reader
+   belong together. Keep independent causes and their retests separate.
 3. **Show the person the list (titles and severity) and get one go-ahead** for filing
    them, and for the fix sessions to push branches and open PRs. Both are public.
 4. Write each issue to [references/issue-template.md](references/issue-template.md):
@@ -326,19 +329,41 @@ findings into issues:
 
 ## 7. Fix in parallel
 
-**Check for auto-fix PRs first.** Filing with the `bug` label starts the repo's auto-fix
-workflow, which opens a PR per issue on an `autofix/issue-<N>` branch within
-minutes: `gh pr list -R amd/gaia --head autofix/issue-<N>`. Before starting
-fixes, decide per issue: leave it to the auto-fix PR and retest that branch, or fix it
-yourself and comment on that PR with your retested branch. Never open a second PR
-without saying so on the first.
+**Check for existing work before starting a fix and again before opening a PR.**
+A bug label may start triage. It does not promise a branch or a fix. Check the
+author's work as well as bot PRs. Replace `N` and the search terms below.
 
-Start **one session per issue** (`start_session`), in its own worktree, with
+```bash
+gh issue view N -R amd/gaia --json state,closedByPullRequestsReferences,comments
+gh pr list -R amd/gaia --state all --search 'N in:body'
+gh pr list -R amd/gaia --state all --search '<key terms> in:title'
+```
+
+Read the diff and verify the affected client, including other readers of the same
+format. For #11592 the closing link found the Python change. A second PR fixed the
+native reader. A title match alone is only a lead. Record each relevant PR with
+`test_report.py link $RUN F3 --pr <url>`.
+
+- **An open PR covers it.** Test that head and record any missing case on the same
+  finding. A draft is still work in progress. Avoid a competing PR.
+- **A PR merged.** Check the first published build containing it, then replay the
+  report on that build. Name the client and version tested. Say when the fix is
+  merged but has yet to ship, or when the candidate still fails.
+- **No verified fix.** Check what a closed PR actually changed. If a detail blocks
+  reproduction, ask for just that detail, such as the build or a small sample with
+  private content removed. Never ask the reporter to manage labels.
+
+For an authorized public update, give the developer one current answer with the
+relevant link, what was tested and what remains. Update the existing status where
+possible. Avoid separate triage and auto-fix notices for the same event.
+
+For each uncovered, reproducible bug, start **one session per issue**
+(`start_session`), in its own worktree, with
 [references/fix-brief.md](references/fix-brief.md) filled in. Send them all at once,
 and give them independent issues. Two fixes in the same component go to one session,
 so they don't conflict.
 
-- Each session writes a failing test first, fixes, lints, commits, opens a PR that says
+- Each session writes a failing test first, fixes, lints, commits, opens a ready-for-review PR that says
   `Closes #N`, and reports the branch and PR. It does not edit the report.
 - A turn started by a hook or another session can't start sessions. Then run the
   fixes as background subagents with `isolation: "worktree"`, one per component, under

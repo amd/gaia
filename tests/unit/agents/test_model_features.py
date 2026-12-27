@@ -10,6 +10,7 @@ import pytest
 import gaia.config
 from gaia.agents.base.model_features import (
     COMPACT,
+    FEATURE_LABELS,
     FEATURE_TOOLS,
     FULL,
     SPEECH_OUTPUT_TOOLS,
@@ -19,6 +20,7 @@ from gaia.agents.base.model_features import (
     features_for_model,
     platform_withheld_prompt,
     platform_withheld_tools,
+    withheld_features_prompt,
     withheld_tools,
 )
 from gaia.llm.lemonade_client import (
@@ -66,6 +68,23 @@ def test_every_listed_model_names_a_real_tier():
 
 def test_every_feature_names_its_tools():
     assert set(FEATURE_TOOLS) == {f.name for f in fields(ModelFeatures)}
+
+
+def test_every_feature_has_a_label_to_tell_the_user():
+    assert set(FEATURE_LABELS) == {f.name for f in fields(ModelFeatures)}
+
+
+def test_a_full_model_is_told_of_no_missing_feature():
+    assert withheld_features_prompt(FULL) == ""
+
+
+def test_a_compact_model_is_told_what_it_lacks_and_to_say_so():
+    block = withheld_features_prompt(COMPACT)
+    assert "The model in use isn't offered" in block
+    for label in FEATURE_LABELS.values():
+        assert label in block
+    assert "larger model" in block
+    assert "shell" in block
 
 
 def test_full_withholds_nothing_and_compact_withholds_every_feature_tool():

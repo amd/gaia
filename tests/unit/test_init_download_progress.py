@@ -101,11 +101,16 @@ def test_the_streamed_pull_request_is_valid(client, kwargs, forbidden, required)
 
 def test_progress_redraws_are_throttled_and_skip_empty_files():
     console = MagicMock()
-    progress = _DownloadProgress(console, "m")
+    now = [100.0]
+    progress = _DownloadProgress(console, "m", clock=lambda: now[0])
     for n in range(500):
         progress({"event": "progress", "percent": 0, "bytes_total": 0})
         progress({"event": "progress", "bytes_downloaded": n, "bytes_total": 999})
     assert console.print_download_progress.call_count == 1
+
+    now[0] += 60
+    progress({"event": "progress", "bytes_downloaded": 500, "bytes_total": 999})
+    assert console.print_download_progress.call_count == 2
 
 
 def test_progress_draws_a_bar_and_prints_the_error_reason():
@@ -219,3 +224,128 @@ def test_the_header_box_fits_its_text_at_setups_width():
     cmd._print_header()
 
     assert max(len(line) for line in out.getvalue().splitlines()) < 40
+
+
+# ── the network drops mid-download (#11198) ─────────────────────────────────
+
+
+class _Clock:
+    now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def stalling():
+    """A bar with recorded output and a clock the test moves."""
+    clock, said, console = _Clock(), [], MagicMock()
+    bar = _DownloadProgress(
+        console, "m", warn=said.append, success=said.append, clock=clock
+    )
+
+    def at(seconds, done=None, total=1000, file="model.gguf"):
+        clock.now = seconds
+        if done is not None:
+            bar(
+                {
+                    "event": "progress",
+                    "file": file,
+                    "percent": done // 10,
+                    "bytes_downloaded": done,
+                    "bytes_total": total,
+                }
+            )
+        bar.check_stall()
+        return list(said)
+
+    return bar, console, at
+
+
+def test_a_silent_download_says_so_once_and_drops_the_old_speed(stalling):
+    _bar, console, at = stalling
+    at(0, 100_000_000, 1_000_000_000)
+    at(1, 200_000_000, 1_000_000_000)
+    assert console.print_download_progress.call_args.kwargs["speed_mbps"] > 0
+    assert at(15) == []
+    said = at(17)
+    assert len(said) == 1
+    assert "connection seems to have dropped" in said[0]
+    assert "keeps trying" in said[0] and "resumes" in said[0]
+    assert "Ctrl+C is safe" in said[0]
+    assert console.print_download_progress.call_args.kwargs["speed_mbps"] == 0
+    assert at(300) == said
+
+
+def test_lemonades_empty_retry_events_do_not_count_as_data(stalling):
+    """While the network is down Lemonade repeats the last byte count, total 0."""
+    _bar, _console, at = stalling
+    at(0, 200)
+    at(4, 200, 0)
+    at(12, 200, 0)
+    said = at(16)
+    assert len(said) == 1
+    assert at(28, 200, 0) == said
+
+
+def test_a_stalled_download_says_when_it_moves_again(stalling):
+    _bar, console, at = stalling
+    at(0, 200)
+    at(16)
+    said = at(70, 201)
+    assert len(said) == 2 and "resumed" in said[1]
+    # The outage is not averaged into the new speed.
+    assert console.print_download_progress.call_args.kwargs["speed_mbps"] == 0
+    assert at(71, 300) == said
+    # A flaky link repeats this, so only the first one explains.
+    assert at(90)[2:] == ["No data for 15 seconds. Still trying…"]
+
+
+def test_a_resume_does_not_flash_a_full_bar(stalling):
+    """Lemonade opens a resume with the partial file's size as the total."""
+    _bar, console, at = stalling
+    at(0, 200)
+    at(16)
+    drawn = console.print_download_progress.call_count
+    at(40, 201, 201)
+    assert console.print_download_progress.call_count == drawn
+    at(41, 210)
+    assert console.print_download_progress.call_args.kwargs["bytes_total"] == 1000
+
+
+def test_checking_a_finished_file_is_not_a_dropped_connection(stalling):
+    """Lemonade is silent for minutes while it hashes a finished file."""
+    _bar, _console, at = stalling
+    at(0, 0)
+    at(1, 1000)
+    assert at(600) == []
+    # The next file is a download again.
+    at(601, 0, file="mmproj.gguf")
+    assert len(at(620)) == 1
+
+
+def test_the_stall_line_appears_while_the_pull_sends_nothing(monkeypatch):
+    """No event arrives to trigger it, so the bar must watch on its own."""
+    import threading
+
+    monkeypatch.setattr(_DownloadProgress, "STALL_NOTICE_S", 0.05)
+    monkeypatch.setattr(_DownloadProgress, "STALL_CHECK_S", 0.01)
+    warned = threading.Event()
+    with _DownloadProgress(MagicMock(), "m", warn=lambda _m: warned.set()) as bar:
+        bar({"event": "progress", "bytes_downloaded": 1, "bytes_total": 9})
+        assert warned.wait(10)
+    assert not bar.watching
+
+
+def test_the_stall_rule_matches_the_apps():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    web = (root / "src/gaia/apps/webui/src/components/setup/format.ts").read_text(
+        encoding="utf-8"
+    )
+    tui = (root / "tui/internal/ui/modelsetup/rate.go").read_text(encoding="utf-8")
+    seconds = str(_DownloadProgress.STALL_NOTICE_S)
+    assert re.search(r"STALL_NOTICE_S = (\d+)", web)[1] == seconds
+    assert re.search(r"stallNotice\s+= (\d+) \* time\.Second", tui)[1] == seconds

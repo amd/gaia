@@ -59,20 +59,39 @@ def indexed(tmp_path_factory):
         patch.delenv("GAIA_DOCUMENT_ROOTS", raising=False)
         with FakeLemonade(downloaded=(EMBEDDER, "Gemma-4-E4B-it-GGUF")) as server:
             patch.setenv("LEMONADE_BASE_URL", server.base_url)
-            client = TestClient(create_app(db_path=":memory:"))
-            started = time.monotonic()
-            response = client.post(
-                "/api/documents/index-folder", json={"folder_path": str(folder)}
-            )
-            elapsed = time.monotonic() - started
-            assert response.status_code == 200, response.text
-            yield {
-                "result": response.json(),
-                "rows": client.get("/api/documents").json()["documents"],
-                "elapsed": elapsed,
-                "loads": [m for m in server.loads if "embed" in m.lower()],
-                "unloads": [r for r in server.requests if r.path.endswith("/unload")],
-            }
+            # The folder job runs on after the request, so the client keeps its loop.
+            with TestClient(create_app(db_path=":memory:")) as client:
+                started = time.monotonic()
+                result = _index_folder(client, folder)
+                elapsed = time.monotonic() - started
+                yield {
+                    "result": result,
+                    "rows": client.get("/api/documents").json()["documents"],
+                    "elapsed": elapsed,
+                    "loads": [m for m in server.loads if "embed" in m.lower()],
+                    "unloads": [
+                        r for r in server.requests if r.path.endswith("/unload")
+                    ],
+                }
+
+
+def _index_folder(client, folder: Path) -> dict:
+    """Start a folder job and poll it until it ends, as the Documents dialog does."""
+    response = client.post(
+        "/api/documents/index-folder", json={"folder_path": str(folder)}
+    )
+    assert response.status_code == 200, response.text
+    job = response.json()
+    deadline = time.monotonic() + INDEX_BUDGET_S + 60
+    while job["state"] == "running":
+        assert (
+            time.monotonic() < deadline
+        ), f"folder job {job['job_id']} still running: {job['indexed']} of {FILES}"
+        time.sleep(0.05)
+        response = client.get(f"/api/documents/index-jobs/{job['job_id']}")
+        assert response.status_code == 200, response.text
+        job = response.json()
+    return job
 
 
 @pytest.fixture
@@ -83,6 +102,7 @@ def client():
 def test_a_large_folder_is_indexed_whole_with_one_row_each(indexed):
     result = indexed["result"]
 
+    assert result["state"] == "done", result["state"]
     assert result["failed"] == 0, result["errors"][:3]
     assert result["indexed"] == FILES
     paths = Counter(row["filepath"] for row in indexed["rows"])

@@ -131,8 +131,10 @@ def test_a_second_daemon_for_the_same_home_exits_at_once(daemon):
         text=True,
         timeout=120,
     )
-    assert second.returncode == 0, second.stdout + second.stderr
-    assert f"another daemon (pid {inst.pid}" in _log() + second.stderr
+    output = _log() + second.stdout + second.stderr
+    # The home lock refuses the second daemon before it touches anything.
+    assert second.returncode != 0, output
+    assert "another GAIA daemon is already running" in output, output
     assert instance.read_instance().pid == inst.pid
     assert instance.is_live(inst), "the first daemon was disturbed"
 

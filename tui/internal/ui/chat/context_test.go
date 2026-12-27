@@ -211,7 +211,7 @@ func TestContextRunsOnGaiacpp(t *testing.T) {
 		t.Fatalf("/context on gaiacpp was refused or sent: streaming=%v, %q", next.streaming, gateError(next))
 	}
 	before := next.messages[len(next.messages)-1].Content
-	if !strings.Contains(before, "gaiacpp sends one after each model call Lemonade counts") {
+	if !strings.Contains(before, "from the provider for an online model, from Lemonade for a local one") {
 		t.Errorf("before a report, /context on gaiacpp printed %q", before)
 	}
 
@@ -224,5 +224,29 @@ func TestContextRunsOnGaiacpp(t *testing.T) {
 	after := updated.(ChatModel).messages
 	if got := after[len(after)-1].Content; !strings.Contains(got, "Model server load: 410.0k of 1000.0k tokens (41%), counted by Lemonade") {
 		t.Errorf("after a report, /context on gaiacpp printed:\n%s", got)
+	}
+}
+
+// An online model is counted by its provider, so /context never credits Lemonade,
+// and gaiacpp's report has no history budget to talk about.
+func TestContextNamesTheOnlineProvider(t *testing.T) {
+	m := nativeChat(t)
+	r := report(0, 0)
+	r.Window = 200_000
+	r.Used = 50_000
+	r.HistoryBudget = 0
+	r.Measured = &event.ContextMeasured{Source: "provider", PromptTokens: 49_000, CompletionTokens: 1000}
+	m.takeContextUsage(r)
+	if h, _ := m.contextHint(); h.text != "ctx 25%" {
+		t.Errorf("meter read %q, want ctx 25%%", h.text)
+	}
+	got := m.contextBreakdown()
+	if !strings.Contains(got, "Context in use: 50.0k of 200.0k tokens (25%), counted by the online provider") {
+		t.Errorf("the provider is not named:\n%s", got)
+	}
+	for _, not := range []string{"Lemonade", "Model server", "Past "} {
+		if strings.Contains(got, not) {
+			t.Errorf("breakdown says %q:\n%s", not, got)
+		}
 	}
 }

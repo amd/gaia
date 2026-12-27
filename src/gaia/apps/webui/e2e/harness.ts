@@ -8,18 +8,17 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { expect, test as base, type Page } from '@playwright/test';
 
 import { translate, type MessageKey, type Params } from '../src/i18n/registry';
-import { HUB_URL } from './hub';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..', '..', '..');
@@ -29,7 +28,7 @@ const JOURNEY_PYTHON = join(REPO, 'src', 'gaia', 'apps', 'webui', 'e2e', 'python
 const PYTHON = process.env.GAIA_E2E_PYTHON || 'python';
 const UI_DIST = process.env.GAIA_E2E_UI_DIST || resolve(HERE, '..', 'dist');
 const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'screens');
-/** A built gaiacpp for the journeys that choose it; unset, those journeys cannot run. */
+/** A built gaiacpp for the journeys that verify native setup and chat. */
 export const GAIACPP = process.env.GAIA_E2E_GAIACPP || '';
 const START_TIMEOUT_MS = 120_000;
 /** How long one setup step may take. Real downloads on real hardware set GAIA_E2E_STEP_MINUTES. */
@@ -256,7 +255,8 @@ export class Journey {
             PYTHONUTF8: '1',
             PYTHONIOENCODING: 'utf-8',
             ...(process.env.GAIA_E2E_PYTHONPATH ? { PYTHONPATH: process.env.GAIA_E2E_PYTHONPATH } : {}),
-            ...(HUB_URL ? { GAIA_HUB_URL: HUB_URL } : {}),
+            // Even a healthy Hub would hide a regression to requiring the Python wrapper.
+            GAIA_HUB_URL: pathToFileURL(join(this.root, 'absent-hub')).href,
             // Where GAIA looks first for gaiacpp, so the journey tests this build, not a download.
             ...(GAIACPP ? { GAIA_GAIACPP_PATH: resolve(GAIACPP) } : {}),
             ...extra,
@@ -275,7 +275,13 @@ export class Journey {
         this.listeners.push(server);
     }
 
-    /** Install the GAIA agent the way setup does, so the home counts as set up. */
+    hasCompatibilityLauncher(): boolean {
+        // The daemon also keeps native sidecar logs under agents/gaia/logs.
+        const dir = join(this.home, '.gaia', 'agents', 'gaia');
+        return ['.installed', 'gaia-agent', 'gaia-agent.exe', 'gaia-agent.yaml'].some((file) => existsSync(join(dir, file)));
+    }
+
+    /** Update the native agent in the empty home without a wrapper or a model install. */
     installAgent(): void {
         const run = spawnSync(PYTHON, ['-m', 'gaia.cli', 'init', '--agent-only'], {
             env: this.env(), cwd: this.root, encoding: 'utf-8', timeout: 5 * 60_000, windowsHide: true,
@@ -408,24 +414,13 @@ export class Journey {
     }
 
     /** The program the daemon runs as the GAIA agent, by its command line; null when none runs. */
-    agentProgram(): 'gaiapy' | 'gaiacpp' | null {
+    agentExecutable(): string | null {
         const sidecars = readJson(join(this.home, '.gaia', 'host', 'sidecars.json'));
         for (const entry of Array.isArray(sidecars) ? (sidecars as Array<{ agent_id?: string; pid?: number; argv?: string[] }>) : []) {
             if (entry.agent_id !== 'gaia' || typeof entry.pid !== 'number' || !alive(entry.pid)) continue;
-            return /(^|[\\/])gaiacpp(\.exe)?$/i.test(entry.argv?.[0] ?? '') ? 'gaiacpp' : 'gaiapy';
+            return entry.argv?.[0] ? realpathSync(entry.argv[0]) : null;
         }
         return null;
-    }
-
-    /** A stand-in gaiacpp that runs the real one where it cannot see GAIA's home. POSIX only. */
-    blindGaiacpp(): string {
-        const folder = join(this.root, 'blind');
-        mkdirSync(join(folder, 'home'), { recursive: true });
-        const wrapper = join(folder, 'gaiacpp');
-        const home = join(folder, 'home');
-        writeFileSync(wrapper, `#!/bin/sh\nHOME="${home}" GAIA_HOME="${join(home, '.gaia')}" exec "${resolve(GAIACPP)}" "$@"\n`);
-        chmodSync(wrapper, 0o755);
-        return wrapper;
     }
 
     /** The backend's and fake's logs, for a failure's report. */
@@ -567,6 +562,12 @@ export async function signIn(page: Page, base: string, tokenFile: string): Promi
 
 export const stepTitle = (page: Page) => page.locator('#setup-title');
 
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Exactly one of these texts, where `{name}` stands for any model. */
+export const oneOf = (texts: string[]) => new RegExp(`^(${texts.map((text) => literal(text).replaceAll('\\{name\\}', '\\S.*')).join('|')})$`);
+/** Your setup's title names the model it recommends, or the one the user picked. */
+const planTitle = (say: Say) => oneOf([say('setup.plan.title'), say('setup.plan.titleBest', { name: '{name}' }), say('setup.plan.titleYours', { name: '{name}' })]);
+
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {
     const found = page.getByRole('region', { name: say('setup.found.title') });
@@ -583,7 +584,7 @@ export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Pr
             most = Math.max(most, shown);
             // A click can land as the button goes; the next pass looks again.
             if (shown === 1 && (await next.isEnabled())) await next.click({ timeout: 1_000 }).catch(() => undefined);
-            await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
+            await expect(stepTitle(page)).toHaveText(planTitle(say), { timeout: 1_000 });
         }).toPass({ timeout });
     } catch (err) {
         onePlace();

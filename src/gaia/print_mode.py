@@ -3,17 +3,20 @@
 """``gaia -p``: run the flagship agent once, headless, and print the answer.
 
 The scriptable counterpart of ``claude -p``. stdout carries only the answer
-(``--output-format text``) or one JSON object (``--output-format json``);
+(``--output-format text``), one JSON object (``--output-format json``), or one
+JSON line per step then the final record (``--output-format stream-json``);
 progress, logs and failure reasons go to stderr. The exit code is 0 when the
-turn succeeded and 1 otherwise.
+turn succeeded and 1 otherwise. ``--quiet`` drops the stderr trace; a failure
+still prints its one line there.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import select
+import stat
 import sys
-import threading
 import time
 from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Sequence
@@ -23,7 +26,7 @@ from gaia.utils.download_tally import DownloadTally
 
 log = get_logger(__name__)
 
-OUTPUT_FORMATS = ("text", "json")
+OUTPUT_FORMATS = ("text", "json", "stream-json")
 
 # How long a turn told to stop at its time limit gets to wind down before it is
 # abandoned: a model call already sent does not hear the stop.
@@ -78,6 +81,253 @@ SKILL_TOOL_PATTERNS = (
 # What `-p` holds when given no text. Not "": an empty $PROMPT in a script must
 # be refused, not wait on a stdin that may never close.
 READ_STDIN = "\0stdin"
+
+
+# Matches gaiacpp/piped_input.h limits for text piped beside a prompt.
+PIPED_INPUT_MAX_BYTES = 64 * 1024 * 1024
+PIPED_FIRST_BYTE_WAIT_S = 3.0
+
+# Windows values from gaiacpp/piped_input.h: GetFileType results, and the
+# PeekNamedPipe/ReadFile errors that mean the writing end is closed (EOF).
+_WIN_FILE_TYPE_DISK = 1
+_WIN_FILE_TYPE_PIPE = 3
+_WIN_ERROR_HANDLE_EOF = 38
+_WIN_ERROR_BROKEN_PIPE = 109
+_WIN_ERROR_PIPE_NOT_CONNECTED = 233
+_WIN_PEEK_EOF_ERRORS = frozenset(
+    {_WIN_ERROR_BROKEN_PIPE, _WIN_ERROR_PIPE_NOT_CONNECTED}
+)
+_WIN_READ_EOF_ERRORS = _WIN_PEEK_EOF_ERRORS | {_WIN_ERROR_HANDLE_EOF}
+
+_win32_kernel32_cache: Any = None
+
+
+def _win32_handle(fd: int) -> Any:
+    import msvcrt
+
+    return msvcrt.get_osfhandle(fd)
+
+
+def _win32_kernel32() -> Any:
+    """kernel32 with the prototypes the pipe helpers use, loaded once."""
+    global _win32_kernel32_cache
+    if _win32_kernel32_cache is None:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.PeekNamedPipe.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.c_void_p,
+        ]
+        kernel32.PeekNamedPipe.restype = ctypes.c_int
+        kernel32.GetFileType.argtypes = [ctypes.c_void_p]
+        kernel32.GetFileType.restype = ctypes.c_ulong
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = ctypes.c_int
+        _win32_kernel32_cache = kernel32
+    return _win32_kernel32_cache
+
+
+def _win32_file_type(handle: Any) -> int:
+    return int(_win32_kernel32().GetFileType(handle))
+
+
+def _win32_pipe_name(handle: Any) -> str | None:
+    """The name of the pipe behind *handle*, or ``None`` when it has none."""
+    import ctypes
+
+    class _FileNameInfo(ctypes.Structure):
+        _fields_ = [
+            ("FileNameLength", ctypes.c_ulong),
+            ("FileName", ctypes.c_wchar * 260),
+        ]
+
+    info = _FileNameInfo()
+    if not _win32_kernel32().GetFileInformationByHandleEx(
+        handle,
+        2,
+        ctypes.byref(info),
+        ctypes.sizeof(info),  # FileNameInfo
+    ):
+        return None
+    chars = info.FileNameLength // ctypes.sizeof(ctypes.c_wchar)
+    return info.FileName[:chars]
+
+
+def _is_msys_terminal(handle: Any) -> bool:
+    """Whether *handle* is a Git Bash/msys terminal, not a real pipe.
+
+    Such a terminal arrives as a pipe named ``\\msys-<id>-pty...`` (or
+    ``cygwin-...``), as in gaiacpp/piped_input.h.
+    """
+    try:
+        name = _win32_pipe_name(handle)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return bool(name) and ("msys-" in name or "cygwin-" in name) and "-pty" in name
+
+
+def _win32_pipe_ready(handle: Any) -> bool:
+    """Whether a read on the pipe behind *handle* returns at once.
+
+    ``PeekNamedPipe`` reports bytes waiting without consuming them. A broken
+    pipe means the writing end is closed, which gaiacpp counts as ready so
+    the read that follows returns the end of the input.
+    """
+    import ctypes
+
+    waiting = ctypes.c_ulong(0)
+    ctypes.set_last_error(0)  # type: ignore[attr-defined]
+    if not _win32_kernel32().PeekNamedPipe(
+        handle, None, 0, None, ctypes.byref(waiting), None
+    ):
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        if error in _WIN_PEEK_EOF_ERRORS:
+            return True
+        exc = OSError(error, "PeekNamedPipe failed on standard input")
+        exc.winerror = error  # type: ignore[attr-defined]
+        raise exc
+    return waiting.value > 0
+
+
+def _pipe_ready(fd: int, timeout_s: float) -> bool:
+    """Whether *fd* can be read within *timeout_s*, without blocking in a read.
+
+    ``select`` works only on sockets on Windows, so there the pipe is polled
+    with ``PeekNamedPipe`` every ~10ms, as gaiacpp polls it.
+    """
+    if sys.platform == "win32":
+        handle = _win32_handle(fd)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if _win32_pipe_ready(handle):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+    ready, _, _ = select.select([fd], [], [], timeout_s)
+    return bool(ready)
+
+
+def _stdin_kind(stream: Any) -> str | None:
+    """Return ``'file'``, ``'pipe'``, or ``None`` for *stream*."""
+    if stream is None:
+        return None
+    try:
+        if stream.isatty():
+            return None
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    if sys.platform == "win32":
+        # GetFileType, as gaiacpp: a disk is a redirect, a pipe is piped
+        # input unless it is really an msys/cygwin terminal, anything else
+        # (a console, NUL) is no input at all.
+        try:
+            handle = _win32_handle(fd)
+            file_type = _win32_file_type(handle)
+        except (AttributeError, OSError, ValueError):
+            return None
+        if file_type == _WIN_FILE_TYPE_DISK:
+            return "file"
+        if file_type == _WIN_FILE_TYPE_PIPE:
+            return None if _is_msys_terminal(handle) else "pipe"
+        return None
+    try:
+        mode = os.fstat(fd).st_mode
+    except (AttributeError, OSError, ValueError):
+        return None
+    if stat.S_ISREG(mode):
+        return "file"
+    if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        return "pipe"
+    return None
+
+
+def read_piped_input(
+    stream: Any = None, *, wait_s: float = PIPED_FIRST_BYTE_WAIT_S
+) -> bytes:
+    """Read beside a routed prompt once, before starting independent attempts.
+
+    All turns receive the same bytes on stdin. The native agent owns decoding,
+    binary rejection, context limits and separation of content from instructions.
+
+    Returns ``b""`` for terminals, ``/dev/null``, in-memory streams without a
+    file descriptor, or a pipe that receives no bytes
+    within *wait_s* seconds (with a warning to stderr).
+    """
+    target = sys.stdin if stream is None else stream
+    kind = _stdin_kind(target)
+    if kind is None:
+        return b""
+    fd = target.fileno()
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + wait_s
+    while True:
+        if kind == "pipe" and total == 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print(
+                    f"gaia -p: standard input is open but nothing arrived on it "
+                    f"within {wait_s:g} seconds, so the run goes on with the "
+                    "prompt alone. If you meant to pipe text in, save it to a "
+                    "file first and add `< FILE`.",
+                    file=sys.stderr,
+                )
+                return b""
+            try:
+                ready = _pipe_ready(fd, min(remaining, 0.05))
+            except OSError as exc:
+                print(
+                    f"gaia -p: standard input could not be read ({exc}), so the "
+                    "run goes on with the prompt alone.",
+                    file=sys.stderr,
+                )
+                return b""
+            if not ready:
+                continue
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            time.sleep(0.01)
+            continue
+        except OSError as exc:
+            # On Windows a closed writing end can surface as a broken-pipe
+            # error instead of an empty read; gaiacpp counts that as the end.
+            winerror = getattr(exc, "winerror", None)
+            if sys.platform == "win32" and winerror in _WIN_READ_EOF_ERRORS:
+                break
+            if total > 0:
+                raise ValueError(
+                    f"gaia -p: the piped text was cut short ({exc})."
+                ) from exc
+            print(
+                f"gaia -p: standard input could not be read ({exc}), so the "
+                "run goes on with the prompt alone.",
+                file=sys.stderr,
+            )
+            return b""
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > PIPED_INPUT_MAX_BYTES:
+            limit_mb = PIPED_INPUT_MAX_BYTES >> 20
+            raise ValueError(
+                f"gaia -p: the piped text is over {limit_mb} MB. Save it to a "
+                "file and name the file in the prompt instead."
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def read_prompt(prompt: Optional[str]) -> str:
@@ -275,9 +525,13 @@ def _describe(exc: BaseException) -> str:
 def _emit_failure(
     output_format: str, message: str, code: int = 1, kind: str = "setup"
 ) -> int:
-    """Report a run that never produced a turn, in the shape stdout promises."""
+    """Report a run that never produced a turn, in the shape stdout promises.
+
+    The stderr line prints even under ``--quiet``: quiet drops the trace, never
+    the reason a run failed.
+    """
     message = _cli(message)
-    if output_format == "json":
+    if output_format in ("json", "stream-json"):
         print(
             json.dumps(
                 {
@@ -312,6 +566,9 @@ def run(
     no_web: bool = False,
     no_skills: bool = False,
     yes: bool = False,
+    binary=None,
+    quiet: bool = False,
+    other_server: bool = False,
 ) -> int:
     """Run one headless turn and print its result. Returns the exit code.
 
@@ -331,15 +588,20 @@ def run(
         )
     route = settings = None
     try:
-        if not _agent_in_process():
-            require_service_runs_python()
         text = read_prompt(prompt)
-        model, route, settings = _route(text, model, base_url, yes)
+        # As on a direct launch, the environment overrides a saved hybrid profile.
+        model = model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
+        model, route, settings = _route(text, model, base_url, yes, quiet=quiet)
+        # Piped material must never participate in routing or become the prompt.
+        piped = (
+            read_piped_input() if prompt is not None and prompt != READ_STDIN else b""
+        )
         if route is not None:
             _model_on_disk(
                 model, base_url, setting=_routed_setting(settings, model), yes=yes
             )
         turn = dict(
+            binary=binary,
             model=model,
             verbose=verbose,
             max_steps=max_steps,
@@ -350,6 +612,10 @@ def run(
             no_web=no_web,
             no_skills=no_skills,
             yes=yes,
+            quiet=quiet,
+            stream_steps=output_format == "stream-json",
+            piped=piped,
+            other_server=other_server and route is None,
         )
         record = (
             _run_with_attempts(text, attempts, **turn)
@@ -378,7 +644,7 @@ def run(
             kind=failure_kind(exc),
         )
 
-    if output_format == "json":
+    if output_format in ("json", "stream-json"):
         print(json.dumps(record, ensure_ascii=False))
     elif not record["is_error"] or (
         record["result"] and record["result"] != record.get("error")
@@ -404,22 +670,49 @@ _SUMMED = (
 )
 
 
+def _routed_permission_flags(*, skip_permissions: bool, full_access: bool) -> List[str]:
+    """Hybrid turns, drafts and merges all require explicit consent.
+
+    Unlike direct native print, routing can choose a different model or run
+    multiple independent turns. Both harness spellings keep this restriction.
+    """
+    if full_access:
+        return ["--full-access", "--dangerously-skip-permissions"]
+    if not skip_permissions:
+        return ["--deny-gated"]
+    flags = ["--dangerously-skip-permissions"]
+    if not os.getenv("GAIA_ALLOWED_PATHS"):
+        flags += ["--allow-dir", "."]
+    return flags
+
+
+def _print_target(
+    model: Optional[str], base_url: Optional[str], yes: bool, other_server: bool
+):
+    """Leave a user-supplied server to the same native client on every attempt."""
+    if other_server:
+        return model, base_url or os.environ.get("GAIA_BASE_URL")
+    model = _model_on_disk(model, base_url, yes=yes)
+    return model, _start_server(model, base_url)
+
+
 def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
     """Independent attempts in copies of the folder, then the combining turn here."""
     from gaia.attempts import run_attempts, try_remove
 
-    model = _model_on_disk(turn["model"], turn["base_url"], yes=turn["yes"])
-    # Start the server once here, so parallel attempts don't race to start it.
-    _start_server(model, turn["base_url"])
+    model, reached = _print_target(
+        turn["model"], turn["base_url"], turn["yes"], turn.get("other_server", False)
+    )
+    turn["model"] = model
+    turn["base_url"] = turn["base_url"] or reached
     flags: List[str] = []
     if model:
         flags += ["--model", model]
     if turn["max_steps"]:
         flags += ["--max-steps", str(turn["max_steps"])]
-    if turn["full_access"]:
-        flags.append("--full-access")
-    elif turn["skip_permissions"]:
-        flags.append("--dangerously-skip-permissions")
+    flags += _routed_permission_flags(
+        skip_permissions=turn["skip_permissions"], full_access=turn["full_access"]
+    )
     if turn["base_url"]:
         flags += ["--base-url", turn["base_url"]]
     if turn["disallowed_tools"]:
@@ -428,8 +721,11 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
         flags.append("--no-web")
     if turn["no_skills"]:
         flags.append("--no-skills")
-    print(f"gaia -p: running {attempts} independent attempts…", file=sys.stderr)
-    final_prompt, records, scratch = run_attempts(text, attempts, flags)
+    if not turn.get("quiet"):
+        print(f"gaia -p: running {attempts} independent attempts…", file=sys.stderr)
+    final_prompt, records, scratch = run_attempts(
+        text, attempts, flags, piped=turn.get("piped", b"")
+    )
     try:
         record = _run_turn(final_prompt, extra_paths=[str(scratch)], **turn)
     finally:
@@ -443,7 +739,14 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
     return record
 
 
-def _route(text: str, model: Optional[str], base_url: Optional[str], yes: bool = False):
+def _route(
+    text: str,
+    model: Optional[str],
+    base_url: Optional[str],
+    yes: bool = False,
+    *,
+    quiet: bool = False,
+):
     """``(model to run, route, settings)``: the hybrid router's pick, else
     *model* and two Nones.
 
@@ -468,7 +771,11 @@ def _route(text: str, model: Optional[str], base_url: Optional[str], yes: bool =
         if route.classified
         else route.reason
     )
-    print(f"gaia -p: hybrid runs this turn on {route.model} ({label})", file=sys.stderr)
+    if not quiet:
+        print(
+            f"gaia -p: hybrid runs this turn on {route.model} ({label})",
+            file=sys.stderr,
+        )
     if route.notice:
         print(f"⚠️  gaia -p: {_cli(route.notice)}", file=sys.stderr)
     elif route.fix:
@@ -740,6 +1047,9 @@ def _start_server(
     model: Optional[str], base_url: Optional[str], preload: bool = True
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
+    from gaia.tls import use_os_trust_store
+
+    use_os_trust_store()  # before the first request, which may be HTTPS
     from gaia.cli import initialize_lemonade_for_agent
     from gaia.llm.lemonade_client import LemonadeClientError
 
@@ -779,36 +1089,6 @@ def _server_down_message(base_url: Optional[str]) -> str:
     )
 
 
-def _agent_in_process() -> bool:
-    """Whether the Python agent can run here, rather than through the service."""
-    import importlib.util
-
-    if "gaiapy.agent" in sys.modules:
-        return sys.modules["gaiapy.agent"] is not None
-    try:
-        return importlib.util.find_spec("gaiapy.agent") is not None
-    except ImportError:
-        return False
-
-
-def require_service_runs_python() -> None:
-    """Refuse a relayed turn the service would answer with another harness.
-
-    ``-p`` here is the Python agent; the service runs the one Settings chose.
-    """
-    from gaia.daemon.sidecars.fetch import PYTHON_FLAGSHIP, saved_flagship
-
-    flagship = saved_flagship()
-    if flagship != PYTHON_FLAGSHIP:
-        raise PrintModeError(
-            "This runs the Python agent, and here it runs through GAIA's "
-            f"background service, which is set to run {flagship}. Choose the "
-            "Python agent in Settings › Agent, or run `gaia config set "
-            f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
-            "runs gaiacpp."
-        )
-
-
 def _run_turn(
     text: str,
     *,
@@ -818,96 +1098,68 @@ def _run_turn(
     skip_permissions: bool,
     full_access: bool,
     base_url: Optional[str],
+    binary=None,
     extra_paths: Optional[List[str]] = None,
     time_limit: Optional[int] = None,
     disallowed_tools: Sequence[str] = (),
     no_web: bool = False,
     no_skills: bool = False,
     yes: bool = False,
+    quiet: bool = False,
+    stream_steps: bool = False,
+    piped: bytes = b"",
+    other_server: bool = False,
 ) -> Dict[str, Any]:
-    from gaia.llm.lemonade_client import resolve_lemonade_base_url
-    from gaia.logger import configure
+    from gaia.gaiacpp_client import find_gaiacpp
+    from gaia.gaiacpp_client.oneshot import print_inputs, run_record
 
-    log_manager = configure()
-    log_manager.configure_agent_console(debug=False)
-
-    model = _model_on_disk(model, base_url, yes=yes)
-    try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-    except ImportError:
-        # The agent ships as its own binary here, as the apps do: run the turn
-        # on it through the daemon, which brings up the model server for it.
-        return _relay_turn(
-            text,
-            model=model,
-            verbose=verbose,
-            max_steps=max_steps,
-            skip_permissions=skip_permissions,
-            full_access=full_access,
-            base_url=base_url,
-            extra_paths=extra_paths,
-            time_limit=time_limit,
-            disallowed_tools=disallowed_tools,
-            no_web=no_web,
-            no_skills=no_skills,
-        )
-    detected_base_url = _start_server(model, base_url)
-
-    agent = GaiaAgent(
-        GaiaAgentConfig(
-            base_url=base_url or detected_base_url or resolve_lemonade_base_url(),
-            model_id=model,
-            max_steps=max_steps,
-            silent_mode=True,
-            # A long reply sent in one piece can fail at the gateway; a stream does not.
-            streaming=True,
-            allowed_paths=[os.getcwd(), *(extra_paths or [])],
-            **(
-                {"skill_discovery": False, "skill_suggestions": False}
-                if no_skills
-                else {}
-            ),
-        )
-    )
-    withheld = restrict_tools(
-        agent, disallowed_tools, no_web=no_web, no_skills=no_skills
-    )
-    configure_console(agent.console, skip_permissions, full_access)
-    agent.no_one_to_ask = True  # one shot: a question would go unanswered
+    binary = find_gaiacpp(binary)
+    model, reached = _print_target(model, base_url, yes, other_server)
+    fmt = "stream-json" if stream_steps else "json"
+    argv = [str(binary), "-p", "--output-format", fmt]
+    if model:
+        argv += ["--model", model]
+    if base_url or reached:
+        argv += ["--base-url", base_url or reached]
+    if max_steps:
+        argv += ["--max-steps", str(max_steps)]
+    if time_limit:
+        argv += ["--time-limit", str(time_limit)]
+    if disallowed_tools:
+        argv += ["--disallowed-tools", ",".join(disallowed_tools)]
+    if no_web:
+        argv.append("--no-web")
+    if no_skills:
+        argv.append("--no-skills")
+    if verbose:
+        argv.append("--verbose")
+    if quiet:
+        argv.append("--quiet")
     if full_access:
         _warn_full_access()
-    agent._ensure_tool_loader_reset()  # pylint: disable=protected-access
-
-    timer = _arm_time_limit(agent, time_limit) if time_limit else None
-    started = time.time()
-    abandoned = False
-    try:
-        query = (
-            text
-            + (NO_WEB_NOTE if no_web else "")
-            + (NO_SKILLS_NOTE if no_skills else "")
-        )
-        if time_limit:
-            result, abandoned = _query_within_limit(agent, query, time_limit)
-        else:
-            result = agent.process_query(query) or {}
-    finally:
-        if timer is not None:
-            timer.cancel()
-        # An abandoned turn still holds the model; its memory pass would wait on it.
-        if not abandoned:
-            from gaia.agents.base.memory import drain_memory_extraction
-
-            drain_memory_extraction(agent)
-            # Stop MCP servers now: at interpreter exit __del__ can't start the
-            # thread that stops them, and logs a traceback instead.
-            agent.close()
-    result = with_unattended_refusal(result, agent.console)
-    record = summarize(
-        result, agent.model_id or model, time.time() - started, verbose=verbose
+    argv += _routed_permission_flags(
+        skip_permissions=skip_permissions, full_access=full_access
     )
-    if withheld:
-        record["withheld_tools"] = withheld
+    for path in extra_paths or ():
+        argv += ["--allow-dir", path]
+
+    def write_step(event):
+        print(json.dumps(event, ensure_ascii=False), flush=True)
+
+    with print_inputs(argv, text, piped) as (command, data):
+        result = run_record(
+            command,
+            on_step=write_step if stream_steps else None,
+            prompt=data,
+            timeout=time_limit + HARD_STOP_GRACE_S if time_limit else None,
+        )
+    record = result.record
+    record.setdefault("is_error", result.exit_code != 0)
+    record.setdefault("result", result.answer)
+    if record["is_error"] and not record.get("error"):
+        record["error"] = (
+            result.answer or f"the turn ended with status '{result.status}'"
+        )
     return record
 
 
@@ -950,158 +1202,3 @@ def restrict_tools(
     withheld = agent.deny_tools(list(dict.fromkeys(patterns))) if patterns else []
     agent.rebuild_system_prompt()
     return withheld
-
-
-def _query_within_limit(
-    agent: Any, text: str, seconds: int
-) -> "tuple[Dict[str, Any], bool]":
-    """``(result, abandoned)`` for a turn given *seconds*.
-
-    A turn still running :data:`HARD_STOP_GRACE_S` past the limit is left to
-    end with the process, and its result is built from what it had so far.
-    """
-    outcome: Dict[str, Any] = {}
-
-    def _turn() -> None:
-        try:
-            outcome["result"] = agent.process_query(text) or {}
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
-            outcome["error"] = exc
-
-    worker = threading.Thread(target=_turn, name="gaia-p-turn", daemon=True)
-    worker.start()
-    worker.join(seconds + HARD_STOP_GRACE_S)
-    if worker.is_alive():
-        log.warning("Abandoning the turn %ss past its time limit", HARD_STOP_GRACE_S)
-        return (
-            agent.time_limit_abandoned_result(
-                f"Stopped at the {seconds}-second time limit (--time-limit) "
-                "while a model call was still running."
-            ),
-            True,
-        )
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome["result"], False
-
-
-def _arm_time_limit(agent: Any, seconds: int) -> threading.Timer:
-    """Give the turn *seconds*: the agent wraps up before, a stop enforces it.
-
-    The agent warns the model and stops its loop short of the limit so the
-    requested files and the answer still get written. A turn still busy at the
-    limit is stopped: a shell or Python run ends there and the turn ends at
-    its next step. A model call already sent is not waited for past a short
-    grace (:func:`_query_within_limit`).
-    """
-    from gaia.agents.base.agent import TurnCancel
-
-    agent.time_limit_s = seconds
-    cancel = TurnCancel()
-    agent._cancel_event = cancel  # pylint: disable=protected-access
-    timer = threading.Timer(
-        seconds,
-        cancel.cancel,
-        args=[
-            f"Stopped at the {seconds}-second time limit (--time-limit) before "
-            "the turn finished."
-        ],
-    )
-    timer.daemon = True
-    timer.start()
-    return timer
-
-
-def _relay_turn(
-    text: str,
-    *,
-    model: Optional[str],
-    verbose: bool,
-    max_steps: Optional[int],
-    skip_permissions: bool,
-    full_access: bool,
-    base_url: Optional[str],
-    extra_paths: Optional[List[str]] = None,
-    time_limit: Optional[int] = None,
-    disallowed_tools: Sequence[str] = (),
-    no_web: bool = False,
-    no_skills: bool = False,
-) -> Dict[str, Any]:
-    """Run the turn on the GAIA agent's own binary, through the daemon.
-
-    The agent applies this run's flags to this run alone: it is a one-shot,
-    so no chat on the same service inherits a permission override.
-    """
-    import io
-
-    from gaia.daemon.agent_query import ConsoleRenderer, run_query
-
-    require_service_runs_python()
-    if base_url:
-        raise PrintModeError(
-            "--base-url needs the GAIA agent in this process, and here it runs as "
-            "its own program through GAIA's background service, which always uses "
-            "the model server GAIA is set up with. Run without --base-url, or "
-            "point GAIA itself at that server with `gaia lemonade connect <its "
-            "address>`."
-        )
-    if full_access:
-        _warn_full_access()
-
-    cwd = os.getcwd()
-    renderer = ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
-    started = time.time()
-    outcome = run_query(
-        "gaia",
-        text,
-        model=model,
-        max_steps=max_steps,
-        renderer=renderer,
-        working_directory=cwd,
-        allowed_paths=[cwd, *(extra_paths or [])],
-        # Its refusals name the -p flags; nobody is there to answer a question.
-        surface="cli",
-        can_answer_questions=False,
-        time_limit=time_limit,
-        disallowed_tools=list(disallowed_tools),
-        no_web=no_web,
-        no_skills=no_skills,
-        skip_permissions=skip_permissions,
-        full_access=full_access,
-        # Sent, even empty, it makes the final carry the turn's model messages.
-        **({"turns": []} if verbose else {}),
-    )
-    succeeded = outcome.terminal_type == "final" and not outcome.failed
-    usage = outcome.usage or {}
-    result: Dict[str, Any] = {
-        "status": "success" if succeeded else "error",
-        "result": outcome.final_answer or "",
-        "steps_taken": usage.get("steps"),
-        "input_tokens": usage.get("input_tokens"),
-        "output_tokens": usage.get("tokens"),
-        "conversation": outcome.model_messages or [],
-    }
-    if succeeded and outcome.time_limit_reached:
-        # As in-process: an answer cut short by the limit is not a success.
-        result["status"] = "incomplete"
-        result["time_limit_reached"] = True
-    elif not succeeded:
-        result["error"] = (
-            outcome.error_detail
-            or (outcome.final_answer if outcome.failed else "")
-            or "the GAIA agent's reply ended without an answer"
-        )
-    record = summarize(result, model, time.time() - started, verbose=verbose)
-    if outcome.withheld_tools:
-        record["withheld_tools"] = list(outcome.withheld_tools)
-    skipped = getattr(outcome, "skipped_tools", None)
-    if skipped:
-        record["skipped_tools"] = list(skipped)
-    # Prefer the agent's own counts; a final without them keeps the conversation's.
-    for src, dst in (
-        ("tools_used", "num_tool_calls"),
-        ("cached_tokens", "cached_tokens"),
-    ):
-        if src in usage:
-            record[dst] = int(usage[src] or 0)
-    return record

@@ -58,7 +58,7 @@ const automation: Automation = {
 
 function show() {
     useScheduleStore.setState({
-        schedules: [news, digest], automations: [automation], automationsDeliver: null, automationsError: null,
+        schedules: [news, digest], automations: [automation], automationsError: null,
         loading: false, error: null, actionError: null, errorCounts: null, finishedCounts: {},
         loadSchedules: vi.fn(async () => {}), loadAutomations: vi.fn(async () => {}),
     });
