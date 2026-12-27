@@ -48,13 +48,23 @@ func TestAppHeadroomKeepsTenGBOrAQuarter(t *testing.T) {
 	}
 }
 
-// An 8 GB laptop has nothing left once other apps get their 10 GB, but the
-// floor model is never tight: there is nothing smaller to suggest.
-func TestTheFloorModelIsNeverTight(t *testing.T) {
-	laptop8 := `{"Physical Memory":"8 GB","OS Version":"Windows 11 Pro","devices":{"amd_gpu":[{"available":true,"integrated":true,"vram_gb":0.5,"virtual_mem_gb":3.75}]},"model_storage":{"free_bytes":500e9}}`
-	for _, e := range BuildEntries("local", []Model{{ID: "Qwen3.5-2B-GGUF", Recipe: "llamacpp"}}, capacityOf(t, laptop8), nil, NPUVerdict{}) {
-		if e.Model.ID == "Qwen3.5-2B-GGUF" && (!e.Fits || e.Tight) {
-			t.Errorf("floor on an 8 GB laptop: fits=%v tight=%v (%s)", e.Fits, e.Tight, e.Reason)
+func TestTheSmallestModelCanBeTightAndStillSelectable(t *testing.T) {
+	const id = "Qwen3.5-2B-GGUF"
+	for _, ram := range []float64{8, 12} {
+		pool := Capacity{MemoryGB: 2 + (ram-2)/2, MemorySource: "AMD iGPU", InstalledRAMGB: ram, DiskFreeGB: 500}
+		for _, installed := range []bool{false, true} {
+			found := false
+			for _, e := range BuildEntries("local", []Model{{ID: id, Recipe: "llamacpp", Downloaded: installed}}, pool, nil, NPUVerdict{}) {
+				if e.Model.ID == id {
+					found = true
+					if !e.Fits || !e.Tight || !e.Selectable() {
+						t.Errorf("%.0f GB laptop: fits=%v tight=%v (%s)", ram, e.Fits, e.Tight, e.Reason)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("smallest model missing on %.0f GB laptop", ram)
+			}
 		}
 	}
 }

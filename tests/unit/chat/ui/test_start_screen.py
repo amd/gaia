@@ -35,6 +35,7 @@ def in_process_agent(monkeypatch, tmp_path):
     monkeypatch.setattr(session_environment, "relayed", lambda _session: False)
     # Which agent was chosen is read from config; never this PC's.
     monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
+    config_mod.GaiaConfig.save_key("harness_mode", "full")
 
 
 def _ctx(skills=STARTER, docs=0, mail=False):
@@ -164,6 +165,11 @@ def test_a_flagship_that_cannot_start_says_why_and_offers_no_folder(
         raise SidecarError("sidecar crashed")
 
     monkeypatch.setattr(daemon_client, "acquire_handle", fail)
+    # The service crashed even though the installed engine passed verification.
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.verified_native_flagship",
+        lambda: tmp_path / "gaiacpp",
+    )
     body = _start(tmp_path, monkeypatch)
     assert body["working_folder"]["choosable"] is False
     assert body["cards"] == []
@@ -217,7 +223,7 @@ def test_a_chosen_gaiacpp_that_fails_its_check_is_named_as_the_reason(
     assert "does not match" in body["agent_problem"]["detail"]
 
 
-def test_the_python_agent_failing_to_start_is_not_blamed_on_gaiacpp(
+def test_saved_python_alias_names_the_missing_native_engine(
     tmp_path, monkeypatch, gaiacpp_chosen
 ):
     import gaia.config as config_mod
@@ -225,7 +231,8 @@ def test_the_python_agent_failing_to_start_is_not_blamed_on_gaiacpp(
     config_mod.GaiaConfig.save_key("flagship_agent", "gaiapy")
     body = _start(tmp_path, monkeypatch)
     assert body["skills_error"]
-    assert body["agent_problem"] is None
+    assert body["agent_problem"]["code"] == "gaiacpp_missing"
+    assert str(gaiacpp_chosen) in body["agent_problem"]["detail"]
 
 
 def test_working_folder_falls_back_to_gaias_folder_when_cwd_is_home(
@@ -255,6 +262,45 @@ def test_start_screen_counts_only_finished_documents(monkeypatch, tmp_path):
     result = ss.start_screen(db, [{"name": "document-brief"}], choosable=True)
     assert result["cards"][0]["note"] == "1 indexed document"
     assert result["working_folder"]["name"] == tmp_path.name
+
+
+@pytest.mark.parametrize(
+    "disabled,absent",
+    [
+        ("web", {"inbox-triage", "research-report"}),
+        ("email", {"inbox-triage"}),
+        ("document_search", {"document-brief"}),
+        ("skills", {"check-in"}),
+        ("memory", {"check-in"}),
+    ],
+)
+def test_unavailable_starters_follow_the_features_of_the_new_chat(
+    monkeypatch, tmp_path, disabled, absent
+):
+    from gaia.config import GaiaConfig
+
+    monkeypatch.chdir(tmp_path)
+    GaiaConfig.save_key("harness_parts", {disabled: False})
+    reads = []
+    monkeypatch.setattr(ss, "_mail_connected", lambda: reads.append(True) or True)
+    skills = [{"name": name} for name in STARTER]
+
+    def cards(count):
+        db = _Db([{"indexing_status": "complete"}] * count)
+        return _skills(ss.start_screen(db, skills, choosable=True)["cards"])
+
+    shown = cards(1)
+    if disabled in {"email", "web"}:
+        assert not reads
+    else:
+        assert reads and "inbox-triage" in shown
+    if disabled != "document_search":
+        assert "document-brief" in shown
+    assert absent.isdisjoint(shown)
+    monkeypatch.setattr(ss, "_mail_connected", lambda: False)
+    fresh = cards(0)
+    assert absent.isdisjoint(fresh)
+    assert ("check-in" in fresh) == (disabled not in {"memory", "skills"})
 
 
 def test_mail_counts_as_connected_when_any_account_is(monkeypatch, mock_home):

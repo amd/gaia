@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,9 +141,13 @@ func TestGaiacppFlagsMatchThePythonTable(t *testing.T) {
 		overrides map[string]any
 		want      []string
 	}{
-		{"light", nil, []string{"--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}},
-		{"balanced", nil, []string{"--all-features", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}},
+		{"light", nil, []string{"--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--no-audio-tools", "--no-email", "--max-helpers", "0", "--no-full-model-server"}},
+		{"balanced", nil, []string{"--all-features", "--no-pictures", "--no-audio-tools", "--no-email", "--max-helpers", "0", "--no-full-model-server"}},
 		{"full", nil, []string{"--all-features"}},
+		{"full", map[string]any{"pictures": false}, []string{"--all-features", "--no-pictures"}},
+		{"full", map[string]any{"media": false}, []string{"--all-features", "--no-audio-tools"}},
+		{"full", map[string]any{"email": false}, []string{"--all-features", "--no-email"}},
+		{"balanced", map[string]any{"media": true}, []string{"--all-features", "--no-pictures", "--no-email", "--max-helpers", "0", "--no-full-model-server"}},
 		{"full", map[string]any{"web": false}, []string{"--all-features", "--no-web"}},
 		{"full", map[string]any{"full_model_server": false}, []string{"--all-features", "--no-full-model-server"}},
 	}
@@ -153,6 +158,42 @@ func TestGaiacppFlagsMatchThePythonTable(t *testing.T) {
 		}
 		if got := GaiacppFlags(s); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("GaiacppFlags(%s %v) = %v, want %v", c.mode, c.overrides, got, c.want)
+		}
+	}
+}
+
+func TestOnlyAModelAwareEngineChoosesItsOwnTools(t *testing.T) {
+	ram := 8.0
+	setup, err := ResolveHarness("", nil, HarnessHost{RAMGB: &ram, ChatModel: "Gemma-4-E4B-it-GGUF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]bool{"--no-pictures": true, "--no-audio-tools": true, "--no-media": true}
+	legacy, _ := GaiacppFlagsItTakes(setup, known)
+	known[GaiacppDecidedFlag] = true
+	current, _ := GaiacppFlagsItTakes(setup, known)
+	if !slices.Contains(legacy, "--no-pictures") || slices.Contains(current, "--no-pictures") {
+		t.Errorf("expected only the older engine to need --no-pictures, got %v vs %v", legacy, current)
+	}
+}
+
+func TestLegacyMediaFlagsOnlyApplyWhenEquivalent(t *testing.T) {
+	known := map[string]bool{"--no-media": true, "--no-image-generation": true, "--no-audio-generation": true}
+	for _, c := range []struct {
+		off         map[string]any
+		flags, left []string
+	}{
+		{map[string]any{"pictures": false, "media": false}, []string{"--no-media"}, nil},
+		{map[string]any{"pictures": false}, []string{"--no-image-generation"}, nil},
+		{map[string]any{"media": false}, []string{}, []string{"media"}},
+	} {
+		setup, err := ResolveHarness("full", c.off, HarnessHost{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags, left := GaiacppFlagsItTakes(setup, known)
+		if !reflect.DeepEqual(flags, c.flags) || !reflect.DeepEqual(left, c.left) {
+			t.Errorf("off %v: flags %v, left on %v, want %v, %v", c.off, flags, left, c.flags, c.left)
 		}
 	}
 }
@@ -372,8 +413,8 @@ func TestInstalledRAMGBReadsTheOS(t *testing.T) {
 // An automatic Light PC: 16 GB, or up to 32 GB when the chat model is the 2B.
 func TestAutomaticLightResolvesFromRAMAndModel(t *testing.T) {
 	t.Setenv(HarnessRAMEnv, "16")
-	// Pictures and helpers are not named: the agent leaves them out for this model by itself.
-	want := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-full-model-server"}
+	// The agent already leaves out pictures, email and helpers for this model.
+	want := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-audio-tools", "--no-full-model-server"}
 	s, err := HarnessSetupFromConfig([]byte(`{"default_model":"Gemma-4-E4B-it-GGUF"}`), noCloud)
 	if err != nil || s.Mode != "light" || !s.Auto || s.AutoReason != AutoReasonRAM || *s.Host.RAMGB != 16 {
 		t.Fatalf("setup = %+v err=%v", s, err)

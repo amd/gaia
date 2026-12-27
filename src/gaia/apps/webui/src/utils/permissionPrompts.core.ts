@@ -134,6 +134,16 @@ const READING_SCOPE = 'reading files in ';
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
+/** Programs that run any code they are given, allowed for this chat only. */
+const CHAT_COMMAND_SCOPE = /^(?:bash_execute|wait_for_condition):chat:/;
+const CODE_LANGUAGES: Record<string, string> = {
+  python: 'Python', node: 'JavaScript', perl: 'Perl', ruby: 'Ruby', php: 'PHP', rscript: 'R',
+};
+
+/** A shell grant that ends with the chat. */
+export function chatOnlyCommand(scope: string | undefined): boolean {
+  return !!scope && CHAT_COMMAND_SCOPE.test(scope);
+}
 
 /**
  * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
@@ -149,6 +159,12 @@ export function alwaysCommandScopeRef(
   }
   if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
     const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
+    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+  }
+  if (alwaysScope && chatOnlyCommand(alwaysScope)) {
+    const command = alwaysScope.replace(CHAT_COMMAND_SCOPE, '');
+    const language = CODE_LANGUAGES[command];
+    if (language) return ref('prompt.always.code', { language });
     if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
   }
   return null;
@@ -299,6 +315,10 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
 /** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
 export function summarize(n: GaiaNotification): { key: string; text: string } {
   const args = n.toolArgs ?? {};
+  // Native downloads bind approval to both the source and the new local file.
+  if (n.tool === 'download_file' && typeof args.url === 'string' && typeof args.path === 'string') {
+    return { key: 'path', text: args.url + ' → ' + args.path };
+  }
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
   const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
     .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());

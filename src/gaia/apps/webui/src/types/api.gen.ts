@@ -474,6 +474,7 @@ export interface ActiveModelResponse {
   features_changed?: FeaturesChanged | null;
   inference_description?: string | null;
   inference_remote?: boolean | null;
+  is_custom?: boolean;
   is_default: boolean;
   label: string | null;
   lost: LostModel | null;
@@ -987,6 +988,7 @@ export interface ChatFileChange {
   path: string;
   too_large: boolean;
   truncated: boolean;
+  turn_start?: ("restore" | "remove") | null;
   unified: string;
   [k: string]: unknown | undefined;
 }
@@ -1306,7 +1308,7 @@ export interface ConnectorUnavailable {
 export interface ConnectorTestResponse {
   detail: string;
   ok: boolean;
-  reason?: ("timeout" | "disabled") | null;
+  reason?: ("timeout" | "disabled" | "settings_changed") | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -2396,6 +2398,9 @@ export interface InstallRequest {
   version?: string | null;
 }
 export interface InternetRequest {
+  /**
+   * False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   on: boolean;
 }
 /**
@@ -3542,6 +3547,7 @@ export interface ProviderModelEntry {
   npu_problems?: ProviderNpuProblem[] | null;
   placement?: ProviderPlacement | null;
   price: PriceCard | null;
+  provider_missing?: boolean;
   rank: number | null;
   recipe: string | null;
   size_gb: number | null;
@@ -3571,6 +3577,7 @@ export interface ProviderModelsResponse {
   blocked?: boolean | null;
   blocked_reason?: string | null;
   capacity_error?: string | null;
+  capacity_gb?: number | null;
   memory_gb?: number | null;
   memory_source?: string | null;
   models: ProviderModelEntry[];
@@ -3867,12 +3874,21 @@ export interface SessionDetachResponse {
   [k: string]: unknown | undefined;
 }
 /**
- * The folders this chat may touch and whether it may use the internet.
+ * This chat's folder permissions and Internet filter settings.
  */
 export interface SessionEnvironment {
+  /**
+   * Whether GAIA enforces this chat's folder scope.
+   */
   enforced: boolean;
   folders: ScopeEntry[];
+  /**
+   * Saved switch position. False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   internet: boolean;
+  /**
+   * True when GAIA manages the Internet filter for this chat, even when internet is on. False means the agent uses its own network rules. This flag does not guarantee network isolation.
+   */
   internet_enforced: boolean;
   removed: string[];
   session_id: string;
@@ -3991,7 +4007,7 @@ export interface SettingsUpdateRequest {
    */
   agent_mode?: string | null;
   /**
-   * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.
+   * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to an empty string to clear the override. Null leaves it unchanged.
    */
   custom_model?: string | null;
   /**
@@ -4003,7 +4019,7 @@ export interface SettingsUpdateRequest {
    */
   developer_coder_model?: string | null;
   /**
-   * Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
+   * Developer mode lets GAIA work on its own source through its engineering skill and tools. It requires the native GAIA agent, its Python engineering service and a DeepSeek chat model served by Fireworks. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
    */
   developer_mode?: boolean | null;
   /**
@@ -4011,7 +4027,11 @@ export interface SettingsUpdateRequest {
    */
   dynamic_tools?: boolean | null;
   /**
-   * Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
+   * Only clear the override if this exact custom model ID is still set.
+   */
+  expected_custom_model?: string | null;
+  /**
+   * The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
   /**
@@ -4073,6 +4093,10 @@ export interface SetupCatalogEntry {
   skipped: boolean;
   source: string | null;
   support: ("verified" | "untested") | null;
+  /**
+   * Fits the device but leaves other apps less memory than GAIA reserves.
+   */
+  tight?: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4294,6 +4318,10 @@ export interface SetupPlanModel {
   skipped: boolean;
   source: string | null;
   support: ("verified" | "untested") | null;
+  /**
+   * Fits the device but leaves other apps less memory than GAIA reserves.
+   */
+  tight?: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4301,6 +4329,9 @@ export interface SetupPlanModel {
  */
 export interface SetupPlanResponse {
   backends: SetupBackend[];
+  /**
+   * Memory for models after reserving space for other apps, in decimal GB.
+   */
   capacity_gb: number | null;
   catalog: SetupCatalogEntry[];
   chat_model: SetupChatModel;
@@ -4309,6 +4340,7 @@ export interface SetupPlanResponse {
   disk: SetupDisk;
   disk_warning: string | null;
   download_gb: number | null;
+  left_for_apps_gb?: number | null;
   lemonade: SetupLemonade;
   memory_gb: number | null;
   memory_source: string | null;
@@ -4353,6 +4385,9 @@ export interface SetupProblemView {
  */
 export interface SetupRemoveModelResponse {
   backends: SetupBackend[];
+  /**
+   * Memory for models after reserving space for other apps, in decimal GB.
+   */
   capacity_gb: number | null;
   catalog: SetupCatalogEntry[];
   chat_model: SetupChatModel;
@@ -4362,6 +4397,7 @@ export interface SetupRemoveModelResponse {
   disk_warning: string | null;
   download_gb: number | null;
   freed_gb: number;
+  left_for_apps_gb?: number | null;
   lemonade: SetupLemonade;
   memory_gb: number | null;
   memory_source: string | null;
@@ -4735,7 +4771,7 @@ export interface SystemStatus {
   warm_up?: WarmUpStatus | null;
 }
 /**
- * Whether a new chat's first turn will find its prompt already read.
+ * Whether a new chat's local model is ready for its first turn.
  */
 export interface WarmUpStatus {
   cached_tokens?: number | null;
@@ -4833,6 +4869,7 @@ export interface TurnFileChange {
   change: "edited" | "created" | "deleted" | "pending";
   path: string;
   tool: string | null;
+  turn_start?: ("restore" | "remove") | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4855,6 +4892,7 @@ export interface TurnDiff {
  */
 export interface UndoAllResult {
   incomplete: boolean;
+  kept_copies: string[];
   kept_folders: string[];
   removed: string[];
   restored: string[];
@@ -4864,15 +4902,20 @@ export interface UndoAllResult {
 }
 export interface UndoRequest {
   /**
-   * Undo even files changed after the turn, losing those changes.
+   * Undo even files changed after the turn. Those versions are saved.
    */
   force?: boolean;
+  /**
+   * For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.
+   */
+  original_paths?: string[];
 }
 /**
  * What undoing the turn put back, removed, and could not account for.
  */
 export interface UndoResult {
   incomplete: boolean;
+  kept_copies: string[];
   kept_folders: string[];
   removed: string[];
   restored: string[];

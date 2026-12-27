@@ -59,9 +59,9 @@ model, with whether it failed the tests or hasn't been tested.
 
 | Chat model | Not reliable |
 |---|---|
-| Gemma 4 E4B | Failed: pictures, email and calendar. Not tested: helper agents |
-| Qwen3.5 2B | Failed: memory, skills. Not tested: pictures, helper agents, email and calendar |
-| Other small models GAIA lists | Not tested: pictures, helper agents, email and calendar |
+| Gemma 4 E4B | Failed: pictures, email. Not tested: helper agents |
+| Qwen3.5 2B | Failed: memory, skills. Not tested: pictures, helper agents, email |
+| Other small models GAIA lists | Not tested: pictures, helper agents, email |
 
 The sizes, the rows and the records are all in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
@@ -102,16 +102,31 @@ in Settings, with the reason, and `/features` in the terminal app names it.
     ```bash
     gaia config set harness_mode light
     gaia config set harness_mode auto       # also: default, or empty
-    gaia config set harness_parts '{"memory": true}'
+    gaia config set harness_parts '{"memory":true}'
+    ```
+    On Windows, the last command depends on the shell. PowerShell 7.3 or later and
+    Git Bash take it as shown; the other two need the inner quotes escaped:
+
+    ```powershell Windows PowerShell 5.1
+    gaia config set harness_parts '{\"memory\":true}'
+    ```
+    ```bat Command Prompt
+    gaia config set harness_parts "{\"memory\":true}"
     ```
     `harness_parts` holds the parts you switched, relative to the mode in use.
   </Tab>
 </Tabs>
 
-A change applies from the next message, in any chat. GAIA restarts the agent in
-the background and unloads what is no longer needed. It refuses the change
-(409) while a chat is answering or setup is running; let it finish or stop it,
-then try again.
+In the Agent UI, a change applies from the next message in any chat. GAIA
+restarts the agent in the background and unloads what is no longer needed. It
+refuses the change (409) while a chat is answering or setup is running; let it
+finish or stop it, then try again.
+
+In the terminal app, a change restarts the agent, or takes effect after
+`gaia daemon restart` when the GAIA daemon runs it.
+
+A command-line change with `gaia config set` only saves to the config file;
+restart GAIA for the change to take effect.
 
 ## The parts
 
@@ -123,13 +138,12 @@ then try again.
 | Web | Web tools are withheld |
 | Skills | Skills are not listed, suggested or loaded |
 | Pictures | GAIA can't create or edit pictures |
-| Music and speech | Music, sound-effect, read-aloud and transcription tools are withheld (Python agent only) |
-| Email and calendar | Mail and calendar tools are withheld, whatever accounts are connected (Python agent only) |
-| Helper agents | The native agent works alone (native agent only) |
+| Music and speech | GAIA can't create music, sound effects or speech, or transcribe recordings |
+| Email | GAIA can't read a connected mailbox. Reading mail also requires web access and a connected account |
+| Helper agents | GAIA works alone |
 | Full-size model server | A compact model server: one slot, a smaller cache, a 32K window |
 
-A part that one agent doesn't have is marked in Settings. Which parts each mode
-turns on is `modes` in
+The switches for each mode are under `modes` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
 
 ### Image reading
@@ -146,8 +160,7 @@ but GAIA still stops reading images.
 
 ### Document search
 
-Turning it off unloads the search (embedding) model, about 0.8 GB, unless
-Memory still needs it on the Python agent.
+Turning it off disables document search and lets GAIA unload the embedding model, saving about 0.8 GB.
 
 ### Compact model server
 
@@ -162,7 +175,12 @@ About 1.1 GB less.
 by itself, on every turn, `gaiacpp -p` included. It gets launch flags for the other parts
 that are off, and `--all-features` first when you picked the features yourself:
 `--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills`, `--no-pictures`,
-`--max-helpers 0` and `--no-full-model-server`.
+`--no-audio-tools`, `--no-email`, `--max-helpers 0` and `--no-full-model-server`.
+
+For older scripts, `--no-media` still turns off both pictures and audio.
+`--no-image-generation` does the same thing as `--no-pictures`.
+`--no-audio-generation` leaves transcription available.
+The mail tools are read-only and still require a connected account with access.
 
 A gaiacpp older than GAIA does not know the newer flags and would refuse to
 start on them, so GAIA passes only the flags its `--help` lists and logs which
@@ -183,7 +201,6 @@ Settings shows the figure for your chat model and agent.
 In Light the model server takes 2.3 GB when it loads and up to 2.9 GB in a long
 chat, against 4.4 to 4.7 GB in Full. The whole app in Light (window, backend,
 agent and model) stayed under 4.0 GB across a 100-turn test.
-Light also shortens the Python agent's prompt, so each turn has less to read.
 
 If something could not be unloaded, or chat stayed on the normal build, the
 Agent UI says so and the rest of the change still applies.

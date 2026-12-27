@@ -10,6 +10,7 @@ Run by .github/workflows/build_agents.yml on the gaiacpp it just built.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -90,8 +91,8 @@ def chat(world):
     return _new_chat(world)
 
 
-def _call(name: str, **arguments: Any) -> Dict[str, Any]:
-    return {"name": name, "arguments": arguments}
+def _call(tool_name: str, **arguments: Any) -> Dict[str, Any]:
+    return {"name": tool_name, "arguments": arguments}
 
 
 def _turn(world: World, session: str, calls: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -112,11 +113,13 @@ def _turns(world: World, session: str) -> List[Dict[str, Any]]:
     return reply.json()["turns"]
 
 
-def _undo(world: World, session: str, turn: Dict[str, Any], force: bool = False):
+def _undo(
+    world: World, session: str, turn: Dict[str, Any], force: bool = False, **options
+):
     return world.api(
         "POST",
         f"/api/sessions/{session}/changes/{turn['turn_id']}/undo",
-        json={"force": force},
+        json={"force": force, **options},
     )
 
 
@@ -194,6 +197,192 @@ def test_a_shell_delete_and_rename_are_undone(world, chat):
 
 
 @needs_posix_shell
+def test_edit_after_a_script_preserves_the_original_for_undo(world, chat):
+    session, folder = chat
+    path = folder / "sub" / "notes.txt"
+    path.parent.mkdir()
+    path.write_bytes(b"original")
+    (folder / "fix.sh").write_bytes(b"printf formatted > notes.txt")
+    turn = _turn(
+        world,
+        session,
+        [
+            _call("file_write", path=str(path), content="draft"),
+            _call("bash_execute", command="cd sub && sh ../fix.sh"),
+            _call(
+                "file_edit", path=str(path), old_string="formatted", new_string="done"
+            ),
+        ],
+    )
+    assert path.read_bytes() == b"done"
+    assert turn["incomplete"], "a script can have other side effects"
+    assert _undo(world, session, turn).status_code == 200
+    assert path.read_bytes() == b"original"
+
+
+@needs_posix_shell
+@pytest.mark.parametrize(
+    "original", [True, False, None], ids=["original", "reviewed", "remove"]
+)
+def test_undo_after_rereading_a_script_rewrite(world, chat, original):
+    session, folder = chat
+    path = folder / "notes.txt"
+    if original is not None:
+        path.write_bytes(b"original")
+    (folder / "fix.py").write_bytes(
+        b"from pathlib import Path\nname = 'notes' + '.txt'\nPath(name).write_bytes(b'formatted')\n"
+    )
+    turn = _turn(
+        world,
+        session,
+        [
+            _call("file_write", path=str(path), content="draft"),
+            _call(
+                "bash_execute", command=f'"{Path(sys.executable).as_posix()}" fix.py'
+            ),
+            _call("file_read", path=str(path)),
+            _call(
+                "file_edit", path=str(path), old_string="formatted", new_string="done"
+            ),
+        ],
+    )
+    assert path.read_bytes() == b"done"
+    assert turn["incomplete"]
+    (file,) = turn["files"]
+    assert file["turn_start"] == ("remove" if original is None else "restore")
+    if original is False:
+        assert _undo(world, session, turn).status_code == 200
+        assert path.read_bytes() == b"formatted"
+    else:
+        result = _undo(world, session, turn, original_paths=[file["path"]])
+        assert result.status_code == 200, result.text
+        if original is None:
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == b"original"
+
+
+REWRITE = b"import sys\nopen(sys.argv[1], 'wb').write(b'formatted')\n"
+
+
+def _rewritten(folder: Path, name: str, reread: bool = True) -> List[Dict[str, Any]]:
+    """GAIA writes *name*, a script it can't follow rewrites it, GAIA edits it."""
+    path = folder / name
+    (folder / "fix.py").write_bytes(REWRITE)
+    python = Path(sys.executable).as_posix()
+    return [
+        _call("file_write", path=str(path), content="draft"),
+        _call("bash_execute", command=f'"{python}" fix.py {name}'),
+        *([_call("file_read", path=str(path))] if reread else []),
+        _call("file_edit", path=str(path), old_string="formatted", new_string="done"),
+    ]
+
+
+def _undo_all(world: World, session: str, **options):
+    return world.api("POST", f"/api/sessions/{session}/changes/undo", json=options)
+
+
+def _copies(result) -> List[bytes]:
+    return sorted(Path(p).read_bytes() for p in result.json()["kept_copies"])
+
+
+@needs_posix_shell
+@pytest.mark.parametrize("whole_chat", [False, True])
+def test_undo_offers_each_original_and_saves_the_other_versions(
+    world, chat, whole_chat
+):
+    session, folder = chat
+    (folder / "a.txt").write_bytes(b"original")
+    (folder / "b.txt").write_bytes(b"original b")
+    calls = [c for n in ("a.txt", "b.txt", "new.txt") for c in _rewritten(folder, n)]
+    turn = _turn(world, session, calls)
+    changes = world.api("GET", f"/api/sessions/{session}/changes/total").json()
+    offered = {Path(f["path"]).name: f for f in changes["files"]}
+    assert {n: f["turn_start"] for n, f in offered.items()} == {
+        "a.txt": "restore",
+        "b.txt": "restore",
+        "new.txt": "remove",
+    }
+    picked = [offered["a.txt"]["path"], offered["new.txt"]["path"]]
+    if whole_chat:
+        result = _undo_all(world, session, original_paths=picked)
+        again = _undo_all(world, session)
+    else:
+        result = _undo(world, session, turn, original_paths=picked)
+        again = _undo(world, session, turn)
+    assert result.status_code == 200, result.text
+    assert (folder / "a.txt").read_bytes() == b"original"
+    assert (folder / "b.txt").read_bytes() == b"formatted"
+    assert not (folder / "new.txt").exists()
+    assert _copies(result) == [b"formatted", b"formatted", b"original b"]
+    assert again.status_code == 409, again.text
+    assert (folder / "b.txt").read_bytes() == b"formatted"
+
+
+@needs_posix_shell
+def test_undoing_over_a_rewrite_saves_it(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    turn = _turn(world, session, _rewritten(folder, path.name, reread=False))
+    assert _undo(world, session, turn).json()["detail"]["status"] == "conflict"
+    done = _undo(world, session, turn, force=True)
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+@needs_posix_shell
+def test_undo_all_goes_back_past_a_formatter_in_a_later_turn(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    _turn(
+        world,
+        session,
+        [
+            _call("file_read", path=str(path)),
+            _call("file_edit", path=str(path), old_string="original", new_string="one"),
+        ],
+    )
+    _turn(world, session, _rewritten(folder, path.name))
+    changes = world.api("GET", f"/api/sessions/{session}/changes/total").json()
+    (listed,) = changes["files"]
+    assert listed["turn_start"] == "restore"
+    done = _undo_all(world, session, original_paths=[listed["path"]])
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+@needs_posix_shell
+def test_three_turns_undo_all_restores_the_original(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    write, script, *edit = _rewritten(folder, path.name)
+    for calls in ([write], [script], edit):
+        _turn(world, session, calls)
+    done = _undo_all(world, session)
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+def test_undo_all_saves_a_persons_edit_between_two_turns(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    _turn(world, session, [_call("file_write", path=str(path), content="one")])
+    path.write_bytes(b"theirs")
+    read = _call("file_read", path=str(path))
+    _turn(world, session, [read, _call("file_write", path=str(path), content="two")])
+    done = _undo_all(world, session)
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"theirs"]
+
+
+@needs_posix_shell
 def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
     session, folder = chat
     (folder / "a.txt").write_bytes(b"a")
@@ -204,6 +393,48 @@ def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
     )
     assert turn["incomplete"]
     assert [u["kind"] for u in turn["untracked"]] == ["shell"]
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_replacing_a_slide_deck_waits_for_approval(world, chat, allow):
+    from pptx import Presentation
+
+    session, folder = chat
+    path = folder / "existing.pptx"
+    Presentation().save(path)
+    original = path.read_bytes()
+    calls = [
+        _call("load_skill", name="slide-decks"),
+        _call(
+            "run_skill_tool",
+            skill="slide-decks",
+            tool="build_deck",
+            arguments={
+                "outline": {"slides": [{"type": "title", "title": "Project plan"}]},
+                "output_path": str(path),
+            },
+        ),
+    ]
+    said = f"replace-deck-{uuid.uuid4().hex[:8]}"
+    world.play([{"when": said, "tool_calls": calls, "then": "Done."}])
+    cards = []
+
+    def decide(event):
+        if "build_deck" not in json.dumps(event):
+            return True
+        cards.append(event)
+        assert path.read_bytes() == original
+        return allow
+
+    turn = ask_ui(world, said, session=session, decide=decide)
+    assert len(cards) == 1 and path.name in str(cards[0]), turn.events
+    if allow:
+        assert len(Presentation(path).slides) == 1, turn.events
+        (record,) = _turns(world, session)
+        assert record["incomplete"] and record["untracked"], record
+    else:
+        assert path.read_bytes() == original
+        assert not _turns(world, session)
 
 
 def test_two_turns_on_one_file_undo_in_order(world, chat):

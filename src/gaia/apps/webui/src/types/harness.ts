@@ -33,7 +33,7 @@ export interface HarnessView {
     chat_model: string | null;
     /** False when the chat model has no text-only build, so turning Image reading off saves no memory. */
     image_reading_available: boolean;
-    /** The search model Memory and Document search load. */
+    /** Document search loads the search model. Native Memory doesn't use it. */
     embedder_mb: number;
     /** Parts switched away from the mode. */
     overrides: Partial<HarnessParts>;

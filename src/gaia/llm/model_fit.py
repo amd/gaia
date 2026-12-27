@@ -596,10 +596,14 @@ def check_fit(
             if capacity.kept_for_apps_gb
             else ""
         )
+        needed, available = format_gb(need), format_gb(capacity.memory_gb)
+        if needed == available:
+            # Preserve the shortfall when both figures round to the same GB.
+            needed, available = f"{need:.1f}", f"{capacity.memory_gb:.1f}"
         return FitVerdict(
             False,
-            f"needs ~{need:.0f} GB of memory; this PC has "
-            f"{format_gb(capacity.memory_gb)} GB{kept} ({capacity.memory_source})",
+            f"needs ~{needed} GB of memory; this PC has "
+            f"{available} GB{kept} ({capacity.memory_source})",
         )
     if capacity.disk_free_gb is not None and size_gb > capacity.disk_free_gb:
         return FitVerdict(

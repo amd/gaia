@@ -49,7 +49,7 @@ const OPTIONS: Record<SettingsSection, string[]> = {
         'gpu.settingsTitle', 'settings.spend.limit', 'settings.spend.removeLimit', 'settings.spend.allow',
     ],
     features: ['features.mode.auto.name', 'features.mode.${mode}.name', 'features.resetTo', 'features.customize', 'features.part.${part}.name'],
-    images: ['setup.job.vision', 'images.settings.model', 'images.settings.size', 'images.settings.steps', 'images.settings.download', 'images.settings.chooseChatModel'],
+    images: ['setup.job.vision', 'images.settings.model', 'images.settings.size', 'images.settings.steps', 'images.settings.download', 'images.settings.chooseChatModel', 'images.settings.openFeatures'],
     permissions: ['settings.permissions.startIn', 'env.ask', 'env.auto', 'perm.full', 'settings.permissions.turnOn', 'settings.permissions.saved',
         'settings.permissions.remove', 'settings.permissions.removeAll', 'settings.permissions.chats', 'settings.permissions.turnOff',
         'settings.permissions.turnOffAuto', 'settings.permissions.turnOffWorkspace', 'settings.permissions.revoke', 'settings.permissions.revokeAll'],

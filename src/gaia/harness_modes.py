@@ -458,7 +458,9 @@ def resolve(
 FULL = resolve("full", {})
 
 
-def current(model: Optional[str] = None) -> HarnessSetup:
+def current(
+    model: Optional[str] = None, *, cloud: Optional[bool] = None
+) -> HarnessSetup:
     """The parts that run here: what ``~/.gaia/config.json`` asks for, or automatic,
     on *model* (default: the one chat runs)."""
     from gaia.config import GaiaConfig
@@ -477,7 +479,7 @@ def current(model: Optional[str] = None) -> HarnessSetup:
             cfg.harness_parts,
             ram_gb=installed_ram_gb(),
             chat_model=model,
-            cloud=runs_in_the_cloud(cfg.run_mode, model),
+            cloud=runs_in_the_cloud(cfg.run_mode, model) if cloud is None else cloud,
         )
     return setup.for_model(model)
 
@@ -522,12 +524,28 @@ def gaiacpp_flags_it_takes(
     left_on: List[str] = []
     if setup.decided and GAIACPP_DECIDED_FLAG in known:
         flags.append(GAIACPP_DECIDED_FLAG)
+    # Engines predating --all-features cannot adjust the model's tools
+    # themselves. Give them the complete selection for this launch.
+    chosen = _launched_with(setup) if GAIACPP_DECIDED_FLAG in known else setup.parts
+    # Before the split, --no-media also disabled pictures. Only use it
+    # when both switches are off. --no-audio-generation leaves speech on.
+    combined = (
+        not chosen["pictures"]
+        and not chosen["media"]
+        and "--no-media" in known
+        and not {"--no-pictures", "--no-audio-tools"} <= known
+    )
     for part in PARTS:
         wanted = _GAIACPP_FLAGS[part]
-        if _launched_with(setup)[part] or not wanted:
+        if chosen[part] or not wanted:
             continue
-        if wanted[0] in known:
+        if combined and part in ("pictures", "media"):
+            if part == "media":
+                flags.append("--no-media")
+        elif wanted[0] in known:
             flags += wanted
+        elif part == "pictures" and "--no-image-generation" in known:
+            flags.append("--no-image-generation")
         else:
             left_on.append(part)
     return tuple(flags), tuple(left_on)

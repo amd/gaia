@@ -52,6 +52,12 @@ describe('ConnectorGuide', () => {
         }
     });
 
+    it('explains both Google audiences in the same sign-in step', () => {
+        const guide = render(<ConnectorGuide connectorId="google" />);
+        const consent = guide.getByText(/personal Gmail.*External.*test user/i);
+        expect(consent.textContent).toMatch(/Google Workspace.*Internal/);
+    });
+
     it('asks Discord for every bot permission the setup doc lists', () => {
         const doc = readFileSync(join(DOCS, 'discord.mdx'), 'utf8');
         const step = doc.match(/URL Generator\*\*, tick([\s\S]*?)permissions/)?.[1] ?? '';

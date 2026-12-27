@@ -18,9 +18,9 @@ import (
 
 const (
 	lightNoticeNative = "GAIA is running in Light on this PC to save memory: memory, document search, image reading, " +
-		"skills, picture creation and helper agents are off. Type /features full to use everything, or /features to see the parts."
+		"skills, picture creation, audio, email and helper agents are off. Type /features full to use everything, or /features to see the parts."
 	lightNoticePython = "GAIA is running in Light on this PC to save memory: memory, document search, image reading, " +
-		"skills, picture creation, sound creation and email and calendar are off. Type /features full to use everything, or /features to see the parts."
+		"skills, picture creation, audio and email are off. Type /features full to use everything, or /features to see the parts."
 	noticeOpening = "GAIA is running in "
 )
 
@@ -219,7 +219,7 @@ func TestAFeaturesNoticeThatCannotBeCheckedIsSaidInTheTranscript(t *testing.T) {
 	// the switch to gaia, and said there.)
 	orig := featuresNoticeDue
 	t.Cleanup(func() { featuresNoticeDue = orig })
-	featuresNoticeDue = func() (catalog.HarnessSetup, bool, error) {
+	featuresNoticeDue = func(string, bool) (catalog.HarnessSetup, bool, error) {
 		return catalog.HarnessSetup{}, false, errors.New("cannot read ~/.gaia/config.json: permission denied")
 	}
 

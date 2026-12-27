@@ -252,18 +252,30 @@ func TestTheOfferAppearsOnlyBeforeAnyoneChose(t *testing.T) {
 		doc      map[string]any
 		env      string
 		embedded bool
+		running  bool
 		offer    bool
 	}{
 		{name: "fresh machine", offer: true},
 		{name: "chose GAIA's own", doc: map[string]any{"lemonade_mode": "gaia"}},
 		{name: "LEMONADE_BASE_URL set", env: "http://localhost:13305"},
 		{name: "GAIA's own installed", embedded: true},
+		{name: "GAIA's own running without a local distribution", running: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := externalSetup(t, tc.doc)
 			t.Setenv(lemonadeBaseURLEnv, tc.env)
 			if tc.embedded {
 				installEmbedded(t)
+			}
+			if tc.running {
+				dir := filepath.Join(os.Getenv("GAIA_HOME"), "lemonade")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				state := fmt.Sprintf(`{"pid":%d,"port":63207,"api_key":"test"}`, os.Getpid())
+				if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(state), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			detectRunningLemonade = func(context.Context) (lemonade.ProbeResult, bool) {
 				s.detect++
@@ -276,6 +288,9 @@ func TestTheOfferAppearsOnlyBeforeAnyoneChose(t *testing.T) {
 				t.Fatalf("offered=%v, want %v: %+v", got, tc.offer, row)
 			}
 			if !tc.offer {
+				if s.detect != 0 {
+					t.Fatalf("probed an unrelated server %d time(s)", s.detect)
+				}
 				return
 			}
 			if row.State != StateUnknown || row.DeclineFix != FixUseGAIALemonade {

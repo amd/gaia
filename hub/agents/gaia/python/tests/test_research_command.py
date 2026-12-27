@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from gaiapy import research, stdio
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference import research, stdio
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
 from gaia import harness_modes
 from gaia.agents.base.agent import Agent
@@ -454,7 +454,7 @@ def test_several_unread_documents_are_queried_together():
     ],
 )
 def test_small_talk_gets_a_short_reply(request_text, answer, flagged):
-    from gaiapy.agent import _SMALL_TALK_TOO_LONG
+    from gaia_reference.agent import _SMALL_TALK_TOO_LONG
 
     with _agent() as (agent, _seen):
         agent.indexed_files = set()
@@ -535,7 +535,7 @@ def test_no_skill_check_for_a_skill_that_is_not_installed(request_text):
     ],
 )
 def test_simple_arithmetic_is_checked(request_text, answer, wrong):
-    from gaiapy.agent import _wrong_arithmetic
+    from gaia_reference.agent import _wrong_arithmetic
 
     assert bool(_wrong_arithmetic(request_text, answer)) is wrong
 
@@ -670,7 +670,7 @@ def test_a_question_that_names_a_document_must_read_it():
 
 
 def test_hints_keep_an_earlier_next_step_and_skip_text_results():
-    from gaiapy.chat_agent import _with_next_step
+    from gaia_reference.chat_agent import _with_next_step
 
     assert _with_next_step("not a git repository", "Run it again.") == (
         "not a git repository"

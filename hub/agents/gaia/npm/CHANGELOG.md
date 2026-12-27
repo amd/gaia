@@ -8,25 +8,51 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **Automatic goes by chat model and PC, not memory alone.** One table maps the
-  model, where it runs and the PC's RAM to Light, Balanced or Full. Qwen4 and cloud
-  models get Full on any PC; Gemma 4 E4B and Qwen3.5 get less. Before, Features
-  said everything was on while those small models had no pictures, helper agents or
-  email. A part that is off now says why, in Features and in the reply, and
-  switching the chat model says what changed. A size or part you pick is respected,
-  with a warning when the model hasn't passed GAIA's tests for it.
-- **Pictures, Music and speech, and Email and calendar are separate parts.** They
-  replace "Pictures and sound". A saved `media: false` now turns off only music
-  and speech. Pictures and email are off in Light and Balanced.
-- **`gaiacpp --all-features`** leaves nothing out because of the chat model.
-  `--no-pictures` turns pictures off.
+- Automatic now chooses Light, Balanced or Full using the chat model, where it runs
+  and installed memory. The Agent UI and terminal share these settings. The
+  `pictures`, `media` (audio) and `email` switches work independently.
+- Remove `--feature-tier` and unset `GAIA_FEATURE_TIER` before starting GAIA.
+  Choose a size in Features or use `gaiacpp --all-features` to override the
+  model's defaults. Explicitly disabled tools stay off.
 
-### Removed
+## [0.4.0]
 
-- **`feature_tier`, `GAIA_FEATURE_TIER` and the Developer screen's Tools for small
-  models.** A saved `feature_tier` is ignored. Unset `GAIA_FEATURE_TIER` and
-  remove `--feature-tier` before starting the agent. Pick a size under Features
-  or run `gaiacpp --all-features` to offer every part.
+Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
+
+### Changed
+
+- **Internet setting.** The API reference now explains that `internet_off`
+  filters recognised online tool calls. Scripts can still use the network.
+- **One native engine.** Chat, terminal and Python sessions now run on
+  `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
+  Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
+  package is a compatibility wrapper.
+- **Direct native HTTP.** `gaia serve` launches the native sidecar.
+  `--sidecar-dir` requests the wrapper around that same engine. The current
+  native contract reports `apiVersion: "2.27"`. Check `/version` capabilities
+  before opting into one-shot flags, workspace grants or complete history.
+- **Intel Mac release target.** Native locks now include
+  `gaiacpp-darwin-x64` on releases that supply it, first built for GAIA 0.28.3.
+  Use a release that contains the asset or set `GAIA_GAIACPP_PATH` to a local
+  build.
+- **Skill tools ask as themselves.** A tool of a skill that ships with GAIA is
+  confirmed under its own name (`action: "send-email/send_now"`) with the text or
+  details it prepared, and one that only reads isn't confirmed at all. A skill the
+  user installed is still confirmed as `run_skill_tool`.
+- **`gaia fetch` installs the native agent for terminal sessions.** Its JSON
+  reports `gaiacpp`, with `kept` when an installed binary was left in place.
+  Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
+  `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
+  `fetchGaiacpp` and `ConfigError`.
+- A failed `gaiacpp` turn now includes `final.provider_error` when an online
+  model reports 404, 403 or 429 inside its stream. Clients can mark the exact
+  unavailable model while keeping the explanation in `answer`.
+
+### Fixed
+
+- **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
+  stopped mid-reply, the text stayed on screen but the next turn was told only that the
+  reply failed, so the model said it had never written it.
 
 ## [0.3.15]
 

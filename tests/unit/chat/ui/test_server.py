@@ -1485,7 +1485,7 @@ class TestDeveloperModeSetting:
         data = client.put("/api/settings", json={"developer_mode": True}).json()
         assert data["developer_mode_blocked_by"] == ""
 
-    def test_the_native_agent_is_what_stops_it(self, client, stopped):
+    def test_the_native_agent_supports_the_developer_model(self, client, stopped):
         from gaia.config import GaiaConfig
 
         GaiaConfig.save_keys(
@@ -1496,7 +1496,7 @@ class TestDeveloperModeSetting:
             }
         )
         data = client.get("/api/settings").json()
-        assert data["developer_mode_blocked_by"] == "harness"
+        assert data["developer_mode_blocked_by"] == ""
 
     def test_the_environment_locks_the_switch(self, client, stopped, monkeypatch):
         monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
@@ -2343,6 +2343,19 @@ class TestExportEndpoint:
         assert "Later-GGUF" not in content
         assert "**Assistant (Old-GGUF):**\n\nA1" in content
         assert "**Assistant (New-GGUF):**\n\nA2" in content
+
+    def test_export_keeps_distinct_cloud_namespaces(self, client, db):
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        for name in ("alpha/Maverick", "beta/Maverick", "alpha/Maverick"):
+            db.add_message(sid, "user", "Question")
+            db.add_message(
+                sid, "assistant", "Answer", inference_stats={"model": f"amd.{name}"}
+            )
+
+        content = client.get(f"/api/sessions/{sid}/export").json()["content"]
+        assert "*Models: alpha/Maverick, beta/Maverick*" in content
+        assert content.count("**Assistant (alpha/Maverick):**") == 2
+        assert content.count("**Assistant (beta/Maverick):**") == 1
 
     def test_export_single_recorded_model_is_singular(self, client, db):
         sid = client.post("/api/sessions", json={}).json()["id"]

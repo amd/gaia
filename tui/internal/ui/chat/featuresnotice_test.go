@@ -23,14 +23,14 @@ func TestFeaturesNoticeListsThePartsThatAreOff(t *testing.T) {
 		want      string
 	}{
 		{"light", nil, catalog.PythonAgentChoice,
-			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills, picture creation, sound creation and email and calendar are off."},
+			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills, picture creation, audio and email are off."},
 		{"light", nil, catalog.NativeAgentBinary,
-			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills, picture creation and helper agents are off."},
+			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills, picture creation, audio, email and helper agents are off."},
 		{"balanced", nil, catalog.PythonAgentChoice,
-			"GAIA is running in Balanced on this PC to save memory: picture creation, sound creation and email and calendar are off."},
+			"GAIA is running in Balanced on this PC to save memory: picture creation, audio and email are off."},
 		{"balanced", nil, catalog.NativeAgentBinary,
-			"GAIA is running in Balanced on this PC to save memory: picture creation and helper agents are off."},
-		{"balanced", map[string]any{"web": false, "helpers": true, "pictures": true}, catalog.NativeAgentBinary,
+			"GAIA is running in Balanced on this PC to save memory: picture creation, audio, email and helper agents are off."},
+		{"balanced", map[string]any{"web": false, "helpers": true, "pictures": true, "media": true, "email": true}, catalog.NativeAgentBinary,
 			"GAIA is running in Balanced on this PC to save memory: web lookups are off."},
 		{"balanced", map[string]any{"media": true, "helpers": true, "pictures": true, "email": true}, catalog.PythonAgentChoice,
 			"GAIA is running in Balanced on this PC to save memory."},
@@ -64,8 +64,8 @@ func TestWithFeaturesNoticeUsesTheSessionsAgent(t *testing.T) {
 		m          ChatModel
 		has, lacks string
 	}{
-		{nativeChat(t), "helper agents", "sound creation"},
-		{hostedGaiaModel(t), "sound creation", "helper agents"},
+		{nativeChat(t), "audio, email and helper agents", "model server"},
+		{hostedGaiaModel(t), "audio and email", "helper agents"},
 	} {
 		before := len(c.m.messages)
 		got := c.m.WithFeaturesNotice(setup).messages

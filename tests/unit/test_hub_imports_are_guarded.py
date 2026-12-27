@@ -39,6 +39,11 @@ def _imported_hub_packages(source: str) -> set[str]:
 def _guarded(package: str, test_file: Path) -> bool:
     # importorskip, a skipif on find_spec, or an ImportError handler all count.
     name = re.escape(package)
+    if package == "gaia_reference":
+        # This checkout-only regression package lives beside gaiapy. The root
+        # conftest adds their shared source root whenever gaiapy is installed.
+        # Guarding the reference alone does not guard the shipped wrapper.
+        name = f"(?:{name}|gaiapy)"
     pattern = re.compile(
         rf"importorskip\(\s*['\"]{name}['\".]"
         rf"|find_spec\(\s*['\"]{name}['\"]"
@@ -72,3 +77,14 @@ def test_the_guard_catches_an_unguarded_import():
         "gaiapy"
     }
     assert _imported_hub_packages("from . import gaiapy\n") == set()
+
+
+def test_checkout_reference_requires_its_own_guard_or_the_wrapper(tmp_path):
+    source = tmp_path / "test_reference.py"
+    source.write_text("import gaia_reference\n", encoding="utf-8")
+    assert not _guarded("gaia_reference", source)
+    source.write_text('pytest.importorskip("gaiapy")\n', encoding="utf-8")
+    assert _guarded("gaia_reference", source)
+    source.write_text('pytest.importorskip("gaia_reference.stdio")\n', encoding="utf-8")
+    assert _guarded("gaia_reference", source)
+    assert not _guarded("gaiapy", source)

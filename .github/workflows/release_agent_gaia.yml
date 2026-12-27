@@ -133,10 +133,9 @@
 #   to the exact filename — RENAMING THIS FILE BREAKS THE npm PUBLISH.
 #
 # Not carried over from the retired email-agent release workflow (deliberate):
-#   * the `verify-darwin-x64-compat` leg. darwin-x64 is built on macos-26-intel,
-#     the newest Intel image, which can raise the frozen binary's minimum macOS.
-#     The email agent had a macos-15-intel smoke leg to catch that. Add the same here if
-#     Intel-Mac backward-compat becomes a real support burden; today darwin-x64
+#   * the `verify-darwin-x64-compat` leg. darwin-x64 is built on macos-15-intel,
+#     GitHub's oldest Intel image, so no older one is left to smoke-test it on.
+#     Revisit if Intel-Mac backward-compat becomes a real support burden; today darwin-x64
 #     is best-effort and its absence/breakage fails loudly at install.
 #   * the whole-package zip (removed from the email release — exceeded the edge
 #     upload limit).
@@ -295,6 +294,41 @@ jobs:
             --lock "${PKG_DIR}/binaries.lock.json" > pins.env
           cat pins.env
           cat pins.env >> "$GITHUB_OUTPUT"
+
+      - name: Verify the minimum core wheel contains the native Python client
+        shell: bash
+        env:
+          PUBLISHED_CORE: ${{ steps.tui.outputs.gaiacpp_version }}
+        run: |
+          set -euo pipefail
+          floor="$(python -c 'import os, yaml; print(yaml.safe_load(open(os.environ["MANIFEST"]))["min_gaia_version"])')"
+          target="$(mktemp -d)"
+          # A final requires the matching flagship first. When this commit
+          # introduces the minimum core, verify the exact wheel built here.
+          # Never substitute local sources for a failed published download.
+          current="$(python -c 'import runpy; print(runpy.run_path("src/gaia/version.py")["__version__"])')"
+          if [[ "$current" == "$floor" && "$PUBLISHED_CORE" != "$floor" &&
+                "$(printf '%s\n' "$PUBLISHED_CORE" "$floor" | sort -V | head -n1)" == "$PUBLISHED_CORE" ]]; then
+            echo "::notice::The flagship precedes core $floor. Verifying the wheel from this checkout."
+            core=.
+          else
+            core="amd-gaia==$floor"
+          fi
+          python -m pip install --only-binary=amd-gaia --target "$target" "$core" "$PY_DIR"
+          test -d "$target/amd_gaia-$floor.dist-info"
+          if [[ ! -f "$target/gaia/gaiacpp_client/__init__.py" ]]; then
+            echo "::error::amd-gaia $floor lacks gaia.gaiacpp_client. Publish a compatible core and update the Hub and Python dependency floors before releasing gaiapy."
+            exit 1
+          fi
+
+          # Exclude the checkout and runner site-packages, including editable installs.
+          python -I -S - "$target" <<'PY'
+          import sys
+          sys.path.insert(0, sys.argv[1])
+          from gaia.gaiacpp_client import Session
+          from gaiapy import Session as ClientSession
+          assert ClientSession is Session
+          PY
 
       # `npm ci` (used by both the test gate and the publish job) requires a
       # committed lockfile — a release must install exactly the resolved
@@ -720,6 +754,8 @@ jobs:
 
   gaiacpp:
     name: Verify gaiacpp ${{ needs.version.outputs.gaiacpp_version }}
+    outputs:
+      intel: ${{ steps.metas.outputs.intel }}
     runs-on: ubuntu-latest
     needs: [version]
     steps:
@@ -731,10 +767,18 @@ jobs:
           python-version: '3.12'
 
       - name: Fetch + verify the release's gaiacpp binaries
+        id: metas
         shell: bash
         env:
           GAIACPP_VERSION: ${{ needs.version.outputs.gaiacpp_version }}
-        run: python "${PACKAGING}/release_pins.py" gaiacpp-metas --version "${GAIACPP_VERSION}" --out staging
+        run: |
+          set -euo pipefail
+          python "${PACKAGING}/release_pins.py" gaiacpp-metas --version "${GAIACPP_VERSION}" --out staging
+          if [[ -f staging/gaiacpp-darwin-x64.meta.json ]]; then
+            echo "intel=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "intel=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload gaiacpp metas
         uses: actions/upload-artifact@v7
@@ -821,6 +865,12 @@ jobs:
         with:
           node-version: '>=26.15.1 <27'
 
+      - name: Download the matching native engine from the freeze job
+        uses: actions/download-artifact@v8
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: test-engine
+
       - name: Download the linux-x64 sidecar
         uses: actions/download-artifact@v8
         with:
@@ -839,11 +889,12 @@ jobs:
 
       - name: Drive the frozen sidecar through the launcher
         env:
+          GAIA_GAIACPP_PATH: ${{ github.workspace }}/test-engine/gaiacpp
           GAIA_REAL_SIDECAR_BINARY: ${{ github.workspace }}/frozen-sidecar/gaia-agent-linux-x64
         run: |
           set -euo pipefail
           # Artifact downloads do not carry the executable bit.
-          chmod +x "$GAIA_REAL_SIDECAR_BINARY"
+          chmod +x "$GAIA_REAL_SIDECAR_BINARY" "$GAIA_GAIACPP_PATH"
           npm run test:real-sidecar
 
   # ── Stage 5: publish to the hub + npm (single atomic step) ──────────
@@ -1002,6 +1053,8 @@ jobs:
           path: artifacts/gaiacpp
 
       - name: Collect binaries + assert required platforms present
+        env:
+          INTEL_PIN: ${{ needs.gaiacpp.outputs.intel }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1042,10 +1095,17 @@ jobs:
           # Every lock entry is built from a meta, so a missing meta silently
           # drops that platform. The tui and gaiacpp metas come from their verify
           # jobs, not from a build here.
+          # Only the previous core can lack Intel. Losing a verified Intel
+          # meta in artifact transfer must fail like any other required pin.
+          case "$INTEL_PIN" in
+            true) intel=(gaiacpp-darwin-x64) ;;
+            false) intel=() ;;
+            *) echo "::error::The verification job did not report Intel support"; exit 1 ;;
+          esac
           for m in sidecar-win32-x64 sidecar-darwin-arm64 sidecar-linux-x64 \
                    tui-win32-x64 tui-win32-arm64 tui-darwin-arm64 \
                    tui-darwin-x64 tui-linux-x64 tui-linux-arm64 \
-                   gaiacpp-win32-x64 gaiacpp-darwin-arm64 gaiacpp-linux-x64; do
+                   gaiacpp-win32-x64 gaiacpp-darwin-arm64 gaiacpp-linux-x64 "${intel[@]}"; do
             if [ ! -f "metas/${m}.meta.json" ]; then
               echo "::error::missing artifact meta metas/${m}.meta.json — binaries.lock.json would ship without an entry for it. Re-run the job that produces it (freeze for sidecar-*, the verify jobs for tui-* and gaiacpp-*)."
               exit 1

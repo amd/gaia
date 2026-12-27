@@ -314,6 +314,23 @@ func (c *Client) ServerInfo(ctx context.Context) (ServerInfo, error) {
 	return describeServer(base, port, health, sys, GaiaChatModel()), nil
 }
 
+// HarnessSetup uses the same config snapshot for the model and its provider.
+// The caller may already hold the config lock while saving a feature.
+func HarnessSetup(raw []byte, model string, useClaude bool) (catalog.HarnessSetup, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return catalog.HarnessSetupForLaunch(nil, IsProviderCloudID, model, useClaude)
+	}
+	ids, last, err := providerRecords(raw)
+	if err != nil {
+		return catalog.HarnessSetup{}, err
+	}
+	isCloud := func(id string) bool {
+		provider, upstream, _ := strings.Cut(id, ".")
+		return IsProviderCloudID(id) || (upstream != "" && addedCloudID(id, provider, ids, last))
+	}
+	return catalog.HarnessSetupForLaunch(raw, isCloud, model, useClaude)
+}
+
 // LocalChatModel is GaiaChatModel when that is a model Lemonade runs on this
 // PC, else "": never a cloud, gateway, hybrid or Claude id. What a local-only
 // launch (gaiacpp) starts on, so a small PC gets the model setup chose for it.

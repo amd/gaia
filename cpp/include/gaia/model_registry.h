@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -122,25 +123,28 @@ GAIA_API const std::map<std::string, std::vector<std::string>>& partTools();
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
 
-/// Tools a skill can require that only the Python agent (gaiapy) has: audio, speech, music,
-/// the live browser and the mailbox. gaiacpp has nothing to run them with.
-GAIA_API const std::vector<std::string>& fullFeaturedOnlyTools();
+using ToolAvailable = std::function<bool(const std::string&)>;
 
 /// Why gaiacpp can't run a skill that requires `toolsRequired`, as the model is to tell the
 /// user, or "" when it can. `imageModelSet` gives a model that isn't offered pictures the
 /// image tools back, as the agent does.
 GAIA_API std::string skillUnavailableReason(const std::string& skillName,
                                             const std::vector<std::string>& toolsRequired,
+                                            const std::string& modelId, bool picturesLimited,
+                                            bool imageModelSet, const ToolAvailable& available = {});
+
+/// Apply the model's defaults when there is no session to query.
+GAIA_API std::string skillUnavailableReason(const std::string& skillName,
+                                            const std::vector<std::string>& toolsRequired,
                                             const std::string& modelId, bool imageModelSet);
 
-/// The system-prompt block naming what the user may ask for that gaiacpp can't do: the
-/// Full-featured-only features on any model, and `notOffered`, the parts this model isn't
-/// offered. Omit available speech, mail and browser tools from the list.
-/// `picturesOff` and `helpersOff` turn those parts off for every model.
+/// Describe the tools missing from this session and any parts left out for its model.
 GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId,
                                                const std::vector<std::string>& notOffered,
-                                               bool canTranscribe = false, bool hasMailTools = false,
-                                               bool picturesOff = false, bool helpersOff = false,
-                                               bool hasBrowserPane = false);
+                                               const ToolAvailable& available, bool picturesOff, bool helpersOff);
+
+/// For clients that only specify whether a compact prompt includes picture tools.
+GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
+                                               bool imageModelSet, const ToolAvailable& available);
 
 } // namespace gaia

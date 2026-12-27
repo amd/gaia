@@ -1,6 +1,21 @@
 {
   "releases": [
     {
+      "version": "0.28.3",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.3",
+      "new": [
+        "One agent across clients",
+        "Native sessions from Python",
+        "The line under an answer says what GAIA did for you"
+      ],
+      "fixed": [
+        "Compatible installs",
+        "Equations in Word files are read",
+        "Cleared results no longer keep a digest on long reading jobs"
+      ],
+      "more": 7
+    },
+    {
       "version": "0.28.2",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.2",
       "new": [
@@ -148,23 +163,6 @@
         "When the model server fails, the chat says so within seconds"
       ],
       "more": 55
-    },
-    {
-      "version": "0.25.3",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.3",
-      "new": [
-        "Add any GGUF chat model from Hugging Face by pasting its link",
-        "Run the GAIA agent once from a script or CI job",
-        "Search chats by anything said in them",
-        "Run now on a scheduled task",
-        "Index .epub books"
-      ],
-      "fixed": [
-        "Agents on AMD LLM Gateway models run their tool calls",
-        "The GAIA agent in the Agent UI sees the tool calls it made on earlier turns",
-        "A local model keeps its context window after another model evicts it"
-      ],
-      "more": 18
     }
   ]
 }

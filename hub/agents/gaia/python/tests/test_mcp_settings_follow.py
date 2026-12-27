@@ -72,7 +72,7 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def chat(home):
     """An open chat in the sidecar's session registry, with the toy server on."""
-    from gaiapy import session_registry as sr
+    from gaia_reference import session_registry as sr
 
     from gaia.connectors.activations import activate_agent
 
@@ -161,8 +161,8 @@ def toy_in_catalog(monkeypatch, tmp_path):
 
 def _build_as(way, home):
     """Build the flagship the way each front end does."""
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-    from gaiapy.session_registry import build_session_agent
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.session_registry import build_session_agent
 
     if way == "agent-ui":
         return build_session_agent(allowed_paths=[home.work])
@@ -182,7 +182,7 @@ def test_a_catalog_server_not_active_for_gaia_offers_no_tools(
     home, toy_in_catalog, way
 ):
     """Every way of building the flagship honours activation, as Settings shows it."""
-    from gaiapy.session_registry import close_agent
+    from gaia_reference.session_registry import close_agent
 
     home.set()  # connected, never activated for GAIA
     agent = _build_as(way, home)
@@ -196,7 +196,7 @@ def test_a_catalog_server_not_active_for_gaia_offers_no_tools(
 @pytest.mark.parametrize("way", WAYS)
 def test_a_server_the_user_added_reaches_gaia_without_activation(home, way):
     """A server in mcp_servers.json from before the upgrade keeps working (#8668)."""
-    from gaiapy.session_registry import close_agent
+    from gaia_reference.session_registry import close_agent
 
     home.set()  # the user's own entry; the ledger has never heard of it
     agent = _build_as(way, home)
@@ -209,7 +209,7 @@ def test_a_server_the_user_added_reaches_gaia_without_activation(home, way):
 
 @pytest.mark.parametrize("way", WAYS)
 def test_a_user_added_server_turned_off_for_gaia_offers_no_tools(home, way):
-    from gaiapy.session_registry import close_agent
+    from gaia_reference.session_registry import close_agent
 
     from gaia.connectors.api import activate, deactivate
 
@@ -231,7 +231,7 @@ def test_a_user_added_server_turned_off_for_gaia_offers_no_tools(home, way):
 
 def test_turning_a_user_added_server_off_reaches_an_open_chat(home):
     """The off switch in Settings takes effect on the chat's next message."""
-    from gaiapy import session_registry as sr
+    from gaia_reference import session_registry as sr
 
     from gaia.connectors.api import deactivate
 
@@ -258,7 +258,7 @@ def test_turning_a_user_added_server_off_reaches_an_open_chat(home):
 
 def test_a_new_agent_does_not_inherit_another_agents_mcp_tools(home):
     """MCP tools sit in a process-wide registry; an agent offers only its own."""
-    from gaiapy.session_registry import build_session_agent, close_agent
+    from gaia_reference.session_registry import build_session_agent, close_agent
 
     from gaia.connectors.activations import activate_agent
 
@@ -298,7 +298,7 @@ def test_a_rebuilt_chat_keeps_what_the_user_set_in_it(chat, home, tmp_path):
 def test_a_document_taken_off_after_a_rebuild_is_refused(chat, home, tmp_path):
     """The rebuilt agent knows which documents were attached, so a removed one
     loses its grant on the turn it is removed."""
-    from gaiapy import server
+    from gaia_reference import server
 
     first, _ = chat()
     doc = tmp_path / "notes.txt"
@@ -336,9 +336,9 @@ def test_a_withheld_path_stays_refused_after_a_rebuild(chat, home, tmp_path):
 
 def test_a_terminal_ui_chat_follows_a_connector_change(home, tmp_path):
     """The TUI keeps one agent per session; it is rebuilt with its transcript."""
-    from gaiapy import stdio
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-    from gaiapy.session_registry import close_agent
+    from gaia_reference import stdio
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.session_registry import close_agent
 
     from gaia.agents.base.history import SessionHistory
     from gaia.connectors.activations import activate_agent
@@ -373,9 +373,9 @@ def test_the_sidecar_query_route_follows_a_connector_change(home, monkeypatch):
     import uuid
 
     from fastapi.testclient import TestClient
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
 
     from gaia.connectors.activations import activate_agent
 
@@ -430,9 +430,9 @@ def test_a_terminal_ui_rebuild_keeps_a_hybrid_session_hybrid(
     """The routed turn's model is not the session's: a hybrid chat stays hybrid."""
     from types import SimpleNamespace
 
-    import gaiapy.agent as agent_mod
-    import gaiapy.session_registry as sr
-    from gaiapy import stdio
+    import gaia_reference.agent as agent_mod
+    import gaia_reference.session_registry as sr
+    from gaia_reference import stdio
 
     built = {}
 

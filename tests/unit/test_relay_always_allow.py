@@ -141,6 +141,9 @@ class TestRelayOffersAlways:
             "share_engineering_context",
             "append_engineering_context",
             "approve_engineering_code",
+            "start_gaia_fix",
+            "open_engineering_app",
+            "revoke_engineering_context",
             "capture_skill",
         ],
     )
@@ -420,9 +423,9 @@ def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
     pytest.importorskip("gaiapy")
     import requests
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 

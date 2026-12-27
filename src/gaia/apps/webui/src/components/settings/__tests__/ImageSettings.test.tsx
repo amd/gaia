@@ -7,7 +7,6 @@ import { ImageSettings } from '../ImageSettings';
 import { ApiError, downloadModel, getSetupPlan } from '../../../services/api';
 import { QWEN_READS, plan } from '../../setup/__tests__/fixtures';
 import * as api from '../../../services/imageApi';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { useModelStore } from '../../../stores/modelStore';
 
@@ -44,7 +43,6 @@ const text = (el: Element) => (el.textContent ?? '').replace(/[⁦⁩]/g, '');
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ settingsSection: null });
     mockedApi.getImageSettings.mockResolvedValue(SETTINGS);
     mockedApi.updateImageSettings.mockImplementation(async (change) => ({ ...SETTINGS, ...change }));
@@ -76,17 +74,28 @@ describe('ImageSettings', () => {
         await waitFor(() => expect(mockedApi.updateImageSettings).toHaveBeenCalledWith({ model: 'SDXL-Turbo' }));
     });
 
-    it('says when the chat model will not create images, and leads to the fix', async () => {
+    it('explains when Automatic leaves Pictures off for the chat model and offers both ways to change it', async () => {
         mockedApi.getImageSettings.mockResolvedValue({
             ...SETTINGS, chat_model: 'Gemma-4-E4B-it-GGUF', chat_model_creates_images: false,
         });
         useModelStore.setState({ names: { 'Gemma-4-E4B-it-GGUF': 'Gemma 4 E4B' } });
         render(<ImageSettings />);
         const notice = (await screen.findByRole('status')).textContent;
-        expect(notice).toContain('Gemma 4 E4B');
+        expect(notice).toContain('Automatic leaves Pictures off for Gemma 4 E4B.');
         expect(notice).not.toContain('Gemma-4-E4B-it-GGUF');
+        fireEvent.click(screen.getByRole('button', { name: 'Open Features' }));
+        expect(useChatStore.getState().settingsSection).toBe('features');
         fireEvent.click(screen.getByRole('button', { name: 'Choose a chat model' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
+    it('directs a disabled Pictures setting to Features without blaming the chat model', async () => {
+        mockedApi.getImageSettings.mockResolvedValue({ ...SETTINGS, pictures_turned_off: true });
+        render(<ImageSettings />);
+        expect(await screen.findByRole('status')).toHaveTextContent('Pictures are turned off');
+        expect(screen.queryByRole('button', { name: 'Choose a chat model' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Open Features' }));
+        expect(useChatStore.getState().settingsSection).toBe('features');
     });
 
     it('says when the saved model is gone instead of showing another as chosen', async () => {
@@ -126,7 +135,6 @@ describe('ImageSettings', () => {
 
     it('loads image settings and keeps the image reader on Fast and light (gaiacpp)', async () => {
         vi.mocked(getSetupPlan).mockResolvedValueOnce(plan([{ ...QWEN_READS, planned: true, downloaded: true }]));
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
         expect(await screen.findByLabelText('Model')).toBeTruthy();
         expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();

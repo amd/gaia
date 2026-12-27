@@ -33,7 +33,7 @@ from gaia.daemon.sidecars.errors import (
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
 )
-from gaia.harnesses import PYTHON_HARNESS, Harness, harness
+from gaia.harnesses import Harness, harness
 from gaia.llm.failure_record import RECORD_ID_RE, record_note
 
 #: The last output the agent left before it died: the log tail a daemon start
@@ -76,7 +76,7 @@ def _agent_ran(detail: str) -> bool:
 
 
 def _chosen_program(agent_id: str) -> Optional[Harness]:
-    """The flagship's program when it isn't the full-featured Python one; else ``None``.
+    """The selected engine for the flagship, or ``None`` for a different agent.
 
     A terminal's pin wins over the saved choice, as it does when the daemon starts it.
     """
@@ -90,14 +90,13 @@ def _chosen_program(agent_id: str) -> Optional[Harness]:
     except SidecarError:
         # The start failure itself names the unreadable pin; this only names a program.
         pinned = None
-    name = pinned or fetch.saved_flagship()
-    return None if name == PYTHON_HARNESS else harness(name)
+    return harness(pinned or fetch.saved_flagship())
 
 
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
-    "GAIA is set to use an agent program this version of GAIA can't run. "
-    "Choose another in Settings › Models, then send your message again."
+    "This version of GAIA can't run the selected agent. "
+    "Set flagship_agent to gaiacpp in your GAIA config.json file, then send your message again."
 )
 
 #: What to tell the user when the agent can't start for a reason of GAIA's own,
@@ -273,7 +272,7 @@ class RelayProfile:
     #: healthy). Shown through :meth:`start_failed_text`, which adds the log folder.
     start_failed_message: str = ""
     #: :attr:`start_failed_message` when the agent program is not the Python
-    #: one; ``{program}`` is its name, ``{alternative}`` the Python agent's.
+    #: one; ``{program}`` is its name.
     program_start_failed_message: str = ""
 
     def stream_ended_text(self) -> str:
@@ -319,12 +318,7 @@ class RelayProfile:
         program = _chosen_program(self.agent_id)
         if program is None or not self.program_start_failed_message:
             return self.start_failed_message
-        python = harness(PYTHON_HARNESS)
-        if python is None:
-            raise RuntimeError(f"{PYTHON_HARNESS!r} is missing from gaia.harnesses")
-        return self.program_start_failed_message.format(
-            program=program.label, alternative=python.label
-        )
+        return self.program_start_failed_message.format(program=program.label)
 
     def _with_log_folder(self, message: str, always: bool = False) -> str:
         # Resolved per call so it names the real folder under the current GAIA home.
@@ -357,7 +351,9 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "download_file",
         "install_skill",
         "install_cli",
+        "sign_in_cli",
         "remove_skill",
+        "run_skill_tool",
         "capture_skill",
         "remember_skill_lesson",
         "add_watch_directory",
@@ -368,13 +364,30 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "clear_code_index",
         "index_document",
         "index_directory",
+        "generate_3d_model",
         "generate_image",
+        "edit_image",
+        "upscale_image",
         "generate_music",
+        "text_to_speech",
+        "dictate_document",
+        "transcribe_media",
+        "refine_transcript",
+        "analyze_transcript",
+        "export_transcript",
+        "browser_login",
         "browser_click",
         "browser_type",
         "browser_upload",
         "generate_sound_effect",
         "write_clipboard",
+        "share_engineering_context",
+        "append_engineering_context",
+        "approve_engineering_code",
+        "open_engineering_app",
+        "revoke_engineering_context",
+        "start_gaia_fix",
+        "notify_desktop",
         "bookmark",
     }
 )
@@ -453,6 +466,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "unload_skill": "Unloading skill",
     "skill_status": "Checking skills",
     "capture_skill": "Saving skill",
+    "run_skill_tool": "Running skill tool",
     "remember_skill_lesson": "Remembering a lesson",
     "check_cli_setup": "Checking a CLI's setup",
     "install_cli": "Installing a CLI",
@@ -466,7 +480,10 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "analyze_transcript": "Analyzing transcript",
     "export_transcript": "Exporting transcript",
     "take_screenshot": "Taking screenshot",
+    "generate_3d_model": "Creating a 3D model",
     "generate_image": "Generating image",
+    "edit_image": "Editing image",
+    "upscale_image": "Upscaling image",
     "generate_music": "Generating music",
     "generate_sound_effect": "Generating sound effect",
     "list_audio_generation_models": "Listing audio models",
@@ -477,6 +494,14 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "text_to_speech": "Speaking",
     "dictate_document": "Dictating",
     "list_windows": "Listing windows",
+    "share_engineering_context": "Sharing an engineering snapshot",
+    "append_engineering_context": "Sharing an update with the coding app",
+    "approve_engineering_code": "Approving code changes in a worktree",
+    "open_engineering_app": "Opening the coding app",
+    "revoke_engineering_context": "Revoking access to the snapshot",
+    "start_gaia_fix": "Starting a GAIA fix",
+    "engineering_status": "Checking the engineering handoff",
+    "gaia_fix_status": "Checking the GAIA fix",
     "notify_desktop": "Sending a notification",
     "read_clipboard": "Reading clipboard",
     "write_clipboard": "Writing clipboard",
@@ -529,7 +554,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {alternative} in Settings › Models."
+        "it still fails, update or reinstall GAIA."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "

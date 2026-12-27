@@ -54,8 +54,8 @@ var featureParts = map[string]featurePart{
 	"web":               {title: "Look things up on the web", what: "Searches the web and reads pages.", short: "web lookups", plural: true},
 	"skills":            {title: "Skills", what: "Follows installed step-by-step skills for tasks like research and reports.", short: "skills", plural: true},
 	"pictures":          {title: "Create pictures", what: "Makes images from a description.", short: "picture creation"},
-	"media":             {title: "Create music and speech", what: "Makes music, sound effects and read-aloud audio, and transcribes recordings.", short: "sound creation"},
-	"email":             {title: "Email and calendar", what: "Reads connected mail and calendars.", short: "email and calendar"},
+	"media":             {title: "Music and speech", what: "Makes music, sound effects and read-aloud audio, and transcribes recordings.", short: "audio"},
+	"email":             {title: "Email", what: "Reads email only. Turn on Web and grant GAIA access to your mail connector.", short: "email"},
 	"helpers":           {title: "Helper agents", what: "Hands side tasks to helper agents that work at the same time.", short: "helper agents", plural: true},
 	"full_model_server": {title: "Full-size model server"},
 }

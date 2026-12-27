@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SetupPlan } from '../../../types';
 import { JobModels } from '../JobModels';
 import { initialSelection, pendingDownloads, savedImage, type Selection } from '../selection';
@@ -14,7 +14,7 @@ let current: Selection;
 function Harness({ plan: p }: { plan: SetupPlan }) {
     const [sel, setSel] = useState<Selection>(initialSelection(p));
     current = sel;
-    return <JobModels plan={p} selection={sel} onSelection={setSel} />;
+    return <JobModels plan={p} selection={sel} onSelection={setSel} onRecheck={vi.fn()} />;
 }
 
 const REAL = () => plan([QWEN_READS, GEMMA_CHAT, EMBED, GPT_OSS, WHISPER, KOKORO, SDXL]);
@@ -42,11 +42,21 @@ describe('models by job: the document model row', () => {
 });
 
 describe('models by job: support labels', () => {
-    it('marks verified models and explains the label', () => {
+    it('shows one recommendation per job and keeps Verified only on the other rows', () => {
         render(<Harness plan={REAL()} />);
-        expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).toHaveTextContent('Verified');
-        expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).toHaveTextContent('Recommended for this PC');
-        expect(screen.getByText("Verified models are tested by GAIA on PCs like this one.")).toBeInTheDocument();
+        const recommended = chat(/Qwen3\.6-35B-A3B/).closest('li')!;
+        const other = chat(/Gemma-4-E4B-it/);
+        expect(job('Chat').getByText('Recommended for this PC').closest('li')).toBe(recommended);
+        expect(recommended).not.toHaveTextContent('Verified');
+        expect(screen.queryByText(/Verified models are tested/)).toBeNull();
+        expect(job('Documents and memory').getByText('Recommended for this PC').closest('li')).not.toHaveTextContent('Verified');
+
+        fireEvent.click(other);
+        expect(other).toBeChecked();
+        expect(other.closest('li')).toHaveClass('is-ticked');
+        expect(other.closest('li')).toHaveTextContent('Verified');
+        expect(recommended).not.toHaveClass('is-ticked');
+        expect(job('Chat').getByText('Recommended for this PC').closest('li')).toBe(recommended);
     });
 
     it('keeps untested models behind a closed disclosure, under a warning, and warns again once one is picked', () => {
@@ -61,7 +71,9 @@ describe('models by job: support labels', () => {
         expect(screen.getByText(/Untested models are used at your own risk/)).toBeInTheDocument();
         expect(screen.queryByText(/we haven't tested it/)).not.toBeInTheDocument();
         fireEvent.click(chat(/My own model/));
-        expect(screen.getByRole('note')).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
+        const warning = screen.getByRole('note');
+        expect(warning).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
+        expect(warning).toAppearBefore(screen.getByRole('switch', { name: 'Experimental backends' }));
     });
 
     it('tags an untested model on an untested backend once, as Untested backend', () => {
@@ -82,9 +94,8 @@ describe('models by job: support labels', () => {
         expect(row).not.toHaveTextContent('Verified');
         expect(row).not.toHaveTextContent('Recommended for this PC');
         expect(within(row).getByRole('note')).toHaveTextContent('Experimental: may crash. If chat stops, switch to Qwen4 35B A3B.');
-        // The model setup picked keeps its own Verified tag and no warning.
         const pick = chat(/Qwen3\.6-35B-A3B/).closest('li')!;
-        expect(pick).toHaveTextContent('Verified');
+        expect(pick).toHaveTextContent('Recommended for this PC');
         expect(pick).not.toHaveTextContent('Experimental');
     });
 
@@ -149,6 +160,7 @@ describe('models by job: reading images', () => {
         expect(screen.getByText("gpt-oss 20B can't read images, so we picked a model for that job.")).toBeInTheDocument();
         expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
         expect(vision(/Gemma-4-E4B-it/).closest('li')).toHaveTextContent('Recommended for this PC');
+        expect(vision(/Gemma-4-E4B-it/).closest('li')).not.toHaveTextContent('Verified');
         expect(pending(p)).toEqual(expect.arrayContaining([GPT_OSS.id, GEMMA.id]));
         expect(fact('Reading images')).toHaveTextContent(GEMMA.name);
     });
@@ -248,7 +260,11 @@ describe('models by job: reading images', () => {
     it('shows Use the chat model as the choice while it is', () => {
         render(<Harness plan={REAL()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Choose a different model for images' }));
-        expect(vision(/Use the chat model/)).toBeChecked();
+        const useChat = vision(/Use the chat model/);
+        expect(useChat).toBeChecked();
+        expect(useChat.closest('li')).toHaveClass('is-ticked');
+        fireEvent.click(vision(/Gemma-4-E4B-it/));
+        expect(useChat.closest('li')).not.toHaveClass('is-ticked');
     });
 });
 
@@ -279,7 +295,7 @@ describe('models by job: documents and extras', () => {
         expect(screen.getByRole('checkbox', { name: /Speech to text/ }).closest('li')).toHaveTextContent('1.6 GB');
     });
 
-    it('greys out image creation under a compact chat model, says why, and unticks it', () => {
+    it('explains a model default for Pictures and clears an earlier download choice', () => {
         const p = REAL();
         render(<Harness plan={p} />);
         const images = screen.getByRole('checkbox', { name: /Creating images/ });
@@ -289,8 +305,8 @@ describe('models by job: documents and extras', () => {
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         expect(images).toBeDisabled();
         expect(images).not.toBeChecked();
-        expect(images.closest('li')).toHaveTextContent("Gemma-4-E4B-it doesn't have this feature yet. Choose a larger chat model to use it.");
-        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
+        expect(images.closest('li')).toHaveTextContent('Automatic leaves Pictures off for Gemma-4-E4B-it. You can turn them on in Features after setup.');
+        expect(fact('Creating images')).toHaveTextContent('Off by default with this chat model');
         expect(pending(p)).not.toContain(SDXL.id);
     });
 
@@ -338,26 +354,25 @@ describe('models by job: documents and extras', () => {
         expect(savedImage(p, current)).toBe(SDXL.id);
     });
 
-    it('greys out the server image models under a compact chat model', () => {
+    it('greys out the server image models when the new chat model defaults to Pictures off', () => {
         const noise = optional({ id: 'TheNoise-Model', name: 'TheNoise Model', roles: ['image_creation'], downloaded: true, size_gb: 0, image_choice: true });
         render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, SDXL, noise])} />);
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         expect(job('Creating images').getByRole('radio', { name: /TheNoise Model/ })).toBeDisabled();
-        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
+        expect(fact('Creating images')).toHaveTextContent('Off by default with this chat model');
     });
 
-    it('offers image creation again once a full chat model is picked', () => {
+    it('offers image creation again once a chat model that enables it is picked', () => {
         render(<Harness plan={REAL()} />);
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         fireEvent.click(chat(/Qwen3\.6-35B-A3B/));
         expect(screen.getByRole('checkbox', { name: /Creating images/ })).toBeEnabled();
     });
 
-    // Product bug: a compact chat model with the image model on disk keeps it ticked, so the summary says On.
-    it('says image creation is unavailable when a compact model starts with the image model on disk', () => {
+    it('shows the model default even with the image model already on disk', () => {
         const compact = { ...GEMMA_CHAT, planned: true, selected: true, recommended: true };
         render(<Harness plan={plan([compact, EMBED, { ...SDXL, downloaded: true, size_gb: 0 }])} />);
-        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
+        expect(fact('Creating images')).toHaveTextContent('Off by default with this chat model');
     });
 });
 

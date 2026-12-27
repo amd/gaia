@@ -58,3 +58,22 @@ def test_undispatched_command_exits_nonzero(monkeypatch, capsys):
         cli.main()
     assert exc.value.code == 1
     assert "usage:" in capsys.readouterr().err
+
+
+def _groups(parser, path=()):
+    """Every command that only groups subcommands, as an argv."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            if path:
+                yield path
+            for name, child in action.choices.items():
+                yield from _groups(child, (*path, name))
+
+
+@pytest.mark.parametrize("argv", sorted(set(_groups(cli.build_parser()))), ids=" ".join)
+def test_a_command_group_without_its_subcommand_exits_nonzero(argv, monkeypatch):
+    """`gaia memory && next-step` ran next-step having done nothing (#3307)."""
+    monkeypatch.setattr(sys, "argv", ["gaia", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code not in (0, None)

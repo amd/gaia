@@ -296,10 +296,43 @@ def test_gaiacpp_flags_for_light():
         "--no-vision",
         "--no-skills",
         "--no-pictures",
+        "--no-audio-tools",
+        "--no-email",
         "--max-helpers",
         "0",
         "--no-full-model-server",
     )
+
+
+@pytest.mark.parametrize(
+    "disabled,known,expected,left_on",
+    [
+        (("pictures", "media"), {"--no-media"}, ("--no-media",), ()),
+        (("pictures",), {"--no-image-generation"}, ("--no-image-generation",), ()),
+        (("pictures",), {"--no-media"}, (), ("pictures",)),
+        (("media",), {"--no-media", "--no-audio-generation"}, (), ("media",)),
+        (
+            ("pictures", "media"),
+            {"--no-media", "--no-pictures", "--no-audio-tools"},
+            ("--no-pictures", "--no-audio-tools"),
+            (),
+        ),
+    ],
+)
+def test_older_media_flags_only_apply_when_equivalent(
+    disabled, known, expected, left_on
+):
+    setup = hm.resolve("full", dict.fromkeys(disabled, False))
+    assert hm.gaiacpp_flags_it_takes(setup, frozenset(known)) == (expected, left_on)
+
+
+def test_only_a_model_aware_engine_can_choose_its_own_tools():
+    setup = hm.resolve(None, {}, ram_gb=8, chat_model=GEMMA)
+    known = frozenset({"--no-media", "--no-pictures", "--no-audio-tools"})
+    legacy, _ = hm.gaiacpp_flags_it_takes(setup, known)
+    current, _ = hm.gaiacpp_flags_it_takes(setup, known | {hm.GAIACPP_DECIDED_FLAG})
+    assert "--no-pictures" in legacy
+    assert "--no-pictures" not in current
 
 
 def test_gaiacpp_flags_follow_overrides():
@@ -379,10 +412,35 @@ def test_a_bad_mode_in_the_file_is_a_load_error_naming_the_file(cfg_path):
     assert str(cfg_path) in str(e.value)
 
 
-def test_bad_json_parts_say_how_to_write_them(cfg_path):
+def _bad_parts_error(monkeypatch, platform, value):
+    monkeypatch.setattr("gaia.config.sys.platform", platform)
     with pytest.raises(GaiaConfigError) as e:
-        GaiaConfig.save_keys({"harness_parts": "web=false"}, cfg_path)
-    assert '{"web": false}' in str(e.value)
+        GaiaConfig().set("harness_parts", value)
+    return str(e.value)
+
+
+def test_bad_json_parts_say_how_to_write_them(monkeypatch):
+    said = _bad_parts_error(monkeypatch, "linux", "web=false")
+    assert """'{"web":false}'""" in said
+    assert "\\" not in said and "PowerShell" not in said
+
+
+# What gaia receives when PowerShell 5.1 and cmd.exe are given the bash quoting.
+@pytest.mark.parametrize("received", ["{web:false}", "'{web:false}'"])
+def test_bad_json_parts_on_windows_show_each_shells_quoting(monkeypatch, received):
+    said = _bad_parts_error(monkeypatch, "win32", received)
+    assert r"""'{\"web\":false}' in Windows PowerShell""" in said
+    assert r""""{\"web\":false}" in Command Prompt""" in said
+    assert """'{"web":false}' in PowerShell 7.3+ and Git Bash""" in said
+
+
+@pytest.mark.parametrize("doc", ["guides/features.mdx", "reference/cli.mdx"])
+def test_the_docs_show_the_windows_quoting(doc):
+    text = (_ROOT / "docs" / doc).read_text(encoding="utf-8")
+    # A space would make cmd.exe split the bash form before gaia can explain it.
+    assert """harness_parts '{"memory":true}'""" in text
+    assert r"""'{\"memory\":true}'""" in text
+    assert r'"{\"memory\":true}"' in text
 
 
 def test_the_saved_chat_model_follows_image_reading(cfg_path, monkeypatch):

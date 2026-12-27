@@ -26,13 +26,13 @@ function toQuery(params: Record<string, unknown>): string {
 
 export type MemoryAgent = 'gaiapy' | 'gaiacpp';
 
-/** What the selected agent can do with the memory both agents share. */
+/** Capabilities reported by the memory store. */
 export interface MemoryStoreSupports {
-    /** Background goals run on Full-featured only. */
+    /** The native agent supports goals. Older backends may not. */
     goals: boolean;
 }
 
-/** The selected agent; both read and write the one memory the endpoints below serve. */
+/** The agent name includes the legacy alias for compatibility with older backends. */
 export interface MemoryStore {
     agent: MemoryAgent;
     supports: MemoryStoreSupports;
@@ -154,8 +154,8 @@ export interface ForgottenCopy {
     due_at?: string | null;
 }
 
-export function deleteKnowledge(id: string) {
-    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`);
+export function deleteKnowledge(id: string, options?: { keepalive?: boolean }) {
+    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`, undefined, undefined, undefined, options?.keepalive);
 }
 
 // ── Entities & Contexts ─────────────────────────────────────────────────────
@@ -477,6 +477,6 @@ export function retryGoal(goalId: string) {
     return apiFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/retry`);
 }
 
-export function deleteGoal(goalId: string) {
-    return apiFetch<void>('DELETE', `/goals/${encodeURIComponent(goalId)}`);
+export function deleteGoal(goalId: string, options?: { keepalive?: boolean }) {
+    return apiFetch<void>('DELETE', `/goals/${encodeURIComponent(goalId)}`, undefined, undefined, undefined, options?.keepalive);
 }

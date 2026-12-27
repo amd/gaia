@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gaia/types.h"
+#include "gaia/web_tools.h"
 
 namespace gaia {
 
@@ -25,12 +26,28 @@ struct SidecarOptions {
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
     // Off for every chat; a request can't turn them back on.
     bool noMemory = false;
+    WebRequestLimits webLimits;
     bool noWeb = false;
     bool noSkills = false;
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
+    size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
+    size_t chunkSize = 500;
+    std::optional<size_t> chunkOverlap;
+    size_t maxChunks = 0;  // No additional ceiling on document retrieval.
+    std::string embeddingModel;  // optional override for local document search
     bool noDocuments = false;  // no document or code search, and no embedding model
-    bool allFeatures = false;  // the user chose the features: leave nothing out for the model
-    bool noPictures = false;   // no generate_image or list_sd_models
+    bool allFeatures = false;
+    bool noEmail = false;
+    bool noAudioTools = false;
+    bool noBrowser = false;
+    bool noFileTools = false;
+    bool noScratchpad = false;
+    bool noStepList = false;
+    bool noImageGeneration = false;
+    bool enable3dTools = false;
+    bool noAudioGeneration = false;
+    bool noMedia = false;
+    std::string transcribeModel, imageModel;
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
     // What --native-tools asked for, for every chat's every turn. Empty keeps the
@@ -53,6 +70,7 @@ struct SidecarOptions {
     // GAIA_AUTO_APPROVE_TOOLS: gated tools run unasked in every chat, as on the Python agent.
     // A run's own skip_permissions or full access, which go further, still decide for that run.
     bool preApproveTools = false;
+    bool enableImageEditing = false;
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

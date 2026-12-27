@@ -204,9 +204,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
             const recovered = !lost && (r?.status === 'restored' || r?.status === 'none') && !r.message
                 && get().restoreNotice?.ok === false;
             const dismissed = r?.status !== 'restored' && !!r?.message && r.message === dismissedRestore;
+            // A model change in another window must not inherit this pick's notice.
+            const previous = get().active;
             set({
                 active,
                 error: null,
+                featuresChanged: previous?.provider === active.provider && sameModelId(previous.model, active.model)
+                    ? get().featuresChanged : null,
                 ...(r?.moved_from && r.moved_to && !sawRetiredMove({ from: r.moved_from, to: r.moved_to }) ? { retiredMove: { from: r.moved_from, to: r.moved_to } } : {}),
                 ...(lost ? (lost.message === dismissedRestore ? {} : { restoreNotice: { ok: false, message: lost.message, lost } })
                     : r && r.status !== 'none' && r.message && !dismissed

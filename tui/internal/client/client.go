@@ -116,11 +116,10 @@ const (
 	// PermissionDeny refuses this call. The run continues — the agent sees a
 	// denied tool result and can choose something else.
 	PermissionDeny PermissionDecision = "deny"
-	// PermissionAlways runs this call and stops asking for the same TOOL for
-	// the rest of the session, whatever arguments later calls carry. That is
-	// the scope the agent actually records
-	// (OutputHandler.session_approved_tools); any UI offering this must say so.
+	// PermissionAlways grants the prompt's always_scope for this session.
 	PermissionAlways PermissionDecision = "always"
+	// PermissionAlwaysChanges grants the HTTP prompt's changes_scope instead.
+	PermissionAlwaysChanges PermissionDecision = "always_changes"
 	// PermissionTimeout refuses this call because nobody answered in time. The
 	// agent reports it as a timeout, never as the user saying no.
 	PermissionTimeout PermissionDecision = "timeout"

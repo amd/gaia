@@ -42,6 +42,8 @@ class Context:
     folder_name: str
     #: The chat works in GAIA's own documents folder, not a project of the user's.
     gaia_folder: bool = False
+    web: bool = True
+    memory: bool = True
 
 
 def _documents(ctx: Context) -> Optional[Card]:
@@ -67,7 +69,9 @@ def _inbox(ctx: Context) -> Optional[Card]:
     )
 
 
-def _research(_ctx: Context) -> Card:
+def _research(ctx: Context) -> Optional[Card]:
+    if not ctx.web:
+        return None
     return Card(
         "research-report",
         "Research a topic",
@@ -100,7 +104,7 @@ def _summarize(_ctx: Context) -> Card:
 
 def _check_in(ctx: Context) -> Optional[Card]:
     # Without its skill, "Let's check in." is a greeting, not a task.
-    if "check-in" not in ctx.skills:
+    if not ctx.memory or "check-in" not in ctx.skills:
         return None
     return Card(
         "check-in",
@@ -185,14 +189,22 @@ def _mail_connected() -> bool:
 def start_screen(db, skills: List[Dict[str, Any]], choosable: bool) -> Dict[str, Any]:
     """The cards and working folder for a new chat; *skills* is ``/api/skills``."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia import harness_modes
 
     folder = working_folder(choosable)
+    setup = harness_modes.current()
+    web = setup.on("web")
+    documents = db.list_documents() if setup.on("document_search") else []
     ctx = Context(
-        skills=frozenset(s["name"] for s in skills),
-        indexed_documents=sum(
-            1 for d in db.list_documents() if d.get("indexing_status") == "complete"
+        skills=(
+            frozenset(s["name"] for s in skills) if setup.on("skills") else frozenset()
         ),
-        mail_connected=_mail_connected(),
+        indexed_documents=sum(
+            1 for d in documents if d.get("indexing_status") == "complete"
+        ),
+        mail_connected=web and setup.on("email") and _mail_connected(),
+        web=web,
+        memory=setup.on("memory"),
         folder_name=folder["name"],
         gaia_folder=folder["gaia_folder"],
     )

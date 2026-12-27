@@ -6,7 +6,6 @@ import { X } from 'lucide-react';
 import * as api from '../services/api';
 import { ref } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
-import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
 import { syncModelAfterSettingChange, useModelStore } from '../stores/modelStore';
 import { harnessSaveErrorText } from '../utils/harnessErrors';
@@ -96,11 +95,12 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
         void load();
     }, [ready, load]);
 
-    const shown = view?.notice === true;
-    // The message box names the mode too, from this one read.
-    useEffect(() => {
-        if (view) useActiveAgentStore.getState().setMode(view.mode);
-    }, [view]);
+    // The switch notice describes the new choice. Dismissing it must not bring
+    // back the launch offer to keep an earlier model's settings.
+    const changed = useModelStore((s) => s.featuresChanged);
+    const [superseded, setSuperseded] = useState(false);
+    useEffect(() => { if (changed) setSuperseded(true); }, [changed]);
+    const shown = !superseded && !changed && view?.notice === true;
 
     // A change made in Settings clears the notice on the server.
     const settingsWasOpen = useRef(settingsOpen);

@@ -107,7 +107,7 @@ def test_a_large_pc_with_qwen4_runs_everything(client):
     assert "Qwen4" in body["chat_model"] and body["image_reading_available"] is False
     assert body["overrides"] == {} and body["saved_mb"] == 0
     assert body["part_ids"] == list(hm.PARTS)
-    assert body["harness"] == "gaiapy"
+    assert body["harness"] == "gaiacpp"
     assert body["mode_saved_mb"]["light"] > body["mode_saved_mb"]["balanced"] > 0
 
 
@@ -629,6 +629,36 @@ def test_an_older_gaiacpp_gets_only_the_flags_it_knows(
     assert argv[5:] == ["--no-memory", "--no-skills", "--max-helpers", "0"]
     assert "document_search, image_reading" in caplog.text
     assert "gaia init" in caplog.text
+
+
+def test_native_probes_never_receive_listener_or_model_credentials(
+    tmp_path, monkeypatch
+):
+    import os
+    import subprocess
+
+    binary = tmp_path / "gaiacpp"
+    binary.touch()
+    secrets = {
+        "GAIA_API_KEY": "listener-only",
+        "LEMONADE_API_KEY": "model-only",
+        "FIREWORKS_API_KEY": "cloud-only",
+        "ANTHROPIC_API_KEY": "claude-only",
+        "GAIA_GAIA_SIDECAR_TOKEN": "sidecar-only",
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+
+    def probe(argv, *, env, **kwargs):
+        assert not secrets.keys() & env.keys()
+        assert not set(secrets.values()).intersection(argv)
+        output = {"--help": "--stdio", "--version": "gaiacpp 0.26.1"}[argv[1]]
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert fetch.native_flagship_flags(binary) == {"--stdio"}
+    assert fetch.native_flagship_stamp(binary) == "0.26.1"
+    assert all(os.environ[name] == value for name, value in secrets.items())
 
 
 def test_help_flags_are_read_from_the_binary_once(tmp_path, monkeypatch):

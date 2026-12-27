@@ -585,6 +585,12 @@ func ResolveHarness(mode string, overrides map[string]any, host HarnessHost) (Ha
 // PC's installed RAM and the document's chat model, which runs in the cloud
 // when run_mode says so or isCloud says its id is a cloud one.
 func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (HarnessSetup, error) {
+	return HarnessSetupForLaunch(raw, isCloud, "", false)
+}
+
+// HarnessSetupForLaunch applies the explicit chat target before looking up
+// Automatic. A local --model must not inherit a previous cloud session.
+func HarnessSetupForLaunch(raw []byte, isCloud func(string) bool, model string, useClaude bool) (HarnessSetup, error) {
 	var doc struct {
 		Mode    json.RawMessage `json:"harness_mode"`
 		Parts   json.RawMessage `json:"harness_parts"`
@@ -619,6 +625,9 @@ func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (Harnes
 	var last, runMode string
 	_ = json.Unmarshal(doc.Last, &last)
 	_ = json.Unmarshal(doc.RunMode, &runMode)
+	if model != "" {
+		last, runMode = model, ""
+	}
 	if last == "" {
 		last = host.ChatModel
 	}
@@ -626,7 +635,7 @@ func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (Harnes
 		last = DefaultChatModel
 	}
 	host.ChatModel = last
-	host.Cloud = runMode == cloudRunMode || isCloud(last) || strings.HasPrefix(last, "claude-")
+	host.Cloud = useClaude || runMode == cloudRunMode || isCloud(last) || strings.HasPrefix(last, "claude-")
 	ram, err := InstalledRAMGB()
 	// A chosen mode needs no RAM figure: it only feeds the recommendation.
 	if err != nil && mode == "" {
@@ -702,13 +711,28 @@ func GaiacppFlagsItTakes(setup HarnessSetup, known map[string]bool) (flags, left
 		flags = append(flags, GaiacppDecidedFlag)
 	}
 	chosen := setup.LaunchParts()
+	if !known[GaiacppDecidedFlag] {
+		// Older engines do not adjust their own tools when the model changes.
+		chosen = setup.Parts
+	}
+	// Older engines combine pictures and audio in --no-media. Their
+	// --no-audio-generation keeps speech on, so it cannot stand in for audio.
+	combined := !chosen["pictures"] && !chosen["media"] && known["--no-media"] &&
+		(!known["--no-pictures"] || !known["--no-audio-tools"])
 	for _, p := range harnessModes.parts {
 		if chosen[p.ID] || len(p.GaiacppFlagsWhenOff) == 0 {
 			continue
 		}
-		if known[p.GaiacppFlagsWhenOff[0]] {
+		switch {
+		case combined && p.ID == "pictures":
+			continue
+		case combined && p.ID == "media":
+			flags = append(flags, "--no-media")
+		case known[p.GaiacppFlagsWhenOff[0]]:
 			flags = append(flags, p.GaiacppFlagsWhenOff...)
-		} else {
+		case p.ID == "pictures" && known["--no-image-generation"]:
+			flags = append(flags, "--no-image-generation")
+		default:
 			leftOn = append(leftOn, p.ID)
 		}
 	}

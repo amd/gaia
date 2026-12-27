@@ -67,7 +67,7 @@ def _harness_catalog() -> "tuple[bool, str]":
         DEFAULT_HARNESS,
         HARNESSES,
         NATIVE_DEFAULT_PLATFORMS,
-        PYTHON_HARNESS,
+        default_harness,
     )
 
     expected = {
@@ -75,7 +75,7 @@ def _harness_catalog() -> "tuple[bool, str]":
         "default": {
             "harness": DEFAULT_HARNESS,
             "native_platforms": list(NATIVE_DEFAULT_PLATFORMS),
-            "elsewhere": PYTHON_HARNESS,
+            "elsewhere": default_harness("other"),
         },
     }
     committed = json.loads(TUI_HARNESSES.read_text(encoding="utf-8"))

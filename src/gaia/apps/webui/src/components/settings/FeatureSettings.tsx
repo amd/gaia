@@ -59,7 +59,7 @@ function modelNote(view: HarnessView, part: HarnessPartId, t: Translate): string
     const reason = why ? ` ${t(`features.unreliable.${why}`, { model })}` : '';
     if (view.parts[part]) return why ? t('features.unreliable', { model }) + reason : null;
     if (!view.auto || part in view.overrides) return null;
-    return view.model_off.includes(part) ? t('features.notOffered.all', { model }) + reason : t('features.offForMemory');
+    return view.model_off.includes(part) ? t('features.offForModel', { model }) + reason : t('features.offForMemory');
 }
 
 function Saving({ prefix, mb }: { prefix: string; mb: number }) {
@@ -100,28 +100,42 @@ export function FeatureSettings() {
     const [saving, setSaving] = useState(false);
     const [pending, setPending] = useState<Pending | null>(null);
     const inFlight = useRef(false);
+    // An earlier model's read (including a busy poll) must not replace its successor.
+    const latest = useRef(0);
 
-    const load = useCallback(async () => {
-        setLoadError(null);
+    const load = useCallback(async (poll = false) => {
+        const request = ++latest.current;
+        if (!poll) setLoadError(null);
         try {
-            setView(await api.getHarness());
+            const next = await api.getHarness();
+            if (request === latest.current) setView(next);
         } catch (err) {
-            setLoadError(requestErrorText(err));
+            if (request !== latest.current) return;
+            if (poll) log.ui.warn('Could not re-read Features while a chat answers', err);
+            else setLoadError(requestErrorText(err));
         }
     }, []);
     // What is on follows the chat model, which can change while this is open.
     const activeModel = useModelStore((s) => s.active?.model ?? null);
-    useEffect(() => { void load(); }, [load, activeModel]);
+    useEffect(() => {
+        setView(null);
+        setSaveError(null);
+        void load();
+    }, [load, activeModel]);
 
     // The server says busy only as of the last read: ask again until the chat finishes.
     const busy = view?.busy === true;
     useEffect(() => {
         if (!busy) return undefined;
-        const timer = setInterval(() => {
-            api.getHarness().then(setView, (err) => log.ui.warn('Could not re-read Features while a chat answers', err));
+        let polling = false;
+        const timer = setInterval(async () => {
+            if (polling) return;
+            polling = true;
+            await load(true);
+            polling = false;
         }, BUSY_POLL_MS);
         return () => clearInterval(timer);
-    }, [busy]);
+    }, [busy, load, activeModel]);
 
     const save = async (at: 'modes' | 'parts', body: HarnessUpdate, shown: Pending) => {
         if (inFlight.current) return;
@@ -130,9 +144,15 @@ export function FeatureSettings() {
         setPending(shown);
         setSaveError(null);
         const modelBefore = useModelStore.getState().active?.model ?? null;
+        const request = ++latest.current;
         try {
             const next = await api.updateHarness(body);
-            setView(next);
+            if (request === latest.current) {
+                setView(next);
+                useModelStore.getState().dismissFeaturesChanged();
+            } else {
+                await load();
+            }
             if (next.chat_model_changed) void syncModelAfterSettingChange(modelBefore);
         } catch (err) {
             setSaveError({ at, text: harnessSaveErrorText(err, t) });
@@ -180,13 +200,11 @@ export function FeatureSettings() {
     // What Automatic resolves to before the server says: the mode it would pick.
     const shownMode = pendingMode && pendingMode !== 'auto' ? pendingMode : pendingMode === 'auto' && !view.auto ? view.recommended : view.mode;
     const spinner = <Loader2 size={13} className="spin" aria-hidden="true" />;
-    // On Full-featured, Memory keeps the search model loaded while it is on;
-    // Fast and light searches documents by words and needs no search model.
-    const docsOffFrees = view.harness !== 'gaiacpp' && !view.parts.memory;
+    // Native memory uses no embedder. Document search can release it independently.
+    const docsOffFrees = view.harness === 'gaiacpp' || !view.parts.memory;
 
     const partWhat = (part: HarnessPartId): string => {
         if (part === 'image_reading' && noTextBuild) return t('features.part.image_reading.whatNoTextBuild');
-        if (part === 'document_search' && view.harness === 'gaiacpp') return t('features.part.document_search.whatWords');
         return t(`features.part.${part}.what`);
     };
 

@@ -30,7 +30,7 @@ export interface ImageSettings {
     /** false when the saved model is no longer on this Lemonade. */
     model_available: boolean;
     chat_model: string;
-    /** false when the chat model is too small to be offered image creation. */
+    /** False when Automatic leaves Pictures off for the selected chat model. */
     chat_model_creates_images: boolean;
     /** Pictures are off under Settings › Abilities › Features, whatever the chat model. */
     pictures_turned_off: boolean;

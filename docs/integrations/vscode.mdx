@@ -109,6 +109,7 @@ Follow these steps in order:
 
 <Steps>
   <Step title="Start the GAIA API Server">
+    Install the matching native engine once with `gaia agent-program download`, then start the server.
     ```bash
     gaia api start
     ```
@@ -225,7 +226,7 @@ VSCode language model provider.
     **Symptoms**: Model picker doesn't show GAIA models
 
     **Solutions**:
-    - The picker should list `gaia`. If it is empty, check that the `gaia-agent-gaia` package is installed — the server logs the import error it hit
+    - The picker should list `gaia`. If the API reports a missing or incompatible engine, run `gaia agent-program download` and restart the API server.
     - Check the model server is up: `gaia daemon status`. If no daemon is running, `gaia daemon start`
     - The API server needs to be running before selecting models
     - Check the GAIA output channel for error messages (View > Output > GAIA)
@@ -547,7 +548,7 @@ When making changes to the extension:
 | **Port** | None | 8080 |
 | **Exposes** | GAIA's tools | Agents as "models" |
 | **Model Picker** | ❌ No; VS Code's model calls the tools | ✅ Yes |
-| **What runs** | One 11 to 19 MB binary, about 10 MB of memory while idle | `gaia api start` from a source install of GAIA |
+| **What runs** | One 11 to 19 MB binary, about 10 MB of memory while idle | `gaia api start` with a matching gaiacpp engine |
 | **Setup** | One `.vscode/mcp.json` entry | Install extension, start the API server |
 | **Best For** | Agent mode with local tools | Language model provider workflow |
 

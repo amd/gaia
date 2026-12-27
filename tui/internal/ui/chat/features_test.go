@@ -74,8 +74,8 @@ func TestFeaturesListsTheModeAndEveryPart(t *testing.T) {
 	for _, want := range []string{
 		"Features: Light (customized). Recommended: Balanced because the chat model is Gemma 4 E4B\n",
 		"Remember things across chats", "Search documents by meaning", "Look things up on the web",
-		"Create pictures", "Create music and speech", "Email and calendar", "Helper agents", "Full-size model server (full_model_server)",
-		"0.8 GB embedder", "Not used by the Full-featured agent", "changed from Light",
+		"Create pictures", "Music and speech", "Email (email)", "Helper agents", "Full-size model server (full_model_server)",
+		"0.8 GB embedder", "Not used by the gaiapy agent", "changed from Light",
 		"Image reading (image_reading)",
 		"Add documents to your library and search them by meaning. Off: no document library, and the 0.8 GB search model is never loaded.",
 		// What off does, with the window Python loads at; never a window on promises.
@@ -206,14 +206,19 @@ func TestFeaturesUnhostedSavesForNextLaunch(t *testing.T) {
 	}
 }
 
-// On gaiacpp, the Python-only parts say so and the embedder is not offered as a saving.
-func TestFeaturesOnTheNativeAgentMarksPythonOnlyParts(t *testing.T) {
+// Media creation is now native. Only document search uses the embedder.
+func TestFeaturesOnTheNativeAgentIncludesMedia(t *testing.T) {
 	featuresConfig(t, "")
 	m := nativeChat(t).WithAgentPrograms()
 	m.setupChecking = false
 	_, out, _ := runFeatures(t, m, "/features")
-	if !strings.Contains(out, "Not used by the Fast and light agent") {
-		t.Errorf("no Python-only part is marked:\n%s", out)
+	for _, want := range []string{"Create pictures (pictures)", "Music and speech (media)", "transcribes recordings", "Email (email)", "grant GAIA access to your mail connector"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("native listing lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Not used by the Fast and light agent") {
+		t.Errorf("a native feature is marked unavailable:\n%s", out)
 	}
 	// On gaiacpp only document search loads the search model, so memory offers no such saving.
 	if strings.Contains(out, "embedder") || strings.Contains(out, "Memory uses that model too") {
@@ -465,7 +470,7 @@ func TestFeaturesRespectsAChoiceAndSaysWhatIsNotReliable(t *testing.T) {
 		t.Errorf("no warning:\n%s", out)
 	}
 	_, out, _ = runFeatures(t, nativeChat(t), "/features full")
-	if !strings.Contains(out, "Features set to Full. Not reliable on Gemma 4 E4B: picture creation, helper agents.") {
+	if !strings.Contains(out, "Features set to Full. Not reliable on Gemma 4 E4B: picture creation, email, helper agents.") {
 		t.Errorf("no warning for the size:\n%s", out)
 	}
 }
@@ -478,11 +483,11 @@ func TestAModelSwitchSaysWhatItChangedInTheFeatures(t *testing.T) {
 		restart             bool
 	}{
 		{"64", "Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF",
-			"Features: Balanced because the chat model is Gemma 4 E4B; now off: picture creation, helper agents. See /features.", false},
+			"Features: Balanced because the chat model is Gemma 4 E4B; now off: picture creation, email, helper agents. See /features.", false},
 		{"64", "Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF",
-			"Features: Full for this PC (64 GB of memory); now on: picture creation, helper agents. See /features.", false},
+			"Features: Full for this PC (64 GB of memory); now on: picture creation, email, helper agents. See /features.", false},
 		{"16", "Gemma-4-E4B-it-GGUF", "fireworks.glm-5",
-			"Features: Full because the chat model runs in the cloud; now on: memory, document search, image reading, skills, picture creation, helper agents, full-size model server. See /features.", true},
+			"Features: Full because the chat model runs in the cloud; now on: memory, document search, image reading, skills, picture creation, audio, email, helper agents, full-size model server. See /features.", true},
 		{"64", "Gemma-4-E4B-it-GGUF", "Qwen3.5-4B-GGUF", "", false},
 	} {
 		path := featuresConfig(t, fmt.Sprintf(`{"last_model":%q}`, c.from))

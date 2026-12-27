@@ -166,6 +166,15 @@ describe('Test step', () => {
         expect(screen.getByRole('button', { name: 'Test again' })).toHaveClass('btn-primary');
     });
 
+    it('shows how to enlarge a shared server window without opening Details', () => {
+        show([row('chat', 'failed', { subject: QWEN.id, kind: 'window', error: '4096 < 8192' })], 'failed', [], true);
+        const chat = rowOf(/Chat: loads and answers/);
+        expect(within(chat).getByText(/Reload the model on your Lemonade server/)).toBeVisible();
+        expect(chat).toHaveTextContent('at least 8,192 tokens per request');
+        expect(chat).not.toHaveTextContent('Close other apps');
+        expect(chat.querySelector('details')).not.toHaveAttribute('open');
+    });
+
     it("on the user's own server, a broken model gets no re-download and no advice to download", () => {
         show([row('chat', 'failed', { subject: QWEN.id, kind: 'broken', error: 'bad file' })], 'failed', [], true);
         expect(rowOf(/Chat: loads and answers/)).toHaveTextContent("didn't load on your model server");
