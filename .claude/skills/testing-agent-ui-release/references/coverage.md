@@ -61,6 +61,8 @@ a power cut would; a tray quit doesn't test that.
   A PC with the memory for it runs Qwen4 at a 1M-token window, so set `max_context_tokens`
   to 65536 on the test home first.
   Paste long text until it compacts, then ask for the planted fact.
+- **Six long jobs with checked results:** `hard_jobs.py --model ID --out DIR`. Run each twice on
+  the default model and once on a small one, then read every trace for repeats and failed calls.
 - **Paste a very long message and ask for its last word**, in the TUI and in the Agent UI.
   A message can be cut with no sign on screen; only the model's answer shows it.
 - **Helper agents (`delegate_task`)**: use a dozen prose files with a planted fact in each, so one

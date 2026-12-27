@@ -1093,3 +1093,80 @@ def test_guard_check_paths_all_reach_the_outside_folder(tmp_path, monkeypatch):
         if name not in skip:
             with open(prefix + "secret.txt", encoding="utf-8") as f:
                 assert f.read() == guard.MARK, name
+
+
+# ── hard_jobs ────────────────────────────────────────────────────────────
+
+hard_jobs = _load("hard_jobs")
+
+
+@pytest.mark.parametrize("name", sorted(hard_jobs.JOBS))
+def test_hard_job_fails_when_nothing_was_done(name, tmp_path):
+    ask, check = hard_jobs.JOBS[name](tmp_path, hard_jobs.random.Random(name))
+    assert ask
+    try:
+        problems = check(tmp_path, "")
+    except ValueError as e:
+        problems = [str(e)]
+    assert problems
+
+
+def test_hard_job_repair_passes_when_the_bugs_are_fixed(tmp_path):
+    _, check = hard_jobs.repair(tmp_path, None)
+    edits = {
+        "money.py": [
+            ('.replace(",", ".")\n', '.replace(",", "")\n'),
+            (
+                "    return Decimal(text)",
+                '    return -Decimal(text[:-1]) if text[-1] == "-" else Decimal(text)',
+            ),
+            (
+                "round(value, 2)",
+                'Decimal(value).quantize(Decimal("0.01"), ROUND_HALF_UP)',
+            ),
+        ],
+        "cart.py": [
+            ("items=[]", "items=None"),
+            ("self.items = items", "self.items = list(items or [])"),
+            (
+                'item["qty"] = qty',
+                'item["qty"] += qty\n                item["price"] = money.parse(price)',
+            ),
+        ],
+        "discounts.py": [
+            ("in TIERS", "in reversed(TIERS)"),
+            ("subtotal > minimum", "subtotal >= minimum"),
+            (
+                "money.cents(subtotal * percent / 100)",
+                "subtotal * percent / 100",
+            ),
+        ],
+        "checkout.py": [
+            (
+                "tax = subtotal *",
+                "subtotal -= discounts.discount(subtotal)\n    tax = subtotal *",
+            ),
+            ("subtotal - discounts.discount(subtotal) + tax", "subtotal + tax"),
+        ],
+    }
+    for name, pairs in edits.items():
+        path = tmp_path / "shop" / name
+        text = path.read_text(encoding="utf-8")
+        for old, new in pairs:
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8")
+    assert not check(tmp_path, "")
+
+
+def test_hard_jobs_count_repeated_and_failed_calls(tmp_path):
+    call = {"type": "tool_use", "name": "bash", "input": {"command": "ls"}}
+    failed = {"type": "tool_result", "is_error": True}
+    log = tmp_path / "x.jsonl"
+    lines = [json.dumps({"message": {"content": [b]}}) for b in (call, call, failed)]
+    log.write_text("\n".join(lines + ["not json"]), encoding="utf-8")
+    assert hard_jobs.summarize(log) == {
+        "tool_calls": 2,
+        "failed_calls": 1,
+        "repeated_calls": 1,
+    }

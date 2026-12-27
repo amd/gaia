@@ -68,3 +68,13 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   what GAIA thinks the project is.
 - Run the terminal app in a hidden console and read its frames. Never open a window on the
   person's screen or play sound.
+
+## Reading a slow answer
+
+- **Ask why before you blame the model.** The chat database keeps, per answer, the tokens read
+  and the tokens reused. A new chat that reused none read the whole prompt again: compare two
+  first requests for what changed near the top.
+- A chat that stops for a minute with no card may be the model server restarting. Look for
+  "watchdog reset" in `lemond.log` before you file it against the agent.
+- A step that fails the same way in every chat is a bug, even when the agent recovers. Count
+  failed first tries across chats, not only wrong answers.

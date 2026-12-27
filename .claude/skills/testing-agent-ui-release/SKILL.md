@@ -95,6 +95,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `coverage.json` | The cells every pass must cover; `init` plans them and `gate` refuses a pass without them |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
 | `guard_check.py` | Try to leave the allowed folder or reach the local server without its key; no model needed |
+| `hard_jobs.py` | Six long jobs for the engine, each checked by a script; keeps every trace |
 | `disk_use.py` | Find and delete the model copies and half downloads a pass leaves behind |
 | `prompt_weight.py` | Prompt and tool-list size against another build, with no model needed |
 | `context_trim.py` | A job bigger than a 32K window, finished by trimming old tool results |
