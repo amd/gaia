@@ -34,14 +34,19 @@ def _pptx(path):
     deck.save(str(path))
 
 
-def _image_pptx(path, slides, titled=True, pictures=1):
-    """A deck with pictures on each slide."""
+def _image_pptx(path, slides, titled=True):
+    """A deck with one picture on each slide."""
+    _picture_deck(path, [1] * slides, titled=titled)
+
+
+def _picture_deck(path, counts, titled=True):
+    """Each entry gives the number of pictures on one slide."""
     pptx = pytest.importorskip("pptx")
     image = pytest.importorskip("PIL.Image")
     png = io.BytesIO()
     image.new("RGB", (400, 300), "gray").save(png, format="PNG")
     deck = pptx.Presentation()
-    for _ in range(slides):
+    for pictures in counts:
         slide = deck.slides.add_slide(deck.slide_layouts[5 if titled else 6])
         if titled:
             slide.shapes.title.text = NEW_TEXT
@@ -209,7 +214,7 @@ def test_successful_vision_calls_can_still_lose_saved_captions(tmp_path, loss):
     from gaia.rag.pdf_utils import prepare_image_for_vlm
 
     deck = tmp_path / "deck.pptx"
-    _image_pptx(deck, 1, pictures=2)
+    _picture_deck(deck, [2])
     entry = Path(_sdk(tmp_path)._get_cache_path(str(deck)))
     vlm = MagicMock()
     vlm.check_availability.return_value = True
@@ -264,7 +269,7 @@ def test_converted_slide_preserves_the_cache_after_a_partial_decode(tmp_path, ca
     from gaia.rag.pdf_utils import PdfImageExtractionError
 
     deck = tmp_path / "deck.pptx"
-    _image_pptx(deck, 1, pictures=2)
+    _picture_deck(deck, [2])
     _cache_older_text(tmp_path, deck, vlm_pages=1, total_images=2)
     sdk = _sdk(tmp_path)
     entry = Path(sdk._get_cache_path(str(deck)))
@@ -303,15 +308,17 @@ def test_converted_slide_preserves_the_cache_after_a_partial_decode(tmp_path, ca
 
 def test_only_the_slide_missing_a_picture_keeps_saved_captions(tmp_path):
     deck = tmp_path / "deck.pptx"
-    _image_pptx(deck, 2)
+    _picture_deck(deck, [2, 1])
     sdk = _sdk(tmp_path)
     old = "\n\n".join(
         sdk._merge_page_texts(
-            f"[Page {n}]\nOld text.", [{"image_num": 1, "text": f"Saved {n}"}], n
+            f"[Page {n}]\nOld text.",
+            [{"image_num": i, "text": text} for i, text in enumerate(captions, 1)],
+            n,
         )
-        for n in (1, 2)
+        for n, captions in enumerate((("Saved 1", "Extra caption"), ("Saved 2",)), 1)
     )
-    _cache_older_text(tmp_path, deck, text=old, vlm_pages=2, total_images=2)
+    _cache_older_text(tmp_path, deck, text=old, vlm_pages=2, total_images=3)
     with patch(
         "gaia.rag.pptx_utils.count_images_in_slide",
         side_effect=[(False, 0), (True, 1)] * 2,
@@ -319,16 +326,17 @@ def test_only_the_slide_missing_a_picture_keeps_saved_captions(tmp_path):
         first, _ = _index(tmp_path, deck, vision_up=True, failing_slides=set())
         assert first.get("from_cache")
         second, text = _index(tmp_path, deck, vision_up=True, failing_slides=set())
-    assert not second.get("from_cache") and second["total_images"] == 2
+    assert not second.get("from_cache") and second["total_images"] == 3
     assert text.count(NEW_TEXT) == 2 and "Old text" not in text
     assert text.count("Saved 1") == text.count("Picture 2") == 1
+    assert text.count("Extra caption") == 1
     assert "Saved 2" not in text and "Picture 1" not in text
 
 
 @pytest.fixture
 def saved_pictures(tmp_path):
     deck = tmp_path / "deck.pptx"
-    _image_pptx(deck, 1, pictures=2)
+    _picture_deck(deck, [2])
     sdk = _sdk(tmp_path)
     captions = [{"image_num": n, "text": f"Saved {n}"} for n in (1, 2)]
     text = sdk._merge_page_texts("[Page 1]\nOld text.", captions, 1)
