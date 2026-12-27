@@ -43,6 +43,10 @@
 
 namespace gaia {
 
+namespace detail {
+class VisibleFileReads;
+}
+
 /// Base Agent class providing the core conversation loop and tool execution.
 /// Subclass and override registerTools() and getSystemPrompt() for domain agents.
 ///
@@ -436,6 +440,9 @@ public:
     /// "" for any other failure.
     std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
 
+    /// Whether the server lists cfg's model as one that runs on it, not in a cloud. False when it can't be told.
+    bool isListedAsLocal(const AgentConfig& cfg);
+
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
@@ -632,6 +639,12 @@ protected:
         return std::nullopt;
     }
 
+    /// A conditional reminder does not require a complete list of output paths.
+    virtual bool canSuggestFileWrites() { return false; }
+    /// Explicitly requested text files safe to offer for creation before an early stop.
+    virtual std::vector<std::string> pendingOutputFiles() { return {}; }
+    bool creatingClosingFile() const { return step_.calls && step_.createOnly; }
+
     /// What the turn already changed, in words for the user: files written, commands run.
     /// Added under the reason when a turn fails, so the work done is not lost from view.
     virtual std::string workSoFar() const { return ""; }
@@ -666,6 +679,12 @@ protected:
 
     /// A refused test or build calls for a read-back instead of another run.
     virtual bool verificationRefused() const { return false; }
+
+    /// True only for an explicit coding assignment where the agent can edit files.
+    virtual bool wantsCodeEdit() const { return false; }
+
+    /// Whether an executed shell call ran just a test suite, even if a test failed.
+    virtual bool isStandaloneTestRun(const json& /*args*/, const json& /*result*/) const { return false; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -730,6 +749,8 @@ protected:
         /// tool still did its job, so succeeded stays true: the command ran, and checks of what
         /// ran read it that way.
         std::string commandFailure;
+        /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
+        std::filesystem::path readPath;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
@@ -818,18 +839,22 @@ private:
     /// Send messages to the LLM and get a response with usage stats.
     /// Uses OpenAI-compatible chat completions API.
     /// @param cfg  Config snapshot from the current processQuery() call.
-    /// @param allowTools  false sends no tool schemas (the closing answer).
+    /// @param allowTools  false disables tool calls while preserving valid history.
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
+    /// @param deadline  Optional cutoff for a tool's own model request.
+    /// @param newFiles  When set, offer only creation of these files.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
                       std::optional<bool> thinkingOverride = std::nullopt,
-                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+                      const std::vector<std::string>& newFiles = {});
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
     LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
-                               const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
+                               detail::VisibleFileReads& fileReads, const std::string& systemPrompt,
+                               const AgentConfig& cfg, bool allowTools = true,
                                std::optional<bool> thinkingOverride = std::nullopt);
 
     // ---- History summaries (AgentConfig::historyCompaction) ----
@@ -888,7 +913,7 @@ private:
     /// Replace older tool outputs in `messages` with a pointer to the store,
     /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                               std::map<std::string, std::string>& originals);
+                               std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
 
     /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
     void trimToolOutputs();
@@ -1023,6 +1048,7 @@ private:
         const std::vector<json>* args = nullptr;
         size_t at = 0;
         unsigned long long serial = 0;
+        bool createOnly = false;
     };
     StepCalls step_;
 
@@ -1033,6 +1059,7 @@ private:
         bool toolCalling = false;
         bool propsChecked = false;
         bool cloud = false;
+        bool local = false;
         std::string cloudProvider;
         int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };
@@ -1095,7 +1122,7 @@ private:
     };
     std::map<std::string, FileStamp> callStamps_;  // tool-call id -> its file as that call left it
     std::map<int, FileStamp> toolOutputSources_;
-    void stampFileSource(const json& toolArgs, const std::string& callId);
+    std::filesystem::path stampFileSource(const json& toolArgs, const std::string& callId);
     void rememberOutputSource(int id, const std::string& callId);
     /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
     std::string staleOutputReason(int id) const;

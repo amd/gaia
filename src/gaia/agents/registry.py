@@ -31,6 +31,7 @@ from gaia.llm.lemonade_client import (
     npu_default_ctx,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -130,7 +131,9 @@ def get_lemonade_models(
     url = resolve_lemonade_base_url(base_url)
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=url))
     try:
-        resp = requests.get(f"{url}/models", timeout=timeout, headers=headers)
+        resp = requests.get(
+            f"{url}/models", timeout=timeout, headers=headers, proxies=proxies_for(url)
+        )
     except requests.RequestException as e:
         from gaia.llm.lemonade_launcher import describe_start_hint
 
