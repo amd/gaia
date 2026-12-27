@@ -866,13 +866,23 @@ void TurnRecorder::saveResult(json& entry, const std::string& name) {
     entry = std::move(result);
 }
 
+void TurnRecorder::setOwnFolder(const std::string& folder) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ownFolder_ = folder.empty() ? "" : keyOf(realPath(fs::u8path(folder)) / "");
+}
+
 void TurnRecorder::dropUnchangedWatched() {
+    // Compare the states bracketing the command, never a later user edit.
+    dropFilesIf([](const json& entry) {
+        return entry.contains("watched") && !entry.contains("turn_start") && entry["existed"] == true &&
+               entry["after_exists"] == true && entry["before_sha256"] == entry["after_sha256"];
+    });
+}
+
+void TurnRecorder::dropFilesIf(const std::function<bool(const json&)>& unwanted) {
     json kept = json::array();
     for (auto& entry : manifest_["files"]) {
-        // Compare the states bracketing the command, never a later user edit.
-        if (entry.contains("watched") && !entry.contains("turn_start") && entry["existed"] == true &&
-            entry["after_exists"] == true &&
-            entry["before_sha256"] == entry["after_sha256"]) {
+        if (unwanted(entry)) {
             for (const char* key : {"before_blob", "after_blob"}) {
                 std::error_code ec;
                 if (entry[key].is_string()) fs::remove(fs::u8path(dir_) / "blobs" / entry[key].get<std::string>(), ec);
@@ -888,6 +898,11 @@ void TurnRecorder::finish() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
     closed_ = true;
+    if (!ownFolder_.empty()) {
+        dropFilesIf([this](const json& entry) {
+            return keyOf(fs::u8path(entry["path"].get<std::string>())).rfind(ownFolder_, 0) == 0;
+        });
+    }
     dropUnchangedWatched();
     if (manifest_["files"].empty() && manifest_["untracked"].empty()) {
         std::error_code ec;

@@ -97,6 +97,9 @@ public:
     /// Virtual so an agent that never records doesn't link the recorder.
     virtual void noteUntracked(const std::string& kind, const std::string& detail);
 
+    /// GAIA's own temporary folder: finish() leaves its files off the record, since nobody else sees them.
+    void setOwnFolder(const std::string& folder);
+
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
     void finish();
 
@@ -112,9 +115,11 @@ private:
     void saveNote();
     void saveResult(json& entry, const std::string& name);
     void dropUnchangedWatched();
+    void dropFilesIf(const std::function<bool(const json&)>& unwanted);
     std::string remedy() const;
 
     std::string dir_;
+    std::string ownFolder_;  // normalized, with a trailing separator; "" for none
     std::mutex mutex_;
     json manifest_;
     std::map<std::string, std::size_t> known_;  // normalized path to manifest index until finish()

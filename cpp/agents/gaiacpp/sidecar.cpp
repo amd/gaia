@@ -2775,6 +2775,7 @@ private:
                     }
                 } clearFollowupHook{*run, liveAgent};
                 liveAgent->toolRegistry().setChangeRecorder(changes);
+                if (changes) changes->setOwnFolder(liveAgent->scratchDir());
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
                     for (const auto& name : s->agent->untrackedFileTools()) {

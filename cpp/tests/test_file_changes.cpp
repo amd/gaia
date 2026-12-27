@@ -171,6 +171,32 @@ TEST_F(FileChangesTest, TheRecordIsTheOnePythonWritesAndReads) {
     }
 }
 
+TEST_F(FileChangesTest, GaiasOwnTemporaryFilesAreNotOnTheRecord) {
+    const fs::path own = base_ / "gaia-scratch-1", beside = base_ / "gaia-scratch-10";
+    fs::create_directories(own);
+    fs::create_directories(beside);
+    turn_->setOwnFolder(own.u8string());
+    EXPECT_TRUE(write(own / "charts" / "chart.png", "temporary").value("success", false));
+    EXPECT_TRUE(write(work_ / "report.txt", "kept").value("success", false));
+    EXPECT_TRUE(write(beside / "mine.txt", "kept").value("success", false));
+    const json m = finished();
+    EXPECT_TRUE(entry(m, own / "charts" / "chart.png").is_null()) << m.dump(2);
+    EXPECT_FALSE(entry(m, work_ / "report.txt").is_null()) << m.dump(2);
+    EXPECT_FALSE(entry(m, beside / "mine.txt").is_null()) << m.dump(2);
+    std::size_t blobs = 0;
+    for (const auto& blob : fs::directory_iterator(record() / "blobs")) blobs += blob.is_regular_file();
+    EXPECT_EQ(blobs, 2u) << "the temporary file's copy is gone too";
+}
+
+TEST_F(FileChangesTest, ATurnThatOnlyMadeTemporaryFilesChangedNothing) {
+    const fs::path own = base_ / "gaia-scratch-1";
+    fs::create_directories(own);
+    turn_->setOwnFolder(own.u8string());
+    EXPECT_TRUE(write(own / "chart.png", "temporary").value("success", false));
+    EXPECT_TRUE(finished()["files"].empty());
+    EXPECT_FALSE(fs::exists(record()));
+}
+
 TEST_F(FileChangesTest, AUserEditBeforeTurnEndIsNotPartOfTheRecordedWrite) {
     const fs::path file = work_ / "notes.txt";
     put(file, "old");

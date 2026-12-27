@@ -4124,6 +4124,11 @@ std::string GaiaAgent::systemContext() const {
                    "the chat and that they can attach it again.\n";
         }
     }
+    if (appSurface_ == "agent_ui") {
+        out << "- When the user wants a file opened in its own program (a Word file they want to look at), don't try "
+               "to start one with a command or the browser: say it's under Outputs in the session panel, where Open "
+               "opens it.\n";
+    }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
                "their documents, tell them document search is turned off, and that Settings > Abilities in the "

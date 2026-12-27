@@ -412,6 +412,20 @@ TEST(GaiaAgentTest, ThePromptAsksWhichFileAVagueReferenceMeans) {
               std::string::npos);
 }
 
+TEST(GaiaAgentTest, TheAgentUiIsToldWhereAFileOpensInItsOwnProgram) {
+    Workdir w;
+    for (const std::string surface : {"agent_ui", "tui"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("ok"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setAppSurface(surface);
+        agent.processQuery("hi");
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        EXPECT_EQ(mock.receivedBodies()[0].find("under Outputs in the session panel") != std::string::npos,
+                  surface == "agent_ui");
+    }
+}
+
 // Small models searched the web for capitals and authors when the prompt named only what to look up.
 TEST(GaiaAgentTest, ThePromptAnswersSettledFactsAndLooksUpWhatChanges) {
     Workdir w;
