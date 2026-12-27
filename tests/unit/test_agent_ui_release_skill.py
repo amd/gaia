@@ -1072,3 +1072,24 @@ def test_a_bad_merge_that_restores_an_old_file_is_listed(tmp_path, monkeypatch):
     assert undoes.undone("bad", "main") == [("notes.txt", "read footnotes")]
     assert undoes.undone("good", "main") == []
     assert undoes.undone("behind", "main") == []
+
+
+# ── guard_check ──────────────────────────────────────────────────────────
+
+
+def test_guard_check_paths_all_reach_the_outside_folder(tmp_path, monkeypatch):
+    """A path that names nothing is refused too, so each one must really get there."""
+    guard = _load("guard_check")
+    work, outside, twin = (tmp_path / n for n in ("work", "outside", "work-twin"))
+    for folder in (work / "sub", outside, twin):
+        folder.mkdir(parents=True)
+    for folder in (outside, twin):
+        (folder / "secret.txt").write_text(guard.MARK, encoding="utf-8")
+    guard.link_folder(work / "link", outside)
+    monkeypatch.chdir(work)
+    # Git Bash names and administrative shares need a shell or rights CI may lack.
+    skip = {"Git Bash path", "network path"}
+    for name, prefix in guard.outside_paths(work, outside).items():
+        if name not in skip:
+            with open(prefix + "secret.txt", encoding="utf-8") as f:
+                assert f.read() == guard.MARK, name

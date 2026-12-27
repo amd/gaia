@@ -94,6 +94,7 @@ a power cut would; a tray quit doesn't test that.
   about the guard. `gaiacpp serve --expose-tool-routes --server-key-env VAR --allow-dir DIR`
   runs one with `POST /v1/tools/<name>`, with no model or GPU. Try `..`, absolute, junction,
   UNC, `\\?\` and `::$DATA` paths against read, write, edit, search, index and shell.
+  `guard_check.py EXE --dir NEW_FOLDER` does the read, write, shell and server part in seconds.
 - Recreate `tests/fixtures/shell_tier_cases.json` in a real folder and read the prompt on
   screen. The event log can show a prompt the person never sees.
 - Use fake secrets with a unique marker, and search the output for the marker. Never print

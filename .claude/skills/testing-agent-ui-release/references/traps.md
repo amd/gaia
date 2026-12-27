@@ -17,6 +17,10 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 - **Compare with the last release the same way** before you call something new.
 - **Measure Auto through the app's own path,** never with the eval's approve-all switch.
 - A helper that skips waits must still count the skipped time.
+- **Subtract your own refusals.** A step that failed because the script denied its card is
+  not a product failure. Print each denial beside the failed step it caused.
+- **Run a first request more than once.** One to-do page hung in one round and opened in 79
+  seconds in the next, on the same build. Report how many of how many.
 
 ## Finding a cause
 
@@ -58,6 +62,8 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 
 - Builds and model jobs need separate queues, both fair, or small jobs wait for hours.
 - Never keep a second copy of a model: point the test home at the shared folder.
+- Loading a large model can grow `C:\pagefile.sys` by tens of GB. Check it before you hunt for
+  leftover files, and keep 30 GB free.
 - Point `TMP` and `TEMP` at an empty folder. A stray project file in the shared one changes
   what GAIA thinks the project is.
 - Run the terminal app in a hidden console and read its frames. Never open a window on the
