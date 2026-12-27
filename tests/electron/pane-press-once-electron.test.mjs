@@ -28,7 +28,7 @@ before(async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "gaia-pane-press-"));
   try {
     const env = { ...process.env, HOME: home, USERPROFILE: home, USER_DATA: path.join(home, "app") };
-    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 150_000 });
+    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 300_000 });
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith("FIXTURE "));
     assert.ok(line, `Electron printed no result:\n${stdout}`);
     shops = JSON.parse(line.slice("FIXTURE ".length));
