@@ -2734,6 +2734,8 @@ TEST_F(GaiacppStdio, AFolderTheUserOpensIsSeenByTheCommandChecksAtOnce) {
     } scratch;
     fs::create_directories(scratch.dir);
     std::ofstream(scratch.dir / "sales.csv") << "region,amount\nNorth,5\nSouth,7\n";
+    // A table saved in the last few milliseconds counts as this turn's own output.
+    fs::last_write_time(scratch.dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "ls " + scratch.dir.string()}}));
     mock_.pushResponse(toolCall(
         "bash_execute", {{"command", "python -c \"import pandas as pd; print(pd.read_csv('sales.csv').sum())\""}}));
