@@ -25,9 +25,9 @@ namespace {
 
 struct TempDir {
     fs::path path;
-    TempDir() {
+    explicit TempDir(const fs::path& base = fs::temp_directory_path()) {
         std::mt19937_64 rng(std::random_device{}());
-        path = fs::temp_directory_path() / ("gaia-docidx-" + std::to_string(rng()));
+        path = base / ("gaia-docidx-" + std::to_string(rng()));
         fs::create_directories(path);
     }
     ~TempDir() {
@@ -482,6 +482,18 @@ TEST(DocumentIndexTest, ExactFileCanRankBelowGlobalVectorCutoff) {
     EXPECT_EQ(hits.front().chunk.file, selected);
 }
 
+TEST(DocumentIndexTest, ARelativeIndexReportsTheAbsoluteFileItRead) {
+    TempDir d(fs::current_path());
+    d.write("manual.txt", "The filter needs replacing in September.");
+    const auto relative = d.path.filename() / "manual.txt";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto result = reg.executeTool("index_document", {{"path", relative.u8string()}});
+    ASSERT_EQ(result["indexed"].size(), 1u) << result;
+    EXPECT_EQ(result["indexed"][0]["file"], (d.path / "manual.txt").u8string());
+}
+
 TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
     TempDir d;
     d.write("report.txt", "Quarterly revenue from books.");
@@ -872,6 +884,53 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
     EXPECT_FALSE(r.contains("failed")) << r.dump();
 }
 #endif
+
+TEST(DocumentIndexTest, PdftotextMustBeAskedForUtf8OnEveryPlatform) {
+    TempDir d;
+    const std::string text = "Café … 12 €";
+    const std::string pdf = d.write("cafe prices.pdf", text);
+    const fs::path bin = d.path / "pdf tools";
+    fs::create_directories(bin);
+#ifdef _WIN32
+    std::ofstream(bin / "pdftotext.cmd")
+        << "@echo off\nif not \"%~1 %~2 %~3 %~5\"==\"-layout -enc UTF-8 -\" exit /b 41\n"
+           "type \"%~4\"\n";
+#else
+    std::ofstream(bin / "pdftotext")
+        << "#!/bin/sh\n[ \"$1 $2 $3 $5\" = '-layout -enc UTF-8 -' ] || exit 41\n/bin/cat \"$4\"\n";
+    fs::permissions(bin / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+#endif
+    testsupport::EnvGuard path("PATH");
+    path.set(bin.u8string());
+    const auto pages = DocumentIndex::extractPages(pdf);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, text);
+}
+
+TEST(DocumentIndexTest, AReaderThatExitsSilentlyCannotIndexPartialText) {
+    TempDir d;
+    const std::string pdf = d.write("report.pdf", "%PDF-1.4\n");
+#ifdef _WIN32
+    std::ofstream(d.path / "pdftotext.cmd")
+        << "@echo off\necho partial\nexit /b " << static_cast<int>(0xC0000374u) << '\n';
+    const std::string code = "exit code 0xC0000374";
+#else
+    std::ofstream(d.path / "pdftotext") << "#!/bin/sh\necho partial\nexit 17\n";
+    fs::permissions(d.path / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    const std::string code = "exit code 17";
+#endif
+    testsupport::EnvGuard path("PATH");
+    path.set(d.path.u8string());
+    DocumentIndex idx;
+    ToolRegistry registry;
+    idx.registerTools(registry);
+    const json r = registry.executeTool("index_document", {{"path", pdf}});
+    ASSERT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(idx.files().empty());
+    const auto why = r.value("error", "");
+    EXPECT_NE(why.find(code), std::string::npos) << why;
+    EXPECT_NE(why.find("save a new copy"), std::string::npos) << why;
+}
 
 TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
     // Pages 1 and 4 draw text; 2, 3 and 5 are what a scanner leaves: no text layer.

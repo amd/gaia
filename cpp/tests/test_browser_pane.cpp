@@ -26,6 +26,7 @@
 
 #include <gaia/browser_pane.h>
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/mock_llm_server.h"
 #include "support/env.h"
 
 namespace fs = std::filesystem;
@@ -3620,11 +3621,12 @@ struct RefusalRig {
     std::unique_ptr<EnvGuard> discovery;
     std::unique_ptr<TestAgent> agent;
     std::string tabUrl = "https://example.com/";
+    std::string pageText = "x";
     std::atomic<int> acts{0};
     int loads = 0;
     int cards = 0;
 
-    explicit RefusalRig(bool knowsCheckUrl = true) {
+    explicit RefusalRig(bool knowsCheckUrl = true, gaia::AgentConfig cfg = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
             res.set_content(body.dump(), "application/json");
         };
@@ -3658,7 +3660,7 @@ struct RefusalRig {
                 return gaia::json{{"ref", ref}, {"role", "link"}, {"name", name}, {"href", href}};
             };
             const gaia::json value = {
-                {"url", tabUrl}, {"title", ""}, {"text", "x"}, {"truncated", false}, {"text_truncated", false},
+                {"url", tabUrl}, {"title", ""}, {"text", pageText}, {"truncated", false}, {"text_truncated", false},
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
@@ -3672,7 +3674,6 @@ struct RefusalRig {
                                            {"protocol", 1}}).dump();
         discovery = std::make_unique<EnvGuard>("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
 
-        gaia::AgentConfig cfg;
         cfg.silentMode = true;
         gaia::GaiaAgent::Options opts;
         opts.memory = opts.automations = opts.documents = opts.skills = opts.scratchDir = false;
@@ -3696,6 +3697,62 @@ struct RefusalRig {
 };
 
 }  // namespace
+
+TEST(BrowserPanePhase3Test, BrowserBrowseKeepsTheTurnsSmallerWindowEvenOnAWorkerRetry) {
+    using gaia::json;
+    bench::MockLlmServer mock;
+    const auto health = [](int size) {
+        const json model = {{"model_name", "Gemma-4-E4B-it-GGUF"}, {"recipe_options", {{"ctx_size", size}}}};
+        return json{{"status", "ok"}, {"all_models_loaded", json::array({model})}}.dump();
+    };
+    mock.setHealth(health(131072));
+    mock.setLoadResponder([&](const std::string& body) {
+        if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
+        mock.setHealth(health(65536));
+        return 200;
+    });
+    const auto tool = [](const char* id, const char* name, const json& args) {
+        json call = {{"id", id}, {"type", "function"}, {"function", {{"name", name}, {"arguments", args.dump()}}}};
+        json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump();
+    };
+    const auto answer = [](const std::string& text) {
+        const json message = {{"role", "assistant"}, {"content", text}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "stop"}}})}}.dump();
+    };
+    mock.pushResponse(tool("c1", "browser_snapshot", json::object()));
+    mock.setResponder([&](const std::string&) -> std::string {
+        if (mock.requestCount() == 2) {
+            mock.setHealth(health(65536));
+            return R"({"error":{"code":400,"message":"request exceeds the available context size"}})";
+        }
+        if (mock.requestCount() == 3) {
+            // The worker checks the model once before browsing, then again after a recoverable error.
+            mock.pushResponse(R"({"error":"try again"})", 404);
+            mock.pushResponse(answer(R"({"action":"done","summary":"Read the test page"})"));
+            return tool("c2", "browser_browse", {{"goal", "Read the active page"}, {"max_steps", 2}});
+        }
+        return answer("recovered");
+    });
+    EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 131072;
+    cfg.streaming = false;
+    RefusalRig rig(true, cfg);
+    rig.pageText = std::string(2400, 'a');
+    const auto result = rig.agent->processQuery("Read this");
+    EXPECT_EQ(result["result"], "recovered") << result.dump();
+    EXPECT_EQ(mock.unloadRequestCount(), 1);
+    EXPECT_EQ(mock.loadRequestCount(), 2);
+    const auto chats = mock.receivedBodies();
+    ASSERT_EQ(chats.size(), 6u);
+    EXPECT_NE(chats[2].find("removed to fit the context window"), std::string::npos);
+    EXPECT_NE(chats[3].find("Latest snapshot:"), std::string::npos);
+    EXPECT_EQ(chats[3], chats[4]);
+    EXPECT_NE(chats[5].find("Read the test page"), std::string::npos);
+}
 
 TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
     RefusalRig rig;

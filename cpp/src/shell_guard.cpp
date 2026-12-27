@@ -590,11 +590,14 @@ public:
         if (depth > 0) out_.compound = true;
         std::vector<Token> tokens;
         Lexer lexer(text);
-        if (!lexer.run(tokens)) {
+        const bool closed = lexer.run(tokens);
+        if (lexer.uncertain) out_.uncertain = out_.unlisted = true;
+        if (lexer.codePoints) out_.unlisted = true;
+        if (!closed) {
             hide("its quoting can't be read");
             return;
         }
-        if (lexer.processSubstitution) out_.compound = true;
+        if (lexer.processSubstitution) out_.compound = out_.unlisted = true;
         depth_ = depth;
         size_t i = 0;
         list(tokens, i, st, false);
@@ -611,6 +614,7 @@ private:
         out_.opaqueAt = current_;
     }
     void hide(const std::string& why) {
+        out_.unlisted = true;
         if (out_.hidden.empty()) out_.hidden = why;
         opaque(why);
     }
@@ -2387,6 +2391,8 @@ private:
                     if (t[i].text != "\n") out_.compound = true;
                 }
                 before = t[i].text;
+                // A pipe met here follows a subshell; what it feeds is not told apart from the rest of the line.
+                if (before == "|" || before == "|&") groupPiped_ = true;
                 if (before != "&&") {
                     st.folders = merged(std::move(st.folders), fallback);
                     fallback.clear();
@@ -2459,11 +2465,13 @@ private:
             } else if (keyword == "case" || keyword == "function") {
                 opaque(keyword == "case" ? "it branches on a value worked out while the command runs"
                                          : "it defines a shell function");
+                out_.unlisted = true;
                 out_.compound = true;
                 while (i < t.size() && t[i].kind != Token::Op) ++i;
                 return;
             } else if (isOp(t, i + 1, "(") && isOp(t, i + 2, ")")) {
                 opaque("it defines a shell function");
+                out_.unlisted = true;
                 out_.compound = true;
                 i += 3;
                 return;
@@ -2496,7 +2504,78 @@ private:
             }
             words.push_back(w);
         }
+        record(assigns, words, redirs, targets, pipedIn);
         simple(assigns, words, redirs, targets, st, pipedIn);
+    }
+
+    // Note a brace list in the word ({a,b}, {1..3}), and whether what it gives may be an option, a path
+    // outside the folder or a wildcard. Anything not settled at a glance counts.
+    static void noteBraces(const Word& w, ShellPart& part) {
+        std::string text, marks;  // `marks` keeps the braces and commas bash reads as such
+        bool literal = true;
+        for (const Part& p : w.parts) {
+            literal = literal && p.kind == Part::Lit;
+            const bool plain = p.kind == Part::Lit && !p.quoted;
+            for (const char c : p.kind == Part::Lit ? p.text : std::string("$")) {
+                text += c;
+                marks += plain && (c == '{' || c == ',' || c == '}') ? c : ' ';
+            }
+        }
+        const size_t open = marks.find('{'), close = marks.rfind('}');
+        if (open == std::string::npos || close == std::string::npos || close < open) return;
+        if (marks.find(',', open) >= close && text.find("..", open) >= close) return;
+        part.braces = true;
+        // An empty choice ({,a}) lets what follows a list start the word.
+        const bool emptyChoice = marks.find("{,") != std::string::npos || marks.find(",,") != std::string::npos ||
+                                 marks.find(",}") != std::string::npos;
+        const auto leaves = [](char c) { return c == '-' || c == '/'; };
+        bool hides = !literal || leaves(text[0]) || text.find_first_of("~*?[:\\") != std::string::npos ||
+                     text.find("..") != std::string::npos;
+        bool dotStarts = false, dotEnds = false;  // two choices may join into `..`
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char before = i > 0 ? marks[i - 1] : ' ';
+            hides = hides || (open == 0 && leaves(text[i]) && (before == '{' || before == ',' || (before == '}' && emptyChoice)));
+            dotStarts = dotStarts || (text[i] == '.' && before != ' ');
+            dotEnds = dotEnds || (text[i] == '.' && i + 1 < text.size() && marks[i + 1] != ' ');
+        }
+        part.bracesHide = part.bracesHide || hides || (dotStarts && dotEnds);
+    }
+
+    // Add this command to what the line runs.
+    void record(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
+                const std::vector<const Token*>& redirs, const std::vector<Word>& targets, bool pipedIn) {
+        ShellPart part;
+        part.fed = pipedIn || groupPiped_;
+        const auto text = [&](const Word& w) {
+            std::string out;
+            for (const Part& p : w.parts) {
+                // `$?` is a number; anything else worked out here could be any word.
+                if (p.kind == Part::Sub || (p.kind == Part::Unknown && p.text != "?")) out_.unlisted = true;
+                out += (p.kind == Part::Lit ? "" : "$") + p.text;
+            }
+            return out;
+        };
+        for (const auto& [name, value] : assigns) {
+            text(value);
+            if (steers(name)) out_.unlisted = true;
+            part.redirects = true;
+        }
+        for (const Word& w : words) {
+            part.words.push_back(text(w));
+            part.text += (part.text.empty() ? "" : " ") + written(w);
+            part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
+            noteBraces(w, part);
+            part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
+        }
+        for (size_t r = 0; r < redirs.size(); ++r) {
+            const std::string to = text(targets[r]);
+            const std::string& body = redirs[r]->heredoc;
+            if (redirs[r]->bodyExpands && (body.find('`') != std::string::npos || body.find("$(") != std::string::npos)) out_.unlisted = true;
+            const bool stream = redirs[r]->text == ">&" && to.find_first_not_of("0123456789-") == std::string::npos;
+            part.redirects = part.redirects || (!redirs[r]->hasBody && to != "/dev/null" && !stream);
+            part.fed = part.fed || redirs[r]->text[0] == '<';
+        }
+        out_.commands.push_back(std::move(part));
     }
 
     void forLoop(const std::vector<Token>& t, size_t& i, State& st) {
@@ -2585,7 +2664,9 @@ private:
                     // The shell runs every $( ) in the body before the command reads it.
                     Word body;
                     Lexer lexer(redirs[r]->heredoc);
-                    if (!lexer.quotedText(body)) {
+                    const bool closed = lexer.quotedText(body);
+                    if (lexer.uncertain) out_.uncertain = out_.unlisted = true;
+                    if (!closed) {
                         hide("a heredoc's quoting can't be read");
                     } else {
                         const std::vector<Field> text = expand(body, st, subs);
@@ -2684,6 +2765,7 @@ private:
     size_t entriesSeen_ = 0;
     bool multi_ = false;
     bool leadingCd_ = false;  // a leading cd into an allowed folder, set aside for one && command
+    bool groupPiped_ = false;  // a subshell's output was piped on, so any later command may read it
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
@@ -2726,6 +2808,8 @@ ShellJudgement judgeShellCommandWithScripts(
     const Workspace* ws, std::vector<ShellScriptInvocation>* invocations) {
     if (invocations) invocations->clear();
     ShellJudgement out;
+    // Shells differ on a carriage return: a blank, a letter or nothing.
+    if (command.find('\r') != std::string::npos) out.uncertain = out.unlisted = true;
     if (command.size() > kMaxCommandBytes) {
         out.opaque = out.hidden = "it is too long to check";
         return out;

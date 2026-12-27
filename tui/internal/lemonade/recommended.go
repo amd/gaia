@@ -36,8 +36,7 @@ type Recommended struct {
 	// (gaia.llm.lemonade_client.NPU_OPTIONAL_CHAT_MODELS): offered, tagged
 	// Untested backend, only with Experimental backends on or once chosen.
 	Untested bool `json:"untested"`
-	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
-	// as tight, since there is no smaller model to suggest instead.
+	// Floor marks the smallest default, still offered when no model fits comfortably.
 	Floor bool `json:"floor"`
 	// Experimental marks a model that may crash
 	// (gaia.llm.lemonade_client.EXPERIMENTAL_CHAT_MODELS): tagged, with a
