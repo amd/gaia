@@ -209,6 +209,19 @@ class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
     """lemond quit during start, not over its port: often damaged files."""
 
 
+class FedoraOpenSSL3Missing(EmbeddedLemonadeError):
+    """Reinstalling lemond cannot supply Fedora's missing system libraries."""
+
+    def __init__(self, message: str, *, ostree: bool):
+        self.ostree = ostree
+        tool = "rpm-ostree" if ostree else "dnf"
+        retry = "Restart your PC, then try again." if ostree else "Then try again."
+        super().__init__(
+            f"GAIA needs OpenSSL 3 on Fedora 45. Run `sudo {tool} install openssl3-libs`. "
+            f"{retry}\n{message}"
+        )
+
+
 class _PortTaken(Exception):
     """lemond exited because another program holds the port it was given."""
 
@@ -462,6 +475,23 @@ _STARTUP_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _STARTUP_WARNING_RE = re.compile(r"\b(?:error|failed|cannot|denied|abort)", re.I)
+# Match the boot marker used for image-based systems in gpu_memory.SystemPaths.
+_OSTREE_BOOTED = Path("/run/ostree-booted")
+
+
+def _missing_fedora_openssl3(message: str) -> bool:
+    if not re.search(
+        r"error while loading shared libraries: lib(?:ssl|crypto)\.so\.3: "
+        r"cannot open shared object file: No such file or directory",
+        message,
+    ):
+        return False
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError as exc:
+        log.warning("Could not identify the Linux distribution: %s", exc)
+        return False
+    return release.get("ID") == "fedora" and release.get("VERSION_ID") == "45"
 
 
 def _startup_output(log_path: Path, offset: int, known: Tuple[str, ...]) -> str:
@@ -2334,9 +2364,10 @@ class EmbeddedLemonade:
                     taken = False
                 if taken:
                     raise _PortTaken(port)
-                raise EmbeddedLemonadeExitedError(
-                    self._exit_message(process, port, api_key)
-                )
+                message = self._exit_message(process, port, api_key)
+                if _missing_fedora_openssl3(message):
+                    raise FedoraOpenSSL3Missing(message, ostree=_OSTREE_BOOTED.exists())
+                raise EmbeddedLemonadeExitedError(message)
             if self._health(port, api_key) is not None:
                 return
             time.sleep(0.25)

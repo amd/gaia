@@ -192,6 +192,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Getting started › Setup in detail › Check this PC › Check this PC and Your setup, in full",
+        "**Fedora 45** ships OpenSSL 4. If **Check this PC** asks for OpenSSL 3,\ninstall `openssl3-libs` using the command shown. Both versions can stay installed.\nIf the command uses `rpm-ostree` (as on Silverblue or Kinoite), restart your PC\nand reopen GAIA. If it uses `dnf`, select **Try again**.",
+    ),
+    (
+        "agent_ui",
         "Getting started › Setup in detail › Connect a cloud model",
         "The cloud and gateway cards each open their own connect screen. Nothing downloads until you press **Continue** there.",
     ),
