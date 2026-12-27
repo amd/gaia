@@ -407,7 +407,20 @@ def test_a_chat_sharing_the_uis_request_gets_the_clients_own_error(
     monkeypatch.setenv("LEMONADE_BASE_URL", lemonade.url)
     lemonade.online.clear()
     lemonade.status = 401
+    client = _client(lemonade)
+    ui_joined = threading.Event()
     ui_errors = []
+
+    # Hold the 401 until both callers have chosen their request.
+    join_or_start = hardware_facts._join_or_start
+
+    def join(url, fetch):
+        request = join_or_start(url, fetch)
+        if threading.current_thread() is asking:
+            ui_joined.set()
+        else:
+            lemonade.online.set()
+        return request
 
     def ui():
         try:
@@ -416,14 +429,19 @@ def test_a_chat_sharing_the_uis_request_gets_the_clients_own_error(
             ui_errors.append(e)
 
     asking = threading.Thread(target=ui)
+    monkeypatch.setattr(hardware_facts, "_join_or_start", join)
+    monkeypatch.setattr(hardware_facts, "LIVE_WAIT_S", 5.0)
     asking.start()
-    while not lemonade.reads:
-        time.sleep(0.01)
-    threading.Timer(0.2, lemonade.online.set).start()
-    with pytest.raises(LemonadeAuthError):
-        _client(lemonade).get_hardware_info()
-    asking.join(5)
-    assert lemonade.reads == 1 and ui_errors[0].status == 502
+    try:
+        assert ui_joined.wait(5), "UI did not start its hardware request"
+        with pytest.raises(LemonadeAuthError):
+            client.get_hardware_info()
+    finally:
+        lemonade.online.set()
+        asking.join(5)
+    assert not asking.is_alive()
+    assert lemonade.reads == 1
+    assert [error.status for error in ui_errors] == [502]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows device manager")
