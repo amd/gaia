@@ -671,6 +671,32 @@ int apiMinor(const std::string& version) {
     }
 }
 
+// The daemon detail can include a URL, terminal commands and the tail of a
+// server log. Recognize its startup failures without copying that text to chat.
+std::string appStartFailure(int status, const std::string& why) {
+    const auto starts = [&](const char* prefix) { return why.rfind(prefix, 0) == 0; };
+    const std::string setup = " Check Settings > Models > Setup.";
+    if (starts("GAIA does not run its own Lemonade Server") || starts("LEMONADE_BASE_URL is set to") ||
+        starts("GAIA is set to use your Lemonade Server at")) {
+        return "GAIA is set to use a separate model server. Start that server or check Settings > Models > Setup.";
+    }
+    if (starts("GAIA's Lemonade Server is not installed") || starts("GAIA's Lemonade Server install is incomplete")) {
+        return "The model server installation is missing or incomplete." + setup;
+    }
+    if (starts("Embedded Lemonade could not bind port")) {
+        return "Another program is using the model server's port." + setup;
+    }
+    const std::string retry = " Wait a moment. " + startGaia(Surface::App);
+    if (starts("lemond exited with code ") || starts("Embedded Lemonade exited immediately")) {
+        return "The model server exited during startup." + retry;
+    }
+    if (starts("Embedded Lemonade did not answer") || starts("GAIA's Lemonade Server (pid ")) {
+        return "The model server didn't respond during startup." + retry;
+    }
+    return "GAIA's background service couldn't start the model server (HTTP " + std::to_string(status) + ")." +
+           (status == 503 ? retry : setup);
+}
+
 // Asks GAIA's running daemon to start GAIA's stopped server, as the TUI and
 // gaiapy do. False when no daemon runs; throws when one runs and can't start it.
 bool daemonStartedServer() {
@@ -687,8 +713,11 @@ bool daemonStartedServer() {
     const std::string log = (host / "daemon.log").u8string();
     const std::string version = inst.value("api_version", std::string());
     if (apiMinor(version) < 2) {
-        throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon (host API v" + version +
-                                 ") is too old to start it. Run `gaia daemon restart`, then try again.");
+        throw GaiaServerStartFailed(
+            "GAIA's model server isn't running, and the GAIA daemon (host API v" + version +
+                ") is too old to start it. Run `gaia daemon restart`, then try again.",
+            "GAIA's background service is too old to start the model server. "
+            "Choose Quit GAIA in Settings, then open GAIA again.");
     }
     const std::string addr = inst.contains("host") && inst["host"].is_string() ? inst["host"].get<std::string>()
                                                                                : std::string("127.0.0.1");
@@ -717,12 +746,16 @@ bool daemonStartedServer() {
             const std::string next = e.status() == 503 ? " Try again in a moment; if this persists, run "
                                                          "`gaia daemon status`"
                                                        : " Run `gaia daemon status`";
-            throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon couldn't start it: " +
-                                     why + next + " and check the daemon log at " + log + ".");
+            throw GaiaServerStartFailed(
+                "GAIA's model server isn't running, and the GAIA daemon couldn't start it: " +
+                    why + next + " and check the daemon log at " + log + ".",
+                appStartFailure(e.status(), why));
         }
-        throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon at " + url +
-                                 " didn't answer when asked to start it (" + e.what() +
-                                 "). Run `gaia daemon status` and check the daemon log at " + log + ".");
+        throw GaiaServerStartFailed(
+            "GAIA's model server isn't running, and the GAIA daemon at " + url +
+                " didn't answer when asked to start it (" + e.what() +
+                "). Run `gaia daemon status` and check the daemon log at " + log + ".",
+            "GAIA's background service didn't answer the start request. " + startGaia(Surface::App));
     }
     return true;
 }
@@ -788,10 +821,12 @@ GaiaServer startStoppedGaiaServer(GaiaServer s) {
     if (s.origin.source != ServerSource::GaiaStopped || !daemonStartedServer()) return s;
     const GaiaServer running = runningGaiaServer();
     if (!running.runningPort) {
-        throw GaiaServerStartFailed("The GAIA daemon said it started GAIA's model server, but " +
-                                 (s.lemonadeDir / "state.json").u8string() +
-                                 " names no running server. Run `gaia daemon status` and check the daemon log at " +
-                                 (daemonHostDir() / "daemon.log").u8string() + ".");
+        throw GaiaServerStartFailed(
+            "The GAIA daemon said it started GAIA's model server, but " +
+                (s.lemonadeDir / "state.json").u8string() +
+                " names no running server. Run `gaia daemon status` and check the daemon log at " +
+                (daemonHostDir() / "daemon.log").u8string() + ".",
+            "GAIA couldn't find a running model server after startup. " + startGaia(Surface::App));
     }
     s.runningPort = running.runningPort;
     s.runningKey = running.runningKey;

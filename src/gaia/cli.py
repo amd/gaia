@@ -588,7 +588,12 @@ async def async_main(action, **kwargs):
         from gaia.logger import configure
 
         log_manager = configure()
-        log_manager.configure_agent_console(debug=kwargs.get("debug", False))
+        debug = kwargs.get("debug", False)
+        if debug:
+            log_manager.set_level("gaia", logging.DEBUG)
+        log_manager.configure_agent_console(
+            debug=debug, level=kwargs.get("logging_level")
+        )
 
     if action == "chat" and _is_flagship(kwargs.get("agent")):
         return _run_flagship_chat(kwargs)
@@ -712,20 +717,26 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
+        from gaia.llm.lemonade_choice import connection_refused
         from gaia.llm.lemonade_client import LemonadeClientError
 
         try:
             stats = client.get_stats()
         except (LemonadeClientError, ConnectionError) as e:
-            down = isinstance(e, ConnectionError) or _probe_error_is_unreachable(e)
+            refused = connection_refused(e)
+            down = refused or (
+                not (e.__cause__ or e.__context__)
+                and str(e).lower().startswith("request failed: connection refused")
+            )
             hint = (
                 " It isn't running; stats cover its last request, so start a chat first."
                 if down
                 else ""
             )
+            log.info("Couldn't read stats: %s", e)
+            details = "" if refused else f"\n   Details: {_cli_wording(e)}"
             print(
-                f"❌ Error: Couldn't read stats from the LLM server.{hint}\n"
-                f"   Details: {_cli_wording(e)}",
+                f"❌ Error: Couldn't read stats from the LLM server.{hint}{details}",
                 file=sys.stderr,
             )
             return 1
@@ -1483,8 +1494,9 @@ def build_parser(argv=None):
     base_flags_parser.add_argument(
         "--logging-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        default="INFO",
-        help="Set the logging level (default: INFO)",
+        default=None,
+        help="Show log lines from this level up on stderr. One-shot commands "
+        "normally keep the details in the log file.",
     )
     base_flags_parser.add_argument(
         "--no-lemonade-check",
@@ -5230,6 +5242,27 @@ def _init_use_model(args):
     return None
 
 
+#: Commands that serve or run for long, whose log lines are their output.
+_LOGGING_COMMANDS = frozenset(
+    {"api", "daemon", "discord", "eval", "mcp", "schedule", "slack", "talk", "telegram"}
+)
+
+
+def _shows_log_lines(args) -> bool:
+    """Whether log records belong on this command's console, or only in the log file."""
+    starts_ui = getattr(args, "ui", False) or not (
+        args.action or args.cli or args.print_prompt is not None
+    )
+    return (
+        starts_ui
+        or args.action in _LOGGING_COMMANDS
+        or getattr(args, "logging_level", None) is not None
+        or getattr(args, "verbose", False)
+        or getattr(args, "debug", False)
+        or "--debug" in args.print_passthrough
+    )
+
+
 def main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
@@ -5262,6 +5295,10 @@ def main(argv=None):
         parser.error(str(e))
     args = parser.parse_args(argv)
     args.print_passthrough = print_passthrough
+    # Skill recovery steps and skipped agents can be reported only by a warning.
+    log_manager.configure_cli_console(
+        show_logs=_shows_log_lines(args), warnings=args.action in {"agent", "skill"}
+    )
     if print_passthrough and args.print_prompt is None:
         used = ", ".join(passed_switch_names(args))
         parser.error(
@@ -5416,7 +5453,7 @@ def main(argv=None):
 
     # Set logging level using the GaiaLogger manager (if provided)
     if hasattr(args, "logging_level"):
-        log_manager.set_level("gaia", getattr(logging, args.logging_level))
+        log_manager.set_level("gaia", getattr(logging, args.logging_level or "INFO"))
 
     # ── Model-slot broker (#2248) ────────────────────────────────────────
     # A CLI run is host-side and not daemon-spawned, so it inherits no broker
@@ -7239,6 +7276,11 @@ def handle_config_command(args):
         # saves True, and confirming "= yes" would leave the user guessing
         # whether the word was understood.
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
+        if (
+            args.key == "flagship_agent"
+            and args.value.strip().lower() == PYTHON_HARNESS
+        ):
+            print("   gaiapy is now part of gaiacpp, so GAIA runs gaiacpp.")
         if args.key == "max_context_tokens":
             from gaia.llm.context_choice import describe_cap
 
@@ -7597,14 +7639,16 @@ def _claude_route_sends_another_token(token):
         claude_token, source = resolve_gateway_token_with_source()
     except GatewayError as e:
         print(
-            f"⚠️  Claude gateway models (amd.Claude-*) send the token from GAIA, "
+            f"⚠️  `gaia prompt`, `gaia talk` and the Python SDK send Claude gateway "
+            f"models (amd.Claude-*) the token from GAIA, "
             f"not Lemonade, and GAIA has none: {_cli_wording(e)}",
             file=sys.stderr,
         )
         return False
     if claude_token != token.strip():
         print(
-            f"❌ Claude gateway models (amd.Claude-*) will still send "
+            f"❌ `gaia prompt`, `gaia talk` and the Python SDK will still send Claude "
+            f"gateway models (amd.Claude-*) "
             f"{describe_token_source(source)}, which is a different token.\n"
             f"   Update or unset it so every gateway model uses the one you "
             f"just gave.",
@@ -7615,10 +7659,10 @@ def _claude_route_sends_another_token(token):
 
 
 def _test_gateway_claude(model, source, prompt):
-    """``gaia gateway test`` for a Claude model, on the route agents use for it.
+    """``gaia gateway test`` for a Claude model, on the gateway's Anthropic route.
 
-    Agents send gateway Claude to the gateway's Anthropic route, not through
-    Lemonade, so a Lemonade round trip would test the wrong path.
+    ``gaia prompt``, ``gaia talk`` and the Python SDK use that route. The GAIA
+    agent does not: gaiacpp reaches Claude through Lemonade.
     """
     from gaia.llm.gateway import GatewayError
 
@@ -7638,8 +7682,9 @@ def _test_gateway_claude(model, source, prompt):
             f"{usage.get('completion_tokens', '?')} completion tokens]"
         )
     print(
-        "\nThis checked the gateway only. Agents also need Lemonade running; "
-        "`gaia gateway status` checks it."
+        "\nThis checked the route `gaia prompt`, `gaia talk` and the Python SDK "
+        "use. The GAIA agent reaches Claude through Lemonade; check that with "
+        f'`gaia -p "Say hello" --model {model}`.'
     )
 
 
@@ -7852,7 +7897,8 @@ def handle_gateway_command(args):
                 if stored and stored != token_for_store.strip() and forget_token():
                     print(
                         "   Deleted the older token remembered in your OS "
-                        "credential store, so Claude models can't keep using it."
+                        "credential store, so `gaia prompt`, `gaia talk` and the "
+                        "Python SDK can't keep using it for Claude models."
                     )
             chosen = manager.ensure_active_model()
             if chosen:

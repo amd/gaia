@@ -486,17 +486,50 @@ def test_unload_names_what_is_loaded_when_the_skill_is_not(session):
     assert "note-taker" in result["error"], "the error must name what IS loaded"
 
 
-def test_load_unknown_skill_fails_loudly(session):
-    result = call(session, "load_skill", name="no-such-skill")
+@pytest.mark.parametrize("action", ["load_skill", "remove_skill"])
+@pytest.mark.parametrize(
+    "surface,listing",
+    [
+        ("cli", "available"),
+        ("agent_ui", "available"),
+        ("agent_ui", "unlisted"),
+        ("agent_ui", "denied"),
+        ("agent_ui", "unregistered"),
+    ],
+)
+def test_missing_skill_names_only_available_remedies(
+    session, monkeypatch, action, surface, listing
+):
+    agent = session.agent
+    monkeypatch.setattr(agent.config, "surface", surface)
+    if listing == "unlisted":
+        monkeypatch.setattr(agent, "_active_tool_filter", [action])
+    elif listing == "denied":
+        monkeypatch.setattr(agent, "_denied_tool_patterns", ("list_*",))
+    elif listing == "unregistered":
+        monkeypatch.delitem(agent._tools_registry, "list_skills")
+
+    result = call(session, action, name="no-such-skill")
 
     assert result["status"] == "error"
+    assert result["action"] == action
     assert result["error_type"] == "SkillNotFoundError"
-    assert "no-such-skill" in result["error"]
-    # What to do next, and where the search happened.
-    assert "gaia skill" in result["error"]
-    assert str(session.library.bundled) in result["error"]
-    # gaia-voice is always-on, so the claim is that no TASK skill loaded.
-    assert set(session.agent.loaded_skills) == session.baseline_skills
+    message = result["error"]
+    assert "no-such-skill" in message
+    if surface == "agent_ui":
+        assert "gaia skill" not in message
+        assert "Check the skill name" in message
+        assert ("list_skills" in message) == (listing == "available")
+        if action == "remove_skill":
+            assert "Nothing was removed" in message
+    else:
+        assert "gaia skill list" in message
+        if action == "load_skill":
+            assert "gaia skill import" in message
+            assert str(session.library.bundled) in message
+        else:
+            assert str(session.library.user) in message
+    assert set(agent.loaded_skills) == session.baseline_skills
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +621,19 @@ def test_load_refuses_code_from_an_ungated_claude_import(session):
     assert "imported-code/imported_probe" not in session.agent._tools_registry
 
 
+def test_chat_refuses_unchecked_code_without_asking_for_a_terminal(
+    session, monkeypatch
+):
+    monkeypatch.setattr(session.agent.config, "surface", "agent_ui")
+    result = call(session, "load_skill", name="imported-code")
+    assert result["error_type"] == "SkillPermissionError"
+    assert (
+        "imported_probe" in result["error"] and "instructions only" in result["error"]
+    )
+    assert "gaia skill" not in str(result)
+    assert "imported-code/imported_probe" not in session.agent._tools_registry
+
+
 def test_the_shared_loader_itself_does_not_gate_that_import(session):
     """Documents the gap the tool above compensates for.
 
@@ -645,8 +691,12 @@ def test_instruction_only_imports_still_load(session):
     assert IMPORTED_PROSE_MARKER in session.agent._prompt_text()
 
 
-def test_install_refuses_an_unsigned_skill(session, hub, tmp_path):
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+def test_install_refuses_an_unsigned_skill(
+    session, hub, tmp_path, monkeypatch, surface
+):
     """An unattested skill installs only by explicit human opt-in at a terminal."""
+    monkeypatch.setattr(session.agent.config, "surface", surface)
     source = _publishable(
         tmp_path,
         "loose-cannon",
@@ -661,16 +711,28 @@ def test_install_refuses_an_unsigned_skill(session, hub, tmp_path):
 
     assert result["status"] == "error"
     assert result["error_type"] == "SkillInstallError"
-    assert "--allow-experimental" in result["error"]
+    if surface == "agent_ui":
+        assert "Chat cannot approve experimental skills" in result["error"]
+        assert "gaia skill" not in str(result) and "--allow-experimental" not in str(
+            result
+        )
+        doc = session.agent._tools_registry["install_skill"]["function"].__doc__
+        assert "--allow-experimental" not in doc and "--yes" not in doc
+    else:
+        assert "--allow-experimental" in result["error"]
     assert not (session.library.user / "loose-cannon").exists()
 
 
-def test_install_refuses_a_dangerous_grant_without_a_human(session, hub, tmp_path):
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+def test_install_refuses_a_dangerous_grant_without_a_human(
+    session, hub, tmp_path, monkeypatch, surface
+):
     """``network:write`` at ``community`` needs consent the model cannot give.
 
     The confirmer this tool passes always says no, so the interactive prompt in
     ``gaia.skills.install`` can never be answered by the chat stream.
     """
+    monkeypatch.setattr(session.agent.config, "surface", surface)
     key = hub.keygen()
     hub.trust(key)
     source = _publishable(
@@ -689,6 +751,11 @@ def test_install_refuses_a_dangerous_grant_without_a_human(session, hub, tmp_pat
     assert result["status"] == "error"
     assert result["error_type"] == "SkillInstallError"
     assert "network:write" in result["error"]
+    if surface == "agent_ui":
+        assert "Chat cannot grant" in result["error"]
+        assert "gaia skill" not in str(result) and "--yes" not in str(result)
+    else:
+        assert "--yes" in result["error"]
     assert not (session.library.user / "egress-happy").exists()
 
 
@@ -756,7 +823,11 @@ def test_install_honours_a_version_pin(session, hub, tmp_path):
     call(session, "remove_skill", name="pinned-skill")
 
 
-def test_install_reports_an_unsatisfiable_pin(session, hub, tmp_path):
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+def test_install_reports_an_unsatisfiable_pin(
+    session, hub, tmp_path, monkeypatch, surface
+):
+    monkeypatch.setattr(session.agent.config, "surface", surface)
     key = hub.keygen()
     hub.trust(key)
     source = _publishable(
@@ -774,6 +845,44 @@ def test_install_reports_an_unsatisfiable_pin(session, hub, tmp_path):
     assert result["status"] == "error"
     assert result["error_type"] == "SkillNotFoundError"
     assert "1.0.0" in result["error"], "the error must list what IS published"
+    assert "^9.0" in result["error"]
+    if surface == "agent_ui":
+        assert "gaia skill" not in result["error"]
+        assert "list_skills" not in result["error"]
+    else:
+        assert "gaia skill install narrow-skill" in result["error"]
+    assert not (session.library.user / "narrow-skill").exists()
+
+
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+@pytest.mark.parametrize("missing", ["manifest", "instructions"])
+def test_install_reports_a_missing_hub_file(
+    session, hub, tmp_path, monkeypatch, surface, missing
+):
+    monkeypatch.setattr(session.agent.config, "surface", surface)
+    name = "missing-hub-entry"
+    if missing == "instructions":
+        _publish_signed(hub, tmp_path, name)
+        del hub.store.objects[f"{hub.store.BASE_URL}/skills/{name}/1.0.0/SKILL.md"]
+
+    result = call(session, "install_skill", name=name)
+
+    assert result["status"] == "error"
+    message = result["error"]
+    assert name in message
+    if missing == "instructions":
+        assert result["error_type"] == "SkillHubError"
+        assert "1.0.0" in message
+    else:
+        assert result["error_type"] == "SkillNotFoundError"
+    if surface == "agent_ui":
+        assert "Hub" in message and "connection" in message
+        assert "gaia skill" not in message and "list_skills" not in message
+        assert hub.store.BASE_URL not in message
+    else:
+        assert f"gaia skill search {name}" in message
+        assert hub.store.BASE_URL in message
+    assert not (session.library.user / name).exists()
 
 
 def test_installing_a_skill_the_agent_bundles_says_the_bundled_copy_loads(
@@ -1099,8 +1208,9 @@ def test_a_network_failure_on_install_does_not_block_capture(
     call(session, "remove_skill", name="flaky-notes")
 
 
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
 def test_capture_refuses_what_the_configured_hub_publishes(
-    session, hub, tmp_path, monkeypatch
+    session, hub, tmp_path, monkeypatch, surface
 ):
     """The real catalog read, against the stand-in hub GAIA_HUB_URL points at."""
     from gaia.skills import capture as capture_mod
@@ -1109,6 +1219,7 @@ def test_capture_refuses_what_the_configured_hub_publishes(
     monkeypatch.setattr(
         capture_mod, "published_skill_names", _REAL_PUBLISHED_SKILL_NAMES
     )
+    monkeypatch.setattr(session.agent.config, "surface", surface)
     _publish_signed(hub, tmp_path, "hub-notes")
 
     pasted = call(session, "capture_skill", source=_pasted("hub-notes"))
@@ -1119,11 +1230,40 @@ def test_capture_refuses_what_the_configured_hub_publishes(
     )
     unrelated = call(session, "capture_skill", source=_pasted("my-own-notes"))
 
-    assert pasted["error"] == published_on_hub_message("hub-notes")
-    assert url["error"] == published_on_hub_message("hub-notes")
+    generic = call(session, "capture_skill", source=f"{hub.store.BASE_URL}/skills/")
+    assert pasted["error"] == url["error"]
+    for result in (pasted, url, generic):
+        assert result["error_type"] == "SkillCaptureError"
+        assert "signature" in result["error"]
+        assert "list_skills" not in result["error"]
+        if surface == "agent_ui":
+            assert "Hub" in result["error"] and "gaia skill" not in result["error"]
+    if surface == "cli":
+        assert pasted["error"] == published_on_hub_message("hub-notes")
+        assert "gaia skill search" in generic["error"]
+    else:
+        assert "hub-notes" in pasted["error"]
     assert unrelated["status"] == "success", unrelated
     assert not (session.library.user / "hub-notes").exists()
     call(session, "remove_skill", name="my-own-notes")
+
+
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+def test_capture_keeps_the_existing_skill_on_a_duplicate(session, monkeypatch, surface):
+    monkeypatch.setattr(session.agent.config, "surface", surface)
+    name = "duplicate-notes"
+    first = call(session, "capture_skill", source=_pasted(name))
+    assert first["status"] == "success", first
+    saved = session.library.user / name / "SKILL.md"
+    original = saved.read_bytes()
+    try:
+        duplicate = call(session, "capture_skill", source=_pasted(name) + "More notes.")
+        assert duplicate["error_type"] == "SkillCaptureError"
+        assert name in duplicate["error"] and "different name" in duplicate["error"]
+        assert ("gaia skill remove" in duplicate["error"]) == (surface == "cli")
+        assert saved.read_bytes() == original
+    finally:
+        call(session, "remove_skill", name=name)
 
 
 def test_remove_refuses_an_agent_bundled_skill(session):
@@ -1252,11 +1392,18 @@ def test_search_skill_hub_lists_published_skills(session, hub, tmp_path):
     assert "warning" not in result, "a live catalog must not be flagged as stale"
 
 
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
 def test_search_skill_hub_fails_loudly_when_the_hub_is_unreachable(
-    session, tmp_path, monkeypatch
+    session, tmp_path, monkeypatch, surface
 ):
-    """No network and no cache returns an error, never an empty result list."""
+    """No network and no cache returns an error and blocks unverified capture."""
     from gaia.hub import catalog
+    from gaia.skills import capture as capture_mod
+
+    monkeypatch.setattr(session.agent.config, "surface", surface)
+    monkeypatch.setattr(
+        capture_mod, "published_skill_names", _REAL_PUBLISHED_SKILL_NAMES
+    )
 
     def _offline(url):
         raise ConnectionError(f"no route to {url}")
@@ -1271,7 +1418,18 @@ def test_search_skill_hub_fails_loudly_when_the_hub_is_unreachable(
 
     assert result["status"] == "error"
     assert result["error_type"] == "SkillHubError"
-    assert "GAIA_HUB_URL" in result["error"]
+    captured = call(session, "capture_skill", source=_pasted("offline-notes"))
+    assert captured["error_type"] == "SkillCaptureError"
+    assert not (session.library.user / "offline-notes").exists()
+    if surface == "agent_ui":
+        for failure in (result, captured):
+            message = failure["error"]
+            assert "catalog" in message and "connection" in message
+            assert "gaia skill" not in message and "GAIA_HUB_URL" not in message
+            assert "list_skills" not in message
+    else:
+        assert "GAIA_HUB_URL" in result["error"]
+        assert "gaia skill install" in captured["error"]
 
 
 class TestTheListViewNeverLosesASkill:
@@ -1464,6 +1622,25 @@ class TestCaptureSkillTool:
         assert loaded["status"] == "success"
         assert CAPTURED_MARKER in session.agent._prompt_text()
         call(session, "remove_skill", name="captured-notes")
+
+    def test_chat_keeps_code_disabled_and_offers_no_command(
+        self, session, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(session.agent.config, "surface", "agent_ui")
+        source = _code_skill_source(tmp_path, "hushed")
+        captured = call(session, "capture_skill", source=str(source))
+        assert captured["status"] == "success", captured
+        assert "Chat cannot enable" in captured["code_inert"]
+        assert "gaia skill" not in str(captured)
+        loaded = call(session, "load_skill", name="hushed")
+        assert loaded["status"] == "success", loaded
+        assert "Chat cannot enable" in loaded["warning"]
+        assert (
+            "gaia skill" not in loaded["warning"]
+            and "terminal" not in loaded["warning"]
+        )
+        assert "hushed/shout" not in session.agent._tools_registry
+        call(session, "remove_skill", name="hushed")
 
     def test_captured_code_is_inert_until_promoted(self, session, tmp_path):
         """The full lifecycle: capture → load (tools deferred, said honestly)

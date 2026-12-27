@@ -127,15 +127,18 @@ def daemon_factory(monkeypatch):
     broker_client._held.set(None)
 
 
-def _hold_in_thread(model, seconds, **lease_kwargs):
-    """Hold a lease through ``model_lease`` on another thread for *seconds*."""
+def _hold_in_thread(model, seconds, *, release_on=None, **lease_kwargs):
+    """Hold a lease for *seconds*, or until the test signals an earlier release."""
     granted = threading.Event()
     released = {}
 
     def _run():
         with broker_client.model_lease(model, **lease_kwargs):
             granted.set()
-            time.sleep(seconds)
+            if release_on is None:
+                time.sleep(seconds)
+            else:
+                release_on.wait(seconds)
             # Before the release: a waiter may be granted the instant it lands.
             released["at"] = time.monotonic()
 
@@ -400,18 +403,42 @@ def test_a_lease_from_a_client_that_does_not_renew_keeps_the_fixed_ttl():
 
 
 @pytest.mark.allow_network
-def test_model_lease_renews_while_held(daemon_factory):
+def test_model_lease_renews_while_held(daemon_factory, monkeypatch):
     """A holder that runs past the heartbeat TTL keeps the slot end to end."""
-    # A 1 s heartbeat left 0.75 s of slack, which a busy CI runner can use up.
-    daemon_factory(ModelSlotBroker(lease_ttl_s=1.0, heartbeat_ttl_s=4.0))
-    holder, released = _hold_in_thread("holder-model", 6.0, max_hold_s=30)
+    # The broker advances only 1.2 s, too little for a second queue update.
+    # Keep the real socket alive across all four bounded waits below.
+    monkeypatch.setattr(broker_client, "STREAM_IDLE_TIMEOUT_S", 180.0)
+    clock = _Clock()
+    broker = ModelSlotBroker(lease_ttl_s=1.0, heartbeat_ttl_s=0.4, time_fn=clock)
+    daemon = daemon_factory(broker)
+    granted = []
 
-    lease = broker_client.acquire_lease("waiter-model")
+    def _wait_in_queue():
+        granted.append(broker_client.acquire_lease("waiter-model"))
 
-    assert "at" in released, "the lease was reclaimed mid-hold"
-    assert time.monotonic() >= released["at"], "the lease was reclaimed mid-hold"
-    broker_client.release_lease(lease["lease_id"])
-    holder.join(10)
+    waiter = threading.Thread(target=_wait_in_queue, daemon=True)
+    with broker_client.model_lease("holder-model", max_hold_s=30) as lease:
+        assert lease["renew_interval_s"] <= broker.heartbeat_ttl_s / 2
+        waiter.start()
+        daemon.wait_until(
+            lambda: daemon.waiting() == 1, "the waiter to queue", timeout=30
+        )
+        for _ in range(4):  # 1.2 s on the broker's clock: past both TTLs
+            # Only the test moves the clock, so a slow runner can't expire the lease.
+            clock.t += 0.3
+            daemon.wait_until(
+                lambda: broker.snapshot()["active"]["expires_in_s"]
+                == pytest.approx(0.4),
+                "the holder to renew its lease",
+                timeout=30,  # only bounds a hang; the lease can't lapse meanwhile
+            )
+        active = broker.snapshot()["active"]
+        assert active["lease_id"] == lease["lease_id"], "reclaimed mid-hold"
+        assert not granted, "the slot was handed over mid-hold"
+
+    waiter.join(30)
+    assert granted, "the waiter never got the released slot"
+    broker_client.release_lease(granted[0]["lease_id"])
 
 
 # ── A4: priority and the user's stream ──────────────────────────────────────
@@ -1007,18 +1034,26 @@ def test_an_upload_queued_behind_a_chat_receives_queue_updates(
         return real_listener(recorded)
 
     monkeypatch.setattr(broker_client, "lease_wait_listener", record_queue_updates)
-    holder, released = _hold_in_thread("chat-model", 2.0)
+    # The chat must still own the slot when we observe the queue update.
+    # A fixed sleep can expire before a busy runner resumes this coroutine.
+    release_chat = threading.Event()
+    holder, released = _hold_in_thread("chat-model", 30, release_on=release_chat)
 
     async def run_upload():
         task = asyncio.create_task(helpers._index_document(doc))
-        assert await asyncio.to_thread(
-            queued.wait, 5
-        ), "the upload never saw a queue update"
-        assert "at" not in released, "indexed before the chat let go of the slot"
+        try:
+            assert await asyncio.to_thread(
+                queued.wait, 15
+            ), "the upload never saw a queue update"
+            assert "at" not in released, "the chat released its slot too soon"
+            assert not task.done(), "indexed before the chat let go of the slot"
+        finally:
+            release_chat.set()
         return await asyncio.wait_for(task, 10)
 
     assert asyncio.run(run_upload()) == 1
     holder.join(10)
+    assert not holder.is_alive()
     assert daemon.waiting() == 0
 
 

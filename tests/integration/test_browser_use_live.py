@@ -1464,3 +1464,23 @@ def test_an_edit_the_field_refuses_is_a_plain_failure(shop, shopper, name, text)
         shopper.type_text(ref, text, press_enter=True)
     assert not isinstance(failed.value, StepDone)
     assert shop.orders == 0
+
+
+def test_choices_show_what_is_chosen_and_a_long_list_is_cut(driver):
+    from gaia.browser.snapshot import render
+
+    page = (
+        "<select aria-label='Drink'><option>Espresso<option selected>Latte"
+        + "<option>Tea" * 300
+        + "</select><div role='option' aria-selected='true'>Oat milk</div>"
+        "<div role='option' aria-selected='false'>No milk</div>"
+        "<div role='radio' aria-checked='true'>Large</div>"
+    )
+    driver.goto("about:blank")
+    driver._submit(lambda: driver._page.set_content(page))
+    said = render(driver.snapshot())
+    assert "(value: Latte) (options: Espresso, Latte" in said
+    assert "and 294 more)" in said
+    assert '"Oat milk" (selected)' in said
+    assert '"No milk" (selected)' not in said
+    assert '"Large" (checked)' in said
