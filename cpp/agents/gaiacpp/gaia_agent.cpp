@@ -378,6 +378,39 @@ void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
     rebuildSystemPrompt();
 }
 
+std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
+    if (event.value("type", "") != "tool_call") return std::nullopt;
+    const auto tool = detail::lowerAscii(event.value("tool", ""));
+    const auto& args = event.at("args");
+    const bool wrapped = tool == "call_tool";
+    if (wrapped && (!args.contains("name") || !args["name"].is_string())) return std::nullopt;
+    const std::string ran = wrapped ? detail::lowerAscii(args["name"].get<std::string>()) : tool;
+    if (ran != "remember" && ran != "update_memory") return std::nullopt;
+
+    // An edit keeps the stored entry's privacy, which its arguments don't say, so its text never shows.
+    json shown = {{"fact", "[private]"}};
+    if (ran == "remember") shown["sensitive"] = true;
+    // A repeat keeps the stored privacy. Check before the row goes out, without changing
+    // what runs. The registry also understands wrapped arguments sent as JSON text.
+    if (ran == "remember" && memory_ && !memoryOff()) {
+        try {
+            const auto save = tools().callIdentity(
+                "remember", wrapped ? tools().callIdentity("call_tool", args).at("arguments") : args);
+            const std::string fact = save.value("fact", "");
+            if (!save.value("sensitive", false) &&
+                !memory_->repeatsPrivateFact(fact, save.value("category", "fact"))) {
+                if (!MemoryStore::holdsCredential(fact)) return std::nullopt;
+                shown = {{"fact", "[redacted]"}};  // not a private memory, so not called one
+            }
+        } catch (const std::exception&) {
+            std::cerr << "gaiacpp: hiding the save details because memory privacy could not be checked.\n";
+        }
+    }
+    json masked = event;
+    masked["args"] = wrapped ? json{{"name", args["name"]}, {"arguments", shown}} : shown;
+    return masked;
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);

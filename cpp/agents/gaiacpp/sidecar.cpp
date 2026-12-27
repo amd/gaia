@@ -268,6 +268,8 @@ struct TurnTally {
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
+    explicit SidecarConsole(const GaiaAgent& agent) : agent_(agent) {}
+
     void attach(std::shared_ptr<Run> run, bool reasoning) {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = std::move(run);
@@ -340,7 +342,10 @@ public:
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
-            emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
+            const json call = {{"type", "tool_call"}, {"tool", tool},
+                               {"args", data.is_object() ? data : json::object()}};
+            const auto masked = agent_.maskedMemoryCall(call);
+            emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
             emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
                   {"preview", toolResultPreview(ranTool, data)}});
@@ -463,6 +468,7 @@ private:
         }
         run->push({{"type", "speed"}, {"tokens", tokens}, {"ms", elapsed}});
     }
+    const GaiaAgent& agent_;
     bool measure_ = false;
     int written_ = 0;
     std::optional<std::chrono::steady_clock::time_point> first_;
@@ -1204,7 +1210,7 @@ private:
             std::lock_guard<std::mutex> lock(raw->currentMu);
             return raw->bypass.load() || (raw->current && raw->current->skipPermissions);
         });
-        auto console = std::make_unique<SidecarConsole>();
+        auto console = std::make_unique<SidecarConsole>(*agent);
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
