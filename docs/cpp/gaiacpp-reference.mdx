@@ -493,7 +493,9 @@ To find recently changed files, set `recent_days` on `file_search`. For example,
 returns up to ten PDFs modified in the last week, newest first. Each match
 includes `size_bytes` and `age_seconds`. The count includes matches beyond
 the limit. The search respects folder grants and ignore rules. Use a separate
-search for `content_pattern`, which counts matching lines.
+search for `content_pattern`, which counts matching lines. When no line holds
+the exact letters, it returns the lines that differ only in upper and lower
+case, marked `other_case`.
 
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 

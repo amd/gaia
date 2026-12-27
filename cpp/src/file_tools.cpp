@@ -36,6 +36,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/secure_random.h"
+#include "gaia/utf8.h"
 #include "text_util.h"
 #include "user_folders.h"
 #include "utf8_encode.h"
@@ -2490,6 +2491,10 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
 
         json matches = json::array();
         int total = 0;
+        // Lines that differ from content_pattern only in upper and lower case: the answer when none is exact.
+        json otherCase = json::array();
+        int otherCaseTotal = 0;
+        const std::string lowerPattern = utf8Lower(contentPattern);
         int ignoredSkipped = 0;
         int unreadableFolders = 0;
         int unreadableFiles = 0;
@@ -2559,12 +2564,14 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             while (std::getline(in, line)) {
                 ++lineNum;
                 if (lineNum % 4096 == 0 && ended()) break;
-                if (line.find(contentPattern) == std::string::npos) continue;
-                ++total;
-                if (static_cast<int>(matches.size()) < maxResults) {
+                const bool exact = line.find(contentPattern) != std::string::npos;
+                if (!exact && (total > 0 || utf8Lower(line).find(lowerPattern) == std::string::npos)) continue;
+                json& found = exact ? matches : otherCase;
+                ++(exact ? total : otherCaseTotal);
+                if (static_cast<int>(found.size()) < maxResults) {
                     std::string context = line;
                     if (context.size() > 200) context = context.substr(0, 200) + "...";
-                    matches.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
+                    found.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
                 }
             }
             if (in.bad() || (in.fail() && !in.eof())) ++unreadableFiles;
@@ -2576,12 +2583,14 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                                  std::chrono::duration_cast<Seconds>(key.first.time_since_epoch());
                 matches.push_back({{"path", key.second}, {"size_bytes", bytes}, {"age_seconds", age.count()}});
             }
+            const bool looser = total == 0 && otherCaseTotal > 0;
             json result{
-                {"matches", matches},
+                {"matches", looser ? otherCase : matches},
                 {"searched", searched.generic_u8string()},
-                {"total", total},
+                {"total", looser ? otherCaseTotal : total},
                 {"ignored_skipped", ignoredSkipped},
             };
+            if (looser) result["other_case"] = "No line has these exact letters; these differ in upper and lower case.";
             if (statSkipped > 0) result["metadata_unavailable"] = statSkipped;
             if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
             if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;

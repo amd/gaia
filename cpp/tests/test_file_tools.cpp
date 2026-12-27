@@ -1413,6 +1413,42 @@ TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
 
 // A `**` search for text in every file of a large tree, as a model searches a cloned repository,
 // keeps the same time limit as a name search.
+// A person writes "passport" and the file says "Passport".
+TEST_F(FileToolsTest, FileSearch_AContentSearchFallsBackToOtherUpperAndLowerCase) {
+    writeFile("case/a.txt", "nothing\nPassport number\n");
+    writeFile("case/b.txt", "PASSPORT office\n");
+    writeFile("case/c.txt", u8"\u00C9cole et \u00DCbung\n\u041C\u043E\u0441\u043A\u0432\u0430, \u0391\u03B8\u03AE\u03BD\u03B1\nsize 3\u00D74\n");
+    writeFile("case/d.txt", "Total.*Due (net)\nTotal amount due net\n");
+    const auto search = [&](const std::string& text, int most = 50) {
+        return FileIOTools::fileSearch().callback(
+            {{"pattern", "*"}, {"path", (tempDir_ / "case").string()}, {"content_pattern", text}, {"max_results", most}});
+    };
+    json found = search("passport", 1);
+    EXPECT_EQ(found["total"], 2) << found.dump();
+    EXPECT_EQ(found["matches"].size(), 1u) << found.dump();
+    EXPECT_TRUE(found.contains("other_case")) << found.dump();
+
+    for (const char* exact : {"Passport", "PASSPORT"}) {
+        found = search(exact);
+        EXPECT_EQ(found["total"], 1) << exact << ": the exact letters come first: " << found.dump();
+        EXPECT_FALSE(found.contains("other_case")) << found.dump();
+    }
+    for (const std::string text : {u8"\u00E9COLE", u8"\u00FCbung", u8"\u041C\u041E\u0421\u041A\u0412\u0410", u8"\u03B1\u03B8\u03AE\u03BD\u03B1"}) {
+        found = search(text);
+        EXPECT_EQ(found["total"], 1) << text;
+        EXPECT_TRUE(found.contains("other_case")) << text;
+    }
+    // An accent, or a sign that only looks like a letter, is not a matter of case.
+    for (const std::string text : {std::string("ecole"), std::string(u8"3\u00F74"), std::string("passport office number")}) {
+        EXPECT_EQ(search(text)["total"], 0) << text;
+    }
+    // The text is searched as written, never as a regular expression.
+    EXPECT_EQ(search("total.*due (net)")["total"], 1);
+    for (const char* expression : {"p.ssport", "^passport", "(passport|office)", "total.*net", "["}) {
+        EXPECT_EQ(search(expression)["total"], 0) << expression;
+    }
+}
+
 TEST_F(FileToolsTest, FileSearch_AContentSearchOfALargeTreeStopsAtItsTimeLimit) {
     const std::string body = std::string(9000, 'x') + "\n";
     std::string lines;
