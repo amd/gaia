@@ -22,6 +22,7 @@
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 #include "hardware_facts.h"
+#include "lemonade_error.h"
 #include "path_utils.h"
 #include "server_url.h"
 #include "settings.h"
@@ -98,8 +99,30 @@ std::string describeServerError(const json& body) {
     return msg.empty() ? "LLM server error" : msg;
 }
 
+// Lemonade can report an unsuccessful restart without mentioning the watchdog in the message.
+bool backendLossEvent(const json& body) {
+    const auto* error = findObject(body, "error");
+    if (!error || !error->contains("type") || error->at("type") != "backend_error") return false;
+    if (error->contains("status_code") && error->at("status_code") != 500) return false;
+    const auto* details = findObject(*error, "details");
+    if (!details || !details->contains("code")) return false;
+    const auto retry = details->find("retryable");
+    if (retry == details->end() || !retry->is_boolean() || !retry->get<bool>()) return false;
+    const auto& code = details->at("code");
+    return code == "backend_unavailable" || code == "backend_watchdog_reset";
+}
+
+struct BackendLoss : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+[[noreturn]] void throwServerError(const json& body, bool chat) {
+    if (chat && backendLossEvent(body)) throw BackendLoss(describeServerError(body));
+    throw std::runtime_error(describeServerError(body));
+}
+
 // Lemonade answers some failures with HTTP 200 and an {"error":..} body.
-void throwIfErrorBody(const std::string& body) {
+void throwIfErrorBody(const std::string& body, bool chat = false) {
     json parsed;
     try {
         parsed = parseBoundedJson(body);
@@ -107,7 +130,7 @@ void throwIfErrorBody(const std::string& body) {
         return; // not a JSON body -- the caller handles the raw text
     }
     if (parsed.is_object() && parsed.contains("error") && !parsed["error"].is_null()) {
-        throw std::runtime_error(describeServerError(parsed));
+        throwServerError(parsed, chat);
     }
 }
 
@@ -296,6 +319,14 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
 }
 
 } // namespace
+
+bool detail::retryableBackendLoss(const std::exception& failure) {
+    if (dynamic_cast<const BackendLoss*>(&failure)) return true;
+    // Non-streaming chat returns the same error as an HTTP 500. Keep its original status and body.
+    const auto* http = dynamic_cast<const HttpError*>(&failure);
+    return http && http->status() == 500 && detail::endsWith(http->url(), "/chat/completions") &&
+           backendLossEvent(parseBoundedJsonOrDiscarded(http->body()));
+}
 
 void setFullModelServerOff(bool off) { g_fullModelServerOff = off; }
 
@@ -1220,7 +1251,7 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
     // malformed response.
-    throwIfErrorBody(responseBody);
+    throwIfErrorBody(responseBody, /*chat=*/true);
 
     return responseBody;
 }
@@ -1338,7 +1369,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                 throw HttpError(describeServerError(event), url, static_cast<int>(status), event.dump());
             }
         }
-        throw std::runtime_error(describeServerError(event));
+        throwServerError(event, /*chat=*/true);
     }
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(
@@ -1352,7 +1383,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 
     // A server that ignored "stream": true may answer with a plain JSON body.
     if (!parser.hasTokens() && !parser.hasToolCalls() && !rawBytes.empty()) {
-        throwIfErrorBody(rawBytes);
+        throwIfErrorBody(rawBytes, /*chat=*/true);
     }
 
     // Only a completed stream yields complete argument strings. A connection

@@ -102,12 +102,6 @@
     color: var(--text-muted);
 }
 
-/* An edited schedule keeps its name, so the field reads as fixed. */
-.schedule-form-row input[readonly] {
-    background: var(--bg-secondary);
-    color: var(--text-secondary);
-}
-
 .schedule-prompt-input {
     width: 100%;
     padding: 8px 12px;
@@ -342,6 +336,7 @@
 
 .schedule-form-title {
     margin: 0;
+    overflow-wrap: anywhere;
     font-size: 14px;
     font-weight: var(--fw-title);
     color: var(--text-primary);

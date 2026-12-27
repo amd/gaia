@@ -204,6 +204,7 @@ def _run_leg(
             "GAIA_API_KEY",
             "GAIA_PROVIDER",
             "GAIA_BASE_URL",
+            "GAIA_CPP_BASE_URL",
             "GAIA_FEATURE_TIER",
         )
     }
