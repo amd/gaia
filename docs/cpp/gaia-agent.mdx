@@ -459,7 +459,7 @@ gaiacpp --prompt-file prompt.txt
 | `model_missing` | The server lists no model by that name, or the model isn't downloaded and wasn't downloaded |
 | `auth` | The server refused the key (HTTP 401 or 403) |
 | `refused` | A gated tool needed an approval nobody could give (a `-p` run started with `--accept-edits`, or a run the sidecar made without a person), or Local only blocked a cloud model |
-| `limit` | A limit ended the run: the step, time, token or reply limit, the provider's rate limit (HTTP 429), or a cloud account that must be paid first (HTTP 402 or 412) |
+| `limit` | A limit ended the run: the step, time, token or reply limit, the provider's rate limit (HTTP 429), or a cloud account that must be paid first (HTTP 402 or 412, or a 400 or 429 that says so) |
 | `cancelled` | Ctrl+C |
 | `setup` | The run could not start: a settings, prompt or turn-log file, or an MCP server |
 | `task_failed` | Anything else: the model's replies could not be used, or the answer failed `--json-schema` |

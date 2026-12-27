@@ -9211,6 +9211,36 @@ class LemonadeClient:
                     converted["x_lemonade_context"] = context
                 yield converted
 
+        credit_checked = False
+
+        def _open_stream_naming_empty_account():
+            """The stream, whose 429 or 400 names an account out of credit.
+
+            Such an account shares those with a rate limit and a bad request, and
+            the stream drops the reason. Asked once, before any retry.
+            """
+            nonlocal credit_checked
+            try:
+                yield from _open_stream()
+            except openai.APIError as e:
+                status = _cloud_error_status(e)
+                if (
+                    not credit_checked
+                    and status in {400, 429}
+                    and self.cloud_model_provider(model)
+                    and not provider_out_of_credit(status, e.body)
+                ):
+                    credit_checked = True
+                    # An empty account is refused whatever it asks: send no chat.
+                    probe = {
+                        "model": model,
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }
+                    reason = self._cloud_refusal_body(probe, status)
+                    if provider_out_of_credit(status, reason):
+                        e.body = {"status_code": status, "response": reason}
+                raise
+
         # A transient failure before the first token is retried with backoff;
         # one after it is not, because the caller already has that output.
         # The give-up error carries the retry state (gaia.llm.retry) through
@@ -9222,7 +9252,7 @@ class LemonadeClient:
             tokens_generated = 0
             guard = DegenerateOutputGuard()
             chunks = self._model_retrier(model, gone_server_waits=True).stream(
-                _open_stream,
+                _open_stream_naming_empty_account,
                 is_output=_chunk_carries_output,
                 what="Streaming chat completion",
                 state=state,
@@ -9276,16 +9306,6 @@ class LemonadeClient:
                     # A stream's error frame drops the provider's reason, and a
                     # content filter answers 403 just like a denied key.
                     body = self._cloud_refusal_body(request_params) or body
-                elif status in {400, 429} and not provider_out_of_credit(status, body):
-                    # An empty account shares these with a bad request and a rate
-                    # limit. Any request is refused for it, so none of the chat is sent.
-                    probe = {
-                        "model": model,
-                        "messages": [{"role": "user", "content": "hi"}],
-                    }
-                    reason = self._cloud_refusal_body(probe, status)
-                    if provider_out_of_credit(status, reason):
-                        body = reason
                 raise attach_retry_state(
                     self._cloud_failure(
                         status,
@@ -10358,7 +10378,7 @@ class LemonadeClient:
         if response.status_code != refused:
             self.log.warning(
                 "The cloud provider refused a stream with HTTP %s but answered "
-                "the same request with HTTP %s.",
+                "a one-token check with HTTP %s.",
                 refused,
                 response.status_code,
             )

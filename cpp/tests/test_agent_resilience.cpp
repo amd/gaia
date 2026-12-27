@@ -3242,6 +3242,20 @@ TEST(AgentStreaming, AnEmptyAccountBehindASharedStatusSaysToAddFunds) {
     }
 }
 
+TEST(AgentStreaming, TheEmptyAccountCheckKeepsToTheTimeLimit) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(providerRefusalEvent(400));
+    mock.pushDelayedResponse(R"({"error":{"message":"slow"}})", 400, 9000);
+    AgentConfig cfg = cloudCfg(mock, "fireworks.gpt-oss-120b");
+    cfg.timeLimitSec = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto began = std::chrono::steady_clock::now();
+    agent.processQuery("hi");
+    EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(6));
+}
+
 TEST(AgentStreaming, AnOrdinaryRateLimitIsStillRetried) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);

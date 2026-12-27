@@ -15,7 +15,7 @@ from gaia.llm.providers.lemonade import (
     LemonadeCloudAccountError,
     classify_lemonade_exception,
 )
-from gaia.llm.retry import RetryPolicy
+from gaia.llm.retry import RetryPolicy, retry_state_of
 
 MODEL = "fireworks.gpt-oss-120b"
 EMPTY_ACCOUNTS = [
@@ -51,7 +51,8 @@ def _body(status, error):
 def client():
     c = LemonadeClient(verbose=False, ctx_size_override=1024)
     c.retry_policy = RetryPolicy(max_attempts=3, deadline=1e9)
-    c._retry_sleep = lambda _s: None
+    c.sleeps = []
+    c._retry_sleep = c.sleeps.append
     return c
 
 
@@ -113,13 +114,15 @@ def test_a_plain_call_says_to_add_funds_and_is_not_retried(client, status, error
 
 @pytest.mark.parametrize("status, error", EMPTY_ACCOUNTS)
 @responses.activate
-def test_a_streamed_chat_says_to_add_funds(client, monkeypatch, status, error):
+def test_a_streamed_chat_says_to_add_funds_at_once(client, monkeypatch, status, error):
     responses.post(
         f"{client.base_url}/chat/completions", status=status, json=_body(status, error)
     )
     with pytest.raises(Exception) as raised:
         _stream(client, monkeypatch, status)
     _assert_says_add_funds(raised, status)
+    assert client.sleeps == [], "no waiting before the account is named"
+    assert retry_state_of(raised.value) is None, "or the agent waits and tries again"
     assert len(_posts()) == 1
     assert "a private question" not in _posts()[0].request.body.decode()
 

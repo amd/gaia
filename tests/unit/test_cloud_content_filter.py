@@ -257,7 +257,7 @@ def test_streaming_403_whose_probe_succeeds_keeps_the_original_error(
     responses.post(f"{client.base_url}/chat/completions", json={"choices": []})
     with pytest.raises(LemonadeAuthError):
         _stream(client, monkeypatch, STREAM_403_FRAME)
-    assert "answered the same request with HTTP 200" in caplog.text
+    assert "answered a one-token check with HTTP 200" in caplog.text
 
 
 @responses.activate

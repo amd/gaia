@@ -4932,12 +4932,18 @@ bool Agent::isListedAsLocal(const AgentConfig& cfg) {
 void Agent::checkCloudCredit(const AgentConfig& cfg) {
     const std::string provider = resolveCloudProvider(cfg);
     if (provider.empty()) return;
+    int timeoutSec = requestTimeout_ ? std::clamp(requestTimeout_(), 1, 15) : 15;
+    if (turnDeadline_) {
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        if (left < 1.0) return;
+        timeoutSec = std::min(timeoutSec, static_cast<int>(left));
+    }
     try {
         // An empty account is refused whatever it asks, so none of the chat is sent.
         lemonade_.chatCompletions({{"model", cfg.modelId},
                                    {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})},
                                    {"max_completion_tokens", 1}},
-                                  requestTimeout_ ? std::clamp(requestTimeout_(), 1, 15) : 15);
+                                  timeoutSec);
     } catch (const HttpError& e) {
         if (saysOutOfCredit(e)) throwCloudAccountRefusal(e, provider, cfg);
     } catch (const std::exception& e) {
