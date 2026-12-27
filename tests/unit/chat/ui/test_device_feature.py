@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from gaia import config as config_module
 from gaia.config import GaiaConfig
 from gaia.ui.devices.access import DeviceAccess
+from gaia.ui.devices import tailnet as tailnet_module
 from gaia.ui.devices.listener import DeviceGate
 from gaia.ui.devices.pairing import PairingRefused
 from gaia.ui.security import ListenerScopeMiddleware
@@ -226,3 +227,21 @@ def test_turning_it_off_stops_serving_and_keeps_pairings(served):
     assert access.listening
     port = access.status()["port"]
     assert call(port, pin, "GET", "/api/sessions", token=allowed["token"])[0] == 200
+
+
+def test_off_stops_a_waiting_away_route_and_on_restores_it(served, monkeypatch):
+    access, run = served.access, served.run
+    address = {"value": "100.64.0.9"}
+    monkeypatch.setattr(tailnet_module, "tailnet_ipv4", lambda: address["value"])
+    run(access.set_route("tailnet", True))
+    address["value"] = None  # Tailscale goes down: the route keeps waiting
+    route = access.routes.get("tailnet")
+    assert (route.on, route.wanted) == (False, True)
+
+    GaiaConfig.save_key("device_pairing", False)
+    run(access.disable())
+    assert route.wanted is False
+
+    GaiaConfig.save_key("device_pairing", True)
+    run(access.resume())
+    assert (route.on, route.wanted) == (False, True)
