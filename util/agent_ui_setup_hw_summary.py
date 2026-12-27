@@ -121,8 +121,10 @@ def _probe_memory(home: Path) -> str:
     from gaia.config import GaiaConfigError
     from gaia.home import runtime_home
     from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
         LemonadeClient,
         LemonadeClientError,
+        LemonadeUnresponsiveError,
         running_embedded_lemonade_url,
     )
 
@@ -133,10 +135,21 @@ def _probe_memory(home: Path) -> str:
         if not url:
             return "server not running"
         client = LemonadeClient(base_url=url, verbose=False)
-        return igpu_memory(client.get_system_info(timeout=5))
-    except (GaiaConfigError, LemonadeClientError, OSError, ValueError):
-        # A server error can contain the request or raw response.
-        return "request failed"
+        # Keep the client's normal cold /system-info timeout. Never copy
+        # exception text or response bodies into the workflow output.
+        return igpu_memory(client.get_system_info())
+    except GaiaConfigError:
+        return "could not read setup configuration"
+    except LemonadeAuthError:
+        return "Lemonade rejected the request credentials"
+    except LemonadeUnresponsiveError:
+        return "Lemonade did not answer before the timeout"
+    except LemonadeClientError as exc:
+        if exc.http_status is not None:
+            return f"Lemonade returned HTTP {exc.http_status}"
+        return "could not read Lemonade system information"
+    except (OSError, ValueError):
+        return "could not read local setup state"
 
 
 def render(

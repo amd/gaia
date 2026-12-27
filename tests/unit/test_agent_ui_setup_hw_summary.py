@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests
 import responses
 import yaml
 
@@ -125,6 +126,8 @@ def embedded(tmp_path, monkeypatch):
 def test_cold_run_keeps_lemond_and_windows_figures_separate(
     tmp_path, monkeypatch, embedded, capsys
 ):
+    from gaia.llm.lemonade_client import SYSTEM_INFO_TIMEOUT
+
     responses.get(
         embedded,
         json={
@@ -141,6 +144,7 @@ def test_cold_run_keeps_lemond_and_windows_figures_separate(
     assert summary.main([*args, "--probe-memory"]) == 0
     assert len(responses.calls) == 1
     assert responses.calls[0].request.headers["Authorization"] == "Bearer test-key"
+    assert responses.calls[0].request.req_kwargs["timeout"] == SYSTEM_INFO_TIMEOUT
     output = (tmp_path / "output").read_text(encoding="utf-8")
     assert output == "igpu_memory=VRAM 96 GB, virtual memory 5.7 GB\n"
 
@@ -182,7 +186,7 @@ def test_unavailable_probe_never_replaces_a_setup_failure(tmp_path, embedded, ca
     assert summary.main(args) == 0
     assert (tmp_path / "output").read_text(
         encoding="utf-8"
-    ) == "igpu_memory=request failed\n"
+    ) == "igpu_memory=Lemonade returned HTTP 503\n"
     assert "private diagnostic" not in capsys.readouterr().out
     (tmp_path / "lemonade" / "state.json").unlink()
     assert summary.main(args) == 0
@@ -190,6 +194,36 @@ def test_unavailable_probe_never_replaces_a_setup_failure(tmp_path, embedded, ca
         encoding="utf-8"
     )
     assert len(responses.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "reply, reason",
+    [
+        (
+            {"status": 401, "body": "private value"},
+            "Lemonade rejected the request credentials",
+        ),
+        (
+            {"body": requests.ReadTimeout("private value")},
+            "Lemonade did not answer before the timeout",
+        ),
+        (
+            {"body": requests.ConnectionError("private value")},
+            "could not read Lemonade system information",
+        ),
+    ],
+)
+@responses.activate
+def test_probe_reports_a_safe_reason_for_an_unavailable_reading(
+    tmp_path, embedded, capsys, reply, reason
+):
+    responses.get(embedded, **reply)
+    assert summary.main(["--gaia-home", str(tmp_path), "--probe-memory"]) == 0
+    assert len(responses.calls) == 1
+    assert (tmp_path / "output").read_text(
+        encoding="utf-8"
+    ) == f"igpu_memory={reason}\n"
+    assert "private value" not in capsys.readouterr().out
 
 
 @responses.activate
@@ -201,7 +235,7 @@ def test_probe_does_not_follow_another_home(tmp_path, embedded):
 @responses.activate
 def test_probe_reports_a_damaged_config_without_leaking_it(tmp_path, embedded, capsys):
     (tmp_path / "config.json").write_text("{private value", encoding="utf-8")
-    assert summary._probe_memory(tmp_path) == "request failed"
+    assert summary._probe_memory(tmp_path) == "could not read setup configuration"
     assert not responses.calls
     assert "private value" not in capsys.readouterr().out
 
