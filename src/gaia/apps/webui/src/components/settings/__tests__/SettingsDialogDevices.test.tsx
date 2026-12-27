@@ -10,7 +10,7 @@ import { SettingsDialog } from '../SettingsDialog';
 import { useChatStore } from '../../../stores/chatStore';
 import { useDeviceStore } from '../../../stores/deviceStore';
 
-vi.mock('../GeneralSettings', () => ({ GeneralSettings: () => <p>general pane</p> }));
+vi.mock('../ConnectorsPane', () => ({ ConnectorsPane: () => <p>connectors pane</p> }));
 
 const STATUS = {
     listening: true, port: 4243, error_code: null, error_detail: null, pairing_open: false, pairing_expires_at: null,
@@ -38,16 +38,16 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-const tab = () => screen.queryByRole('button', { name: 'Phones and tablets' });
+const tab = () => screen.queryByRole('button', { name: /^Phones and tablets/ });
 
-describe('Phones and tablets tab after a late backend', () => {
+describe('Phones and tablets row after a late backend', () => {
     it('stays hidden after a failed first read, then shows when Settings opens and the backend answers', async () => {
         await useDeviceStore.getState().refresh();
         expect(useDeviceStore.getState().available).toBeNull();
         render(<SettingsDialog onUseSkill={vi.fn()} />);
 
         backend = 'up';
-        act(() => useChatStore.setState({ settingsSection: 'general' }));
+        act(() => useChatStore.setState({ settingsSection: 'connectors' }));
 
         await waitFor(() => expect(tab()).toBeInTheDocument());
     });
@@ -58,7 +58,7 @@ describe('Phones and tablets tab after a late backend', () => {
         expect(useDeviceStore.getState().available).toBe(false);
         const calls = (fetch as ReturnType<typeof vi.fn>).mock.calls.length;
         render(<SettingsDialog onUseSkill={vi.fn()} />);
-        act(() => useChatStore.setState({ settingsSection: 'general' }));
+        act(() => useChatStore.setState({ settingsSection: 'connectors' }));
 
         expect(tab()).not.toBeInTheDocument();
         expect((fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls);

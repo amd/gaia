@@ -10,7 +10,7 @@ import { visibleName } from './CalendarApproval';
 import { middleTruncate } from '../utils/format';
 import { useT } from '../i18n/useT';
 import { pluralKey } from '../i18n/registry';
-import { needsRetry, waitsForServerReturn } from '../utils/documentFailure';
+import { CHAT_FAILURE_TITLES, chatFailureStage, needsRetry, waitsForServerReturn } from '../utils/documentFailure';
 
 /** What one chat searches at once: ``RAGConfig.max_indexed_files`` and ``max_total_chunks`` in ``gaia/rag/sdk.py``. */
 export const SEARCHED_AT_ONCE = 100;
@@ -113,9 +113,7 @@ export function SessionDocsBar({ sessionId, onDetachFailed }: {
             <div className={`doc-context-pills${docsExpanded ? ' doc-context-pills-expanded' : ''}`}>
                 {visibleDocs.map((d) => {
                     const failed = d.indexing_status === 'failed';
-                    const failedTitle = waitsForServerReturn(d.error_kind)
-                        ? 'docsBar.serverTitle'
-                        : needsRetry(d.error_kind) ? 'docsBar.busyTitle' : 'docsBar.failedTitle';
+                    const failedTitle = CHAT_FAILURE_TITLES[chatFailureStage(d.error_kind)];
                     return (
                     <span
                         key={d.id}

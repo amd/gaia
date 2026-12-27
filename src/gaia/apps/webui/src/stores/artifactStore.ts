@@ -15,6 +15,7 @@ import type { StreamEvent } from '../types';
 import { denial } from '../utils/toolEvents';
 import { isPaneOpen, useBrowserPaneStore, CHAT_MIN_WIDTH } from './browserPaneStore';
 import { onSessionRemoved, useChatStore } from './chatStore';
+import { groupKey, useDocumentGroupStore } from './documentGroupStore';
 import { useSessionPanelStore } from './sessionPanelStore';
 
 export const DOC_MIN_WIDTH = 360;
@@ -275,11 +276,14 @@ export function isDocumentPaneOpen(chat: string | null): boolean {
 
 function setTurnDocument(chat: string, path: string, status: TurnDocument['status']): void {
     const cur = useArtifactStore.getState().turn[chat] ?? [];
-    const others = cur.filter((d) => !samePath(d.path, path));
     const known = cur.find((d) => samePath(d.path, path));
     // A document already on disk stays ready however a later call on it ends.
     const next = known?.status === 'ready' && status !== 'writing' ? known : { path: known?.path ?? path, status };
-    useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: [...others, next] } }));
+    // A draft arrives several times a second and usually changes nothing here.
+    if (known?.status === next.status) return;
+    // One written again keeps its place, so the cards never swap under the pointer.
+    const docs = known ? cur.map((d) => (d === known ? next : d)) : [...cur, next];
+    useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: docs } }));
 }
 
 const lastTool: Record<string, string | undefined> = {};
@@ -362,6 +366,7 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
  */
 export function beginDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
+    useDocumentGroupStore.getState().setOpen(groupKey(chat, null), false);
     useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, flush: s.flush + 1 }));
 }
 

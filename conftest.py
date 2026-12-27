@@ -35,7 +35,7 @@ import sqlite3
 import sys
 import tempfile
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -474,7 +474,7 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     config.addinivalue_line(
         "markers",
         "real_default_flagship: an unset flagship_agent follows this PC's "
-        "platform (gaiacpp where a release builds it) instead of gaiapy",
+        "platform. Retained for compatibility with older test branches.",
     )
     config.addinivalue_line(
         "markers",
@@ -514,39 +514,6 @@ def _fast_server_shutdown():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(socketserver.BaseServer, "serve_forever", serve_forever)
         yield
-
-
-_REAL_DEFAULT_HARNESS = {}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _fixed_default_flagship_session():
-    """Run an unset ``flagship_agent`` as gaiapy on every runner.
-
-    The real default depends on the runner's platform (gaiacpp where a release
-    builds it, else gaiapy), so without this a test's agent would change with
-    the CI machine. Session-wide, so module- and session-scoped fixtures that
-    start a sidecar see the pin too. Tests of the default opt out with
-    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
-    """
-    import gaia.harnesses
-
-    _REAL_DEFAULT_HARNESS["fn"] = gaia.harnesses.default_harness
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
-        )
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _fixed_default_flagship(request, monkeypatch):
-    """Give ``real_default_flagship`` tests the real default back."""
-    if not request.node.get_closest_marker("real_default_flagship"):
-        return
-    import gaia.harnesses
-
-    monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
 
 
 _REAL_BUILD_ORIGIN = {}
@@ -984,6 +951,58 @@ def _guard_default_lemonade_port():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(socket.socket, "connect", guarded_connect)
         mp.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+        yield
+
+
+def _changes_installed_software(args) -> bool:
+    """Whether *args* installs or removes a program on this machine."""
+    if isinstance(args, (str, bytes, os.PathLike)):
+        words = os.fsdecode(args).split()
+    else:
+        words = [os.fsdecode(a) for a in args]
+    # PureWindowsPath splits on both separators, on every platform.
+    names = [
+        PureWindowsPath(w.strip('"')).name.lower().removesuffix(".exe") for w in words
+    ]
+    if names and names[0] in ("sudo", "pkexec"):
+        names = names[1:]
+        while names and names[0].startswith("-"):
+            names = names[1:]
+    if not names:
+        return False
+    if names[0] == "msiexec":
+        return True
+    changes = {"install", "remove", "purge", "-i", "-r", "-p"}
+    changes |= {"--install", "--remove", "--purge"}
+    return (
+        names[0] in ("apt", "apt-get", "dpkg", "dnf")
+        and any("lemonade" in n for n in names)
+        and not changes.isdisjoint(names)
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_software_changes():
+    """Fail a test that would install or remove a program on this machine."""
+    import subprocess
+
+    real_init = subprocess.Popen.__init__
+
+    @functools.wraps(real_init)
+    def guarded(self, args, *rest, **kwargs):
+        if _changes_installed_software(args):
+            self.returncode = 1  # __del__ reads it on the never-started object
+            self._child_created = False
+            pytest.fail(
+                f"This test would run {args!r} for real, which can install or "
+                "remove software on this machine. Mock the subprocess call where "
+                "the code under test looks it up.",
+                pytrace=False,
+            )
+        return real_init(self, args, *rest, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess.Popen, "__init__", guarded)
         yield
 
 

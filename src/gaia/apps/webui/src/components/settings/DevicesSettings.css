@@ -48,7 +48,7 @@
 /* The page's direction aligns the name; the inner bdi keeps its own script's order. */
 .devices-name {
     color: var(--text-primary);
-    font-weight: 600;
+    font-weight: var(--fw-text);
     overflow-wrap: anywhere;
 }
 

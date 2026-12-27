@@ -32,13 +32,20 @@
     ],
   };
 
+  const FADE_MS = 200;
+  // Where .pill's margins put it from the pointer's tip, and the gap that keeps its float animation in view.
+  const PILL_DX = 15;
+  const PILL_DY = 21;
+  const PILL_FLIPPED_GAP = 7;
+  const EDGE_GAP = 8;
   const reducedMotion =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const host = document.createElement("gaia-agent-cursor");
-  host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;";
+  // `all` leaves direction alone, and a right-to-left page would move the pointer off its spot.
+  host.style.cssText = "all:initial;direction:ltr;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;";
   const root = host.attachShadow({ mode: "closed" });
   // Built node by node: pages that enforce Trusted Types (Google's consoles) refuse innerHTML.
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -191,7 +198,7 @@
       box-shadow:0 6px 20px rgba(0,0,0,.45),0 0 14px rgba(69,200,222,.16),inset 0 1px 0 rgba(255,255,255,.08);
       border:1px solid rgba(212,180,126,.38);
       white-space:nowrap;
-      max-width:250px;
+      max-width:min(250px,calc(100vw - 52px));
       overflow:hidden;
       text-overflow:ellipsis;
     }
@@ -328,7 +335,7 @@
         el("div", { class: "pill" }, [
           el("span", { class: eyesSheetUrl ? "eyes-slot" : "eyes-slot fallback" }, [el("span", { class: "eyes" }), eyesFallbackSvg]),
           el("span", { class: "dot" }),
-          el("span", { class: "label" }, ["GAIA"]),
+          el("span", { class: "label", dir: "auto" }, ["GAIA"]),
         ]),
       ]),
     ])
@@ -375,6 +382,7 @@
   let eyesAnim = null;
   let eyesStartedAt = 0;
   let eyesFrame = 0;
+  let fadeTimer = null;
 
   function setEyesCell(cell) {
     if (!eyesEl) return;
@@ -457,10 +465,38 @@
     return { x: r.left, y: r.top, width: r.width, height: r.height };
   }
 
+  let pillW = 0;
+  let pillH = 0;
+
+  /** Keep the label in view: left of the pointer near the right edge, above it near the bottom. */
+  function placePill() {
+    const fit = (tip, offset, size, room) => {
+      let start = tip + offset;
+      if (start + size + EDGE_GAP > room) start = tip - PILL_FLIPPED_GAP - size;
+      return Math.round(Math.max(EDGE_GAP, Math.min(start, room - EDGE_GAP - size)) - tip - offset);
+    };
+    // The host fills the page without its scrollbars.
+    const x = fit(curX, PILL_DX, pillW, host.clientWidth);
+    const y = fit(curY, PILL_DY, pillH, host.clientHeight);
+    pillEl.style.transform = `translate(${x}px, ${y}px)`;
+  }
+
+  function measurePill() {
+    pillW = pillEl.offsetWidth;
+    pillH = pillEl.offsetHeight;
+    placePill();
+  }
+
+  function setLabel(label) {
+    labelEl.textContent = label;
+    measurePill();
+  }
+
   function applyCoords(x, y) {
     curX = x;
     curY = y;
     cursor.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    placePill();
   }
 
   function move(opts) {
@@ -475,7 +511,7 @@
 
     cancelGlide();
     host.style.display = "block";
-    labelEl.textContent = label;
+    setLabel(label);
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
     if (pillEl) pillEl.classList.toggle("thinking", thinking);
 
@@ -614,12 +650,20 @@
     ring.classList.remove("visible");
     ripple.classList.remove("active");
     if (rippleInner) rippleInner.classList.remove("active");
+    clearTimeout(fadeTimer);
     if (immediate) host.style.display = "none";
+    else {
+      // Looping animations keep the page drawing even at opacity 0, so drop the box after the fade.
+      fadeTimer = setTimeout(() => {
+        if (!shown) host.style.display = "none";
+      }, FADE_MS);
+    }
     return true;
   }
 
   function setVisible(visible) {
     host.style.display = visible ? "block" : "none";
+    if (visible) measurePill(); // a hidden label has no size
     return true;
   }
 
@@ -628,7 +672,7 @@
     const thinking = Boolean(opts && opts.thinking);
     const eyes = (opts && typeof opts.eyes === "string" && opts.eyes) || (thinking ? "think" : "read");
     host.style.display = "block";
-    labelEl.textContent = label;
+    setLabel(label);
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
     if (pillEl) pillEl.classList.toggle("thinking", thinking);
     if (!shown) {
@@ -651,11 +695,13 @@
     cancelGlide();
     stopEyesTimer();
     shown = false;
+    window.removeEventListener("resize", measurePill);
     host.remove();
     if (globalThis.__gaiaAgentCursor === api) delete globalThis.__gaiaAgentCursor;
     return true;
   }
 
+  window.addEventListener("resize", measurePill);
   const api = { move, pulse, setStatus, hide, setVisible, destroy };
   globalThis.__gaiaAgentCursor = api;
   return true;

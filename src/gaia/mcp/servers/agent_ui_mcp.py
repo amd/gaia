@@ -586,7 +586,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         offered) and expires_in_s. Also current_step, elapsed_s and outcome
         ("completed", "cancelled", "error", "disconnected") once idle.
 
-        A turn started in the browser is attached to and reported too.
+        A turn started in the browser is attached to and reported too. An
+        unknown session_id is an error.
         """
         return turns.status(session_id)
 
@@ -713,7 +714,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     def set_model_server(
         mode: str, base_url: str = "", api_key: str = ""
     ) -> Dict[str, Any]:
-        """Switch which Lemonade Server GAIA uses (Settings > Model server).
+        """Switch which Lemonade Server GAIA uses (Settings > Advanced > Model server).
 
         Args:
             mode: "gaia" for GAIA's own server, or "external" for yours.

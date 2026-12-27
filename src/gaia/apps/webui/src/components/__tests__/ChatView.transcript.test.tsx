@@ -79,7 +79,7 @@ it('renders the latest message after closing and reopening a long conversation',
     render(<ChatView sessionId={session.id} />);
     await waitFor(() => expect(screen.getByText('Latest reply after reopening')).toBeInTheDocument());
     await waitFor(() => expect(useChatStore.getState().messages).toHaveLength(206));
-    expect(offsets).toEqual([0, 100, 200, 0, 100, 200]);
+    expect(offsets).toEqual([0, 0]);
 });
 
 it('opens a long conversation at its latest message as soon as it shows', async () => {
@@ -104,8 +104,7 @@ it('refreshes external messages beyond the first page during normal polling', as
     await waitFor(() => expect(screen.getByText('External reply after page 1')).toBeInTheDocument());
     expect(useChatStore.getState().messages).toHaveLength(206);
     expect(requests).toEqual([
-        { limit: 1, offset: 0 }, { limit: 100, offset: 0 },
-        { limit: 100, offset: 100 }, { limit: 6, offset: 200 },
+        { limit: 1, offset: 0 }, { limit: 1000, offset: 0 },
     ]);
 });
 
@@ -143,11 +142,11 @@ it('does not start polling while the initial paged load is in flight', async () 
     beforeMessages = () => gate.promise;
     render(<ChatView sessionId={session.id} />);
     await act(async () => vi.advanceTimersByTimeAsync(9000));
-    expect(requests).toEqual([{ limit: 100, offset: 0 }]);
+    expect(requests).toEqual([{ limit: 1000, offset: 0 }]);
     beforeMessages = undefined;
     await act(async () => gate.resolve());
     await waitFor(() => expect(screen.getByText('Transcript entry 205')).toBeInTheDocument());
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(1);
 });
 
 it('keeps the transcript after a failed count probe and retries the next tick', async () => {

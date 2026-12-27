@@ -197,3 +197,60 @@ TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     const std::string sent = systemMessage(bodies[0]);
     EXPECT_NE(sent.find(gaiaVoicePrompt(true)), std::string::npos) << sent.substr(0, 600);
 }
+
+// hub/agents/gaia/python/tests/test_skill_suggestions.py checks Python against the same file.
+TEST(GaiaVoiceTest, AdviceRequestsMatchTheSharedCases) {
+    std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/advice_requests.json");
+    ASSERT_TRUE(in) << "missing cpp/tests/fixtures/advice_requests.json";
+    const json requests = json::parse(in).at("requests");
+    ASSERT_FALSE(requests.empty());
+    for (auto it = requests.begin(); it != requests.end(); ++it) {
+        EXPECT_EQ(GaiaAgent::asksForAdvice(it.key()), it.value().get<bool>()) << "request: \"" << it.key() << "\"";
+    }
+    std::string brief = "what gift would you recommend";
+    for (int i = 0; i < 80; ++i) brief += " word";
+    EXPECT_FALSE(GaiaAgent::asksForAdvice(brief)) << "a long brief is a task, not a question";
+    std::ifstream again(std::string(GAIA_TEST_FIXTURES_DIR) + "/advice_requests.json");
+    const json preferences = json::parse(again).at("preferences");
+    ASSERT_FALSE(preferences.empty());
+    for (auto it = preferences.begin(); it != preferences.end(); ++it) {
+        EXPECT_EQ(GaiaAgent::prefersShortAnswers(it.key()), it.value().get<bool>())
+            << "preference: \"" << it.key() << "\"";
+    }
+}
+
+TEST(GaiaVoiceTest, ASavedPreferenceForShortAnswersWithholdsTheAdviceNote) {
+    Workdir w;
+    const std::string db = (w.path / "memory.db").u8string();
+    MemoryStore(db).remember("User prefers short answers, two sentences at most", "preference");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A coffee gift card each."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = db;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("what gift would you recommend for my son's two coaches?");
+    const json messages = json::parse(mock.receivedBodies().back()).at("messages");
+    EXPECT_EQ(messages.back().at("content").dump().find("The user is asking for advice."), std::string::npos)
+        << messages.back().at("content").dump();
+}
+
+TEST(GaiaVoiceTest, AnAdviceRequestIsToldBesideTheQuestionToAnswerInFull) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A coffee gift card each."));
+    mock.pushResponse(answer("Air scatters blue light the most."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto lastUserMessage = [&mock] {
+        const json messages = json::parse(mock.receivedBodies().back()).at("messages");
+        return messages.back().at("content").dump();
+    };
+
+    agent.processQuery("what gift would you recommend for my son's two coaches?");
+    EXPECT_NE(lastUserMessage().find("The user is asking for advice."), std::string::npos) << lastUserMessage();
+    EXPECT_EQ(systemMessage(mock.receivedBodies().back()).find("The user is asking for advice."), std::string::npos)
+        << "a line that changes by turn must stay out of the system prompt";
+
+    agent.processQuery("why is the sky blue?");
+    EXPECT_EQ(lastUserMessage().find("The user is asking for advice."), std::string::npos) << lastUserMessage();
+}

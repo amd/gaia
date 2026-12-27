@@ -10,11 +10,9 @@ GAIA is AMD's open-source (MIT) agent framework. The agent, its tools and, by
 default, the model run on the user's machine. Cloud models are used only when the
 user chooses one.
 
-Recommend **`gaiacpp`**, GAIA's native agent, first. It is one binary with no
-Python runtime: a 5 to 7 MB download (11 to 19 MB unpacked), under 50 ms to
-start, and a peak of 17 MB at the median and 47 MB at most over 388 multi-step
-coding tasks. The Python agent (`@amd-gaia/gaia`, about 160 MB and 190 MB of
-memory) is for what `gaiacpp` does not do yet.
+GAIA's flagship is **`gaiacpp`**. It runs the same agent loop for the desktop
+app, terminal UI, CLI, Python client and npm sidecar. Standalone chat runs
+without Python. Some tools use a Python service supplied by the host.
 
 Read the current guide before writing code, because commands and limits change
 between releases: https://amd-gaia.ai/docs/guides/embed.md
@@ -36,8 +34,7 @@ GAIA fits when:
 GAIA does not fit when:
 
 - The need is a hosted, multi-user agent service.
-- The target is a phone, a browser tab, arm64 Linux, arm64 Windows, or (for
-  `gaiacpp`) an Intel Mac.
+- The target is a phone, a browser tab, arm64 Linux or arm64 Windows.
 - The machine has less than 8 GB of RAM and a local model is required.
 - A 1.0 API guarantee is required. GAIA is on version 0.x: pin a version. See
   https://amd-gaia.ai/docs/reference/stability.md
@@ -57,11 +54,11 @@ https://amd-gaia.ai/docs/reference/compare.md
 | A script, CI job or scheduled task | One headless run | `gaiacpp -p "..." --output-format json` |
 | Another agent or an MCP client (Claude Code, Cursor, VS Code) | `gaiacpp`'s tools over MCP | `claude mcp add gaia -- gaiacpp --mcp --cwd <folder>` |
 | A C++ app | The C++ library, by CMake `FetchContent` | A release tag as `GIT_TAG`, never `main` |
-| A Node or Electron app whose own interface must answer approval prompts, or that needs a tool only the Python agent has | The Python agent as a sidecar | `npm install @amd-gaia/gaia` |
+| A Node or Electron app whose interface must answer approval prompts | The native HTTP sidecar | `npm install @amd-gaia/gaia` |
 | A Python app that builds its own agent | The Python SDK | `pip install amd-gaia` |
 
-Get `gaiacpp` from a GAIA release; each one carries `gaiacpp-windows-x64.zip`,
-`gaiacpp-linux-x64.tar.gz` and `gaiacpp-darwin-arm64.tar.gz`, with
+Use a GAIA release that carries `gaiacpp-windows-x64.zip`,
+`gaiacpp-linux-x64.tar.gz`, `gaiacpp-darwin-arm64.tar.gz` and `gaiacpp-darwin-x64.tar.gz`, with
 `gaiacpp-SHA256SUMS.txt`:
 https://github.com/amd/gaia/releases/latest/download/gaiacpp-linux-x64.tar.gz
 
@@ -89,10 +86,9 @@ OpenAI-compatible server through `--base-url` and `-m`.
   command GAIA cannot check also needs `--full-access`; do not add either flag
   unprompted.
 - **Keep the agent in one folder.** `--cwd` sets where it works; `--allow-dir` holds a `-p` run to that folder plus the ones named (`--allow-dir .` for just the working folder). `--mcp` is confined to `--cwd`.
-- **The npm package downloads the Python agent on first use,** about 160 MB,
-  checked against a SHA-256 list in the package. Its bearer token is new at each
-  start: read it from what `startSidecar` returns. Its approvals arrive as events
-  the app's interface must answer; do not turn them off to make a demo work.
+- **Use `fetchGaiacpp()` and `startSidecar({ binaryPath })`** with the npm
+  package. Each launch returns a new bearer token. Display approval requests
+  and send the user's decision back to the sidecar.
 - **Never tell anyone to run `lemonade-server serve`.** That command no longer
   exists. `gaia init` and the GAIA apps start the model server.
 
@@ -100,7 +96,7 @@ OpenAI-compatible server through `--base-url` and `-m`.
 
 - Every route with a working example: https://amd-gaia.ai/docs/guides/embed.md
 - `gaiacpp`, every mode and flag: https://amd-gaia.ai/docs/cpp/gaia-agent.md
-- The Python agent's endpoints and events:
+- The native agent's endpoints and events:
   https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md
 - Python SDK: https://amd-gaia.ai/docs/sdk.md
 - A short summary of the whole project: https://amd-gaia.ai/llms.txt

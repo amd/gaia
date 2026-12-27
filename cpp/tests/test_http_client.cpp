@@ -809,12 +809,14 @@ TEST(HttpClientTest, ACancelCheckEndsARequestStillWaitingForItsReply) {
         http.get("/test/slow");  // answers after 2 s
         ADD_FAILURE() << "expected the request to be cancelled";
     } catch (const HttpError& e) {
+        EXPECT_NE(dynamic_cast<const HttpCancelledError*>(&e), nullptr);
         EXPECT_NE(std::string(e.what()).find("cancelled"), std::string::npos) << e.what();
     }
     const auto waited = std::chrono::steady_clock::now() - t0;
     later.join();
     EXPECT_LT(waited, std::chrono::milliseconds(1500));
 
+    EXPECT_THROW(http.get("/api/v1/health"), HttpCancelledError);
     stop = false;
     EXPECT_TRUE(http.get("/api/v1/health").ok()) << "the client must work again after a cancel";
 }
@@ -899,6 +901,19 @@ TEST(HttpClientTest, PostWithLimitsKeepsAReplyUpToTheSizeLimitAndNoFurther) {
     }
 }
 
+TEST(HttpClientTest, MultipartUploadsRespectReplyLimits) {
+    bench::MockLlmServer server;
+    HttpClient http(server.baseUrl());
+    const std::vector<HttpMultipartPart> parts = {{"file", "test", "image.png", "image/png"}};
+    EXPECT_THROW(http.postMultipartWithLimits("/test/peer", parts, {10, 1}), HttpError);
+    const auto response = http.postMultipartWithLimits("/test/peer", parts, {10, 1024});
+    EXPECT_GT(response.body.size(), 1u);
+
+    http.setCancelCheck([] { return true; });
+    EXPECT_THROW(http.postMultipartWithLimits("/api/v1/chat/completions", parts, {10, 1024}), HttpError);
+    EXPECT_EQ(server.requestCount(), 0);
+}
+
 TEST(HttpClientTest, PostWithLimitsReportsAnErrorStatusWithItsBody) {
     bench::MockLlmServer server;
     HttpClient http(server.baseUrl());
@@ -919,7 +934,8 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatNeverFinishes) {
     std::atomic<bool> stop{false};
     const std::string burst(16 * 1024, ' ');
     endless.Post("/endless", [&](const httplib::Request&, httplib::Response& res) {
-        res.set_chunked_content_provider("application/json", [&](size_t, httplib::DataSink& sink) {
+        // Not a type the server would compress: blanks shrink so far that nothing is sent for seconds.
+        res.set_chunked_content_provider("application/octet-stream", [&](size_t, httplib::DataSink& sink) {
             if (stop.load()) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             return sink.write(burst.data(), burst.size());
@@ -945,8 +961,13 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatNeverFinishes) {
         EXPECT_EQ(e.status(), 0);
     }
     const auto waited = std::chrono::steady_clock::now() - t0;
-    EXPECT_NE(failure.find("still arriving 1s after"), std::string::npos) << failure;
+    // The next burst can arrive after the socket deadline, even on a busy sender.
+    // Either the receive callback or that deadline must enforce the one-second limit.
+    EXPECT_TRUE(failure.find("still arriving 1s after") != std::string::npos ||
+                failure.find("no complete response within the 1s read timeout") != std::string::npos)
+        << failure;
     EXPECT_GE(waited, std::chrono::milliseconds(950));
+    EXPECT_LT(waited, std::chrono::seconds(10));
     HttpReplyLimits roomy;
     roomy.totalTimeoutSec = 60;
     EXPECT_EQ(http.postWithLimits("/short", "{}", roomy).body, "done")
@@ -954,6 +975,54 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatNeverFinishes) {
 
     stop = true;
     endless.stop();
+    serving.join();
+}
+
+// The total limit holds for a server that goes quiet too, not only for one that keeps sending.
+TEST(HttpClientTest, PostWithLimitsEndsAReplyThatGoesQuiet) {
+    httplib::Server quiet;
+    std::atomic<bool> stop{false};
+    const auto waitForStop = [&stop] {
+        while (!stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    };
+    quiet.Post("/silent", [&](const httplib::Request&, httplib::Response&) { waitForStop(); });
+    quiet.Post("/stalls", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_chunked_content_provider("application/json", [&](size_t offset, httplib::DataSink& sink) {
+            if (offset == 0) return sink.write("{", 1);
+            waitForStop();
+            return false;
+        });
+    });
+    quiet.Post("/slow", [](const httplib::Request&, httplib::Response& res) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        res.set_content("done", "text/plain");
+    });
+    const int port = quiet.bind_to_any_port("127.0.0.1");
+    std::thread serving([&quiet] { quiet.listen_after_bind(); });
+    quiet.wait_until_ready();
+
+    HttpClient http("http://127.0.0.1:" + std::to_string(port));
+    HttpReplyLimits limits;
+    limits.totalTimeoutSec = 1;
+    for (const char* path : {"/silent", "/stalls"}) {
+        SCOPED_TRACE(path);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string failure;
+        try {
+            http.postWithLimits(path, "{}", limits, {}, 15);
+        } catch (const HttpError& e) {
+            failure = e.what();
+            EXPECT_EQ(e.transport(), TransportFailure::Timeout);
+        }
+        const auto waited = std::chrono::steady_clock::now() - t0;
+        EXPECT_NE(failure.find("no complete response within the 1s"), std::string::npos) << failure;
+        EXPECT_GE(waited, std::chrono::milliseconds(950));
+        EXPECT_LT(waited, std::chrono::seconds(10)) << "the read timeout ended it, not the total limit";
+    }
+    EXPECT_EQ(http.post("/slow", "{}").body, "done") << "one request's limit must not stay on the connection";
+
+    stop = true;
+    quiet.stop();
     serving.join();
 }
 
@@ -1033,6 +1102,41 @@ TEST(HttpClientTest, AConnectionDroppedBeforeTheTimeoutSaysSoAndHowLongItWaited)
     ::close(listener);
 }
 #endif
+
+// The silence is counted from the last byte: a long reply that is then dropped did not time out.
+TEST(HttpClientTest, AStreamDroppedAfterRunningPastTheReadTimeoutIsADropNotATimeout) {
+    for (const bool dropped : {true, false}) {
+        SCOPED_TRACE(dropped);
+        httplib::Server srv;
+        srv.Post("/stream", [dropped](const httplib::Request&, httplib::Response& res) {
+            auto step = std::make_shared<int>(0);
+            res.set_chunked_content_provider("text/event-stream", [step, dropped](size_t, httplib::DataSink& sink) {
+                if (*step == 8) {
+                    if (dropped) return false;  // the connection closes with the reply unfinished
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+                    sink.done();
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                ++*step;
+                return sink.write(": x\n\n", 5);
+            });
+        });
+        const int port = srv.bind_to_any_port("127.0.0.1");
+        std::thread t([&srv] { srv.listen_after_bind(); });
+        srv.wait_until_ready();
+        HttpClient http("http://127.0.0.1:" + std::to_string(port));
+        try {
+            http.postStreaming("/stream", "{}", [](const char*, std::size_t) { return true; }, {}, /*timeoutSec=*/3);
+            ADD_FAILURE() << "expected HttpError";
+        } catch (const HttpError& e) {
+            EXPECT_EQ(e.transport(), dropped ? TransportFailure::Dropped : TransportFailure::Timeout) << e.what();
+            EXPECT_EQ(std::string(e.what()).find("the connection was closed") != std::string::npos, dropped) << e.what();
+        }
+        srv.stop();
+        t.join();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // A user:password@ part in the address: sent as Basic authorization, never shown

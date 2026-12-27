@@ -195,7 +195,7 @@ test("health probes accept only HTTP 200 and report request failures", async () 
     setTimeout,
     clearTimeout,
   });
-  await expect(check()).rejects.toThrow(/did not answer within 2 s/);
+  await expect(check()).rejects.toMatchObject({ timedOut: true, message: "Health endpoint did not answer within 0.001 s." });
   expect(req.destroy).toHaveBeenCalledTimes(1);
 });
 
@@ -254,7 +254,7 @@ test("a 200 response that never ends times out and destroys the request", async 
     clearTimeout,
   });
 
-  await expect(check()).rejects.toThrow(/did not answer within 2 s/);
+  await expect(check()).rejects.toThrow(/did not answer within 0\.01 s/);
   expect(response.resume).toHaveBeenCalledTimes(1);
   expect(req.destroy).toHaveBeenCalledTimes(1);
 });
@@ -346,6 +346,7 @@ function restartHarness({ quitWhileSpawning }) {
     backendAnswering: false,
     windowVisibility: { backendStarted: jest.fn() },
     RESTART_TIMEOUT: 90000,
+    RESTART_TABLE_TIMEOUT: 60000,
   };
   const updaterHook = main.match(/electronAutoUpdater\.on\("before-quit-for-update", \(\) => \{[\s\S]*?\n\}\);/);
   expect(updaterHook).not.toBeNull();
@@ -372,7 +373,7 @@ test.each([
   // The quit's own cleanup waits on the same spawn.
   expect(h.context.backendStarting).toBeInstanceOf(Promise);
   await expect(h.context.backendStarting).resolves.toBe(h.child);
-  expect(h.portManager.killBackend).toHaveBeenCalledWith(h.child);
+  expect(h.portManager.killBackend).toHaveBeenCalledWith(h.child, undefined);
   expect(h.context.isIntentionalKill).toBe(true);
   expect(h.context.backendProcess).toBeNull();
   expect(h.context.waitForBackend).not.toHaveBeenCalled();
@@ -394,6 +395,7 @@ test("a restart that finds no backend program fails as one no retry can fix", as
 ${topLevelFunction("async function restartBackend(")}
 restartBackend`,
     {
+      RESTART_TABLE_TIMEOUT: 60000,
       backendInstaller: { BUNDLED_GAIA_BIN: "/opt/gaia/core/gaia", GAIA_BIN: "/home/you/.gaia/venv/bin/gaia" },
       backendStarting: null,
       backendProcess: null,
@@ -454,6 +456,7 @@ function restartHealthHarness() {
       backendAnswering: false,
       windowVisibility: { backendStarted: jest.fn() },
       RESTART_TIMEOUT: 90000,
+      RESTART_TABLE_TIMEOUT: 60000,
     }
   );
   const supervisorRef = createBackendSupervisor({
@@ -519,7 +522,7 @@ test("a restart stops the live backend first, so a hung one is not left running 
   const hung = { pid: 9999, exitCode: null, signalCode: null };
   h.context.backendProcess = hung;
   await expect(h.restartBackend()).resolves.toEqual({ port: 4300 });
-  expect(h.portManager.killBackend).toHaveBeenCalledWith(hung);
+  expect(h.portManager.killBackend).toHaveBeenCalledWith(hung, { tableTimeoutMs: 60000 });
   expect(h.portManager.killBackend).toHaveBeenCalledTimes(1);
   expect(h.context.backendProcess).toBe(h.child);
 });
@@ -569,8 +572,8 @@ test.each([
   expect(h.context.backendCleanupPending).toBe(launcher);
   await expect(h.restartBackend()).rejects.toThrow(expectedError);
 
-  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(1, launcher);
-  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(2, launcher);
+  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(1, launcher, { tableTimeoutMs: 60000 });
+  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(2, launcher, { tableTimeoutMs: 60000 });
   expect(h.context.startBackend).not.toHaveBeenCalled();
   expect(h.context.backendCleanupPending).toBe(launcher);
 });

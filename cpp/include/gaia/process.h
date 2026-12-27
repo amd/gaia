@@ -320,6 +320,14 @@ GAIA_API std::string findProgramOnPath(const std::string& program);
 /// Every match findProgramOnPath would consider, in PATH order (one per folder). Empty off Windows.
 GAIA_API std::vector<std::string> findProgramsOnPath(const std::string& program);
 
+/// Whether `path` is one of macOS's /usr/bin placeholders (git, python3, clang…) on a Mac
+/// without the developer tools, where running it opens Apple's "install the tools" dialog
+/// instead. Pure, so every platform tests it; appleToolStub() asks the running Mac.
+GAIA_API bool isAppleToolStub(const std::string& path, bool developerToolsPresent);
+
+/// isAppleToolStub for this Mac, asking `xcode-select -p` once. Always false off macOS.
+GAIA_API bool appleToolStub(const std::string& path);
+
 /// Windows: `relative` under the system folder (System32), as UTF-8, e.g. "tar.exe". Throws when
 /// Windows won't report that folder. Always "" off Windows.
 GAIA_API std::string systemProgramPath(const std::string& relative);

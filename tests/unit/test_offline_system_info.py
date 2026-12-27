@@ -49,6 +49,7 @@ class _Lemonade:
     def __init__(self):
         self.online = threading.Event()
         self.online.set()
+        self.hung = threading.Event()
         self.status = 200
         self.info = INFO
         self.reads = 0
@@ -57,6 +58,8 @@ class _Lemonade:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
+                while outer.hung.is_set():
+                    time.sleep(0.05)
                 body, status = {"status": "ok", "all_models_loaded": []}, 200
                 if "/models" in self.path:
                     body = {"data": outer.models}
@@ -83,6 +86,7 @@ class _Lemonade:
 
     def close(self):
         self.online.set()
+        self.hung.clear()
         self._server.shutdown()
         self._server.server_close()
 
@@ -202,6 +206,38 @@ def test_without_kept_facts_a_late_answer_is_still_used(lemonade, monkeypatch):
     lemonade.online.clear()
     threading.Timer(0.6, lemonade.online.set).start()
     assert _client(lemonade).get_hardware_info() == INFO
+
+
+def test_a_server_that_answers_nothing_is_not_given_the_offline_wait(
+    lemonade, monkeypatch
+):
+    monkeypatch.setattr(hardware_facts, "FIRST_READ_WAIT_S", 20.0)
+    monkeypatch.setattr(hardware_facts, "SILENT_READ_WAIT_S", 0.5)
+    monkeypatch.setattr(lemonade_client, "PROBE_TIMEOUT", (1.0, 0.3))
+    lemonade.hung.set()
+
+    started = time.monotonic()
+    with pytest.raises(LemonadeUnresponsiveError):
+        hardware_facts.read_system_info(
+            lemonade.url, LemonadeClient(base_url=lemonade.url).get_system_info
+        )
+
+    assert time.monotonic() - started < 8
+
+
+def test_a_server_that_only_lacks_the_internet_still_gets_the_long_wait(
+    lemonade, monkeypatch
+):
+    monkeypatch.setattr(hardware_facts, "FIRST_READ_WAIT_S", 20.0)
+    monkeypatch.setattr(hardware_facts, "SILENT_READ_WAIT_S", 0.1)
+    lemonade.online.clear()
+    threading.Timer(1.0, lemonade.online.set).start()
+
+    info, live = hardware_facts.read_system_info(
+        lemonade.url, LemonadeClient(base_url=lemonade.url).get_system_info
+    )
+
+    assert live and info["devices"]
 
 
 @pytest.mark.parametrize("change", ["ram", "gpu"])

@@ -9,7 +9,7 @@ description: |
   the local model endpoint lands on the generic model failure path, so
   this pins that observable behavior: the reply names the 403 cause,
   lists one.txt as saved before the error, and the turn is recorded as
-  failed. The Settings > Model auth advice is pinned by the 401
+  failed. The Settings > Models > Model provider auth advice is pinned by the 401
   scenario and by the provider surface advice unit tests; a cloud relayed
   403 is a different path and is not what a local endpoint returns.
 

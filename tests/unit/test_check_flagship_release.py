@@ -157,3 +157,69 @@ def test_the_hub_component_publish_runs_the_gate_with_tags():
     steps = _steps("release_components.yml", "version")
     assert steps[0]["with"]["fetch-depth"] == 0
     assert any("check_flagship_release.py" in s.get("run", "") for s in steps)
+
+
+def _pins(tui, gaiacpp):
+    return {
+        "components": {
+            "tui": {"componentVersion": tui},
+            "gaiacpp": {"componentVersion": gaiacpp},
+        }
+    }
+
+
+def test_the_newest_pins_a_flagship_can_carry_pass():
+    # gaiacpp 0.28.2 is attached to v0.28.2 only after the tag this gate allows.
+    assert gate.check_consumed_pins(_pins("0.28.2", "0.28.1"), "0.28.2", "0.28.1") == []
+
+
+def test_the_terminal_ui_pin_that_lagged_four_releases_fails():
+    (problem,) = gate.check_consumed_pins(_pins("0.25.0", "0.28.1"), "0.28.2", "0.28.1")
+    assert "terminal UI 0.25.0" in problem and "terminal-hub 0.28.2" in problem
+
+
+def test_an_old_or_missing_gaiacpp_pin_fails():
+    for pin in ("0.28.0", None):
+        (problem,) = gate.check_consumed_pins(_pins("0.28.2", pin), "0.28.2", "0.28.1")
+        assert f"gaiacpp {pin}" in problem
+
+
+def test_a_checkout_without_tags_cannot_pass_the_gaiacpp_check():
+    (problem,) = gate.check_consumed_pins(_pins("0.28.2", "0.28.1"), "0.28.2", None)
+    assert "--tags" in problem
+
+
+def test_the_previous_final_skips_candidates_and_the_release_itself():
+    tags = ["v0.9.0", "v0.28.1", "v0.28.2-rc13", "v0.28.2", "v0.28.10", "vscode-1"]
+    assert gate.previous_final("0.28.2", tags) == "0.28.1"
+    assert gate.previous_final("0.29.0", tags) == "0.28.10"
+
+
+def test_the_committed_core_version_is_readable():
+    text = (REPO_ROOT / gate.CORE_VERSION_FILE).read_text(encoding="utf-8")
+    assert gate.core_version(text)
+
+
+def test_the_gate_checks_the_consumed_pins(monkeypatch):
+    lock = _lock()
+    lock["components"].update(_pins("0.25.0", "0.28.1")["components"])
+    files = {
+        gate.MANIFEST: "version: 0.3.0\n",
+        gate.LOCK: gate.json.dumps(lock),
+        gate.CORE_VERSION_FILE: '__version__ = "0.28.2"\n',
+    }
+    monkeypatch.setattr(gate, "_read_at", lambda ref, path: files[path])
+    monkeypatch.setattr(
+        gate, "_git", lambda *a: "v0.28.1\nv0.28.2-rc1\n" if a[0] == "tag" else ""
+    )
+    problems = gate.run("HEAD", "https://hub.test", fetch=lambda url: _hub())
+    assert len(problems) == 1 and "terminal UI 0.25.0" in problems[0]
+
+
+def test_the_flagship_release_pins_the_newest_programs():
+    workflow = REPO_ROOT / ".github/workflows/release_agent_gaia.yml"
+    text = workflow.read_text(encoding="utf-8")
+    assert 'release_pins.py" newest' in text
+    for name in ("tui_version", "tui_base_url", "gaiacpp_version", "gaiacpp_base_url"):
+        flag = "--" + name.replace("_", "-")
+        assert f'{flag} "${{{{ needs.version.outputs.{name} }}}}"' in text

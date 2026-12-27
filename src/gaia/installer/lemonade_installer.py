@@ -30,15 +30,6 @@ from gaia.version import LEMONADE_VERSION, parse_version
 
 log = logging.getLogger(__name__)
 
-# Rich imports for console output
-try:
-    from rich.console import Console  # pylint: disable=unused-import
-
-    RICH_AVAILABLE = True
-except ImportError:
-    RICH_AVAILABLE = False
-    Console = None  # type: ignore
-
 # GitHub release URL patterns
 GITHUB_RELEASE_BASE = "https://github.com/lemonade-sdk/lemonade/releases/download"
 GITHUB_RELEASE_TAG_BASE = "https://github.com/lemonade-sdk/lemonade/releases/tag"
@@ -347,7 +338,7 @@ class LemonadeInstaller:
 
     def _print_status(self, message: str, style: str = "dim"):
         """Print a status message to console or log."""
-        if self.console and RICH_AVAILABLE:
+        if self.console:
             self.console.print(f"   [{style}]{message}[/{style}]")
         elif not self.console:
             # Only log if no console provided (to avoid duplicate output)
@@ -355,7 +346,7 @@ class LemonadeInstaller:
 
     def _announce(self, message: str) -> None:
         """Print a message the user must see, console or not."""
-        if self.console and RICH_AVAILABLE:
+        if self.console:
             self.console.print(f"   [yellow]{message}[/yellow]")
         else:
             print(f"   {message}")

@@ -55,6 +55,22 @@ describe('shortcut labels', () => {
         expect(shortcutList()[0]).toBe('Ctrl+N');
     });
 
+    it('list the zoom keys in the desktop app only', () => {
+        onPlatform('Win32');
+        const { unmount } = render(<GeneralSettings />);
+        expect(shortcutList()).not.toContain('Ctrl++');
+        unmount();
+
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+        const { unmount: unmountWindows } = render(<GeneralSettings />);
+        expect(shortcutList()).toEqual(expect.arrayContaining(['Ctrl++', 'Ctrl+-', 'Ctrl+0']));
+        unmountWindows();
+
+        onPlatform('MacIntel');
+        render(<GeneralSettings />);
+        expect(shortcutList()).toEqual(expect.arrayContaining(['⌘+', '⌘-', '⌘0']));
+    });
+
     it('marks every shortcut keycap dir="ltr" so RTL does not reverse key order', () => {
         onPlatform('MacIntel');
         render(<GeneralSettings />);

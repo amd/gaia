@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus, localizeNarration } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -14,14 +14,30 @@ const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'),
 describe('localizeContextReason', () => {
     const NATIVE = "Not available yet: gaiacpp doesn't report what fills its context.";
 
-    it('translates gaiacpp\u2019s reason into the agent\u2019s name, in English and Arabic', () => {
-        expect(localizeContextReason(tEn, NATIVE)).toBe("Not available yet: Fast and light doesn't report what fills its context.");
-        expect(stripIsolates(localizeContextReason(translator('ar'), NATIVE))).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.');
+    it('shows the legacy native reason as a per-turn measurement gap in English and Arabic', () => {
+        expect(localizeContextReason(tEn, NATIVE)).toBe("No context usage measurement was available for this turn.");
+        expect(stripIsolates(localizeContextReason(translator('ar'), NATIVE))).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
+    });
+
+    it('translates the per-turn reason from the current native sidecar', () => {
+        const reason = 'No context usage measurement was available for this turn.';
+        expect(stripIsolates(localizeContextReason(translator('ar'), reason))).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
     });
 
     it('shows a reason it does not know as the backend sent it', () => {
         const other = 'Measured once GAIA has answered in this chat.';
         expect(localizeContextReason(translator('ar'), other)).toBe(other);
+    });
+});
+
+describe('localizeSpeedReason', () => {
+    it('translates why a turn has no speed, and shows any other reason as sent', () => {
+        const short = 'The reply was too short to time how fast it was written.';
+        expect(localizeSpeedReason(tEn, short)).toBe('The answer was too short to time how fast it was written.');
+        expect(stripIsolates(localizeSpeedReason(translator('ar'), short)!)).toContain('كانت الإجابة أقصر من أن تُقاس سرعة كتابتها.');
+        expect(localizeSpeedReason(tEn, 'Too few new tokens to give a reading speed; the rest came from the cache.')).toBe(tEn('ctx.tooFewTitle'));
+        expect(localizeSpeedReason(tEn, 'Something else.')).toBe('Something else.');
+        expect(localizeSpeedReason(tEn, undefined)).toBeUndefined();
     });
 });
 

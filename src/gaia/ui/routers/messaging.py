@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings → Messaging: connect, pair and run the Discord bridge.
+"""Settings → Connectors → Messaging: connect, pair and run the Discord bridge.
 
 Every route calls the same functions as ``gaia discord`` (``gaia.messaging.
 discord.cli``), so the app and the terminal can never disagree about what

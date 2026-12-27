@@ -439,6 +439,8 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
     ]
 
     notes: List[str] = []
+    if snap.get("step_note"):
+        notes.append(str(snap["step_note"]))
     if snap.get("unread_frames"):
         notes.append(
             "Not read: frames from "

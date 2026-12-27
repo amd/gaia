@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -58,18 +59,71 @@ private:
     size_t bytes_ = 0;
 };
 
+/// How long searches wait for a site that turned them away to answer again. The searches sharing
+/// one of these share its time, so many in one answer don't each wait the whole of it.
+struct GAIA_API SearchPatience {
+    static constexpr std::chrono::milliseconds kDefault{11 * 60 * 1000};  // tries after 1, 3, 6 and 10 minutes
+
+    explicit SearchPatience(std::chrono::milliseconds limit = kDefault,
+                            std::function<void(const std::string& message)> onWait = nullptr)
+        : total(limit), left(limit), progress(std::move(onWait)) {}
+
+    /// Start over with the whole time, for a new turn.
+    void refill() { left = total; }
+
+    std::chrono::milliseconds total;
+    std::chrono::milliseconds left;
+    bool eachSearch = false;  // every search gets the whole time: a host with no turns
+    std::function<void(const std::string& message)> progress;  // told what is being waited for
+};
+
+/// Limits for direct web_fetch and download_file transfers. A session may
+/// lower the native caps. Search providers have their own pacing policy.
+struct WebRequestLimits {
+    static constexpr int kMaxTimeoutSec = 30;
+    static constexpr size_t kMaxDownloadBytes = 100u * 1024u * 1024u;
+    static constexpr int kMaxIntervalMs = 30000;
+    std::chrono::milliseconds timeout{std::chrono::seconds(kMaxTimeoutSec)};
+    size_t maxDownloadBytes = kMaxDownloadBytes;
+    std::chrono::milliseconds interval{1000};
+};
+
+/// One schedule per chat, shared by both transfer tools. The sidecar keeps
+/// it across rebuilds of the agent when the chat's attachments change.
+class WebRequestSchedule {
+    friend class WebRequests;
+    std::mutex mutex_;
+    std::map<std::string, std::chrono::steady_clock::time_point> next_;
+};
+
+class GAIA_API WebRequests {
+public:
+    explicit WebRequests(WebRequestLimits limits = {}, std::shared_ptr<const std::atomic<bool>> internetOff = {},
+                         std::shared_ptr<WebRequestSchedule> schedule = {});
+    const WebRequestLimits limits;
+    const std::shared_ptr<const std::atomic<bool>> internetOff;
+    std::string waitForHost(std::string host, std::chrono::steady_clock::time_point deadline);
+
+private:
+    std::shared_ptr<WebRequestSchedule> schedule_;
+};
+
 class GAIA_API WebTools {
 public:
     /// With a cache, a page is fetched once until the cache is cleared.
-    /// `userText` is passed to openUrl.
+    /// `userText` is passed to openUrl, `patience` to webSearch.
     static void registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache = nullptr,
-                            std::function<std::string()> userText = nullptr);
+                            std::function<std::string()> userText = nullptr,
+                            std::shared_ptr<SearchPatience> patience = nullptr,
+                            std::shared_ptr<WebRequests> requests = nullptr);
 
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
     /// to a loopback, private, link-local, metadata, benchmarking or documentation
-    /// address is refused. GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and the
-    /// private ranges only, as the Python agent's opt-in does: link-local (cloud
+    /// address is refused. Its result's `contacted_urls` lists each request that
+    /// actually began, in order; a rejected redirect target is not listed.
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and the private ranges only,
+    /// as the Python agent's opt-in does: link-local (cloud
     /// metadata), multicast and reserved addresses stay refused. Ports 22, 23, 25,
     /// 445, 3306, 5432, 6379 and 27017 are refused on every hop, with or without
     /// that setting. A host named in GAIA_WEB_ALLOWED_HOSTS
@@ -83,7 +137,12 @@ public:
     /// A URL that carries another site's address (forwardedUrl) asks first, every
     /// time and with no "always", since it hands that address to a third party.
     /// The agent refuses it beforehand when the internet is off.
-    static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
+    static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr,
+                             std::shared_ptr<WebRequests> requests = nullptr);
+
+    /// Save a direct HTTP(S) response to a new local file after approval.
+    static ToolInfo downloadFile(std::function<std::string(const std::string&)> checkDestination,
+                                 std::shared_ptr<WebRequests> requests = nullptr);
 
     /// The address of another site that `url` passes on in its path or query, as
     /// a reader, proxy or metadata service takes one: a URL with any scheme, a
@@ -96,14 +155,14 @@ public:
     /// count. "" if none.
     static std::string forwardedUrl(const std::string& url);
 
-    /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
-    /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Once DuckDuckGo
-    /// turns a search away, Tavily, Brave Search or SearXNG is asked only when the user set
-    /// its key or URL (TAVILY_API_KEY, BRAVE_API_KEY or their Settings > Connectors entry,
-    /// SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
+    /// web_search: query DuckDuckGo and return structured results ({title, url, snippet}). A
+    /// search turned away waits and asks again, a minute later and then less often, until it is answered, stopped or
+    /// out of `patience` (null: each search has its own). Searches are spaced
+    /// out, across every GAIA run on the PC. Before waiting out a refusal, Tavily, Brave
+    /// Search or SearXNG is asked, only when the user set its key or URL (TAVILY_API_KEY,
+    /// BRAVE_API_KEY or their Settings > Connectors entry, SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
     /// Full-featured search_web; still refused when internet-off or --no-web is active).
-    static ToolInfo webSearch();
+    static ToolInfo webSearch(std::shared_ptr<SearchPatience> patience = nullptr);
 
     /// Starts the default browser on a URL; false when none could be started.
     using UrlOpener = std::function<bool(const std::string& url)>;
@@ -135,10 +194,21 @@ public:
     static bool isDuckDuckGoChallenge(const std::string& html);
 
     /// Longest one web_fetch or web_search may take, redirects and fallbacks included.
-    static constexpr int kTimeLimitSec = 30;
+    static constexpr int kTimeLimitSec = WebRequestLimits::kMaxTimeoutSec;
 
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
+
+    /// Keep how long a search site is left alone after it turned a search away in this file, so the
+    /// next process waits too instead of asking again. "" (the default) keeps it in memory only.
+    static void setSearchStateFile(const std::string& path);
+
+    /// Tests: replace the seconds between two tries of a search that was turned away; -1 restores them.
+    static void setSearchRetryForTests(std::chrono::milliseconds gap);
+
+    /// Tests: space the searches of every site this far apart; below 0
+    /// restores the default, which spaces DuckDuckGo's only.
+    static void setSearchIntervalForTests(std::chrono::milliseconds interval);
 
     /// Tests: forget every search provider that turned a search away, and every search remembered.
     static void resetSearchCooldownsForTests();
@@ -182,8 +252,8 @@ public:
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);
 
 private:
-    static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
-    static json doWebSearch(const json& args);
+    static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache, WebRequests& requests);
+    static json doWebSearch(const json& args, SearchPatience& patience);
     static json doOpenUrl(const json& args, const UrlOpener& opener);
 };
 

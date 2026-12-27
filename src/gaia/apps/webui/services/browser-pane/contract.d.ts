@@ -376,6 +376,8 @@ export interface TabsReply {
   tabs: TabSummary[];
   /** null while the user looks at a private tab, or the chat has no tabs. */
   activeTabId: TabId | null;
+  /** Set after a page missed a click because the app window was hidden: clicks and typing fail until the user opens it. */
+  windowNeeded?: true;
 }
 
 /** The only keys the agent may press; anything else is refused before it reaches the page. */
@@ -440,6 +442,8 @@ export interface BridgeOps {
     req: { sessionId: string };
     res: { status: "attached"; tabId: TabId | null; paneVisible: boolean } | { status: "not_in_desktop" };
   };
+  /** Why the pane would refuse `url` whatever the user approves, or "". */
+  checkUrl: { req: { url: string }; res: { refusal: string } };
   tabs: {
     req:
       | { sessionId: string; op: "list" }
@@ -451,7 +455,8 @@ export interface BridgeOps {
   };
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string };
+    /** A back step can change the page before its load or follow-up read fails. */
+    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /** The script is Python's own (the snapshot or find script), never model text. */
   evaluate: {
@@ -465,7 +470,8 @@ export interface BridgeOps {
   };
   screenshot: {
     req: { sessionId: string; tabId: TabRef; clip: { frameId: string | null; selector: string } | null; maxWidth: number; allowedOrigins: AllowedOrigins };
-    res: { png: string; width: number; height: number; url: string };
+    /** cut: the element was larger than one picture shows, so its far end is missing. */
+    res: { png: string; width: number; height: number; url: string; cut: boolean };
   };
   logs: {
     req: {
@@ -480,10 +486,17 @@ export interface BridgeOps {
     };
     res: { entries: (LogEntry | NetworkEntry)[]; lastSeq: number; dropped: number; url: string };
   };
-  /** Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target. */
+  /**
+   * Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target.
+   * An error means the page was sent nothing, or the page never got the click: the step may be tried again.
+   * A reply means input was sent. When `uncertain`, delivery was not confirmed; check before repeating it.
+   * `after` says what happened next, and `did` what was done when only part of the step was.
+   * Both are GAIA's own sentences. For an unapproved site, only the origin appears in them and in `url`.
+   * `blockedUrl` is the address the page was stopped from going to, for asking the user about it.
+   */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string; adoptedTabId?: TabId; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; did?: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /**
    * The page's box. get reads it for the site gate; answer is refused with
@@ -497,15 +510,15 @@ export interface BridgeOps {
       | { sessionId: string; op: "release" };
     res:
       | { tabId: TabId; dialog: PageDialog | null }
-      | { tabId: TabId; answered: PageDialog; url: string; title: string; dialog: PageDialog | null }
+      | { tabId: TabId; answered: PageDialog; url: string; title: string; after?: string[]; blockedUrl?: string; dialog: PageDialog | null }
       | { dismissed: number };
   };
   /** The model's expression in the page's main world (browser_eval). Refused with unsupported off loopback; page errors come back as ok false. */
   script: {
     req: { sessionId: string; tabId: TabRef; expression: string };
     res:
-      | { tabId: TabId; url: string; ok: true; json: string; truncated: boolean }
-      | { tabId: TabId; url: string; ok: false; error: string; dialog?: PageDialog };
+      | { tabId: TabId; url: string; ok: true; json: string; truncated: boolean; after?: string[]; blockedUrl?: string }
+      | { tabId: TabId; url: string; ok: false; error: string; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /** applied is false when the user picked the viewport; theirs stays. */
   viewport: {
@@ -594,6 +607,7 @@ export type BridgeErrorCode =
   | "user_active"
   | "private_tab"
   | "not_actionable"
+  | "window_hidden"
   | "dialog_open"
   | "dev_server_failed"
   | "port_in_use"

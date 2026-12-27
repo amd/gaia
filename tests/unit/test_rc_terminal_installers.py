@@ -16,6 +16,7 @@ proven here instead.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -169,13 +170,23 @@ def test_an_explicit_gate_still_requires_the_frozen_core(workflow, job):
 def test_the_windows_setup_waits_on_the_binaries_not_the_packages(publish):
     binaries = publish["tui-binaries"]
     assert binaries["uses"] == "./.github/workflows/tui_installers.yml"
-    # No sidecar; gaiacpp is a binary verified here for the Windows setup.
-    assert binaries["needs"] == [
-        "validate",
-        "build-gaiacpp",
-    ], "the binaries need no sidecar"
+    assert set(binaries["needs"]) == {"validate", "build-tui", "build-gaiacpp"}
+    assert "needs.build-tui.result == 'success'" in binaries["if"]
     assert binaries["with"]["installers"] is False
+    assert binaries["with"]["release_binaries"] is True
     assert not binaries["with"].get("artifact_prefix")
+
+    build = _jobs("tui_installers.yml")["tui-build"]
+    download = _step(build, "Download release binaries")
+    assert download["if"] == "inputs.release_binaries"
+    for job in ("github-release", "github-release-rc"):
+        assert download["with"] == _step(publish[job], "Download TUI binaries")["with"]
+    windows = _jobs("windows_setup.yml")["build"]
+    assert _step(build, "Upload binaries")["with"]["name"] in {
+        step.get("with", {}).get("name") for step in windows["steps"]
+    }
+    inputs = _triggers("tui_installers.yml")["workflow_call"]["inputs"]
+    assert inputs["release_binaries"]["default"] is False
 
     tui = publish["tui-installers"]
     assert tui["with"]["build_binaries"] is False
@@ -188,6 +199,92 @@ def test_the_windows_setup_waits_on_the_binaries_not_the_packages(publish):
     assert "needs.tui-binaries.outputs.binaries_ok == 'true'" in setup["if"]
     assert "needs.tui-binaries.outputs.gaiacpp_ok == 'true'" in setup["if"]
     assert "needs.tui-installers" not in setup["if"]
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "empty", "wrong-version", "exit"])
+def test_installers_stage_the_exact_release_binaries(tmp_path, publish, fault):
+    """Run the release and setup scripts with distinct payloads for all six targets."""
+    build = _jobs("tui_installers.yml")["tui-build"]
+    stage = _step(build, "Prepare all targets")
+    assert stage["env"]["RELEASE_BINARIES"] == "${{ inputs.release_binaries }}"
+    verify = _step(build, "Verify the built binary reports the release version")
+    raw = tmp_path / _step(build, "Download release binaries")["with"]["path"]
+    raw.mkdir()
+    (tmp_path / "tui").mkdir()
+    expected = {}
+    for leg in publish["build-tui"]["strategy"]["matrix"]["include"]:
+        goos, arch = leg["goos"], leg["goarch"]
+        ext = ".exe" if goos == "windows" else ""
+        name = f"gaia-cli-{goos}-{arch}{ext}"
+        platform = "win" if goos == "windows" else goos
+        target = f"gaia-{platform}-{'x64' if arch == 'amd64' else arch}{ext}"
+        data = name.encode()
+        if target == "gaia-win-x64.exe":
+            if fault == "missing":
+                continue
+            if fault == "empty":
+                data = b""
+        if target == "gaia-linux-x64":
+            version = RC_VERSION + ("0" if fault == "wrong-version" else "")
+            status = 17 if fault == "exit" else 0
+            data = (
+                f"#!/bin/sh\necho 'gaia {version} (commit: abc, built: now)'\n"
+                f"exit {status}\n"
+            ).encode()
+        (raw / name).write_bytes(data)
+        expected[target] = data
+
+    bash = "bash"
+    if sys.platform == "win32":
+        bash = str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+    setup = _step(_jobs("windows_setup.yml")["build"], "Stage the terminal payload")
+    sums = _step(publish["github-release"], "Checksum TUI binaries")
+    script = "\n".join(
+        [
+            "set -e",
+            "(\n" + stage["run"] + "\n)",
+            verify["run"],
+            "mkdir core-download && touch LICENSE.md",
+            "tar -czf core-download/gaia-core-win32-x64.tar.gz LICENSE.md",
+            setup["run"],
+            sums["run"],
+        ]
+    )
+    if sys.platform == "darwin":
+        # macOS ships shasum, while the release job runs on Ubuntu.
+        script = 'sha256sum() { shasum -a 256 "$@"; }\n' + script
+    done = subprocess.run(
+        [bash, "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "RELEASE_BINARIES": "true",
+            "VERSION": RC_VERSION,
+            "GAIACPP": "stub",
+            "SIDECAR": "stub",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if fault:
+        assert done.returncode != 0, done.stdout
+        if fault in ("missing", "empty"):
+            assert (
+                "Missing or empty ../release-assets/gaia-cli-windows-amd64.exe"
+                in done.stdout
+            )
+        elif fault == "exit":
+            assert done.returncode == 17
+        else:
+            assert f"does not report {RC_VERSION}" in done.stdout
+        return
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {p.name: p.read_bytes() for p in (tmp_path / "bin").iterdir()} == expected
+    installed = tmp_path / "stage/win-x64/gaia-cli.exe"
+    assert installed.read_bytes() == (raw / "gaia-cli-windows-amd64.exe").read_bytes()
+    assert installed.read_bytes() == (raw / "gaia-windows-amd64.exe").read_bytes()
 
 
 # ── The attach ───────────────────────────────────────────────────────────────
@@ -966,7 +1063,7 @@ def test_validate_says_whether_a_final_ships_an_intel_package(publish):
 
 
 @pytest.mark.parametrize(
-    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 30)]
+    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 45)]
 )
 def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
     freeze = _jobs(workflow)["freeze"]
@@ -977,8 +1074,24 @@ def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
     assert leg["os"].startswith("macos-") and "intel" in leg["os"]
     assert leg["required"] is False
     assert 0 < leg["timeout"] <= ceiling
+    if workflow == "build_gaiapy.yml":
+        # This leg now builds and runs gaiacpp too. A stuck Intel PyInstaller
+        # must still fail before it consumes the additional build time.
+        assert 0 < _step(freeze, "Freeze one-file binary")["timeout-minutes"] <= 25
     for m in freeze["strategy"]["matrix"]["include"]:
         assert isinstance(m["timeout"], int), m["key"]
+
+
+def test_no_job_runs_on_the_intel_mac_image_that_dies_mid_job():
+    """actions/runner-images#15596: the machine stops, so no step limit can end it."""
+    workflows = WORKFLOWS.glob("*.yml")
+    using = [
+        f"{path.name}:{number}"
+        for path in workflows
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if "macos-26-intel" in line.split("#")[0]
+    ]
+    assert not using, f"use macos-15-intel: {using}"
 
 
 @pytest.mark.parametrize("workflow", ["build_core.yml", "build_gaiapy.yml"])
@@ -1041,9 +1154,12 @@ def test_the_installer_legs_follow_the_platforms_asked_for(
     assert code == 0
     assert [(leg["label"], leg["platforms"]) for leg in legs] == expected
     for leg in legs:
-        # About twice a healthy run for the Intel-only leg; today's for the rest.
-        want = (15, 10) if leg["label"] == "macos-intel" else (45, 30)
-        assert (leg["build_timeout"], leg["smoke_timeout"]) == want
+        # Whole minutes per leg; test_release_download_limits.py checks they fit.
+        want = {"macos": (75, 50), "macos-intel": (65, 35), "linux": (75, 80)}
+        assert (leg["build_timeout"], leg["smoke_timeout"]) == want[leg["label"]]
+        # Each leg downloads every platform it packages.
+        for platform in leg["platforms"].split():
+            assert fnmatch.fnmatch(platform, leg["artifacts"])
 
 
 def test_the_installer_jobs_take_their_legs_timeouts():

@@ -20,7 +20,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .tunnel-status .status-dot {
@@ -101,7 +101,7 @@
 }
 
 .tunnel-setup-title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 
@@ -165,7 +165,7 @@
 
 .tunnel-url-area label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
 }
 
@@ -200,7 +200,7 @@ button.copy-url-btn {
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
     transition: all var(--duration) var(--ease);
 }
@@ -251,7 +251,7 @@ button.copy-url-btn.copied {
 
 .mobile-install-hint-title {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     margin-bottom: 4px;
 }

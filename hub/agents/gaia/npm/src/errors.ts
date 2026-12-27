@@ -17,6 +17,9 @@ export class GaiaError extends Error {
 /** A downloaded binary's SHA-256 did not match `binaries.lock.json`. */
 export class IntegrityError extends GaiaError {}
 
+/** GAIA's config file cannot say which agent program to install. */
+export class ConfigError extends GaiaError {}
+
 /** Unsupported platform-arch, or no lock entry for a component on this host. */
 export class PlatformError extends GaiaError {}
 

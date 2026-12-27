@@ -4,7 +4,9 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrivateChip } from '../PrivateChip';
+import { AddMenu } from '../AddMenu';
+import { DraftMemoryChip, PrivateChip, useDraftPrivateItem } from '../PrivateChip';
+import { addMenuRow, pickFromAddMenu } from '../../test/addMenu';
 import { useChatStore } from '../../stores/chatStore';
 import * as memoryApi from '../../services/memoryApi';
 import { log } from '../../utils/logger';
@@ -16,120 +18,153 @@ function memory(enabled: boolean) {
     return { memory_enabled: enabled, mcp_memory_enabled: false, system_discovery_consent: false };
 }
 
+/** A new chat's plus menu with its Private row, and the chip it puts in the box. */
+function Privacy() {
+    const item = useDraftPrivateItem();
+    const on = useChatStore((s) => s.draftPrivate);
+    return (
+        <>
+            <AddMenu groups={[[item]]} onPicked={() => {}} />
+            <PrivateChip on={on} onOff={() => useChatStore.getState().setDraftPrivate(false)} />
+            <DraftMemoryChip memory={item.memory} />
+        </>
+    );
+}
+
+const CHIP = { name: 'Memory for this chat: Private' };
+const reopenSettings = () => {
+    act(() => useChatStore.setState({ settingsSection: 'memory' }));
+    act(() => useChatStore.setState({ settingsSection: null }));
+};
+
 beforeEach(() => {
     vi.clearAllMocks();
     useChatStore.setState({ draftPrivate: false, settingsSection: null });
     getSettings.mockResolvedValue(memory(true));
 });
 
-describe('PrivateChip', () => {
-    it('opens a menu that says what each choice does, so one click never turns a chat private', async () => {
-        render(<PrivateChip />);
-        const chip = await screen.findByRole('button', { name: 'Memory for this chat: Remember across chats: on' });
-        expect(chip).toHaveTextContent('Remember across chats: on');
-        expect(chip).not.toHaveClass('is-on');
+describe('a private new chat', () => {
+    it('is chosen from a menu that says what it does, and shows as a chip that turns it off', async () => {
+        render(<Privacy />);
+        const row = await addMenuRow('Private chat');
+        expect(row).toHaveAttribute('aria-pressed', 'false');
+        expect(row).toHaveAccessibleDescription('Not saved to memory, not even its first message.');
+        expect(screen.queryByRole('button', CHIP)).not.toBeInTheDocument();
+
+        await userEvent.click(row);
+        expect(useChatStore.getState().draftPrivate).toBe(true);
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        const chip = screen.getByRole('button', CHIP);
+        expect(chip).toHaveTextContent('Private');
+        expect(chip).toHaveClass('is-on');
 
         await userEvent.click(chip);
         expect(useChatStore.getState().draftPrivate).toBe(false);
-        const menu = screen.getByRole('dialog', { name: 'Memory for this chat' });
-        expect(menu).toHaveTextContent('Not saved to memory, not even its first message.');
-        expect(screen.getByRole('button', { name: /Remember this chat/ })).toHaveAttribute('aria-pressed', 'true');
-
-        await userEvent.click(screen.getByRole('button', { name: /Private chat/ }));
-        expect(useChatStore.getState().draftPrivate).toBe(true);
-        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-        expect(chip).toHaveAccessibleName('Memory for this chat: Private');
-        expect(chip).toHaveTextContent('Private');
-        expect(chip).toHaveClass('is-on');
+        expect(screen.queryByRole('button', CHIP)).not.toBeInTheDocument();
     });
 
-    it('shows "Remember across chats: off", disabled, when memory is turned off in Settings', async () => {
+    it('is disabled, and says why, when memory is turned off in Settings', async () => {
         getSettings.mockResolvedValue(memory(false));
-        render(<PrivateChip />);
-        const chip = await screen.findByRole('button', { name: 'Remember across chats: off' });
-        expect(chip).toBeDisabled();
-        expect(chip).toHaveAttribute('title', expect.stringMatching(/is off in Settings/i));
+        render(<Privacy />);
+        const row = await addMenuRow('Private chat');
+        await waitFor(() => expect(row).toBeDisabled());
+        expect(row).toHaveAccessibleDescription(/is off in Settings/i);
     });
 
     it('picks up memory being switched off once Settings closes', async () => {
-        render(<PrivateChip />);
-        await screen.findByRole('button', { name: 'Memory for this chat: Remember across chats: on' });
-
+        render(<Privacy />);
+        expect(await addMenuRow('Private chat')).toBeEnabled();
         getSettings.mockResolvedValue(memory(false));
-        act(() => useChatStore.setState({ settingsSection: 'memory' }));
-        act(() => useChatStore.setState({ settingsSection: null }));
-        expect(await screen.findByRole('button', { name: 'Remember across chats: off' })).toBeDisabled();
+        reopenSettings();
+        await waitFor(async () => expect(await addMenuRow('Private chat')).toBeDisabled());
     });
 
     it('drops a Private choice once memory is switched off, so the next chat is not silently private', async () => {
-        render(<PrivateChip />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Memory for this chat: Remember across chats: on' }));
-        await userEvent.click(screen.getByRole('button', { name: /Private chat/ }));
+        render(<Privacy />);
+        await pickFromAddMenu('Private chat');
         expect(useChatStore.getState().draftPrivate).toBe(true);
 
         getSettings.mockResolvedValue(memory(false));
-        act(() => useChatStore.setState({ settingsSection: 'memory' }));
-        act(() => useChatStore.setState({ settingsSection: null }));
-        await screen.findByRole('button', { name: 'Remember across chats: off' });
+        reopenSettings();
         await waitFor(() => expect(useChatStore.getState().draftPrivate).toBe(false));
+        expect(screen.queryByRole('button', CHIP)).not.toBeInTheDocument();
 
-        // Memory back on: the chip and the draft agree the chat is not private.
+        // Memory back on: the menu and the draft agree the chat is not private.
         getSettings.mockResolvedValue(memory(true));
-        act(() => useChatStore.setState({ settingsSection: 'memory' }));
-        act(() => useChatStore.setState({ settingsSection: null }));
-        expect(await screen.findByRole('button', { name: 'Memory for this chat: Remember across chats: on' })).toHaveTextContent('Remember across chats: on');
+        reopenSettings();
+        await waitFor(async () => expect(await addMenuRow('Private chat')).toBeEnabled());
+        expect(await addMenuRow('Private chat')).toHaveAttribute('aria-pressed', 'false');
         expect(useChatStore.getState().draftPrivate).toBe(false);
     });
 
     it('drops a Private choice left over from before the screen opened with memory off', async () => {
         useChatStore.setState({ draftPrivate: true });
         getSettings.mockResolvedValue(memory(false));
-        render(<PrivateChip />);
-        await screen.findByRole('button', { name: 'Remember across chats: off' });
+        render(<Privacy />);
         await waitFor(() => expect(useChatStore.getState().draftPrivate).toBe(false));
     });
 
     it('keeps a Private choice while memory is on', async () => {
         useChatStore.setState({ draftPrivate: true });
-        render(<PrivateChip />);
-        const chip = await screen.findByRole('button', { name: 'Memory for this chat: Private' });
+        render(<Privacy />);
+        const chip = await screen.findByRole('button', CHIP);
         await act(async () => { await Promise.resolve(); });
         expect(chip).toHaveTextContent('Private');
         expect(useChatStore.getState().draftPrivate).toBe(true);
     });
 
-    it('says it does not know when the memory setting cannot be read, and logs through the app logger', async () => {
+    it('says it does not know when the memory setting cannot be read, and still works', async () => {
         const logged = vi.spyOn(log.ui, 'error').mockImplementation(() => {});
-        const raw = vi.spyOn(console, 'error').mockImplementation(() => {});
         getSettings.mockRejectedValue(new Error('backend down'));
-        render(<PrivateChip />);
-
-        const chip = await screen.findByText('Remember across chats: unknown');
-        expect(screen.queryByText('Remember across chats: on')).toBeNull();
-        expect(chip.closest('button')).toHaveAttribute('title', expect.stringMatching(/couldn't read the memory setting/i));
+        render(<Privacy />);
+        const row = await addMenuRow('Private chat');
+        await waitFor(() => expect(row).toHaveAccessibleDescription(/couldn't read the memory setting/i));
         expect(logged).toHaveBeenCalledWith(expect.stringMatching(/memory setting/i), expect.any(Error));
-        expect(raw).not.toHaveBeenCalledWith(expect.stringContaining('[PrivateChip]'), expect.anything());
 
-        // Private still works, and reads as Private, when the setting is unknown.
-        await userEvent.click(screen.getByRole('button', { name: 'Memory for this chat: Remember across chats: unknown' }));
-        const remember = screen.getByRole('button', { name: /^Remember this chat/ });
-        expect(remember).toHaveTextContent("Couldn't read the memory setting. Choose Private chat");
-        expect(remember).not.toHaveTextContent('GAIA can learn from this chat');
-        await userEvent.click(screen.getByRole('button', { name: /^Private chat/ }));
-        expect(screen.getByRole('button', { name: 'Memory for this chat: Private' })).toHaveTextContent('Private');
+        await userEvent.click(row);
+        expect(screen.getByRole('button', CHIP)).toHaveTextContent('Private');
         expect(useChatStore.getState().draftPrivate).toBe(true);
         logged.mockRestore();
-        raw.mockRestore();
     });
 
-    it('drops a stale "unknown" once a later read succeeds', async () => {
+    it('drops a stale "couldn\'t read" once a later read succeeds', async () => {
         vi.spyOn(log.ui, 'error').mockImplementation(() => {});
         getSettings.mockRejectedValueOnce(new Error('backend down'));
-        render(<PrivateChip />);
-        await screen.findByText('Remember across chats: unknown');
+        render(<Privacy />);
+        const row = await addMenuRow('Private chat');
+        await waitFor(() => expect(row).toHaveAccessibleDescription(/couldn't read/i));
+        reopenSettings();
+        await waitFor(() => expect(row).toHaveAccessibleDescription(/Not saved to memory/));
+    });
+});
 
-        act(() => useChatStore.setState({ settingsSection: 'memory' }));
-        act(() => useChatStore.setState({ settingsSection: null }));
-        expect(await screen.findByText('Remember across chats: on')).toBeInTheDocument();
+describe('whether a new chat will be remembered, said without opening anything', () => {
+    it('says memory is on, and its menu makes the chat private', async () => {
+        render(<Privacy />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Remember across chats: on' }));
+        expect(screen.getByRole('button', { name: /Remember this chat/ })).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(screen.getByRole('button', { name: /^Private chat/ }));
+        expect(useChatStore.getState().draftPrivate).toBe(true);
+        // One statement at a time: the Private chip takes over.
+        expect(screen.getByRole('button', CHIP)).toBeInTheDocument();
+        expect(screen.queryByText(/Remember across chats/)).not.toBeInTheDocument();
+    });
+
+    it('says memory is off, and opens the setting', async () => {
+        getSettings.mockResolvedValue(memory(false));
+        render(<Privacy />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Remember across chats: off' }));
+        expect(useChatStore.getState().settingsSection).toBe('memory');
+    });
+
+    it('says it does not know when the setting cannot be read, never that memory is on', async () => {
+        const logged = vi.spyOn(log.ui, 'error').mockImplementation(() => {});
+        getSettings.mockRejectedValue(new Error('backend down'));
+        render(<Privacy />);
+        expect(screen.queryByText(/Remember across chats/)).not.toBeInTheDocument();
+        await userEvent.click(await screen.findByRole('button', { name: 'Remember across chats: unknown' }));
+        await userEvent.click(screen.getByRole('button', { name: /^Private chat/ }));
+        expect(useChatStore.getState().draftPrivate).toBe(true);
+        logged.mockRestore();
     });
 });

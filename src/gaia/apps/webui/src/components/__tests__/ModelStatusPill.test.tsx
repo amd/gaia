@@ -100,6 +100,12 @@ describe('ModelStatusPill', () => {
         expect(pill.title).toMatch(/^Local · Gemma 4 E4B\./);
     });
 
+    it('names the full model id on hover when the shown name is shorter', () => {
+        render(<ModelStatusPill />);
+        const pill = screen.getByRole('button', { name: /Local · Gemma 4 E4B/ });
+        expect(pill.title).toMatch(/\nGemma-4-E4B-it-GGUF$/);
+    });
+
     it('opens the live status instead of Settings', async () => {
         mockedApi.getLocalModelStatus.mockResolvedValue(LOADED);
         render(<ModelStatusPill />);

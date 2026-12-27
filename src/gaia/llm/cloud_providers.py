@@ -192,6 +192,13 @@ def name_of(provider: str) -> Optional[str]:
     return entry["name"] if entry else None
 
 
+def label(provider: str) -> str:
+    """*provider*'s name for a person: the one it was added under, else its id."""
+    return name_of(provider) or (
+        provider.capitalize() if provider.isalpha() else provider
+    )
+
+
 def slug(name: str) -> str:
     """An id from a display name: "Venice AI" -> "venice_ai"."""
     text = re.sub(r"[^a-z0-9]+", "_", (name or "").lower()).strip("_")

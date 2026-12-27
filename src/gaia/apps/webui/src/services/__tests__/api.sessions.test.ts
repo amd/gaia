@@ -32,6 +32,16 @@ describe('listSessions', () => {
         expect(String(fetchMock.mock.calls[2][0])).toContain(`limit=${SESSION_PAGE_SIZE}&offset=${SESSION_PAGE_SIZE * 2}`);
     });
 
+    it('passes cancellation through every page of a long read', async () => {
+        const controller = new AbortController();
+        const fetchMock = fetch as ReturnType<typeof vi.fn>;
+        fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: chats(0, SESSION_PAGE_SIZE), total: SESSION_PAGE_SIZE + 1 }))
+            .mockResolvedValueOnce(jsonResponse({ sessions: chats(SESSION_PAGE_SIZE, 1), total: SESSION_PAGE_SIZE + 1 }));
+        await listSessions(controller.signal);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        for (const [, init] of fetchMock.mock.calls) expect(init.signal).toBe(controller.signal);
+    });
+
     it('keeps one copy of a chat that moved between two pages', async () => {
         const fetchMock = fetch as ReturnType<typeof vi.fn>;
         const first = chats(0, SESSION_PAGE_SIZE);

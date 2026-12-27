@@ -18,6 +18,8 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -398,11 +400,33 @@ bool describesShape(const json& schema) {
     return false;
 }
 
+// MCP allows dots and more in a tool's name; model servers take ^[a-zA-Z0-9_-]{1,64}$
+// and refuse the whole request over one bad name.
+std::string modelSafeToolName(const std::string& serverName, const std::string& toolName) {
+    constexpr size_t kMaxFunctionName = 64;
+    const std::string full = "mcp_" + serverName + "_" + toolName;
+    std::string safe = full;
+    bool ascii = true;
+    for (char& c : safe) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x80) ascii = false;
+        if (byte >= 0x80 || (!std::isalnum(byte) && c != '_' && c != '-')) c = '_';
+    }
+    // An over-long name goes on as it is, for registerTool() to refuse.
+    if (full.size() > detail::kMaxToolName || (ascii && safe.size() <= kMaxFunctionName)) return safe;
+    // Shortened or non-English names would look alike, so a hash of the full name tells them apart.
+    uint32_t hash = 2166136261u;
+    for (const char c : full) hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+    char suffix[10];
+    std::snprintf(suffix, sizeof(suffix), "_%08x", static_cast<unsigned>(hash));
+    return safe.substr(0, kMaxFunctionName - 9) + suffix;
+}
+
 }  // namespace
 
 ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     ToolInfo info;
-    info.name = "mcp_" + serverName + "_" + name;
+    info.name = modelSafeToolName(serverName, name);
     info.description = "[MCP:" + serverName + "] " + description;
     info.atomic = true;
     info.mcpServer = serverName;

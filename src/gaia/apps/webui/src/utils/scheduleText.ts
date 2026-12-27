@@ -47,6 +47,12 @@ export function formatNextRun(iso: string | null, now?: Date, say: Say = tEn.bar
     return say('schedules.time.clockIn', { clock, relative });
 }
 
+/** "Next: Fri 9:00 AM (in 3h)", or "Due 2h ago" once that time has passed. */
+export function nextRunLine(iso: string | null, now?: Date, say: Say = tEn.bare, locale?: string): string {
+    const overdue = !!iso && new Date(iso).getTime() <= (now ?? new Date()).getTime();
+    return say(overdue ? 'schedules.card.due' : 'schedules.card.next', { when: formatNextRun(iso, now, say, locale) });
+}
+
 /** Returns true if the ISO timestamp is less than 60 seconds in the future. */
 export function isCountdownRange(iso: string | null): boolean {
     if (!iso) return false;

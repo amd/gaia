@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -72,6 +73,10 @@ class Gate:
     def check(self, case: str, value: float) -> None:
         """Record *value* and raise when it is past the limit for *case*."""
         limit, unit = self.limit(case), self.row["unit"]
+        if not math.isfinite(value) or (unit == "ms" and value < 0):
+            raise UxGateFailure(
+                f"Invalid measurement for {self.row['id']} [{case}]: {value}"
+            )
         out = os.environ.get(OUT_ENV)
         if out:
             line = {"metric": self.row["id"], "case": case, "value": value}

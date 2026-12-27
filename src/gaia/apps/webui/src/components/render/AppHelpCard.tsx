@@ -21,6 +21,7 @@ import {
     type AppPage,
 } from '../../utils/appHelp';
 import '../SettingsModal.css';
+import { pageLabel } from '../settings/settingsGroups';
 import '../settings/SettingsDialog.css';
 
 /**
@@ -62,7 +63,7 @@ function usePlace(placeId: string): { label: string; icon: LucideIcon; go: () =>
     }
     const { section, target, provider } = place;
     return {
-        label: t.compose((say) => say('failedTurn.openSettings', { tab: say(`settings.section.${section}`) })),
+        label: t.compose((say) => say('failedTurn.openSettings', { tab: say(pageLabel(section)) })),
         icon: Settings,
         go: () => (target ? jumpToSetting({ section, target }, provider) : openSettings(section)),
     };

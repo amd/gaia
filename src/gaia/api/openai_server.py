@@ -21,19 +21,29 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, List, Tuple
+from typing import AsyncGenerator, List, Set, Tuple
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gaia.agents.base.api_agent import ApiAgent
+from gaia.gaiacpp_client import GaiacppError
 from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.tls import client_ssl_context
 
 from .agent_proxy import build_agent_proxy_router
 from .agent_registry import registry
 from .local_http import build_caller_guard, cors_config
+from .native_agent import NativeApiAgent
 from .schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -137,6 +147,9 @@ def _prepare_agent(
     agent, request: ChatCompletionRequest, history: list, system_text: str
 ) -> None:
     """Load the caller's conversation and sampling settings into the agent."""
+    if isinstance(agent, NativeApiAgent):
+        agent.prepare(request, history, system_text)
+        return
     agent.conversation_history = history
     if system_text:
         agent.set_caller_system_prompt(system_text)
@@ -228,6 +241,55 @@ app = FastAPI(
 # Cross-origin and caller-auth policy live in one place for every GAIA local
 # HTTP server -- see gaia/api/local_http.py.
 app.add_middleware(CORSMiddleware, **cors_config())
+
+#: Routes OpenAI clients call. The agent relay keeps FastAPI's error body.
+_OPENAI_PATHS = frozenset({"/v1/chat/completions", "/v1/models"})
+
+_ERROR_TYPES = {401: "authentication_error", 403: "permission_error"}
+_ERROR_CODES = {401: "invalid_api_key", 404: "model_not_found"}
+
+
+def _openai_error(status: int, message: str, detail, headers=None) -> JSONResponse:
+    """An OpenAI error body; ``detail`` stays for clients that already read it."""
+    error_type = _ERROR_TYPES.get(
+        status, "server_error" if status >= 500 else "invalid_request_error"
+    )
+    error = {"message": message, "type": error_type, "code": _ERROR_CODES.get(status)}
+    return JSONResponse(
+        status_code=status,
+        content={"error": error, "detail": jsonable_encoder(detail)},
+        headers=headers,
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if request.url.path not in _OPENAI_PATHS:
+        return await http_exception_handler(request, exc)
+    return _openai_error(exc.status_code, str(exc.detail), exc.detail, exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path not in _OPENAI_PATHS:
+        return await request_validation_exception_handler(request, exc)
+    message = "; ".join(
+        f"{'.'.join(str(part) for part in error['loc'][1:]) or 'body'}: {error['msg']}"
+        for error in exc.errors()
+    )
+    return _openai_error(422, message, exc.errors())
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error(request: Request, _exc: Exception):
+    # Starlette re-raises after this response, so the traceback is still logged.
+    if request.url.path not in _OPENAI_PATHS:
+        return PlainTextResponse("Internal Server Error", status_code=500)
+    # The exception's own text can hold local paths or URLs, so it stays in the log.
+    message = (
+        "The agent failed before it replied. The gaia api server log has the cause."
+    )
+    return _openai_error(500, message, message)
 
 
 # Raw request logging middleware (debug mode only)
@@ -398,8 +460,17 @@ async def create_chat_completion(request: ChatCompletionRequest):
             # Shielded: a cancelled request must not close the agent mid-turn.
             result = await asyncio.shield(turn)
         except asyncio.CancelledError:
+            if isinstance(agent, NativeApiAgent):
+                agent.cancel()
             _close_agent_when_done(turn, agent)
             raise
+        except GaiacppError as exc:
+            await _close_agent_now(agent)
+            logger.error("The native API request failed: %s", exc)
+            raise HTTPException(
+                status_code=502,
+                detail="gaiacpp could not complete the request. Check the API server logs and engine version.",
+            ) from exc
         except BaseException:
             await _close_agent_now(agent)
             raise
@@ -445,7 +516,11 @@ async def create_chat_completion(request: ChatCompletionRequest):
         prompt_text = "\n".join(
             [system_text, *(m["content"] for m in history), user_message]
         )
-        if isinstance(agent, ApiAgent):
+        if isinstance(agent, NativeApiAgent) and result.get("usage"):
+            usage = result["usage"]
+            prompt_tokens = usage.get("input_tokens", 0)
+            completion_tokens = usage.get("tokens", 0)
+        elif isinstance(agent, ApiAgent):
             prompt_tokens = agent.estimate_tokens(prompt_text)
             completion_tokens = agent.estimate_tokens(content)
         else:
@@ -476,14 +551,20 @@ async def create_chat_completion(request: ChatCompletionRequest):
 
 
 def _drain_content_chunks(
-    output_handler, completion_id: str, created: int, model: str
+    output_handler, completion_id: str, created: int, model: str, seen: Set[str]
 ) -> List[str]:
-    """SSE content chunks for the events the output handler has queued so far."""
+    """SSE content chunks for the events the output handler has queued so far.
+
+    ``gaia_event`` names what a chunk's text is (``tool_usage``, ``final_answer``,
+    ...), so a client can tell a status line from the answer; others ignore it.
+    The types drained are added to *seen*.
+    """
     if not (hasattr(output_handler, "has_events") and output_handler.has_events()):
         return []
     chunks = []
     for event in output_handler.get_events():
         event_type = event.get("type", "message")
+        seen.add(event_type)
         if not output_handler.should_stream_as_content(event_type):
             if _api_debug_enabled():
                 logger.debug(f"📝 Skipping event: {event_type}")
@@ -496,6 +577,7 @@ def _drain_content_chunks(
             "object": "chat.completion.chunk",
             "created": created,
             "model": model,
+            "gaia_event": event_type,
             "choices": [
                 {
                     "index": 0,
@@ -578,7 +660,8 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
     cancel_event = threading.Event()
     agent._cancel_event = cancel_event
     task = None
-    failure = None
+    failed = False
+    seen_events: Set[str] = set()
 
     try:
         # Start processing in background
@@ -587,7 +670,7 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         # Stream events as they are generated
         while not task.done():
             for chunk in _drain_content_chunks(
-                output_handler, completion_id, created, model
+                output_handler, completion_id, created, model, seen_events
             ):
                 yield chunk
 
@@ -598,9 +681,22 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         result = await task
 
         for chunk in _drain_content_chunks(
-            output_handler, completion_id, created, model
+            output_handler, completion_id, created, model, seen_events
         ):
             yield chunk
+
+        # Some failures only return their explanation; without it the reply is empty.
+        if (
+            isinstance(result, dict)
+            and result.get("status") == "failed"
+            and result.get("result")
+            and "final_answer" not in seen_events
+        ):
+            output_handler.print_final_answer(result["result"])
+            for chunk in _drain_content_chunks(
+                output_handler, completion_id, created, model, seen_events
+            ):
+                yield chunk
 
         # Debug logging: show what agent returned
         if _api_debug_enabled():
@@ -630,15 +726,17 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
             )
             logger.debug("=" * 80)
 
-    except Exception as e:  # noqa: BLE001 - reported to the client in-band below
-        logger.error(f"❌ Agent query processing failed: {e}", exc_info=True)
-        failure = e
+    except Exception:  # noqa: BLE001 - report the failed stream in-band below
+        logger.exception("Agent query processing failed")
+        failed = True
     finally:
         # A client disconnect cancels this generator; the worker thread keeps
         # running unless told to stop.
         if task is not None and not task.done():
             logger.info("Stream %s ended early; stopping the agent", completion_id)
             cancel_event.set()
+            if isinstance(agent, NativeApiAgent):
+                agent.cancel()
             handler_cancelled = getattr(output_handler, "cancelled", None)
             if handler_cancelled is not None:
                 handler_cancelled.set()
@@ -646,11 +744,11 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         else:
             await _close_agent_now(agent)
 
-    if failure is not None:
-        # Headers are already sent, so the status can't change; say it in-band.
+    if failed:
+        # Headers have already gone out. Keep local paths and URLs in the log.
         error_chunk = {
             "error": {
-                "message": str(failure) or type(failure).__name__,
+                "message": "The agent could not finish the reply. The gaia api server log has the cause.",
                 "type": "server_error",
             }
         }
@@ -676,8 +774,9 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
     yield "data: [DONE]\n\n"
 
 
+# Sync, so sizing the window (which asks Lemonade) runs off the event loop.
 @app.get("/v1/models")
-async def list_models() -> ModelListResponse:
+def list_models() -> ModelListResponse:
     """
     List available models (OpenAI-compatible endpoint).
 
@@ -765,7 +864,7 @@ async def _lemonade_health():
 
     try:
         async with httpx.AsyncClient(
-            timeout=_LEMONADE_HEALTH_TIMEOUT_SECONDS
+            timeout=_LEMONADE_HEALTH_TIMEOUT_SECONDS, verify=await client_ssl_context()
         ) as client:
             response = await client.get(f"{base_url}/health", headers=headers)
         response.raise_for_status()

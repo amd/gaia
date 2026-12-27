@@ -217,6 +217,15 @@ describe('consolidateSteps', () => {
         expect(rows[0]).toMatchObject({ id: plan.id, currentStep: 1, planNarrations: ['Finding', 'Reading'], planStatuses: ['done', 'running'] });
     });
 
+    it("shows the agent's own ticks on its stages, whatever calls succeed under them", () => {
+        const stages = (stageStatuses: AgentStep['stageStatuses'], currentStep: number) =>
+            step({ type: 'plan', planSteps: ['Build', 'Check'], currentStep, stageStatuses });
+        const steps = [stages(['in_progress', 'pending'], 0), done('load_skill')];
+        expect(consolidateSteps(steps, true)[0].planStatuses).toEqual(['running', 'pending']);
+        steps.push(done('write_file'), stages(['completed', 'in_progress'], 1));
+        expect(consolidateSteps(steps, true)[0].planStatuses).toEqual(['done', 'running']);
+    });
+
     it('gives a replan its own checklist, and stops the plan it replaced', () => {
         const steps = [
             step({ type: 'plan', planSteps: ['a'], currentStep: 0 }),

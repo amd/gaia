@@ -610,7 +610,11 @@ class NativeAgentLauncher:
         if self.debug:
             logger.debug("native-launcher: -> %s", json.dumps(request))
 
-        state.write_line(json.dumps(request))
+        try:
+            state.write_line(json.dumps(request))
+        except NativeAgentError as e:
+            # It died after the poll() above: say why, not only that the pipe closed.
+            raise NativeAgentError(f"{e}\n{self._dead_process_error(state)}") from e
 
         deadline = time.monotonic() + wait
         with state._cond:  # noqa: SLF001 - internal coordination

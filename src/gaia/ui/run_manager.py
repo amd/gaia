@@ -40,6 +40,7 @@ from collections import deque
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
+from gaia.ui.run_activity import RunActivity
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,8 @@ class Run:
         self.slot = None
         # The steps the turn has shown (``agent_steps`` shape), kept if it is cut off.
         self.steps: Optional[list] = None
+        # What the turn is doing right now, for the chat list.
+        self.activity = RunActivity()
 
     # ── Producer side (called from the lifecycle task) ────────────────
     def emit(self, data: str) -> None:
@@ -194,6 +197,8 @@ class Run:
         if not line.startswith("data: "):
             return True
         event = _parse(line)
+        if event is not None:
+            self.activity.observe(event)
         if event is not None and (
             event.get("type") in _LIVE_ONLY_TYPES
             or event.get("phase") == COMMAND_OUTPUT_PHASE

@@ -88,7 +88,8 @@ func (e Entry) SizeGB() float64 {
 // Featured reports a row shown under "Recommended": a recommendation that is
 // neither just an option nor experimental.
 func (e Entry) Featured() bool {
-	return e.Recommended != nil && !e.Recommended.Option && !e.Recommended.Experimental
+	return e.Recommended != nil && !e.Recommended.Option && !e.Recommended.Experimental &&
+		(!e.Recommended.Floor || (e.Fits && !e.Tight))
 }
 
 // Experimental reports a row the picker tags Experimental, with ExperimentalWarning.
@@ -152,10 +153,12 @@ func isChatModel(m Model) bool {
 		return false
 	}
 	chat, other := false, false
+	// The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
 	for _, label := range m.Labels {
 		switch label {
-		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification",
-			"video", "image-to-video", "3d", "audio-generation":
+		case "embeddings", "embedding", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription",
+			"realtime-transcription", "classification", "video", "image-to-video", "3d", "audio-generation",
+			"voice-design", "upscaling":
 			other = true
 		case "single-turn":
 			// FLM builds that answer one message at a time cannot hold a conversation.
@@ -211,7 +214,10 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 				return
 			}
 		}
-		if e.Model.Cloud() || e.Model.Downloaded {
+		// A downloaded floor model can still leave other apps short of memory.
+		// Keep it selectable even if the server can't report this PC's capacity.
+		floor := e.Recommended != nil && e.Recommended.Floor
+		if e.Model.Cloud() || (e.Model.Downloaded && (!floor || capErr != nil)) {
 			e.Fits = true
 			return
 		}
@@ -240,8 +246,11 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			}
 			pool = npuMem
 		}
+		if e.Model.Downloaded {
+			pool.DiskFreeGB = -1
+		}
 		e.Fits, e.Reason = pool.Fit(size, kv)
-		if e.Fits && !e.OnNPU() && (e.Recommended == nil || !e.Recommended.Floor) {
+		if e.Fits && !e.OnNPU() {
 			roomy, _ := pool.WithAppHeadroom().Fit(size, kv)
 			e.Tight = !roomy
 		}

@@ -196,13 +196,12 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
@@ -272,13 +271,12 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           # --ignore-scripts: wrangler deploys without them, and the next step holds the deploy token.
@@ -526,7 +524,8 @@ jobs:
       && needs.version.result == 'success'
       && (needs.tui.outputs.installers_ok == 'true' || needs.windows-setup.outputs.ok == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The installers are about 1.6 GB together.
+    timeout-minutes: 90
     permissions:
       contents: write
       actions: write

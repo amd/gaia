@@ -137,6 +137,101 @@ def test_main_refuses_a_missing_binary(tmp_path, capsys):
     assert "is not a file" in capsys.readouterr().err
 
 
+def test_gaiacpp_is_pointed_at_the_server_being_measured(monkeypatch, tmp_path):
+    # env.ps1's marker makes gaiacpp drop LEMONADE_BASE_URL and find no server in the scratch home.
+    monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:1/api/v1")
+    monkeypatch.setenv("LEMONADE_API_KEY", "key")
+    seen = {}
+
+    def run(_argv, env, **_kwargs):
+        seen.update(env)
+        return compare.subprocess.CompletedProcess([], 0, '{"input_tokens": 9}', "")
+
+    monkeypatch.setattr(compare.subprocess, "run", run)
+    compare._run("http://127.0.0.1:61953/api/v1", "gaiacpp", "m", "hi", str(tmp_path))
+    assert "GAIA_LEMONADE_EMBEDDED" not in seen
+    assert seen["LEMONADE_BASE_URL"] == "http://127.0.0.1:61953/api/v1"
+    assert seen["LEMONADE_API_KEY"] == "key"
+    assert seen["GAIA_HOME"].startswith(str(tmp_path))
+
+
+def _main(monkeypatch, tmp_path, measure):
+    """Run main() on models a and b with ``measure(leg, model)`` standing in for gaiacpp."""
+    for name in ("old", "new"):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(
+        compare,
+        "measure",
+        lambda _base, binary, m, _home: measure(Path(binary).name, m),
+    )
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    code = compare.main(
+        ["--new", str(tmp_path / "new"), "--old", str(tmp_path / "old")]
+        + ["--models", "a", "b", "--base-url", "http://x"]
+        + ["--out", str(tmp_path / "out.json")]
+    )
+    return code, json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("no server"),
+        compare.subprocess.TimeoutExpired("gaiacpp", 900),
+        compare.urllib.error.URLError("refused"),
+    ],
+)
+def test_a_broken_setup_is_not_measured_never_a_regression(
+    monkeypatch, tmp_path, capsys, error
+):
+    def broken(_leg, _model):
+        raise error
+
+    code, out = _main(monkeypatch, tmp_path, broken)
+    assert code == compare.EXIT_NOT_MEASURED
+    assert out["failures"] == [] and len(out["not_measured"]) == 2
+    assert "NOT MEASURED: a:" in capsys.readouterr().err
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "Not measured: a:" in summary and "No regressions" not in summary
+
+
+def test_a_regression_is_reported_even_when_another_model_was_not_measured(
+    monkeypatch, tmp_path
+):
+    def measure(leg, model):
+        if model == "a":
+            raise RuntimeError("no server")
+        return _run(16000 if leg == "new" else 12000)
+
+    code, out = _main(monkeypatch, tmp_path, measure)
+    assert code == compare.EXIT_REGRESSED
+    assert out["failures"][0].startswith("b:") and out["not_measured"][0] == (
+        "a: no server"
+    )
+
+
+def test_matching_builds_exit_zero(monkeypatch, tmp_path):
+    code, _ = _main(monkeypatch, tmp_path, lambda _leg, _model: _run())
+    assert code == 0
+
+
+def test_the_workflow_calls_only_the_regression_code_a_regression():
+    text = (
+        Path(__file__).parents[2] / ".github" / "workflows" / "eval_flagship.yml"
+    ).read_text(encoding="utf-8")
+    checks = [
+        line.strip()
+        for line in text.split("util/compare_gaiacpp_release.py --new")[1].splitlines()[
+            1:3
+        ]
+    ]
+    assert checks[0].startswith(
+        f'if ($LASTEXITCODE -eq {compare.EXIT_REGRESSED}) {{ throw "gaiacpp regressed'
+    )
+    assert checks[1].startswith('if ($LASTEXITCODE -ne 0) { throw "Not measured')
+
+
 def _http_error(code):
     return compare.urllib.error.HTTPError("http://x/unload", code, "err", {}, None)
 

@@ -376,6 +376,18 @@ TEST_F(GaiaSetup, OnlyTheSavedExternalServerIsTheUsers) {
     EXPECT_FALSE(isUsersServer("http://localhost:13305/api/v1"));
 }
 
+TEST_F(GaiaSetup, OnlyGaiasRunningServerIsNotShared) {
+    GaiaServer running;
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305/api/v1", running)) << "GAIA runs no server";
+    running.runningPort = 41234;
+    EXPECT_FALSE(isSharedLemonade("http://127.0.0.1:41234/api/v1", running));
+    EXPECT_FALSE(isSharedLemonade("http://localhost:41234/api/v1/", running));
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305/api/v1", running)) << "another port";
+    EXPECT_TRUE(isSharedLemonade("http://10.0.0.2:41234/api/v1", running)) << "another host";
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305", running)) << "an address with no path is read as Lemonade's";
+    EXPECT_FALSE(isSharedLemonade("http://localhost:11434/v1", GaiaServer{})) << "not a Lemonade API";
+}
+
 TEST_F(GaiaSetup, ExternalWithoutUrlFailsLoudly) {
     writeConfig({{"lemonade_mode", "external"}});
     EXPECT_THROW(resolveGaiaServer(), std::runtime_error);
@@ -453,6 +465,19 @@ TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(ModelOrder::SavedDefaultFirst), "Qwen3.5-2B-GGUF") << "no default: the last pick";
     writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "fireworks.glm-5p3-flash"}});
     EXPECT_EQ(resolveGaiaModel(), "fireworks.glm-5p3-flash");
+}
+
+TEST_F(GaiaSetup, ARetiredSavedModelRunsItsReplacement) {
+    for (const char* saved :
+         {"fireworks.deepseek-v4p1-flash", "fireworks.accounts/fireworks/models/deepseek-v4p1-flash"}) {
+        writeConfig({{"last_model", saved}});
+        EXPECT_EQ(resolveGaiaModel(), "fireworks.deepseek-v4p1-flash-1214") << saved;
+        EXPECT_EQ(resolveFireworksModel(), "accounts/fireworks/models/deepseek-v4p1-flash-1214") << saved;
+    }
+    writeConfig({{"last_model", "hybrid"}, {"hybrid_cheap_model", "fireworks.deepseek-v4p1-flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "fireworks.deepseek-v4p1-flash-1214");
+    writeConfig({{"last_model", "amd.DeepSeek-V4.1-Flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "amd.DeepSeek-V4.1-Flash") << "the gateway's own copy stays";
 }
 
 TEST_F(GaiaSetup, FireworksIdsMapToFireworksOwn) {

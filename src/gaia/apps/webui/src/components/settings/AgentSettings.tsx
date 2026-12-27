@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useState } from 'react';
-import * as api from '../../services/api';
+import { lastModels, readModels } from '../../services/modelReads';
 import { useT } from '../../i18n/useT';
 import { sameModelId, useModelStore } from '../../stores/modelStore';
 import { log } from '../../utils/logger';
@@ -10,7 +10,7 @@ import { AgentChoice } from '../setup/AgentChoice';
 import { ModelInUse } from './ModelInUse';
 import type { ProviderModel } from '../../types';
 
-/** Settings › Agent: which agent program runs, and how it uses the model in use. */
+/** Settings › Models: native agent installation and model settings. */
 export function AgentSettings() {
     const t = useT();
     const active = useModelStore((s) => s.active);
@@ -22,8 +22,10 @@ export function AgentSettings() {
     useEffect(() => {
         if (!provider || !model) return;
         let live = true;
-        api.listProviderModels(provider)
-            .then((r) => { if (live) setRow(r.models.find((m) => sameModelId(model, m.id)) ?? null); })
+        const show = (models: ProviderModel[]) => setRow(models.find((m) => sameModelId(model, m.id)) ?? null);
+        show(lastModels(provider)?.models ?? []);
+        readModels(provider, true)
+            .then((r) => { if (live) show(r.models); })
             .catch((err) => log.ui.warn('Could not read the model in use from its provider list', err));
         return () => { live = false; };
     }, [provider, model]);
@@ -31,7 +33,7 @@ export function AgentSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.agent')}</h2>
-            <AgentChoice inSettings />
+            <AgentChoice />
             <ModelInUse row={sameModelId(row?.id, model) ? row : null} providerName={active?.provider_name ?? null} />
         </div>
     );

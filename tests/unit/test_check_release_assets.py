@@ -95,7 +95,9 @@ GAIACPP = [
     "agent_versions.gaia.json",
     "gaiacpp-SHA256SUMS.txt",
     "gaiacpp-darwin-arm64",
+    "gaiacpp-darwin-x64",
     "gaiacpp-darwin-arm64.tar.gz",
+    "gaiacpp-darwin-x64.tar.gz",
     "gaiacpp-linux-x64",
     "gaiacpp-linux-x64.tar.gz",
     "gaiacpp-windows-x64.exe",
@@ -199,7 +201,13 @@ def test_a_final_follows_its_flagship_lock(monkeypatch):
     monkeypatch.setattr(
         cra.artifacts, "platform_has_sidecar", lambda p: p != "darwin-x64"
     )
-    names = [n for n in COMPLETE_0_25_2 if "darwin-x64" not in n]
+    # Only the frozen core and wrapper depend on an Intel runner. The native
+    # engine is cross-built and required even when the package is unavailable.
+    names = [
+        n
+        for n in COMPLETE_0_25_2
+        if n not in cra.intel_mac_assets(parse_tag("v0.25.2"))
+    ]
     assert _missing("v0.25.2", names) == []
 
 
@@ -405,8 +413,9 @@ def _run(
 def test_the_cli_fails_and_names_the_files(monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, V0_25_3, "--tag", "v0.25.3")
     assert code == 1
-    assert out.startswith("::error::release v0.25.3 is missing 21 of ")
+    assert out.startswith("::error::release v0.25.3 is missing 23 of ")
     assert "gaia-0.25.3-win-x64-setup.exe" in out
+    assert "gaiacpp-darwin-x64.tar.gz" in out
     assert "install.sh" in out and "install.ps1" in out
     assert "'Attach terminal installers'" in out and "'GitHub Release'" in out
 

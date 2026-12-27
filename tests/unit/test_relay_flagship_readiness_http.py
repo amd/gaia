@@ -35,7 +35,7 @@ def test_init_probes_a_live_http_server(
     pytest.importorskip(
         "gaiapy", reason="optional flagship is tested in the relay lane"
     )
-    from gaiapy import server as flagship
+    from gaia_reference import server as flagship
 
     monkeypatch.setattr(flagship, "start_advice", lambda: "Start test server.")
     requests_seen = []

@@ -298,8 +298,8 @@ const std::set<std::string>& sourceExtensions() {
         ".c",     ".cs",    ".go",    ".rs",   ".rb",     ".php",   ".swift", ".kt",
         ".kts",   ".scala", ".js",    ".jsx",  ".ts",     ".tsx",   ".mjs",  ".cjs",
         ".vue",   ".svelte",".astro", ".css",  ".scss",   ".sass",  ".less", ".styl",
-        ".stylus",".html",  ".htm",   ".svg",  ".sh",     ".bash",  ".ps1",  ".r",
-        ".sql",   ".yaml",  ".yml",   ".xml",  ".toml",   ".ini",   ".cfg",  ".conf",
+        ".stylus",".html",  ".htm",   ".svg",  ".sh",     ".bash",  ".bat",  ".ps1",
+        ".r",     ".sql",   ".yaml",  ".yml",   ".xml",  ".toml",   ".ini",   ".cfg",  ".conf",
         ".env",   ".properties",      ".gradle",          ".cmake", ".mk",   ".make",
     };
     return exts;

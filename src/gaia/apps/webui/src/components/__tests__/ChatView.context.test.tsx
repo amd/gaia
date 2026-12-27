@@ -73,16 +73,15 @@ beforeEach(() => {
 });
 
 const meter = () => screen.getByRole('button', { name: /^Context \d+% full/ });
-const noMeter = () => expect(screen.queryByRole('button', { name: /^Context \d+% full/ })).toBeNull();
 
 describe('context meter', () => {
-    it('appears when a turn pulls a long document past half the window', async () => {
+    it('fills when a turn pulls in a long document', async () => {
         mockedApi.getContextUsage
             .mockResolvedValueOnce({ available: true, ...usage() })
             .mockResolvedValueOnce({ available: true, ...usage({ documents: 14000, used: 20000 }) });
         render(<ChatView sessionId={SESSION.id} />);
         await act(async () => {});
-        noMeter();
+        expect(meter().textContent).not.toContain('61%');
 
         await act(async () => {
             fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'summarise report.pdf' } });

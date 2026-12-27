@@ -24,7 +24,7 @@ beforeEach(() => {
     useChatStore.setState({ systemStatus: null, settingsProvider: null });
 });
 
-describe('Settings > Model while the model server has not answered yet', () => {
+describe('Settings > Models > Model provider while the model server has not answered yet', () => {
     it('says it is loading, not that no model is chosen', () => {
         render(<ModelSettings />);
 

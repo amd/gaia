@@ -4,9 +4,11 @@
 
 import json
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
+import yaml
 
 from gaia.harness_modes import MODES
 from util import ux_gates
@@ -122,3 +124,36 @@ def test_a_failure_says_everything_needed_to_act(monkeypatch, tmp_path):
     lines = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
     assert [x["value"] for x in lines] == [62, 13_203]
     assert "| 2 | 6632.5 | 62 to 13203 | 300 |" in ux_gates.measured_markdown(lines)
+
+
+@pytest.mark.parametrize(
+    "workflow, paths",
+    [
+        ("test_unit.yml", ["eval/ux_gates.json"]),
+        (
+            "test_distributed_seams.yml",
+            [
+                "eval/ux_gates.json",
+                "src/gaia/ui/side_call.py",
+                "src/gaia/ui/turn_queue.py",
+                "src/gaia/ui/run_manager.py",
+                "src/gaia/ui/warmup.py",
+            ],
+        ),
+    ],
+)
+def test_files_that_set_the_limits_or_control_the_wait_trigger_ci(workflow, paths):
+    source = REPO / ".github" / "workflows" / workflow
+    triggers = yaml.load(source.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
+        "on"
+    ]
+    for event in ("pull_request", "push"):
+        patterns = triggers[event]["paths"]
+        for path in paths:
+            assert any(fnmatchcase(path, p) for p in patterns), (workflow, event, path)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1])
+def test_a_missing_or_negative_timer_is_not_a_fast_measurement(bad):
+    with pytest.raises(ux_gates.UxGateFailure, match="Invalid measurement"):
+        ux_gates.gate("first_word_ms").check("ui/llamacpp/full", bad)

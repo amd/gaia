@@ -67,7 +67,7 @@ def work(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def flagship(work):
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
     agent = GaiaAgent(
         config=GaiaAgentConfig(silent_mode=True, allowed_paths=[str(work)])
@@ -90,7 +90,12 @@ def gaia_home(monkeypatch):
 
 
 @pytest.fixture
-def loaded(flagship, tmp_path, gaia_home):
+def loaded(flagship, tmp_path, gaia_home, monkeypatch):
+    # All of these journeys use a temporary workspace. Answer only this
+    # skill's prompts through the same confirmation hook as an interactive run.
+    monkeypatch.setattr(
+        flagship.console, "confirm_tool_execution", lambda tool, args: tool in TOOLS
+    )
     manager = SkillManager(
         agent_skill_dirs=flagship.SKILL_DIRS,
         user_skills_root=tmp_path / "user-skills",
@@ -134,6 +139,25 @@ def test_loading_registers_the_tools_and_unloading_removes_them(
         assert flagship.unload_skill(SKILL)
     assert set(flagship._tools_registry) == before
     assert not TOOLS & set(_TOOL_REGISTRY)
+
+
+def test_declining_a_build_leaves_the_existing_deck_untouched(
+    loaded, work, monkeypatch
+):
+    agent, _skill, _before = loaded
+    target = work / "protected.pptx"
+    target.write_bytes(b"existing deck")
+    asked = []
+
+    def decline(tool, args):
+        asked.append(tool)
+        return False
+
+    monkeypatch.setattr(agent.console, "confirm_tool_execution", decline)
+    result = run(agent, "build_deck", outline=OUTLINE, output_path=str(target))
+    assert asked == [f"{SKILL}/build_deck"]
+    assert result["status"] == "denied"
+    assert target.read_bytes() == b"existing deck"
 
 
 def test_build_then_verify_through_the_agent(loaded, work):
@@ -353,7 +377,7 @@ def test_nothing_is_saved_in_a_private_chat(loaded, monkeypatch):
 
 
 def test_skill_folder_ships_its_assets():
-    from gaiapy.agent import _bundled_skill_roots
+    from gaia_reference.agent import _bundled_skill_roots
 
     root = next(
         Path(r) / SKILL for r in _bundled_skill_roots() if (Path(r) / SKILL).is_dir()

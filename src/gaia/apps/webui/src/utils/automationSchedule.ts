@@ -103,7 +103,7 @@ export function automationArgsPhrase(args: { every: string; at: string; days: st
     return describeSchedule(repeatParts(seconds, days, time), t);
 }
 
-/** A saved automation's repeat as one phrase; its time of day is the one of its next run. */
+/** A saved automation's repeat as one phrase; its time of day is the one of its next run, 0 when that can't be read. */
 export function automationRepeatPhrase(
     item: { every_seconds: number; days: string; next_at: number },
     t: Translate,
@@ -111,7 +111,7 @@ export function automationRepeatPhrase(
     const days = parseDays(item.days);
     if (!days) return null;
     const next = new Date(item.next_at * 1000);
-    const time = item.every_seconds === 86400
+    const time = item.every_seconds === 86400 && item.next_at > 0
         ? `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`
         : null;
     return describeSchedule(repeatParts(item.every_seconds, days, time), t);

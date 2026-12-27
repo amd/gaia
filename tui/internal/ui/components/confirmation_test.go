@@ -158,6 +158,9 @@ func TestClassifyActionRiskKnownActions(t *testing.T) {
 	for action, want := range map[string]RiskTier{
 		"write_file":                RiskWrite,
 		"edit_file":                 RiskWrite,
+		"edit_image":                RiskWrite,
+		"upscale_image":             RiskWrite,
+		"generate_3d_model":         RiskWrite,
 		"install_skill":             RiskWrite,
 		"share_engineering_context": RiskWrite,
 		"forget_everything":         RiskDestructive,
@@ -183,6 +186,26 @@ func TestPathAccessPromptIsNotHeadedWrite(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "ACCESS") || strings.Contains(view, "WRITE") {
 		t.Errorf("path access card = %q, want it headed ACCESS, not WRITE", view)
+	}
+}
+
+// Several new files are one question that shows every one of them.
+func TestSavingSeveralFilesIsOneWritePromptThatListsThem(t *testing.T) {
+	m := NewConfirmationModel("run-1", "write_files",
+		"2 new files in /out/reports\na.md\nb.md", "").
+		WithLiveChannel("cid-1", "new files in /out/reports")
+	m.SetWidth(100)
+	view := stripANSI(m.View())
+	for _, want := range []string{
+		"WRITE", "Save these new files?", "a.md", "b.md", "y once",
+		"a always: new files in /out/reports (this session)", "n/esc deny",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("files card missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "DESTRUCTIVE") {
+		t.Errorf("files card is headed DESTRUCTIVE:\n%s", view)
 	}
 }
 
@@ -258,7 +281,7 @@ func TestRiskTierBadgeWords(t *testing.T) {
 func TestConfirmationViewShowsActionSummaryAndBadge(t *testing.T) {
 	m := NewConfirmationModel("run-1", "share_engineering_context", `Share build.log with reviewer@example.com — "nightly failure"?`, "")
 	view := stripANSI(m.View())
-	for _, want := range []string{"Allow share engineering context?", "reviewer@example.com", "WRITE"} {
+	for _, want := range []string{"Share this snapshot with the coding app?", "reviewer@example.com", "WRITE"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
 		}
@@ -804,6 +827,24 @@ func pressKey(m ConfirmationModel, key string) ConfirmationModel {
 	return updated
 }
 
+func TestSkillRewriteRequiresReadingTheEntireReplacement(t *testing.T) {
+	summary := "Replace the entire section from " + strings.Repeat("old instruction ", 100) +
+		" to " + strings.Repeat("new instruction ", 100) + "final-step"
+	m := NewConfirmationModel("r", "review_skill_suggestion", summary, "")
+	m.SetWidth(60)
+	m.SetMaxRows(12)
+	m = pressKey(m, "y")
+	if !m.Pending() || !m.unread() {
+		t.Fatal("approved a skill rewrite with unread instructions")
+	}
+	for i := 0; i < 100 && m.unread(); i++ {
+		m = pressKey(m, "pgdown")
+	}
+	if !strings.Contains(m.View(), "final-step") || pressKey(m, "y").Pending() {
+		t.Fatal("could not read and approve the complete replacement")
+	}
+}
+
 func TestLongEmailCannotBeApprovedUntilAllOfItWasShown(t *testing.T) {
 	m := NewConfirmationModel("r", "send_now", longMail(40), "").WithLiveChannel("c", "")
 	m.SetMaxRows(10)
@@ -1057,6 +1098,7 @@ func TestTabWalksTheChoices(t *testing.T) {
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
 
 	scoped := NewConfirmationModel("r", "run_shell_command", "x", "").WithLiveChannel("c", "pwd")
+	folder := NewConfirmationModel("r", "file_write", "x", "").WithLiveChannel("c", "new files in /out").WithChangesScope("changes to files in /out")
 	unscoped := NewConfirmationModel("r", "run_shell_command", "x", "")
 	for _, tc := range []struct {
 		name string
@@ -1064,6 +1106,7 @@ func TestTabWalksTheChoices(t *testing.T) {
 		want []ConfirmState
 	}{
 		{"scoped", scoped, []ConfirmState{ConfirmationApproved, ConfirmationAlways, ConfirmationDenied, ConfirmationApproved}},
+		{"folder", folder, []ConfirmState{ConfirmationApproved, ConfirmationAlways, ConfirmationDenied, ConfirmationAlwaysChanges, ConfirmationApproved}},
 		{"unscoped", unscoped, []ConfirmState{ConfirmationApproved, ConfirmationDenied, ConfirmationApproved}},
 	} {
 		m := tc.m
@@ -1074,6 +1117,27 @@ func TestTabWalksTheChoices(t *testing.T) {
 				t.Errorf("%s: tab %d then Enter -> %v, want %v", tc.name, i+1, decided.State(), want)
 			}
 		}
+	}
+}
+
+func TestFolderGrantIsNeverConfirmedWhenItsLabelIsHidden(t *testing.T) {
+	m := NewConfirmationModel("r", "file_write", "new file /out/a.txt", "").
+		WithLiveChannel("c", "new files in /out").WithChangesScope("changes to files in /out")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	if !m.Chosen() {
+		t.Fatal("c did not select a visible grant")
+	}
+	m.SetWidth(32)
+	m.SetMaxRows(5)
+	if m.OffersGrant("c") || strings.Contains(stripANSI(m.View()), "c always") {
+		t.Errorf("screen too small to show the grant:\n%s", m.View())
+	}
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+		t.Fatal("after a resize Enter confirmed a hidden folder grant")
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if msg := cmd().(ConfirmationDecidedMsg); msg.Approved || msg.Always || msg.AlwaysChanges {
+		t.Fatal("Esc must deny even when a folder grant was highlighted")
 	}
 }
 

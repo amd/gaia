@@ -26,6 +26,7 @@ from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.security import read_block
 from gaia.upload_names import reserve_copy_path, unsafe_name_char
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
@@ -53,6 +54,7 @@ from ..security import refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
     ALLOWED_EXTENSIONS,
+    EMBEDDER_MISSING_HINT,
     FOLDER_INDEX_EXTENSIONS,
     LARGE_FILE_THRESHOLD,
     compute_file_hash,
@@ -314,7 +316,7 @@ async def upload_by_path(
                     )
                     chunk_count = 0
                     index_error = _failure_text(e)
-                    error_kind = getattr(e, "kind", None)
+                    error_kind = _failure_kind(e)
 
                 if chunk_count == 0:
                     doc = db.add_document(
@@ -404,7 +406,7 @@ async def upload_by_path(
                         doc_id,
                         "failed",
                         last_error=_failure_text(e),
-                        error_kind=getattr(e, "kind", None),
+                        error_kind=_failure_kind(e),
                     )
                     logger.error(
                         "Background indexing failed for %s: %s",
@@ -815,13 +817,18 @@ async def reindex_document(
         )
     except Exception as exc:
         error_msg = _failure_text(exc)
+        error_kind = _failure_kind(exc)
         db.update_document_status(
             doc_id,
             "failed",
             last_error=error_msg,
-            error_kind=getattr(exc, "kind", None),
+            error_kind=error_kind,
         )
         logger.error("Reindex failed for %s: %s", doc_id, exc, exc_info=True)
+        if error_kind == "embedder_missing":
+            raise HTTPException(
+                status_code=409, detail={"status": error_kind, "message": error_msg}
+            ) from exc
         raise HTTPException(
             status_code=500,
             detail="Reindex failed; see server logs for details",
@@ -904,6 +911,7 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
 
 
 _SERVER_OUT = {
+    "embedder_missing": EMBEDDER_MISSING_HINT,
     "model_server_down": "GAIA's model server isn't answering. GAIA adds this "
     "document once it is back.",
     "model_server_busy": "GAIA's model server was too busy to add this "
@@ -920,7 +928,14 @@ def _failure_text(error: BaseException) -> str:
     """
     if isinstance(error, ModelServerIndexError) and error.kind in _SERVER_OUT:
         return _SERVER_OUT[error.kind]
+    if is_disk_full(error):
+        return disk_full_message(full_drive(error))
     return str(error)
+
+
+def _failure_kind(error: BaseException) -> Optional[str]:
+    """The named cause a failed row carries, for the UI to word; None without one."""
+    return DISK_FULL if is_disk_full(error) else getattr(error, "kind", None)
 
 
 def _waiting_for_server(
@@ -934,7 +949,7 @@ def _waiting_for_server(
     """Record a dropped file the model server couldn't index as a failed row.
 
     The app retries a ``model_server_down`` row by itself once the server is
-    back; a ``model_server_busy`` one waits on the row's Retry. The copy stays.
+    back. Other failures, including a missing model, wait on the row's Retry.
     """
     try:
         doc = db.add_document(
@@ -989,7 +1004,7 @@ def _record_failed_document(
         doc["id"],
         "failed",
         last_error=_failure_text(error),
-        error_kind=getattr(error, "kind", None),
+        error_kind=_failure_kind(error),
     )
 
 
@@ -1225,7 +1240,7 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                     logger.warning("Failed to index %s: %s", item.path, e)
                     item.state = "failed"
                     item.error = _failure_text(e)
-                    item.error_kind = getattr(e, "kind", None)
+                    item.error_kind = _failure_kind(e)
                     job.errors.append(f"{item.path.name}: {item.error}")
                     job.failures.append(
                         {"file": item.path.name, "kind": item.error_kind}

@@ -402,3 +402,19 @@ class TestTurnInferenceStats:
             None, {"tokens": 300, "input_tokens": 3000, "steps": 2}, result
         )
         assert merged == {"output_tokens": 300, "input_tokens": 3000, "steps": 2}
+
+
+def test_every_screen_shows_the_turns_one_measured_speed():
+    # /stats is another request's: only the turn's own measurement is kept.
+    stats = {"tokens_per_second": 255.2, "output_tokens": 572}
+    measured = {"generation_tokens_per_second": 48.6, "tokens_out": 400}
+    short = {"generation_tokens_per_second": None, "tokens_out": 4}
+    uncounted = {"generation_tokens_per_second": None, "tokens_out": None}
+
+    def speed(perf):
+        shown = helpers._with_turn_speed({**stats, "performance": perf})
+        return shown.get("tokens_per_second")
+
+    assert speed(measured) == 48.6
+    assert speed(short) is None
+    assert speed(uncounted) == 255.2

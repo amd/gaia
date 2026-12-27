@@ -549,7 +549,7 @@ def test_gaiacpp_reads_the_scopes_the_python_flagship_saves_under():
     scopes = re.findall(r'"([^"]+)"', declared.group(1))
 
     flagship = (
-        repo / "hub" / "agents" / "gaia" / "python" / "gaiapy" / "agent.py"
+        repo / "hub" / "agents" / "gaia" / "python" / "gaia_reference" / "agent.py"
     ).read_text(encoding="utf-8")
     agent_id = re.search(r'namespaced_agent_id: Optional\[str\] = "([^"]+)"', flagship)
     assert (

@@ -26,10 +26,19 @@
 
 #include <gaia/browser_pane.h>
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/mock_llm_server.h"
+#include "support/env.h"
 
 namespace fs = std::filesystem;
 
 namespace {
+
+// The desktop app's answer when it would open any address.
+void refuseNoUrl(httplib::Server& bridge) {
+    bridge.Post("/v1/checkUrl", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"refusal":""})", "application/json");
+    });
+}
 
 struct EnvGuard {
     std::string name;
@@ -363,6 +372,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     std::vector<std::pair<std::string, gaia::json>> calls;
 
     httplib::Server server;
+    refuseNoUrl(server);
     auto registerOp = [&](const std::string& op, std::function<gaia::json(const gaia::json&)> fn) {
         server.Post("/v1/" + op, [&, op, fn](const httplib::Request& req, httplib::Response& res) {
             if (req.get_header_value("Authorization") != "Bearer " + token) {
@@ -559,6 +569,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
 
     // Mock browser-pane bridge serving page 1 -> page 2 -> scroll.
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(gaia::json({
@@ -781,6 +792,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseReloadsModelOn404Eviction) {
     int chatCalls = 0;
 
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(gaia::json({
@@ -939,6 +951,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseRecoversFromBlankNewTab) {
     int llmStep = 0;
 
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         bool nav = false;
         {
@@ -1120,6 +1133,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseEarlyExitStepsTakenAndLengthFeedback) {
     std::vector<std::string> llmUserPrompts;
 
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(gaia::json({
@@ -1624,6 +1638,7 @@ TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGene
 
 TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     const std::string token = "browse-loop-tok";
     int evalGen = 0;
 
@@ -1712,13 +1727,17 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
     } stopper{bridge, bridgeThread, llm, llmThread};
 
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-loop-" + std::to_string(gaia_getpid()) + ".json");
-    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), traceGuard("GAIA_BROWSER_TRACE_LOG");
+    const fs::path moved = home.path() / "relocated data";
+    gaiaHome.set(moved.u8string());
+    traceGuard.clear();
+    const fs::path traceFile = moved / "logs" / "browser-actions.jsonl";
     {
         std::ofstream out(discFile);
         out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
     }
     EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
-    EnvGuard traceGuard("GAIA_BROWSER_TRACE_LOG", traceFile.u8string());
 
     gaia::AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
@@ -1746,7 +1765,8 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
 
     // Outer BrowserPaneSession::click throws on the 3rd repeat, or browser_browse stops at 3 — either way <= 4 steps (never 10).
     EXPECT_LE(res.value("steps_taken", 99), 4);
-    EXPECT_TRUE(fs::exists(traceFile));
+    EXPECT_FALSE(fs::exists(home.path() / ".gaia" / "logs" / "browser-actions.jsonl"));
+    ASSERT_TRUE(fs::exists(traceFile));
     std::ifstream in(traceFile);
     std::string firstLine;
     ASSERT_TRUE(static_cast<bool>(std::getline(in, firstLine)));
@@ -1761,6 +1781,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
 
 TEST(BrowserPanePhase3Test, BrowserBrowseExitsImmediatelyOnUnapprovedOrigin) {
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     const std::string token = "browse-unapp-tok";
 
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
@@ -2007,13 +2028,29 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginPausesAndResumesWhenControlReturns
     fs::remove(discFile, ec);
 }
 
-TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
+// Hold an actual bridge request until the client observes cancellation.
+// Request 1 lists tabs, 2 hands over control, 3 polls for a resumed session.
+static void cancelLoginAt(int stopAt, bool stall = false, bool openFirst = false) {
+    std::atomic<int> received{0};
+    std::atomic<bool> done{false};
     const std::string token = "login-cancel-tok";
 
     httplib::Server bridge;
     bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
         auto body = gaia::json::parse(req.body);
         const std::string op = body.value("op", "");
+        const int request = ++received;
+        if (stopAt < 0) {
+            res.status = 503;
+            res.set_content(R"({"error":"Bridge offline"})", "application/json");
+            return;
+        }
+        if (stall && request == stopAt) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!done && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
         res.status = 200;
         if (op == "pause_for_login") {
             res.set_content(gaia::json({
@@ -2046,6 +2083,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
         }
     } stopGuard{bridge, serverThread};
 
+    bridge.wait_until_ready();
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-cancel-" + std::to_string(gaia_getpid()) + ".json");
     {
         std::ofstream out(discFile);
@@ -2053,29 +2091,61 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
     }
     EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
 
-    std::atomic<bool> cancelled{false};
     auto session = std::make_shared<gaia::BrowserPaneSession>(
-        "chat-cancel", nullptr, [&]() { return cancelled.load(); });
+        "chat-cancel", nullptr, [&] { return stopAt >= 0 && received >= stopAt; });
 
-    std::thread cancelThread([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        cancelled.store(true);
-    });
-
-    const auto start = std::chrono::steady_clock::now();
-    const gaia::json res = session->waitForLogin("Sign in", 30, 500);
-    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - start)
-                               .count();
-    cancelThread.join();
-
-    EXPECT_FALSE(res.value("resumed", true));
-    EXPECT_TRUE(res.value("cancelled", false));
-    EXPECT_EQ(res.value("url", ""), "https://example.com/login");
-    EXPECT_LT(elapsedMs, 2000);
+    auto handoff = [&] {
+        return session->waitForLogin("Sign in", openFirst ? "https://example.com/login" : "", true,
+                                     10, stopAt == 2 && !stall ? 3000 : 10);
+    };
+    if (stopAt < 0) {
+        EXPECT_THROW(handoff(), std::runtime_error);
+    } else {
+        const auto start = std::chrono::steady_clock::now();
+        gaia::json res;
+        EXPECT_NO_THROW(res = handoff());
+        done = true;
+        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+        EXPECT_EQ(received.load(), stopAt);
+        if (res.is_object()) {
+            EXPECT_EQ(res.value("status", ""), "ok");
+            EXPECT_FALSE(res.value("resumed", true));
+            EXPECT_TRUE(res.value("cancelled", false));
+            const std::string url = res.value("url", "missing");
+            if (stopAt == 1 && !stall) {
+                // The first response can race the HTTP cancellation check.
+                EXPECT_TRUE(url.empty() || url == "https://example.com/login") << url;
+            } else {
+                EXPECT_EQ(url, stopAt <= 1 ? "" : "https://example.com/login");
+            }
+        } else {
+            ADD_FAILURE() << "Expected login cancellation details";
+        }
+    }
 
     std::error_code ec;
     fs::remove(discFile, ec);
+}
+
+TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
+    cancelLoginAt(2);
+}
+
+TEST(BrowserPaneLoginHandoffTest, CancelBeforeOpeningOrPausing) {
+    cancelLoginAt(0, false, true);
+    cancelLoginAt(1);
+}
+
+TEST(BrowserPaneLoginHandoffTest, CancelDuringLoginBridgeRequests) {
+    cancelLoginAt(1, true, true);
+    for (int request = 1; request <= 3; ++request) {
+        SCOPED_TRACE(request);
+        cancelLoginAt(request, true);
+    }
+}
+
+TEST(BrowserPaneLoginHandoffTest, BridgeErrorsAreNotCancellation) {
+    cancelLoginAt(-1);
 }
 
 TEST(BrowserPaneLoginHandoffTest, BrowserBrowseExitsOnWaitForLoginAction) {
@@ -2083,6 +2153,7 @@ TEST(BrowserPaneLoginHandoffTest, BrowserBrowseExitsOnWaitForLoginAction) {
     std::atomic<int> llmCalls{0};
 
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(R"({"tabs":[{"id":"t1","url":"https://example.com/login","openedBy":"chat-login-browse","active":true,"control":"shared"}],"activeTabId":"t1"})",
@@ -2481,6 +2552,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginOpensUrlWithConfirmationAndRefuses
 
 TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTimesOutHonestly) {
     const std::string token = "login-closed-timeout-tok";
+    std::atomic<bool> closeOncePaused{false};
     std::atomic<bool> tabClosed{false};
 
     httplib::Server bridge;
@@ -2489,6 +2561,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
         const std::string op = body.value("op", "");
         res.status = 200;
         if (op == "pause_for_login") {
+            tabClosed.store(closeOncePaused.load());
             res.set_content(gaia::json({
                 {"tabId", "tab-paused"},
                 {"url", "https://example.com/login"},
@@ -2544,12 +2617,8 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
     EXPECT_TRUE(timeoutRes.value("timed_out", false));
 
     // 2. Closing the paused tab fails fast with closed: true, resumed: false.
-    std::thread closeThread([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        tabClosed.store(true);
-    });
+    closeOncePaused.store(true);
     const gaia::json closedRes = session->waitForLogin("Sign in", "", true, 5, 20);
-    closeThread.join();
     EXPECT_EQ(closedRes.value("status", ""), "ok");
     EXPECT_FALSE(closedRes.value("paused_for_login", true));
     EXPECT_FALSE(closedRes.value("resumed", true));
@@ -2975,6 +3044,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     int llmStep = 0;
 
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(R"({"tabs":[{"id":"t1","url":"https://x.com/home","openedBy":"chat-unacted","active":true,"control":"shared"}],"activeTabId":"t1"})",
@@ -3189,6 +3259,7 @@ TEST(BrowserPaneLoginHandoffTest, BrowserBrowseRejectsBogusWaitForLoginOnSignedI
     int llmStep = 0;
 
     httplib::Server bridge;
+    refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(R"({"tabs":[{"id":"t1","url":"https://x.com/home","title":"(1) Home / X","openedBy":"chat-bogus-login","active":true,"control":"shared"}],"activeTabId":"t1"})",
@@ -3533,4 +3604,357 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
 
     std::error_code ec;
     fs::remove_all(tmpDir, ec);
+}
+
+namespace {
+
+// One chat beside a desktop app that refuses port 8765, as navigation-policy.cjs refuses GAIA's own.
+struct RefusalRig {
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::toolRegistry;
+    };
+
+    const fs::path disc = fs::temp_directory_path() / ("gaia-bp-refuse-" + std::to_string(gaia_getpid()) + ".json");
+    httplib::Server bridge;
+    std::thread bridgeThread;
+    std::unique_ptr<EnvGuard> discovery;
+    std::unique_ptr<TestAgent> agent;
+    std::string tabUrl = "https://example.com/";
+    std::string pageText = "x";
+    std::atomic<int> acts{0};
+    gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
+    std::string actError;                             // a bridge error code: the step never reached the page
+    bool dropActReply = false;                        // the connection breaks after the step
+    std::pair<std::string, std::string> readError;    // code and message for reading the page once a step was done
+    int loads = 0;
+    int cards = 0;
+
+    explicit RefusalRig(bool knowsCheckUrl = true, gaia::AgentConfig cfg = {}) {
+        const auto reply = [](httplib::Response& res, const gaia::json& body) {
+            res.set_content(body.dump(), "application/json");
+        };
+        bridge.Post("/v1/checkUrl", [=](const httplib::Request& req, httplib::Response& res) {
+            if (!knowsCheckUrl) {
+                res.status = 404;
+                return reply(res, {{"error", {{"code", "unknown_op"}, {"message", "Unknown bridge op"}}}});
+            }
+            const bool own = gaia::json::parse(req.body).value("url", "").find(":8765") != std::string::npos;
+            reply(res, {{"refusal", own ? "GAIA's own service on port 8765. Use another port." : ""}});
+        });
+        bridge.Post("/v1/tabs", [this, reply](const httplib::Request&, httplib::Response& res) {
+            const gaia::json tab = {{"id", "t"}, {"url", tabUrl}, {"title", ""}, {"active", true},
+                                    {"openedBy", "chat-refuse"}, {"control", "shared"}};
+            reply(res, {{"activeTabId", "t"}, {"tabs", gaia::json::array({tab})}});
+        });
+        bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            tabUrl = gaia::json::parse(req.body).value("to", "");
+            ++loads;
+            if (tabUrl == "back" && dropActReply) {
+                res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
+                return;
+            }
+            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
+        });
+        bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
+            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}});
+        });
+        bridge.Post("/v1/act", [this, reply](const httplib::Request&, httplib::Response& res) {
+            if (!actError.empty()) {
+                res.status = 409;
+                return reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
+            }
+            ++acts;
+            if (dropActReply) {
+                res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
+                return;
+            }
+            gaia::json body = {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}};
+            body.update(actReply);
+            reply(res, body);
+        });
+        bridge.Post("/v1/evaluate", [this, reply](const httplib::Request&, httplib::Response& res) {
+            if (acts > 0 && !readError.first.empty()) {
+                res.status = 409;
+                return reply(res, {{"error", {{"code", readError.first}, {"message", readError.second}}}});
+            }
+            const auto link = [](const char* ref, const char* name, const char* href) {
+                return gaia::json{{"ref", ref}, {"role", "link"}, {"name", name}, {"href", href}};
+            };
+            const gaia::json value = {
+                {"url", tabUrl}, {"title", ""}, {"text", pageText}, {"truncated", false}, {"text_truncated", false},
+                {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
+                                                link("g1e2", "Notes", "file:///C:/notes.html"),
+                                                link("g1e3", "About", "https://example.com/about")})}};
+            reply(res, {{"tabId", "t"}, {"url", tabUrl},
+                        {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
+                                                       {"value", value}}})}});
+        });
+        const int port = bridge.bind_to_any_port("127.0.0.1");
+        bridgeThread = std::thread([this] { bridge.listen_after_bind(); });
+        std::ofstream(disc) << gaia::json({{"port", port}, {"token", "t"}, {"pid", static_cast<int64_t>(gaia_getpid())},
+                                           {"protocol", 1}}).dump();
+        discovery = std::make_unique<EnvGuard>("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
+
+        cfg.silentMode = true;
+        gaia::GaiaAgent::Options opts;
+        opts.memory = opts.automations = opts.documents = opts.skills = opts.scratchDir = false;
+        opts.sessionId = "chat-refuse";
+        agent = std::make_unique<TestAgent>(cfg, opts);
+        agent->setToolConfirmCallback([this](const std::string&, const gaia::json&) {
+            ++cards;
+            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+    }
+
+    ~RefusalRig() {
+        agent.reset();
+        bridge.stop();
+        bridgeThread.join();
+        std::error_code ec;
+        fs::remove(disc, ec);
+    }
+
+    gaia::json run(const std::string& tool, const gaia::json& args) { return agent->toolRegistry().executeTool(tool, args); }
+};
+
+}  // namespace
+
+TEST(BrowserPanePhase3Test, BrowserBrowseKeepsTheTurnsSmallerWindowEvenOnAWorkerRetry) {
+    using gaia::json;
+    bench::MockLlmServer mock;
+    const auto health = [](int size) {
+        const json model = {{"model_name", "Gemma-4-E4B-it-GGUF"}, {"recipe_options", {{"ctx_size", size}}}};
+        return json{{"status", "ok"}, {"all_models_loaded", json::array({model})}}.dump();
+    };
+    mock.setHealth(health(131072));
+    mock.setLoadResponder([&](const std::string& body) {
+        if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
+        mock.setHealth(health(65536));
+        return 200;
+    });
+    const auto tool = [](const char* id, const char* name, const json& args) {
+        json call = {{"id", id}, {"type", "function"}, {"function", {{"name", name}, {"arguments", args.dump()}}}};
+        json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump();
+    };
+    const auto answer = [](const std::string& text) {
+        const json message = {{"role", "assistant"}, {"content", text}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "stop"}}})}}.dump();
+    };
+    mock.pushResponse(tool("c1", "browser_snapshot", json::object()));
+    mock.setResponder([&](const std::string&) -> std::string {
+        if (mock.requestCount() == 2) {
+            mock.setHealth(health(65536));
+            return R"({"error":{"code":400,"message":"request exceeds the available context size"}})";
+        }
+        if (mock.requestCount() == 3) {
+            // The worker checks the model once before browsing, then again after a recoverable error.
+            mock.pushResponse(R"({"error":"try again"})", 404);
+            mock.pushResponse(answer(R"({"action":"done","summary":"Read the test page"})"));
+            return tool("c2", "browser_browse", {{"goal", "Read the active page"}, {"max_steps", 2}});
+        }
+        return answer("recovered");
+    });
+    EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 131072;
+    cfg.streaming = false;
+    RefusalRig rig(true, cfg);
+    rig.pageText = std::string(2400, 'a');
+    const auto result = rig.agent->processQuery("Read this");
+    EXPECT_EQ(result["result"], "recovered") << result.dump();
+    EXPECT_EQ(mock.unloadRequestCount(), 1);
+    EXPECT_EQ(mock.loadRequestCount(), 2);
+    const auto chats = mock.receivedBodies();
+    ASSERT_EQ(chats.size(), 6u);
+    EXPECT_NE(chats[2].find("removed to fit the context window"), std::string::npos);
+    EXPECT_NE(chats[3].find("Latest snapshot:"), std::string::npos);
+    EXPECT_EQ(chats[3], chats[4]);
+    EXPECT_NE(chats[5].find("Read the test page"), std::string::npos);
+}
+
+TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
+    RefusalRig rig;
+    const auto refused = [&](const std::string& tool, const gaia::json& args, const std::string& saying) {
+        const auto res = rig.run(tool, args);
+        EXPECT_EQ(res.value("status", ""), "error") << tool << args;
+        EXPECT_NE(res.value("error", "").find(saying), std::string::npos) << res.dump();
+    };
+    refused("browser_open", {{"url", "http://127.0.0.1:8765/"}}, "Use another port");
+    refused("browser_open", {{"url", "localhost:8765"}}, "Use another port");
+    refused("browser_open", {{"url", "file:///C:/site/index.html"}}, "Serve the folder");
+    refused("browser_open", {{"url", "ftp://example.com/"}}, "http");
+    refused("browser_browse", {{"goal", "read it"}, {"start_url", "http://localhost:8765/"}}, "Use another port");
+    refused("browser_wait_for_login", {{"url", "http://localhost:8765/"}}, "Use another port");
+
+    const gaia::json step = {{"tool", "open"}, {"args", {{"url", "http://localhost:8765/"}}}};
+    const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+    EXPECT_NE(batch.dump().find("Use another port"), std::string::npos) << batch.dump();
+
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    const int before = rig.cards;
+    refused("browser_click", {{"ref", "g1e1"}}, "Use another port");
+    refused("browser_click", {{"ref", "g1e2"}}, "Serve the folder");
+    EXPECT_EQ(rig.cards, before);
+    EXPECT_EQ(rig.loads, 0);
+    EXPECT_EQ(rig.acts, 0);
+}
+
+TEST(BrowserPaneRefusalTest, OtherAddressesAndLinksStillAskAndOpen) {
+    RefusalRig rig;
+    EXPECT_EQ(rig.run("browser_open", {{"url", "http://localhost:5500/"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, 1);
+    EXPECT_EQ(rig.loads, 1);
+    const auto clicked = rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(clicked.value("status", ""), "ok") << clicked.dump();
+    EXPECT_EQ(rig.acts, 1);
+}
+
+TEST(BrowserPaneRefusalTest, OlderDesktopAppStillOpensPages) {
+    RefusalRig rig(/*knowsCheckUrl=*/false);
+    EXPECT_EQ(rig.run("browser_open", {{"url", "http://localhost:5500/"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, 1);
+}
+
+// Whatever goes wrong once the page got a step, the model must hear that it was done, or it does it again.
+TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
+    struct Trouble {
+        const char* name;
+        gaia::json reply;
+        std::pair<std::string, std::string> readError;
+        bool dropped;
+        const char* says;
+        bool pageRead;
+    };
+    const gaia::json none = gaia::json::object();
+    const std::vector<Trouble> troubles = {
+        {"new tab elsewhere", {{"after", {"It opened a new tab (tab-2) on https://shop.example, which the user hasn't approved."}}},
+         {}, false, "https://shop.example", true},
+        {"stopped from leaving", {{"after", {"The page then tried to go to https://shop.example."}}, {"blockedUrl", "https://shop.example/pay"}},
+         {}, false, "tried to go to", true},
+        {"page moved while read", none, {"off_scope", "The page is on https://shop.example, which this call was not approved to read."},
+         false, "a site the user hasn't approved", false},
+        {"redirect while read", none, {"blocked_navigation", "The destination was not approved."},
+         false, "not approved", false},
+        {"input unconfirmed", {{"uncertain", true}}, {}, false, "may have been done", true},
+        {"tab closed", none, {"no_such_tab", "That tab is gone."}, false, "That tab is gone.", false},
+        {"element gone", none, {"element_not_found", "Gone."}, false, "Gone.", false},
+        {"page too slow", none, {"timeout", "Took too long."}, false, "Took too long.", false},
+        {"box open", {{"dialog", {{"type", "confirm"}, {"message", "Really buy?"}}}}, {}, false, "\"Really buy?\"", false},
+        {"no reply", none, {}, true, "may have been done", true},
+        {"nothing readable, no reply", none, {"timeout", "Took too long."}, true, "may have been done", false},
+        {"half done", {{"did", "The field was clicked, but nothing was typed into it."}}, {}, false, "Only part of this step was done.", true},
+    };
+    const std::vector<std::pair<std::string, gaia::json>> steps = {
+        {"browser_click", {{"ref", "g1e3"}}},
+        {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}, {"press_enter", true}}},
+        {"browser_scroll", gaia::json::object()},
+    };
+    RefusalRig rig;
+    for (const auto& t : troubles) {
+        for (const auto& [tool, args] : steps) {
+            SCOPED_TRACE(std::string(t.name) + " after " + tool);
+            rig.readError = {};
+            rig.dropActReply = false;
+            rig.actReply = none;
+            rig.acts = 0;
+            // Another page each time, so the guard against clicking one control over and over stays out of it.
+            rig.tabUrl = "https://example.com/" + std::to_string(rig.cards);
+            ASSERT_EQ(rig.run("browser_snapshot", none).value("status", ""), "ok");
+            rig.actReply = t.reply;
+            rig.readError = t.readError;
+            rig.dropActReply = t.dropped;
+            const auto res = rig.run(tool, args);
+            EXPECT_EQ(rig.acts, 1);
+            EXPECT_EQ(res.value("status", ""), "ok") << res.dump();
+            EXPECT_TRUE(res.value("acted", false)) << res.dump();
+            EXPECT_EQ(res.value("page_read", true), t.pageRead) << res.dump();
+            const bool approval = t.reply.contains("blockedUrl") || t.readError.first == "off_scope" ||
+                                  t.readError.first == "blocked_navigation";
+            EXPECT_EQ(res.value("approval_needed", false), approval) << res.dump();
+            const bool uncertain = t.dropped || t.reply.value("uncertain", false);
+            EXPECT_EQ(res.value("uncertain", false), uncertain) << res.dump();
+            EXPECT_EQ(res.value("partial", false), t.reply.contains("did")) << res.dump();
+            const std::string message = res.value("message", "");
+            if (uncertain || t.reply.contains("did")) {
+                EXPECT_EQ(message.find("This step is done"), std::string::npos) << message;
+                EXPECT_EQ(message.find("Enter was pressed"), std::string::npos) << message;
+            }
+            EXPECT_NE(message.find(t.says), std::string::npos) << message;
+            EXPECT_NE(message.find("again"), std::string::npos) << message;
+            EXPECT_EQ(message.find("Nothing was done"), std::string::npos) << message;
+        }
+    }
+}
+
+// The same table the browser pane's own tests and the Python client run.
+TEST(BrowserPaneActOnceTest, WhatThePageGotIsWhatTheModelHears) {
+    std::ifstream in(fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "tests" / "fixtures" / "browser_pane" / "bridge" / "step_outcomes.json");
+    const auto rows = gaia::json::parse(in);
+    const std::map<std::string, std::pair<std::string, gaia::json>> steps = {
+        {"click", {"browser_click", {{"ref", "g1e3"}}}},
+        {"type", {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}}}},
+        {"type and press Enter", {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}, {"press_enter", true}}}},
+        {"choose an option", {"browser_type", {{"ref", "g1e3"}, {"text", "Pro"}}}},
+        {"scroll", {"browser_scroll", gaia::json::object()}},
+    };
+    RefusalRig rig;
+    int ran = 0;
+    for (const auto& row : rows) {
+        const auto step = steps.find(row.value("step", ""));
+        if (step == steps.end()) continue;  // no such tool here, or it needs a file on disk
+        SCOPED_TRACE(row.dump());
+        ++ran;
+        rig.actError.clear();
+        rig.actReply = gaia::json::object();
+        rig.acts = 0;
+        rig.tabUrl = "https://example.com/row" + std::to_string(ran);
+        ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        const std::string sent = row.value("sent", "");
+        if (sent == "nothing") rig.actError = "internal";
+        else rig.actReply = {{"after", {"The page was still busy when GAIA stopped waiting for it."}}};
+        if (sent == "part") rig.actReply["did"] = row["did"];
+        const auto res = rig.run(step->second.first, step->second.second);
+        const std::string message = res.value("message", "");
+        EXPECT_EQ(res.value("status", ""), sent == "nothing" ? "error" : "ok") << res.dump();
+        EXPECT_EQ(message.find("This step is done; don't do it again.") != std::string::npos, sent == "all") << res.dump();
+        EXPECT_EQ(message.find("Only part of this step was done.") != std::string::npos, sent == "part") << res.dump();
+        if (sent == "part") EXPECT_NE(message.find(row.value("did", "")), std::string::npos) << res.dump();
+    }
+    EXPECT_GT(ran, 12);
+}
+
+TEST(BrowserPaneActOnceTest, ABatchStopsAtAStepThatWasDoneAndSaysSo) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_open", {{"url", "https://example.com/form"}}).value("status", ""), "ok");
+    rig.actReply = {{"after", {"The page then tried to go to https://shop.example."}}, {"blockedUrl", "https://shop.example/pay"}};
+    const gaia::json click = {{"tool", "click"}, {"args", {{"ref", "g1e3"}}}};
+    const auto res = rig.run("browser_batch", {{"steps", {click, click}}});
+    EXPECT_EQ(rig.acts, 1);
+    EXPECT_EQ(res["steps"][0].value("status", ""), "ok") << res.dump();
+    EXPECT_EQ(res["steps"].size(), 1u);
+    EXPECT_NE(res.value("stopped_reason", "").find("don't do it again"), std::string::npos) << res.dump();
+    EXPECT_EQ(res.value("blocked_url", ""), "https://shop.example/pay");
+    EXPECT_TRUE(res.value("approval_needed", false));
+}
+
+TEST(BrowserPaneActOnceTest, BackWithALostReplyDoesNotRetry) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.dropActReply = true;
+    const auto res = rig.run("browser_back", gaia::json::object());
+    EXPECT_EQ(rig.loads, 1);
+    EXPECT_TRUE(res.value("uncertain", false)) << res.dump();
+    EXPECT_NE(res.value("message", "").find("may have been done"), std::string::npos) << res.dump();
+}
+
+TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.actError = "not_actionable";
+    EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
+    EXPECT_EQ(rig.acts, 0);
 }

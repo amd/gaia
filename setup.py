@@ -53,6 +53,7 @@ setup(
     package_dir={"": "src"},
     packages=[
         "gaia",
+        "gaia.gaiacpp_client",
         "gaia.llm",
         "gaia.llm.providers",
         "gaia.audio",
@@ -115,7 +116,7 @@ setup(
     ],
     package_data={
         "gaia": ["harness_modes.json"],
-        "gaia.ui": ["release_highlights.json"],
+        "gaia.ui": ["csp.json", "release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
@@ -161,6 +162,7 @@ setup(
         # <1.0: openai checks any imported httpx for httpx.Timeout, which the
         # 1.0 pre-releases removed, so `pip install --pre` broke every chat turn.
         "httpx>=0.27.0,<1.0",
+        "httpcore>=1.0,<2.0",
         "idna>=3.0",
         # HTTPS trusts the OS certificate store (gaia.tls), so a corporate
         # TLS-inspecting proxy's root works as it does for pip. 0.10 also

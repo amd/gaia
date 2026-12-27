@@ -27,11 +27,7 @@ class Recommendation:
 
 RECOMMENDED_MODELS: Tuple[Recommendation, ...] = (
     Recommendation("fireworks.hy4-flash", "best quality, cheapest"),
-    Recommendation(
-        "fireworks.deepseek-v4p1-flash",
-        "fastest",
-        "14/14 tasks · quality 4.92/5 · $0.10 per 14-task run",
-    ),
+    Recommendation("fireworks.deepseek-v4p1-flash-1214", "fastest"),
     Recommendation(
         "fireworks.glm-5p3-flash",
         "fast and low-cost",

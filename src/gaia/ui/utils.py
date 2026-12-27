@@ -31,13 +31,14 @@ from gaia.config import (
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
-from gaia.home import DOCUMENT_COPIES_SUBDIR
-from gaia.llm import lemonade_embedded
+from gaia.home import DOCUMENT_COPIES_SUBDIR, default_gaia_home, runtime_home
 from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
+from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
+from .chat_icons import icon_of
 from .models import (
     DocumentResponse,
     FileEntry,
@@ -52,65 +53,8 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-# Allowed document extensions for upload.
-#
-# IMPORTANT: Only include extensions that have a real extractor in
-# ``src/gaia/rag/sdk.py::_extract_text_from_file``. Adding an extension here
-# without a corresponding extractor causes the RAG pipeline to fall through
-# to the "unknown file type, read as text" branch, which silently indexes
-# binary garbage (Word/PowerPoint are ZIP containers, legacy .xls is BIFF,
-# etc.) and poisons retrieval quality.
-#
-# Notable intentional exclusions (no parser ships with GAIA today):
-#   .doc/.ppt — legacy binary formats; python-docx/python-pptx read only the
-#               modern XML formats (.docx/.pptx)
-#   .xls (legacy BIFF) — openpyxl only handles .xlsx; would raise on open
-# NOTE: .pptx and .docx ARE supported — python-pptx and python-docx ship with
-# GAIA. See ``_UNSUPPORTED_CATEGORIES`` below for the user-facing rejection hint.
-#
-# FOLDER_INDEX_EXTENSIONS is what a folder walk indexes. Images are indexable
-# only when the user picks the file (see ``gaia.utils.image_formats``).
-FOLDER_INDEX_EXTENSIONS = frozenset(
-    {
-        ".pdf",
-        ".pptx",
-        ".docx",
-        ".txt",
-        ".md",
-        ".mdx",
-        ".markdown",
-        ".rst",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".xlsx",
-        ".epub",
-        ".html",
-        ".htm",
-        ".xml",
-        ".svg",
-        ".yaml",
-        ".yml",
-        ".py",
-        ".js",
-        ".ts",
-        ".java",
-        ".c",
-        ".cpp",
-        ".h",
-        ".rs",
-        ".go",
-        ".rb",
-        ".sh",
-        ".bat",
-        ".ps1",
-        ".log",
-        ".cfg",
-        ".ini",
-        ".toml",
-    }
-)
-
+# What the reader extracts, plus images, which are indexed only when picked.
+# Never .env files: they hold secrets.
 ALLOWED_EXTENSIONS = FOLDER_INDEX_EXTENSIONS | IMAGE_EXTENSIONS
 
 # Text file extensions for preview endpoint
@@ -170,6 +114,12 @@ def unsupported_type_message(filename: str) -> str:
 # Threshold for switching to background indexing
 LARGE_FILE_THRESHOLD = 5 * 1024 * 1024  # 5 MB
 
+# Both an explicit add and a watched edit leave the same retryable library row.
+EMBEDDER_MISSING_HINT = (
+    "The document search model isn't downloaded. Add it in "
+    "Settings › Models › Model provider, then retry."
+)
+
 
 # ── Data Conversion Helpers ────────────────────────────────────────────────────
 
@@ -178,10 +128,14 @@ def session_to_response(
     session: dict, effective_model: Optional[str] = None
 ) -> SessionResponse:
     """Convert database session dict to response model."""
+    icon = icon_of(session)
     return SessionResponse(
         id=session["id"],
         title=session["title"],
         title_is_custom=bool(session.get("title_is_custom", 0)),
+        icon=icon.name,
+        icon_hue=icon.hue,
+        icon_is_custom=icon.chosen,
         created_at=session["created_at"],
         updated_at=session["updated_at"],
         model=session["model"],
@@ -344,6 +298,9 @@ def message_to_response(msg: dict) -> MessageResponse:
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
         retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
+        retry_of=msg.get("retry_of"),
+        no_answer=bool(msg.get("no_answer")),
+        automation=msg.get("automation"),
     )
 
 
@@ -421,8 +378,7 @@ def _ui_gaia_home() -> Path:
             ``uploads_dir()`` is called from ``create_app()``, where one would
             surface as a raw traceback rather than something a user can act on.
     """
-    # Looked up on the module each call, so a relocated home is always seen.
-    home = lemonade_embedded.gaia_home()
+    home = runtime_home()
     resolved = home.resolve()
     user_home = Path.home().resolve()
 
@@ -439,7 +395,7 @@ def _ui_gaia_home() -> Path:
         f"The Agent UI cannot start: GAIA_HOME resolves to {resolved}, which "
         f"{problem}, so GAIA would treat {resolved / 'documents'} as its own "
         f"storage and delete from it. Point GAIA_HOME at a dedicated directory "
-        f"(the default is {user_home / '.gaia'}) and restart the Agent UI."
+        f"(the default is {default_gaia_home(user_home)}) and restart the Agent UI."
     )
 
 

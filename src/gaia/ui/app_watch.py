@@ -113,6 +113,8 @@ def watch_app(
     """
     import psutil
 
+    from gaia.daemon.instance import pid_alive
+
     try:
         started = psutil.Process(pid).create_time()
     except psutil.NoSuchProcess:
@@ -123,8 +125,7 @@ def watch_app(
 
     def alive() -> bool:
         try:
-            p = psutil.Process(pid)
-            return p.create_time() == started and p.status() != psutil.STATUS_ZOMBIE
+            return psutil.Process(pid).create_time() == started and pid_alive(pid)
         except psutil.NoSuchProcess:
             return False
         except psutil.AccessDenied:

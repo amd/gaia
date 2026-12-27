@@ -32,6 +32,8 @@ LIVE_WAIT_S = 3.0
 FIRST_READ_WAIT_S = 90.0
 #: The same for a server on another PC, which never has kept facts.
 REMOTE_READ_WAIT_S = 15.0
+#: The same for one that leaves ``/health`` unanswered too: busy or hung, not offline.
+SILENT_READ_WAIT_S = 15.0
 #: The request itself outlives its callers, so its answer serves the next one.
 REQUEST_TIMEOUT = (3.05, 180.0)
 #: Lemonade finishes requests nobody waits for, so an unanswered one is not
@@ -80,7 +82,8 @@ def read_system_info(
     the request (``LemonadeClient.get_system_info``) and its errors are raised
     as they are, except "no answer", which kept facts replace. With none kept,
     waits up to *first_wait* seconds (:data:`FIRST_READ_WAIT_S`, or
-    :data:`REMOTE_READ_WAIT_S` for a server on another PC) and then raises
+    :data:`REMOTE_READ_WAIT_S` for a server on another PC, or
+    :data:`SILENT_READ_WAIT_S` when it answers nothing at all) and then raises
     :class:`~gaia.llm.lemonade_client.LemonadeUnresponsiveError`.
     """
     from gaia.llm.lemonade_client import LemonadeUnresponsiveError, _is_local_url
@@ -99,7 +102,10 @@ def read_system_info(
         )
         return kept, False
     if first_wait is None:
-        first_wait = FIRST_READ_WAIT_S if _is_local_url(url) else REMOTE_READ_WAIT_S
+        first_wait = REMOTE_READ_WAIT_S
+        if _is_local_url(url):
+            answers = _answers_health(url)
+            first_wait = FIRST_READ_WAIT_S if answers else SILENT_READ_WAIT_S
     if _wait_until(request, request.started + first_wait):
         if request.error is None:
             return request.info, True
@@ -111,6 +117,23 @@ def read_system_info(
         "It looks up files online first, which is slow when the internet is not "
         "working. Try again in a minute, or reconnect to the internet once."
     ) from None
+
+
+def _answers_health(url: str) -> bool:
+    """False when the server at *url* leaves its health check unanswered."""
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        LemonadeClientError,
+        LemonadeUnresponsiveError,
+    )
+
+    try:
+        LemonadeClient(base_url=url, verbose=False).health_check()
+    except LemonadeUnresponsiveError:
+        return False
+    except LemonadeClientError as e:
+        log.debug("Health check at %s answered with an error: %s", url, e)
+    return True
 
 
 def _wait_until(request: _Request, deadline: float) -> bool:

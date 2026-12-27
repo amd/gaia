@@ -148,6 +148,7 @@ function doneTitle(message: MessageRef): MessageRef {
 const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Thinking...': 'msg.thinking',
     'Reading your request': 'live.readingRequest',
+    'Reading the prompt on the NPU': 'live.readingPromptNpu',
     'Going over what it found': 'live.readingResults',
     'Reading the tool results': 'live.readingResults',
     'Thinking it through': 'live.reasoning',
@@ -168,9 +169,27 @@ const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
 
 /** Why a chat has no context measurement, in the chosen language; an unknown reason stays as sent. */
 export function localizeContextReason(t: Translate, reason: string): string {
-    return reason === "Not available yet: gaiacpp doesn't report what fills its context."
+    // Older sidecars described this per-turn result as a limitation of the whole agent.
+    return reason === 'No context usage measurement was available for this turn.'
+        || reason === "Not available yet: gaiacpp doesn't report what fills its context."
         ? t('ctx.nativeUnavailable')
         : reason;
+}
+
+const SPEED_REASONS = new Map<string, Parameters<Translate>[0]>([
+    ['The reply was too short to time how fast it was written.', 'ctx.tooShortTitle'],
+    ['Too few new tokens to give a reading speed; the rest came from the cache.', 'ctx.tooFewTitle'],
+]);
+
+/** Why a turn has no speed, in the chosen language, or undefined for a reason GAIA has no text for. */
+export function knownSpeedReason(t: Translate, reason: string | undefined): string | undefined {
+    const key = reason === undefined ? undefined : SPEED_REASONS.get(reason);
+    return key && t(key);
+}
+
+/** Why a turn has no speed, in the chosen language; an unknown reason stays as sent. */
+export function localizeSpeedReason(t: Translate, reason: string | undefined): string | undefined {
+    return knownSpeedReason(t, reason) ?? reason;
 }
 
 /**

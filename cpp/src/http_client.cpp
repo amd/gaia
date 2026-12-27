@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -105,9 +106,9 @@ bool closedEarly(httplib::Error err, int readTimeoutSec, double elapsedSec) {
 
 /// Human-readable failure mode for a transport-level error. `elapsedSec`, when known, is how long
 /// the request had been waiting: a connection dropped long before the read timeout says so,
-/// rather than blaming a timeout that never ran out.
+/// rather than blaming a timeout that never ran out. `silentSec` is the part of it since the last byte.
 std::string describeError(httplib::Error err, int connectTimeoutSec, int readTimeoutSec, double elapsedSec = -1,
-                          bool streaming = false) {
+                          bool streaming = false, std::optional<double> silentSec = std::nullopt) {
     switch (err) {
         case httplib::Error::Connection:
         case httplib::Error::ConnectionTimeout:
@@ -117,7 +118,7 @@ std::string describeError(httplib::Error err, int connectTimeoutSec, int readTim
         case httplib::Error::Read: {
             const std::string waited =
                 elapsedSec >= 0 ? " after " + std::to_string(static_cast<long>(elapsedSec + 0.5)) + "s" : std::string();
-            if (closedEarly(err, readTimeoutSec, elapsedSec)) {
+            if (closedEarly(err, readTimeoutSec, silentSec.value_or(elapsedSec))) {
                 return "the connection was closed" + waited + ", before a complete response and well inside the " +
                        std::to_string(readTimeoutSec) + "s read timeout: a proxy or the server dropped it";
             }
@@ -162,6 +163,7 @@ template <typename ClientT>
 void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
     cli.set_connection_timeout(connectTimeoutSec);
     cli.set_read_timeout(readTimeoutSec);
+    cli.set_max_timeout(0);  // a pooled client may still have the last request's
 }
 
 /// Case-insensitive key lookup in an HttpHeaders map.
@@ -704,23 +706,20 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     }
 
     const auto deadline = started + std::chrono::seconds(limits.totalTimeoutSec);
+    // The check below runs only when bytes arrive; this ends a reply that goes quiet, just after it.
+    if (limits.totalTimeoutSec > 0) {
+        cli.set_max_timeout(static_cast<time_t>(limits.totalTimeoutSec) * 1000 + 50);
+    }
     std::string received;
     bool late = false;
     bool over = false;
-    httplib::Request req;
-    req.method  = "POST";
-    req.path    = t.path;
-    req.headers = hdrs;
-    req.set_header("Content-Type", contentType);
-    req.body             = body;
-    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+    httplib::Result result = cli.Post(t.path, hdrs, body, contentType, [&](const char* data, std::size_t n) {
         late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
         over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
         if (late || over) return false;
         received.append(data, n);
         return true;
-    };
-    httplib::Result result = cli.send(req);
+    });
     if (late) {
         throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
                             std::to_string(limits.totalTimeoutSec) +
@@ -739,7 +738,8 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
                         t.url);
     }
     if (result) result->body = std::move(received);
-    return finish("POST", t, result, connectSec, readSec, elapsedSec());
+    const int waitSec = limits.totalTimeoutSec > 0 ? std::min(readSec, limits.totalTimeoutSec) : readSec;
+    return finish("POST", t, result, connectSec, waitSec, elapsedSec());
 }
 
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
@@ -784,9 +784,11 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     bool        stoppedByCb  = false;
     std::string errorBody;                 // buffered only for non-2xx responses
     HttpHeaders responseHeaders;
+    auto        lastByte = std::chrono::steady_clock::now();  // the read timeout counts from here
 
     // Fires once headers are in, before any body byte reaches the receiver.
     auto responseHandler = [&](const httplib::Response& res) -> bool {
+        lastByte        = std::chrono::steady_clock::now();
         status          = res.status;
         responseHeaders = convertHeaders(res.headers);
         return true; // always read the body — needed for error messages
@@ -794,6 +796,7 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
 
     auto contentReceiver = [&](const char* data, std::size_t len, uint64_t /*offset*/,
                                uint64_t /*total*/) -> bool {
+        lastByte = std::chrono::steady_clock::now();
         if (status < 200 || status >= 300) {
             if (errorBody.size() < kMaxErrorBodyChars) {
                 errorBody.append(data, std::min(len, kMaxErrorBodyChars - errorBody.size()));
@@ -829,8 +832,11 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     req.content_receiver = contentReceiver;
 
     const auto started = std::chrono::steady_clock::now();
+    lastByte = started;
     httplib::Result result = cli.send(req);
-    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const auto ended = std::chrono::steady_clock::now();
+    const double elapsed = std::chrono::duration<double>(ended - started).count();
+    const double silent = std::chrono::duration<double>(ended - lastByte).count();
 
     // A callback-requested stop surfaces as Error::Canceled — that is normal
     // completion (e.g. an SSE [DONE] sentinel), not a transport failure.
@@ -842,11 +848,12 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
                                ? "."
                                : ". Check that the service is running and that the URL is correct.";
         throw HttpError("POST " + t.url + " streaming failed: " +
-                            describeError(result.error(), connectSec, readSec, elapsed, true) +
+                            describeError(result.error(), connectSec, readSec, elapsed, true, silent) +
                             tail,
                         t.url, 0, "", isCertificateRejection(result.error()), "",
-                        closedEarly(result.error(), readSec, elapsed) ? TransportFailure::Dropped
-                                                                      : TransportFailure::None);
+                        closedEarly(result.error(), readSec, silent)    ? TransportFailure::Dropped
+                        : result.error() == httplib::Error::Read ? TransportFailure::Timeout
+                                                                 : TransportFailure::None);
     }
 
     if (status < 200 || status >= 300) {
@@ -871,6 +878,12 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
                                            std::function<HttpResponse(Impl&)> request) {
     const std::function<bool()> check = impl->config.cancelCheck;
     if (!check) return request(*impl);
+    // Preparing a large upload can take time. Never start its worker if
+    // cancellation was already requested while assembling the body.
+    if (check()) {
+        const auto url = impl->resolve(path).url;
+        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before sending.", url);
+    }
 
     auto state = std::make_shared<CancelState>();
     std::thread worker([impl, state, request] {
@@ -913,9 +926,8 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
         lock.unlock();
         if (back) worker.join();
         else worker.detach();
-        throw HttpError(std::string(method) + " " + impl->resolve(path).url +
-                            " was cancelled before the server answered.",
-                        impl->resolve(path).url);
+        const auto url = impl->resolve(path).url;
+        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before the server answered.", url);
     }
     lock.unlock();
     worker.join();
@@ -953,6 +965,15 @@ HttpResponse HttpClient::postMultipart(const std::string& path,
     return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
         return impl.doPostMultipart(path, parts, headers, timeoutSec, connectTimeoutSec);
     });
+}
+
+HttpResponse HttpClient::postMultipartWithLimits(const std::string& path,
+                                                  const std::vector<HttpMultipartPart>& parts,
+                                                  const HttpReplyLimits& limits) {
+    httplib::UploadFormDataItems items;
+    for (const auto& part : parts) items.push_back({part.name, part.content, part.filename, part.contentType});
+    const httplib::MultipartFormDataWriter writer;
+    return postWithLimits(path, writer.serialize(items), limits, {{"Content-Type", writer.content_type()}});
 }
 
 HttpResponse HttpClient::postStreaming(const std::string& path, const std::string& body,

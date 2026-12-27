@@ -13,15 +13,12 @@ not just in the payload helper.
 import asyncio
 import json
 import threading
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from gaia.ui import _chat_helpers as helpers
-from gaia.ui.database import ChatDatabase
 from gaia.ui.models import ChatRequest
 from gaia.ui.routers import chat
-from gaia.ui.run_manager import RunManager
 from gaia.ui.utils import message_to_response
 
 pytestmark = pytest.mark.asyncio
@@ -51,22 +48,6 @@ class _StoppableAgent:
         handler = helpers._active_sse_handlers.get(self._session_id)
         assert handler is not None and handler.cancelled.wait(10)
         return {"result": ""}
-
-
-@pytest.fixture
-def runtime():
-    db = ChatDatabase(":memory:")
-    manager = RunManager()
-    helpers._agent_cache.clear()
-    with (
-        patch("gaia.ui.run_manager.run_manager", manager),
-        patch.object(helpers, "_agent_registry", None),
-        patch.object(helpers, "_maybe_load_expected_model"),
-        patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
-    ):
-        yield db
-    helpers._agent_cache.clear()
-    db.close()
 
 
 def _seed(db, agent):
@@ -104,8 +85,8 @@ def _done(events):
     return done[0]
 
 
-async def test_stopped_turn_ends_with_a_cancelled_done_event(runtime):
-    db = runtime
+async def test_stopped_turn_ends_with_a_cancelled_done_event(chat_runtime):
+    db = chat_runtime
     agent = _StoppableAgent()
     session = _seed(db, agent)
 
@@ -120,8 +101,8 @@ async def test_stopped_turn_ends_with_a_cancelled_done_event(runtime):
     assert message_to_response(saved[-1]).stopped is True
 
 
-async def test_finished_turn_is_not_labelled_stopped(runtime):
-    db = runtime
+async def test_finished_turn_is_not_labelled_stopped(chat_runtime):
+    db = chat_runtime
     agent = _StoppableAgent(answer="Deleted 3 files.")
     session = _seed(db, agent)
 

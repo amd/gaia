@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/browser_pane.h"
+#include "browser_batch.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -31,6 +32,7 @@
 #include "gaia/http_client.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/visible_text.h"
 
 namespace gaia {
 
@@ -297,16 +299,66 @@ constexpr const char* kFindJs = R"JS(
 }
 )JS";
 
+json cancelledLogin(const std::string& lastUrl) {
+    return {{"status", "ok"}, {"resumed", false}, {"cancelled", true}, {"url", lastUrl}};
+}
+
 class BridgeHttpError : public std::runtime_error {
 public:
-    BridgeHttpError(std::string code, const std::string& message)
-        : std::runtime_error(message), code_(std::move(code)) {}
+    BridgeHttpError(std::string code, const std::string& message, bool unanswered = false)
+        : std::runtime_error(message), code_(std::move(code)), unanswered_(unanswered) {}
 
     const std::string& code() const noexcept { return code_; }
 
+    /// The desktop app got the request, or may have, and no reply came back.
+    bool unanswered() const noexcept { return unanswered_; }
+
 private:
     std::string code_;
+    bool unanswered_;
 };
+
+/// Page or model text for an approval card: one line, in quotes it can't close, cut to 80 characters.
+std::string quotedForCard(const std::string& raw) {
+    constexpr size_t kMaxShown = 80;
+    std::string out;
+    size_t shown = 0;
+    bool space = false;
+    for (size_t i = 0; i < raw.size();) {
+        const auto [cp, len] = decodeUtf8At(raw, i);
+        const std::string ch = raw.substr(i, len ? len : 1);
+        i += ch.size();
+        if (cp == ' ' || (cp >= '\t' && cp <= '\r') || cp == 0x85 || cp == 0xA0 || cp == 0x2028 || cp == 0x2029) {
+            space = !out.empty();
+            continue;
+        }
+        const bool quote = cp == '"' || (cp >= 0x201C && cp <= 0x201F) || cp == 0xAB || cp == 0xBB || cp == 0xFF02;
+        const std::string piece = len == 0 ? "?" : quote ? "'" : visible(ch, Shown::Name);
+        // A coded character counts for every letter of its code.
+        shown += (piece == ch || quote || len == 0 ? 1 : piece.size()) + (space ? 1 : 0);
+        if (shown > kMaxShown) {
+            out += "\xE2\x80\xA6";
+            break;
+        }
+        out += (space ? " " : "") + piece;
+        space = false;
+    }
+    return "\"" + out + "\"";
+}
+
+/// The page picks its own role text, so only known roles are named.
+std::string roleForCard(const std::string& role) {
+    static const std::map<std::string, std::string> kWords = {
+        {"button", "button"},       {"link", "link"},           {"checkbox", "checkbox"},
+        {"radio", "radio button"},  {"tab", "tab"},             {"menuitem", "menu item"},
+        {"option", "option"},       {"switch", "switch"},       {"textbox", "field"},
+        {"combobox", "field"},      {"searchbox", "search field"}, {"password", "password field"},
+        {"select", "dropdown"},     {"file", "file field"},     {"range", "slider"},
+        {"color", "color field"},   {"date", "date field"},     {"time", "time field"},
+    };
+    const auto it = kWords.find(role);
+    return it == kWords.end() ? "item" : it->second;
+}
 
 std::string bridgeErrorCode(const HttpError& err) {
     try {
@@ -837,9 +889,81 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     try {
         HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
         return res.body.empty() ? json::object() : json::parse(res.body);
+    } catch (const HttpCancelledError&) {
+        throw;
     } catch (const HttpError& e) {
-        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e));
+        const bool reached = e.transport() != TransportFailure::ConnectFailed && e.transport() != TransportFailure::BadAddress;
+        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e), e.status() == 0 && reached);
     }
+}
+
+json BrowserPaneSession::postStep(const std::string& op, const json& body) const {
+    try {
+        const json reply = postBridge(op, body);
+        if (reply.is_object() && !reply.empty()) return reply;
+    } catch (const BridgeHttpError& e) {
+        if (!e.unanswered()) throw;
+    } catch (const HttpCancelledError&) {
+    } catch (const json::exception&) {
+    }
+    return {{"uncertain", true}};
+}
+
+json BrowserPaneSession::postAct(const json& action, const json& target, const std::vector<std::string>& origins) const {
+    return postStep("act", {
+        {"sessionId", requireSessionId()},
+        {"tabId", nullptr},
+        {"action", action},
+        {"target", target},
+        {"allowedOrigins", json(origins)},
+    });
+}
+
+json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did) {
+    const bool uncertain = reply.value("uncertain", false);
+    const std::string part = reply.value("did", "");
+    std::string next;
+    if (reply.contains("after") && reply["after"].is_array()) {
+        for (const auto& line : reply["after"]) next += " " + line.get<std::string>();
+    }
+
+    json out;
+    bool approvalNeeded = reply.contains("blockedUrl");
+    if (reply.contains("dialog") && reply["dialog"].is_object()) {
+        const json& box = reply["dialog"];
+        const std::string words = box.value("message", "");
+        next += " The page now shows a box" + (words.empty() ? std::string() : " that says " + quotedForCard(words)) +
+                ". GAIA can't answer it, and it closes unanswered when this turn ends. If it asks a question, tell "
+                "the user to do this step themselves in the browser pane.";
+    } else {
+        try {
+            out = takeSnapshot("Observing page...");
+        } catch (const BridgeHttpError& e) {
+            approvalNeeded = approvalNeeded || e.code() == "off_scope" || e.code() == "blocked_navigation";
+            if (e.code() != "off_scope") {
+                next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+            } else if (next.find(" The page is now on ") == std::string::npos) {
+                next += " The page is now on a site the user hasn't approved, so nothing on it was read.";
+            }
+        } catch (const std::exception& e) {
+            next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+        }
+    }
+    if (!uncertain && part.empty() && next.empty() && !approvalNeeded) return out;
+
+    if (!out.is_object()) out = {{"status", "ok"}, {"page_read", false}};
+    out["acted"] = true;
+    if (uncertain) out["uncertain"] = true;
+    if (!part.empty()) out["partial"] = true;
+    if (approvalNeeded) out["approval_needed"] = true;
+    if (reply.contains("blockedUrl")) out["blocked_url"] = reply["blockedUrl"];
+    out["message"] =
+        uncertain ? "This step was sent but not confirmed, so it may have been done. Don't do it "
+                    "again unless the page shows it wasn't." + next
+        : !part.empty() ? "Only part of this step was done. " + part + next +
+                              " Don't start it again: read the page and do only what is missing."
+                        : did + next + " This step is done; don't do it again.";
+    return out;
 }
 
 json BrowserPaneSession::showPane() {
@@ -856,6 +980,27 @@ json BrowserPaneSession::showPane() {
         {"tab_count", tabCount},
         {"message", "GAIA Browser pane is open beside this chat."},
     };
+}
+
+std::string BrowserPaneSession::openRefusal(const std::string& rawUrl) const {
+    try {
+        const std::string url = normalizeBrowserUrl(rawUrl);
+        checkInternetPolicy(url);
+        return postBridge("checkUrl", {{"url", url}}).value("refusal", "");
+    } catch (const BridgeHttpError& e) {
+        if (e.code() == "unknown_op") return "";  // an older desktop app refuses only when it opens the page
+        return e.what();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+std::string BrowserPaneSession::linkTarget(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    if (!meta) return "";
+    const std::string scheme = detail::lowerAscii(meta->href.substr(0, meta->href.find(':')));
+    return scheme == "http" || scheme == "https" || scheme == "file" ? meta->href : "";
 }
 
 json BrowserPaneSession::openUrl(const std::string& rawUrl) {
@@ -1010,6 +1155,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     el.value("name", ""),
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
+                    "",
                 };
             }
             filteredElements.push_back(el);
@@ -1020,6 +1166,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         const json& sf = res["frames"][i];
         if (!sf.value("ok", false) || !sf.contains("value") || !sf["value"].is_object()) continue;
         const std::string fid = sf.contains("frameId") && sf["frameId"].is_string() ? sf["frameId"].get<std::string>() : "";
+        const std::string frameOrigin =
+            sf.contains("url") && sf["url"].is_string() ? browserOriginOf(sf["url"].get<std::string>()) : "";
         const json& val = sf["value"];
         if (val.contains("elements") && val["elements"].is_array()) {
             for (const auto& el : val["elements"]) {
@@ -1034,6 +1182,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     el.value("name", ""),
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
+                    frameOrigin,
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1219,19 +1368,13 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                             const std::vector<std::string>& allowed) {
         json act = {{"kind", "click"}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
-        postBridge("act", {
-            {"sessionId", sid},
-            {"tabId", nullptr},
-            {"action", std::move(act)},
-            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
-            {"allowedOrigins", json(allowed)},
-        });
+        const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        commitClickStreak();
+        return readAfterStep(reply, "The click was done.");
     };
 
     try {
-        performClick(ref, frameId, origins);
-        commitClickStreak();
-        return takeSnapshot("Observing page...");
+        return performClick(ref, frameId, origins);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1252,9 +1395,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
             }
             if (!matchedRef.empty()) {
                 try {
-                    performClick(matchedRef, matchedFrameId, retryOrigins);
-                    commitClickStreak();
-                    return takeSnapshot("Observing page...");
+                    return performClick(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1342,14 +1483,8 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
     json act = {{"kind", "upload"}, {"files", resolvedFiles}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    const json reply = postAct(act, {{"frameId", frameId}, {"selector", refSelector(ref)}}, origins);
+    return readAfterStep(reply, "The files were attached.");
 }
 
 json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter,
@@ -1383,18 +1518,12 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                            const std::vector<std::string>& allowed) {
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
-        postBridge("act", {
-            {"sessionId", sid},
-            {"tabId", nullptr},
-            {"action", std::move(act)},
-            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
-            {"allowedOrigins", json(allowed)},
-        });
+        const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        return readAfterStep(reply, pressEnter ? "The text was entered and Enter was pressed." : "The text was entered.");
     };
 
     try {
-        performFill(ref, frameId, origins);
-        return takeSnapshot("Observing page...");
+        return performFill(ref, frameId, origins);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1415,8 +1544,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             }
             if (!matchedRef.empty()) {
                 try {
-                    performFill(matchedRef, matchedFrameId, retryOrigins);
-                    return takeSnapshot("Observing page...");
+                    return performFill(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1474,13 +1602,13 @@ json BrowserPaneSession::back() {
         touched_ = true;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
-    postBridge("navigate", {
+    const json reply = postStep("navigate", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
-    return takeSnapshot();
+    return readAfterStep(reply, "GAIA went back a page.");
 }
 
 json BrowserPaneSession::tabs(const std::string& switchTo) {
@@ -1554,17 +1682,32 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, int timeoutSec,
 
 json BrowserPaneSession::waitForLogin(const std::string& reason, const std::string& url, bool wait,
                                       int timeoutSec, int pollIntervalMs) {
+    // Cancellation can arrive before or during any bridge call, including
+    // navigation, handoff and polling. Only return a URL observed on the bridge.
+    std::string lastUrl;
+    try {
+        return loginHandoff(reason, url, wait, timeoutSec, pollIntervalMs, lastUrl);
+    } catch (const HttpCancelledError&) {
+        return cancelledLogin(lastUrl);
+    }
+}
+
+json BrowserPaneSession::loginHandoff(const std::string& reason, const std::string& url, bool wait,
+                                      int timeoutSec, int pollIntervalMs, std::string& lastUrl) {
     const std::string sid = requireSessionId();
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
     }
 
+    if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
     const std::string trimmedReason = detail::trimAllSpace(reason);
     const std::string targetUrl = detail::trimAllSpace(url);
     if (!targetUrl.empty()) {
         try {
             openUrl(targetUrl);
+        } catch (const HttpCancelledError&) {
+            throw;
         } catch (const std::exception& e) {
             return {
                 {"status", "error"},
@@ -1629,6 +1772,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         };
     }
 
+    lastUrl = activeUrl;
     json pauseBody = {
         {"sessionId", sid},
         {"op", "pause_for_login"},
@@ -1642,7 +1786,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         pauseReply.contains("tabId") && pauseReply["tabId"].is_string()
             ? pauseReply["tabId"].get<std::string>()
             : std::string();
-    std::string lastUrl =
+    lastUrl =
         pauseReply.contains("url") && pauseReply["url"].is_string()
             ? pauseReply["url"].get<std::string>()
             : std::string();
@@ -1673,40 +1817,19 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTimeoutSec);
 
     while (std::chrono::steady_clock::now() < deadline) {
-        if (cancelCheck_ && cancelCheck_()) {
-            return {
-                {"status", "ok"},
-                {"resumed", false},
-                {"cancelled", true},
-                {"url", lastUrl},
-            };
-        }
+        if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
 
         const auto sleepUntil = (std::min)(
             deadline,
             std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveIntervalMs));
         while (std::chrono::steady_clock::now() < sleepUntil) {
-            if (cancelCheck_ && cancelCheck_()) {
-                return {
-                    {"status", "ok"},
-                    {"resumed", false},
-                    {"cancelled", true},
-                    {"url", lastUrl},
-                };
-            }
+            if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
             const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 sleepUntil - std::chrono::steady_clock::now()).count();
             if (remainingMs <= 0) break;
             std::this_thread::sleep_for(std::chrono::milliseconds((std::min)(50LL, static_cast<long long>(remainingMs))));
         }
-        if (cancelCheck_ && cancelCheck_()) {
-            return {
-                {"status", "ok"},
-                {"resumed", false},
-                {"cancelled", true},
-                {"url", lastUrl},
-            };
-        }
+        if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
 
         json listing = postBridge("tabs", {{"sessionId", sid}, {"op", "list"}});
         const json* matchedTab = nullptr;
@@ -1783,6 +1906,8 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
                             result["title"] = snap["title"];
                         }
                     }
+                } catch (const HttpCancelledError&) {
+                    throw;
                 } catch (...) {
                 }
             }
@@ -1833,6 +1958,63 @@ bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     // even when a headline contains words like "buy", "post", or "order".
     if (meta->role == "link") return false;
     return isDestructiveBrowserLabel(meta->label);
+}
+
+std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {
+    const std::string ref = args.value("ref", "");
+    std::string site;
+    try {
+        site = currentOrigin();
+    } catch (const std::exception&) {
+        // The card then names no site; the call itself reports why the pane can't be reached.
+    }
+    std::optional<RefMeta> meta;
+    bool current = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        meta = lookupRefMetaLocked(ref);
+        const std::string seenOn = browserOriginOf(lastSnapshotUrl_);
+        current = refMeta_.count(ref) > 0 && (site.empty() || seenOn.empty() || seenOn == site);
+    }
+
+    std::string target;
+    if (isPickRef(inFrameRef(ref))) {
+        target = "the element picked on the page as " + ref;
+    } else if (!meta) {
+        target = "an item GAIA can't name (" + visible(ref, Shown::Name) + " is not in its latest look at the page)";
+    } else {
+        const std::string role = roleForCard(meta->role);
+        const bool named = !detail::trimAllSpace(meta->label).empty();
+        const std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name");
+        const std::string article = named ? "the " : (role == "item" || role == "option") ? "an " : "a ";
+        target = current ? article + what
+                         : "what was " + article + what + " (the page has changed since)";
+        if (!meta->frameId.empty() && (meta->frameOrigin.empty() || meta->frameOrigin != site)) {
+            target += meta->frameOrigin.empty() ? " in a frame"
+                                                : " in a frame from " + visible(meta->frameOrigin, Shown::Line);
+        }
+    }
+    target += site.empty() ? " in GAIA Browser" : " on " + visible(site, Shown::Line);
+    if (tool != "browser_type") return "Click " + target;
+
+    const std::string text = args.value("text", "");
+    if (meta && meta->role == "select") return "Choose " + quotedForCard(text) + " in " + target;
+    const bool enter = args.value("press_enter", false);
+    if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target;
+    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target;
+}
+
+std::string BrowserPaneSession::windowRefusal() const {
+    if (sessionId_.empty()) return "";
+    try {
+        const json reply = postBridge("tabs", {{"sessionId", sessionId_}, {"op", "list"}}, 5, 2);
+        if (!reply.value("windowNeeded", false)) return "";
+    } catch (const std::exception&) {
+        return "";  // the call itself reports why the pane can't be reached
+    }
+    return "Not done: the GAIA window is hidden or still in the tray, so pages never get clicks or typing. "
+           "Stop here, tell the user this step is not done, and ask them to open the GAIA window. Don't try "
+           "again until they say it is open. The page and its buttons are not broken.";
 }
 
 std::string BrowserPaneSession::activeTabSummary() const noexcept {
@@ -1891,14 +2073,7 @@ json BrowserPaneSession::scroll(const std::string& direction, double pages, cons
 
     json act = {{"kind", "scroll"}, {"deltaY", deltaY}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", nullptr},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    return readAfterStep(postAct(act, nullptr, origins), "The page was scrolled.");
 }
 
 json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::string& origin)> isOriginApproved) {
@@ -1906,8 +2081,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
     if (!steps.is_array() || steps.empty()) {
         throw std::invalid_argument("steps must be a non-empty array");
     }
-    constexpr size_t kMaxBatchSteps = 20;
-    const size_t total = (std::min)(steps.size(), kMaxBatchSteps);
+    const size_t total = (std::min)(steps.size(), browser_batch::kMaxSteps);
 
     auto originApproved = [&](const std::string& origin) -> bool {
         if (origin.empty()) return false;
@@ -1930,21 +2104,20 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
             stoppedAt = static_cast<int>(i + 1);
             break;
         }
-        const json& step = steps[i];
-        if (!step.is_object() || !step.contains("tool") || !step["tool"].is_string()) {
+        const auto step = browser_batch::parseStep(steps[i]);
+        if (!step) {
             stoppedReason = "Step " + std::to_string(i + 1) + " is missing a string 'tool' field.";
             stoppedAt = static_cast<int>(i + 1);
             break;
         }
-        std::string toolName = detail::lowerAscii(detail::trimAllSpace(step["tool"].get<std::string>()));
-        if (toolName.rfind("browser_", 0) == 0) toolName = toolName.substr(8);
-        const json args = (step.contains("args") && step["args"].is_object()) ? step["args"] : json::object();
+        const std::string& toolName = step->tool;
+        const json& args = step->args;
 
         try {
             if (toolName == "open") {
                 const std::string rawUrl = detail::trimAllSpace(args.value("url", ""));
+                if (const std::string why = openRefusal(rawUrl); !why.empty()) throw std::runtime_error(why);
                 const std::string url = normalizeBrowserUrl(rawUrl);
-                checkInternetPolicy(url);
                 const std::string origin = browserOriginOf(url);
                 if (!originApproved(origin)) {
                     stoppedReason = "Origin " + origin + " is not approved yet; call browser_open directly to request approval.";
@@ -2013,6 +2186,14 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 stoppedAt = static_cast<int>(i + 1);
                 break;
             }
+            const bool acts = toolName == "click" || toolName == "type" || toolName == "scroll" || toolName == "back";
+            if (acts && latestSnap.contains("message")) {
+                if (latestSnap.value("partial", false)) stepResults.back()["status"] = "partial";
+                if (latestSnap.value("uncertain", false)) stepResults.back()["status"] = "uncertain";
+                stoppedReason = latestSnap["message"].get<std::string>();
+                stoppedAt = static_cast<int>(i + 1);
+                break;
+            }
         } catch (const std::exception& e) {
             stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", toolName}, {"status", "error"}, {"error", e.what()}});
             stoppedReason = e.what();
@@ -2035,6 +2216,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         out["url"] = latestSnap.value("url", "");
         out["title"] = latestSnap.value("title", "");
         out["snapshot"] = latestSnap.value("snapshot", "");
+        if (latestSnap.contains("blocked_url")) out["blocked_url"] = latestSnap["blocked_url"];
+        if (latestSnap.value("approval_needed", false)) out["approval_needed"] = true;
     }
     return out;
 }

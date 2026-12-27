@@ -62,6 +62,12 @@ if sys.platform == "win32":
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
+#: Waits of 0.5, 1, 2, 4, 8 and 16 s between tries, 31.5 s in all.
+UNLINK_ATTEMPTS = 7
+ERROR_ACCESS_DENIED = 5
+ERROR_SHARING_VIOLATION = 32
+#: Windows refuses to delete an exe that just exited with either error for a while.
+UNLINK_RETRIED = (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION)
 
 #: One MCP ``initialize`` request; a stdio server answers it, then exits at EOF.
 MCP_INITIALIZE = json.dumps(
@@ -247,14 +253,35 @@ def entry_script(html: str) -> str | None:
     return "/" + match.group(1).removeprefix("./").lstrip("/")
 
 
-#: What the frozen `gaia api start` says: the flagship is not in this build.
-API_REFUSAL = "can't run in this GAIA install"
+#: A standalone core archive can be tested before the engine is installed.
+API_REFUSAL = "gaia api requires gaiacpp"
 
 
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def unlink_when_released(path: Path) -> None:
+    """Delete *path*; a virus scan can hold an exe open just after it has run."""
+    for attempt in range(1, UNLINK_ATTEMPTS + 1):
+        try:
+            path.unlink()
+            return
+        except PermissionError as e:
+            if (
+                getattr(e, "winerror", None) not in UNLINK_RETRIED
+                or attempt == UNLINK_ATTEMPTS
+            ):
+                raise
+            wait = 0.5 * 2 ** (attempt - 1)
+            print(
+                f"      {path} is in use (try {attempt} of {UNLINK_ATTEMPTS}); "
+                f"trying again in {wait:g}s",
+                flush=True,
+            )
+            time.sleep(wait)
 
 
 def throwaway_env(home: Path) -> dict:
@@ -429,6 +456,113 @@ class Smoke:
             result.stderr[-1500:],
         )
 
+    def native_services(self) -> None:
+        """Exercise the exact private pipe used by gaiacpp without connecting to mail."""
+        import base64
+
+        table = base64.b64encode(b"Name,Amount\nPaper,42\n").decode()
+        # Exercise the frozen loader and @tool registration as a real
+        # built-in skill would, without an installed package or a model.
+        starter = {
+            "SKILL.md": b"""---
+name: sample-check
+description: Check the frozen skill host
+version: 1.0.0
+metadata:
+  gaia:
+    tools:
+      - name: sample_value
+        description: Return a sample value
+---
+Use sample_value.
+""",
+            "tools.py": b"""from gaia.agents.base.tools import tool
+@tool
+def sample_value():
+    return 42
+""",
+        }
+        checks = (
+            (
+                "gaia.data_service",
+                "analyze_data_file",
+                {"path": "sales.csv", "snapshot": table, "options": {}},
+            ),
+            ("gaia.media_service", "next_audio", {}),
+            ("gaia.mail_service", "unsupported_operation", {}),
+            (
+                "gaia.skill_service",
+                "prepare_skill_tool",
+                {
+                    "online": True,
+                    "cwd": str(self.home),
+                    "roots": [str(self.home)],
+                    "args": {
+                        "skill": "sample-check",
+                        "tool": "sample_value",
+                        "arguments": {},
+                    },
+                    "starter": {
+                        key: base64.b64encode(value).decode()
+                        for key, value in starter.items()
+                    },
+                },
+            ),
+        )
+        for module, method, params in checks:
+            requests = [{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}]
+            if module == "gaia.skill_service":
+                # The checked call lives in this process and can run only once.
+                requests.append(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "run_skill_tool",
+                        "params": {},
+                    }
+                )
+            result = subprocess.run(
+                [str(self.exe), "-I", "-B", "-m", module],
+                env=self.env,
+                cwd=str(self.home),
+                input="".join(json.dumps(req) + "\n" for req in requests),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                check=False,
+            )
+            try:
+                replies = [json.loads(line) for line in result.stdout.splitlines()]
+                if [r["id"] for r in replies] != [req["id"] for req in requests]:
+                    raise ValueError("Missing or out-of-order service reply")
+                reply = replies[-1]
+                if module == "gaia.data_service":
+                    ok = reply["result"]["row_count"] == 1
+                elif module == "gaia.media_service":
+                    ok = "decode_audio" in reply["error"]["message"]
+                elif module == "gaia.skill_service":
+                    expected = {
+                        "skill_tool": "sample-check/sample_value",
+                        "status": "success",
+                        "result": 42,
+                        "uncertain": [],
+                    }
+                    ok = (
+                        replies[0]["result"] == {"asks": False, "shown": {}}
+                        and reply["result"] == expected
+                    )
+                else:
+                    ok = "only supports reading mail" in reply["error"]["message"]
+            except (ValueError, TypeError, KeyError):
+                ok = False
+            self.check(
+                module,
+                result.returncode == 0 and ok,
+                (result.stdout + result.stderr)[-800:],
+            )
+
     def relaunch_forms(self) -> None:
         result = self.run("-m", "pip", "install", "x")
         self.check(
@@ -455,7 +589,7 @@ class Smoke:
                 check=False,
             )
         finally:
-            mcp.unlink()
+            unlink_when_released(mcp)
         self.check(
             "runs as gaia-mcp under that name",
             result.returncode == 0 and "MCP Bridge" in result.stdout,
@@ -476,24 +610,58 @@ class Smoke:
         )
 
     def api_start(self) -> None:
+        port = free_port()
+        path = self.home / "api.log"
+        with path.open("wb") as log:
+            proc = subprocess.Popen(
+                [
+                    str(self.exe),
+                    "api",
+                    "start",
+                    "--port",
+                    str(port),
+                    "--no-lemonade-check",
+                ],
+                env=self.env,
+                cwd=str(self.home),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        ok = False
+        deadline = time.monotonic() + HEALTH_TIMEOUT_S
         try:
-            result = self.run(
-                "api",
-                "start",
-                "--port",
-                str(free_port()),
-                "--no-lemonade-check",
-                timeout=60,
-            )
-            ok = (
-                result.returncode == 1
-                and API_REFUSAL in result.stderr
-                and "Traceback" not in result.stderr
-            )
-            detail = (result.stdout + result.stderr)[-1500:]
-        except subprocess.TimeoutExpired:
-            ok, detail = False, "it started serving instead of refusing"
-        self.check("gaia api start refuses with its reason", ok, detail)
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    output = path.read_text(encoding="utf-8", errors="replace")
+                    ok = (
+                        proc.returncode == 1
+                        and API_REFUSAL in output
+                        and "Traceback" not in output
+                    )
+                    break
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/v1/models", timeout=2
+                    ) as r:
+                        ok = any(
+                            model["id"] == "gaia" for model in json.load(r)["data"]
+                        )
+                    break
+                except OSError:
+                    time.sleep(0.25)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+        self.check(
+            "gaia api lists gaia or reports a missing engine",
+            ok,
+            path.read_text(encoding="utf-8", errors="replace")[-1500:],
+        )
 
     def daemon(self) -> None:
         start = self.run("daemon", "start", timeout=120)
@@ -617,6 +785,7 @@ def main(argv=None) -> int:
         smoke.version()
         smoke.imports()
         smoke.relaunch_forms()
+        smoke.native_services()
         smoke.mcp_servers()
         smoke.talk_audio()
         smoke.init_check()

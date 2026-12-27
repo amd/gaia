@@ -216,6 +216,7 @@ def _script(world: World) -> List[Dict[str, Any]]:
     return [
         *(run(name, size) for name, size in BIG_OUTPUTS.items()),
         run("little", 20),
+        {"when": "count slowly", "then": " ".join(["counting"] * 80)},
         {"when": "read slowly", "then": REPLY, "delay": SLOW_READ_SECONDS},
         {"when": "write slowly", "then": " ".join(["word"] * 2000)},
         {"when": "Reply", "then": REPLY},
@@ -230,7 +231,9 @@ def root(tmp_path_factory) -> Path:
 
 def _measure_chat(world: World, messages: int) -> Dict[int, Message]:
     """A new chat of *messages* short messages, by number."""
-    world.start_backend()
+    # The agent repeats its folder listing when it changes. Unrelated writes to
+    # the checkout during a build would look like a prompt cache regression.
+    world.start_backend(working_dir=world.work)
     session = ui_session(world)
     _settled(world)
     return {
@@ -293,6 +296,20 @@ def _ms(seconds: float) -> int:
 
 
 # ── what the model has to read again ──
+
+
+def test_short_replies_need_just_one_answer_call(chat):
+    """The request counts on either side would miss two calls in the middle."""
+    for engine, size in CHATS:
+        case_name = f"ui/{engine}/{size}/message-1"
+        for n, message in chat(case_name).items():
+            assert len(message.turns) == 1, (engine, size, n, len(message.turns))
+
+
+def test_follow_ups_use_the_isolated_working_folder(app):
+    """A build writing to the checkout must not change the next chat prompt."""
+    system = app.chat[1].turns[0]["system"]
+    assert app.work.resolve().as_posix() in system.replace("\\", "/")
 
 
 @pytest.mark.parametrize(
@@ -504,19 +521,52 @@ def test_gaias_own_time_in_a_turn(app, turns, metric, wait):
     _check_time(metric, "ui/llamacpp/full", waits, again)
 
 
+def test_the_app_streams_before_the_model_finishes(app):
+    """A buffered short reply can still beat the first-word limit."""
+    turn = _send(app, ui_session(app), "count slowly please")
+    times = turn.replied(turn.turns[-1])
+    assert times["first_token"] < times["last_token"]
+    visible = [
+        e["at"]
+        for e in turn.events
+        if e["type"] == "chunk" and "counting" in (e.get("content") or "")
+    ]
+    assert (
+        visible and visible[0] < times["last_token"]
+    ), "The app did not show any of the reply until the model was finished"
+
+
 # ── Stop ──
+
+
+@pytest.fixture
+def stop_app(root):
+    world = _new_world(root, "llamacpp", "full")
+    try:
+        world.start_backend(working_dir=world.work)
+        yield world
+    finally:
+        world.stop()
 
 
 @pytest.mark.parametrize(
     "name", [case("stop_ms", f"ui/llamacpp/full/{when}") for when in ("read", "write")]
 )
-def test_stop_ends_the_turn(app, name):
+def test_stop_ends_the_turn(stop_app, name):
     """Pressed while the model reads the message, and while its reply streams."""
     when = name.rsplit("/", 1)[1]
 
+    # A cancelled slow read can still log its request 20 seconds later.
+    # Keep Stop on its own backend so counts in other checks stay independent.
     def stop() -> float:
         stop_at = "step" if when == "read" else "chunk"
-        message = _send(app, ui_session(app), f"{when} slowly please", stop_at)
+        message = _send(
+            stop_app, ui_session(stop_app), f"{when} slowly please", stop_at
+        )
+        done = [e for e in message.events if e["type"] == "done"]
+        assert (
+            len(done) == 1 and done[0].get("cancelled") is True
+        ), f"Stop during {when} did not confirm cancellation"
         return message.ended - message.at("stop_pressed")
 
     _check_time("stop_ms", name, [stop() for _ in range(3)], stop)

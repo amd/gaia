@@ -8,10 +8,12 @@ zero exit reads as success and the pipeline moves on without the models.
 
 import re
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from gaia import cli
+from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 
 
 @pytest.fixture
@@ -57,7 +59,7 @@ def test_download_list_exits_nonzero_when_the_server_is_unreachable(
     def must_not_probe(self, model_id):
         raise AssertionError(f"probed {model_id} with the server down")
 
-    monkeypatch.setattr(cli.LemonadeClient, "check_model_available", must_not_probe)
+    monkeypatch.setattr(LemonadeClient, "check_model_available", must_not_probe)
     code = _run_main(argv, monkeypatch)
 
     captured = capsys.readouterr()
@@ -83,16 +85,16 @@ def test_download_refuses_the_voice_on_a_mac_with_why(gaia_home, monkeypatch, ca
     monkeypatch.setattr(gaia.config, "_current_platform", lambda: "darwin")
     monkeypatch.setattr(cli, "check_lemonade_health", lambda *a, **k: True)
     monkeypatch.setattr(
-        cli.LemonadeClient,
+        LemonadeClient,
         "get_required_models",
         lambda self, agent: ["Gemma-4-E4B-it-GGUF", "kokoro-v1"],
     )
-    monkeypatch.setattr(cli.LemonadeClient, "check_model_available", lambda *a: True)
+    monkeypatch.setattr(LemonadeClient, "check_model_available", lambda *a: True)
 
     def never_pull(self, model_name, **_):
         raise AssertionError(f"pulled {model_name}")
 
-    monkeypatch.setattr(cli.LemonadeClient, "pull_model_stream", never_pull)
+    monkeypatch.setattr(LemonadeClient, "pull_model_stream", never_pull)
     code = _run_main(["download", "--agent", "talk"], monkeypatch)
 
     captured = capsys.readouterr()
@@ -100,3 +102,31 @@ def test_download_refuses_the_voice_on_a_mac_with_why(gaia_home, monkeypatch, ca
     said = " ".join(re.sub("[│╭╮╰╯─]", " ", captured.out + captured.err).split())
     assert code == 1
     assert "aren't offered on macOS" in said
+
+
+def test_download_that_ends_early_exits_nonzero(gaia_home, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "check_lemonade_health", lambda *a, **k: True)
+    monkeypatch.setattr(LemonadeClient, "get_required_models", lambda *a: ["some-GGUF"])
+    monkeypatch.setattr(LemonadeClient, "check_model_available", lambda *a: False)
+    monkeypatch.setattr(LemonadeClient, "ensure_engine_backend", lambda *a: None)
+    cut_short = [b"event: progress", b'data: {"percent": 40}']
+    reply = SimpleNamespace(
+        status_code=200, iter_lines=lambda: iter(cut_short), close=lambda: None
+    )
+    monkeypatch.setattr("gaia.llm.lemonade_client.requests.post", lambda *a, **k: reply)
+
+    assert _run_main(["download", "--agent", "chat"], monkeypatch) == 1
+    assert "ended before it was complete" in " ".join(capsys.readouterr().out.split())
+
+
+def test_clear_cache_exits_nonzero_when_a_model_stays(gaia_home, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "check_lemonade_health", lambda *a, **k: True)
+    monkeypatch.setattr(LemonadeClient, "get_required_models", lambda *a: ["some-GGUF"])
+
+    def in_use(self, model_id):
+        raise LemonadeClientError("being used by another process")
+
+    monkeypatch.setattr(LemonadeClient, "delete_model", in_use)
+
+    assert _run_main(["download", "--clear-cache"], monkeypatch) == 1
+    assert "currently loaded" in capsys.readouterr().out

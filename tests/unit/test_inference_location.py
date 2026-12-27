@@ -29,7 +29,7 @@ from gaia.llm.inference_location import (
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # The resolver
@@ -119,9 +119,15 @@ def test_the_cloud_notice_is_one_line_naming_the_model_once():
 @pytest.mark.parametrize(
     "kwargs,name",
     [
+        ({"model": "amd.Llama-4/Maverick"}, "Llama-4/Maverick"),
+        (
+            {"model": "lab.team/model", "cloud_provider_lookup": lambda _: "lab"},
+            "team/model",
+        ),
         ({"model": "fireworks.accounts/fireworks/models/glm-4p6"}, "glm-4p6"),
         ({"model": "claude-sonnet-4-5", "use_claude": True}, "claude-sonnet-4-5"),
         ({"model": "Gemma-4-E4B-it-GGUF"}, "Gemma-4-E4B-it-GGUF"),
+        ({"model": "/models/local/model.gguf"}, "model.gguf"),
     ],
 )
 def test_the_notice_names_the_model_without_its_routing_prefix(kwargs, name):
@@ -324,7 +330,7 @@ def test_a_switch_to_a_discovered_cloud_model_names_its_provider_in_the_prompt(
     model is served by Fireworks. The prompt rebuilt during the switch is what
     the model reads on the next turn, so it must name Fireworks too, not say
     the session runs locally."""
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     from gaia.llm import lemonade_client
 

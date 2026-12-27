@@ -58,6 +58,7 @@ async function openMenu() {
     fireEvent.click(screen.getByRole('button', { name: /^(Local|Cloud)/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
     await within(dialog).findByRole('option', { name: /^Cloud/ });
+    await waitFor(() => expect(within(dialog).getByRole('listbox')).not.toHaveAttribute('aria-busy'));
     return dialog;
 }
 const mode = (dialog: HTMLElement, name: RegExp) => within(dialog).getByRole('option', { name });

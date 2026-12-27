@@ -126,7 +126,9 @@ _CONF_NAME = "ttm.conf"
 _SAFE_CONF_LINE = re.compile(
     r"^\s*(#.*)?$|^\s*options\s+(amd)?ttm(\s+[a-z_]+=\d+)+\s*$"
 )
-_CONF_HEADER = "# GPU memory limit set by GAIA. Undo it in GAIA Settings > GPU memory."
+_CONF_HEADER = (
+    "# GPU memory limit set by GAIA. Undo it in GAIA Settings > Models > GPU memory."
+)
 
 # Runs as root: writes (or with empty content removes) the conf, then rebuilds
 # the initramfs. Values arrive as positional arguments, never in the script.

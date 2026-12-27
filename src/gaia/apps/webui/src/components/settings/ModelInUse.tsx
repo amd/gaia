@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { useT } from '../../i18n/useT';
+import { useChatStore } from '../../stores/chatStore';
 import { useModelStore, displayModelName } from '../../stores/modelStore';
 import { GATEWAY_PROVIDER } from '../../utils/providerText';
+import { lostModelText } from '../../utils/lostModel';
+import { LostModelActions } from '../LostModelActions';
 import { ctxLabel } from '../modelMeta';
 import { ContextCap } from './ContextCap';
 import { ModelContextSize } from './ModelContextSize';
@@ -20,9 +23,12 @@ interface Props {
 export function ModelInUse({ row, providerName }: Props) {
     const t = useT();
     const active = useModelStore((s) => s.active);
+    const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const readError = useModelStore((s) => s.error);
     const model = active?.model ?? null;
     const remote = !!active?.remote;
+    const lost = active?.lost;
+    const title = t(lost ? 'settings.model.lastPickedTitle' : 'settings.model.inUseTitle');
     const gateway = active?.provider === GATEWAY_PROVIDER;
     const downloaded = active?.downloaded ?? row?.downloaded;
     const state = remote ? null
@@ -33,8 +39,8 @@ export function ModelInUse({ row, providerName }: Props) {
     const device = row?.placement?.device;
 
     return (
-        <section className="settings-card model-in-use" aria-label={t('settings.model.inUseTitle')}>
-            <span className="model-in-use-label">{t('settings.model.inUseTitle')}</span>
+        <section className="settings-card model-in-use" aria-label={title}>
+            <span className="model-in-use-label">{title}</span>
             {model ? (
                 <bdi className="model-in-use-name" title={model}>{row?.display_name || active?.display_name || displayModelName(model)}</bdi>
             ) : active || readError ? (
@@ -43,10 +49,22 @@ export function ModelInUse({ row, providerName }: Props) {
                 <span className="settings-hint">{t('settings.loading')}</span>
             )}
             {active?.config_error && <p className="settings-error" role="alert"><bdi>{active.config_error}</bdi></p>}
-            {model && !remote && row?.available === false && (
+            {lost && (
+                <>
+                    <p className="settings-error" role="alert">{lostModelText(t, lost)}</p>
+                    <div className="model-in-use-actions">
+                        <LostModelActions
+                            lost={lost}
+                            className="btn-secondary"
+                            onPick={() => jumpToSetting({ section: 'model', target: '[data-settings-target="run-mode"]' })}
+                        />
+                    </div>
+                </>
+            )}
+            {model && !lost && !remote && row?.available === false && (
                 <p className="settings-error" role="alert">{t('settings.model.inUseCantRun')}</p>
             )}
-            {model && (
+            {model && !lost && (
                 <span className="model-chips">
                     {remote && !gateway && <span className="model-badge is-device">{t('settings.model.cloud')}</span>}
                     {remote && providerName && <bdi className="model-badge is-ready">{providerName}</bdi>}
@@ -59,9 +77,9 @@ export function ModelInUse({ row, providerName }: Props) {
                     )}
                 </span>
             )}
-            {model && !remote && active?.downloaded !== false && <ModelContextSize model={model} />}
+            {model && !lost && !remote && active?.downloaded !== false && <ModelContextSize model={model} />}
             {model && <ContextCap model={model} />}
-            {model && !remote && active?.downloaded !== false && <ModelThinkingLevel model={model} />}
+            {model && !lost && !remote && active?.downloaded !== false && <ModelThinkingLevel model={model} />}
         </section>
     );
 }

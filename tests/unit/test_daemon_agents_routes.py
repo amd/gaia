@@ -526,6 +526,7 @@ def test_stop_survivor_pid_raises_stop_failed_error(monkeypatch):
     assert str(ensured["pid"]) in str(exc_info.value)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no zombie processes")
 def test_stop_treats_an_unreaped_zombie_as_gone(monkeypatch):
     """A killed sidecar the OS has not reaped yet still has a pid, and
     ``psutil.pid_exists`` calls that alive — which would 500 an uninstall for a
@@ -1110,6 +1111,7 @@ def _fake_pid_status(monkeypatch, status):
     monkeypatch.setattr(psutil, "Process", _FakeProcess)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no zombie processes")
 def test_pid_alive_excludes_zombies(monkeypatch):
     # A zombie has exited and is only waiting to be reaped — not alive.
     import psutil

@@ -619,6 +619,12 @@ void expectStdioContract(const std::vector<std::string>& lines) {
     }
 }
 
+// The event for a warning the apps show in the reader's language, as every reader of the wire expects it.
+json keyedWarningSample() {
+    std::ifstream in(std::string(GAIA_REPO_FIXTURES_DIR) + "/stdio/gaia_stdio_wire.json");
+    return json::parse(in)["samples"]["keyed_warning"];
+}
+
 std::string reply(const json& message) {
     return json{{"choices", json::array({{{"message", message}}})},
                 {"usage", {{"prompt_tokens", 100}, {"completion_tokens", 7}, {"total_tokens", 107}}}}
@@ -742,6 +748,20 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                              {"tools_used", 1}}}}));
 }
 
+TEST(JsonEventStdio, AKeyedWarningCarriesItsLevelKeyAndParams) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json want = keyedWarningSample();
+    h.printStreamToken("Before it.");
+    static_cast<OutputHandler&>(h).printKeyedWarning(want["message"], want["key"], want["params"]);
+    const auto ev = sink.events();
+    ASSERT_EQ(ev.size(), 2u) << json(sink.lines()).dump();
+    EXPECT_EQ(ev[0]["type"], "token") << "text already said comes first";
+    EXPECT_EQ(ev[1], want);
+    expectStdioContract(sink.lines());
+}
+
 TEST(JsonEventStdio, FinalReportsClearedToolResultsOnlyWhenSomeWereCleared) {
     LineSink sink;
     std::ostream out(&sink);
@@ -792,6 +812,59 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     expectStdioContract(sink.lines());
 }
 
+TEST(JsonEventStdio, ReasoningIsSentOnlyToAnEmbedderThatAsksAndInOrder) {
+    {
+        LineSink sink;
+        std::ostream out(&sink);
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.printReasoningDelta("plain");
+        h.printStreamToken("<think>tagged</think>Hi");
+        h.printStreamEnd();
+        for (const auto& e : sink.events()) EXPECT_NE(e["type"], "reasoning") << "off by default";
+        expectStdioContract(sink.lines());
+    }
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions o = stdioOptions(out);
+    o.reasoningDeltas = true;
+    JsonEventOutputHandler h(o);
+    h.printStreamToken("Before. ");
+    h.printReasoningDelta("plain");
+    h.printReasoningDelta("");
+    for (const char* t : {"<thi", "nk>tag", "ged</th", "ink>After."}) h.printStreamToken(t);
+    h.printStreamEnd();
+    std::vector<std::string> said;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "reasoning") said.push_back("thought:" + e["delta"].get<std::string>());
+        if (e["type"] == "token") said.push_back("answer:" + e["delta"].get<std::string>());
+    }
+    std::string joined;
+    for (const auto& s : said) joined += s + "|";
+    EXPECT_EQ(joined.find("answer:Before. |thought:plain|"), 0u) << joined;
+    EXPECT_NE(joined.find("thought:tag"), std::string::npos) << joined;
+    EXPECT_EQ(joined.find("<"), std::string::npos) << "no tag leaks into either: " << joined;
+    std::string answer;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "token") answer += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(answer, "Before. After.");
+
+    // One token that ends the thought and starts the answer keeps that order.
+    LineSink one;
+    std::ostream oneOut(&one);
+    JsonEventOptions oo = stdioOptions(oneOut);
+    oo.reasoningDeltas = true;
+    JsonEventOutputHandler oneH(oo);
+    oneH.printStreamToken("<think>");
+    oneH.printStreamToken("plan</think>Answer");
+    oneH.printStreamEnd();
+    std::string order;
+    for (const auto& e : one.events()) {
+        if (e["type"] == "reasoning" || e["type"] == "token") order += e["type"].get<std::string>() + ":" + e["delta"].get<std::string>() + "|";
+    }
+    EXPECT_EQ(order, "reasoning:plan|token:Answer|");
+}
+
 // The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.
 TEST(JsonEventStdio, AKeptStepListIsAStatusPlanAndItsToolCallIsNotSent) {
     LineSink sink;
@@ -828,6 +901,24 @@ TEST(JsonEventStdio, StepListCallsAreNotCountedAsToolsUsed) {
     ASSERT_EQ(ev.size(), 2u);
     EXPECT_EQ(ev[0]["usage"]["tools_used"], 1) << ev[0].dump();
     EXPECT_FALSE(ev[1].contains("usage") && ev[1]["usage"].contains("tools_used")) << ev[1].dump();
+}
+
+TEST(JsonEventStdio, ProviderErrorAccompaniesTheReadableAnswerOnlyOnFailure) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json refusal = {{"status_code", 404}, {"model", "fireworks.gpt-oss-120b"}};
+    const std::string answer = "Fireworks AI doesn't offer gpt-oss-120b any more.";
+    h.emitRunResult({{"status", "error"}, {"result", answer}, {"provider_error", refusal}});
+    const std::string accountError = "Fireworks AI rejected the API key.";
+    h.emitRunResult({{"status", "error"}, {"result", accountError}, {"error_kind", "auth"}});
+    h.emitRunResult({{"status", "cancelled"}, {"provider_error", refusal}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 3u);
+    EXPECT_EQ(ev[0], json({{"type", "final"}, {"answer", answer}, {"failed", true}, {"provider_error", refusal}}));
+    EXPECT_EQ(ev[1], json({{"type", "final"}, {"answer", accountError}, {"failed", true}}));
+    EXPECT_EQ(ev[2], json({{"type", "final"}, {"answer", ""}}));
 }
 
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
@@ -1275,6 +1366,9 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(toolRisk("take_screenshot"), "read");
     EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
     EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
+    EXPECT_EQ(grantLabel("bash_execute:chat:python"), "Run Python code, which can read and change any file you can, start other programs and use the internet");
+    EXPECT_EQ(grantLabel("bash_execute:chat:mkdir, python"),
+              "Run mkdir, python commands, which can read and change any file you can, start other programs and use the internet");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
 }
 
@@ -1928,7 +2022,9 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
         agent->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         LineSink sink;
         std::ostream out(&sink);
-        auto events = std::make_unique<JsonEventOutputHandler>(stdioOptions(out));
+        auto wire = stdioOptions(out);
+        wire.includeRunStatus = true;  // Match the server's terminal status contract.
+        auto events = std::make_unique<JsonEventOutputHandler>(wire);
         JsonEventOutputHandler* h = events.get();
         h->attach(*agent);
         agent->setOutputHandler(std::move(events));

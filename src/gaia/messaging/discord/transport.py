@@ -55,7 +55,7 @@ class DiscordTokenError(RuntimeError):
 
 TOKEN_REFUSED = (
     "Discord refused the bot token — it was reset or the bot was deleted. "
-    "Paste a new token in Settings → Messaging → Discord."
+    "Paste a new token in Settings → Connectors → Messaging → Discord."
 )
 
 

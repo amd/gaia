@@ -7,8 +7,6 @@ import {
     Wrench,
     ListChecks,
     AlertCircle,
-    CheckCircle2,
-    Loader2,
     Search,
     FileText,
     Terminal,
@@ -24,9 +22,6 @@ import {
     FolderLock,
     Brain,
     MessageCircleQuestionMark,
-    Circle,
-    CircleDot,
-    CircleStop,
     Sparkles,
     Link,
     AudioLines,
@@ -36,10 +31,9 @@ import {
     Bell,
     Calculator,
     Clock,
-    Hourglass,
     type LucideIcon,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { drawMarkdown } from './render/drawMarkdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
@@ -49,9 +43,9 @@ import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
-    skillName, thoughtLabel, toTimeline,
+    skillName, stageItemStatuses, stageUnderWay, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
@@ -60,6 +54,7 @@ import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
 import './AgentActivity.css';
+import { StatusRing, type RingStatus } from './StatusRing';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
 import { visibleName, markStrayDirection } from './CalendarApproval';
@@ -82,6 +77,10 @@ interface ToolMeta extends ToolLabels {
 }
 
 /** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
+type ActivityTool = {
+    [K in MessageKey]: K extends `tool.${infer Name}.done` ? (`tool.${Name}.active` extends MessageKey ? Name : never) : never;
+}[MessageKey];
+
 const TOOL_ICON: Record<string, LucideIcon> = {
     // File operations
     search_file: Search,
@@ -106,6 +105,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_image: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
+    edit_image: ImageIcon,
+    upscale_image: ImageIcon,
+    generate_3d_model: ImageIcon,
     take_screenshot: ImageIcon,
     // RAG & documents
     query_documents: BookOpen,
@@ -165,7 +167,7 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     pause_automation: Clock,
     resume_automation: Clock,
     remove_automation: Clock,
-};
+} satisfies Partial<Record<ActivityTool, LucideIcon>>;
 
 // A tool added here without its labels would show a raw key; say so at load instead.
 for (const name of Object.keys(TOOL_ICON)) {
@@ -216,7 +218,7 @@ function toolFallbackLabel(step: AgentStep, t: Translate, title?: string): strin
     const meta = getToolMeta(step.tool, step);
     const label = title ?? meta.activeLabel;
     // The done-label ("Wrote file") would claim a failed, denied or stopped call succeeded.
-    const unfinished = step.success == null && !step.result;
+    const unfinished = neverFinished(step);
     return step.active
         ? say(t, meta.activeLabel)
         : step.skipped ? t('tool.notSaved')
@@ -225,7 +227,7 @@ function toolFallbackLabel(step: AgentStep, t: Translate, title?: string): strin
         : step.declined ? t('tool.declined', { label })
         : step.refused ? t('tool.refused', { label })
         : step.success === false ? t('tool.failed', { label: meta.activeLabel })
-        : unfinished ? t('tool.unfinished', { label: meta.activeLabel }) : say(t, meta.label);
+        : unfinished ? t('tool.unfinished', { label }) : say(t, meta.label);
 }
 
 /** The detail of a narration that only spells out the tool's id ("Running calculators/show tip calculator"), or null. */
@@ -267,7 +269,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
     // A present-tense narration alone would read as if a call that never ran had run; it says what was turned down.
-    if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped) && !step.active) {
+    // Nor may a save that was cut off read as one that is still going.
+    const cutOff = FILE_WRITING_TOOLS.has(bare ?? '') && neverFinished(step);
+    if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped || cutOff) && !step.active) {
         // Each language gets its own title, so a bracketed line brackets once.
         return t.compose((_, code) => {
             const own = plainTranslator(code);
@@ -546,40 +550,6 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
     return result;
 }
 
-/** A call with no outcome once the turn ended was cut short (Stop, timeout). */
-function cutShort(calls: AgentStep[]): boolean {
-    const last = calls[calls.length - 1];
-    return !!last && !last.active && last.success == null && !last.result;
-}
-
-/**
- * The model's stage list as the checklist shows it. Once the turn is over a stage is
- * done if the model ticked it off, work ran under it (`worked`), or it was the one under
- * way when the answer came (the answer closes it); the rest were never started. A list
- * the model posted once and never ticked (`neverTicked`) says nothing about which stages
- * it did, so an answer closes all of them. A failed stage shows failed, and the stage a
- * turn stopped on shows stopped.
- */
-export function stageItemStatuses(
-    statuses: StageStatus[],
-    running: boolean,
-    stoppedShort: boolean,
-    failedIndices?: boolean[],
-    worked?: boolean[],
-    neverTicked = false,
-): PlanItemStatus[] {
-    const activeIndex = stageUnderWay(statuses);
-    const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
-    return statuses.map((s, i) => {
-        if (!running && failedIndices?.[i]) return 'failed';
-        if (s === 'completed') return 'done';
-        if (running) return s === 'in_progress' ? 'running' : 'pending';
-        if (neverTicked && !stoppedShort && !anyFailed) return 'done';
-        if (i === activeIndex && !anyFailed) return stoppedShort ? 'stopped' : 'done';
-        return worked?.[i] ? 'done' : 'pending';
-    });
-}
-
 export const isStageList = (s: AgentStep) => s.type === 'plan' && !!s.stageStatuses?.length && !!s.planSteps?.length;
 
 /** The tool whose lists are the stages; never a step of its own. */
@@ -594,13 +564,6 @@ const stageTexts = (list: AgentStep) =>
     list.planNarrations?.length === list.planSteps!.length ? list.planNarrations! : list.planSteps!;
 
 const stageKey = (text: string) => text.trim().toLowerCase();
-
-/** The stage a list has under way: the one in progress, else the first not done, else its last. */
-function stageUnderWay(marks: StageStatus[]): number {
-    const at = marks.indexOf('in_progress');
-    const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
-    return next >= 0 ? next : marks.length - 1;
-}
 
 /** The model's stages (its latest list), each with the steps taken while it was the one in progress. */
 export interface StageView {
@@ -675,7 +638,7 @@ export function formatElapsed(seconds: number): string {
 }
 
 export {
-    argRows, autoApprovalMode, formatToolLatency, readableListValue, thoughtLabel, toTimeline,
+    argRows, autoApprovalMode, formatToolLatency, readableListValue, stageItemStatuses, thoughtLabel, toTimeline,
 } from '../utils/agentActivity.core';
 export type { TimelineItem } from '../utils/agentActivity.core';
 
@@ -717,7 +680,8 @@ const SUMMARY_KINDS = 3;
  * On a turn that went on and `answered`, a call that failed is said calmly ("1 didn't work",
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
-export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered = false): string {
+export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false): string {
+    const rows = worthSaying(all, answered);
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
 }
@@ -728,6 +692,31 @@ const TARGET_COUNTED_TOOLS = new Set([
     'tree', 'get_file_info', 'file_info', 'query_specific_file', 'index_document', 'read_email', 'analyze_image',
     'answer_question_about_image', 'download_file', 'browser_open',
 ]);
+
+/** Tools that leave a file behind: only the calls that worked are counted as done. */
+const FILE_WRITING_TOOLS = new Set(['write_file', 'edit_file', 'download_file']);
+
+const bareTool = (tool: string | undefined) => (tool ?? '').slice((tool ?? '').lastIndexOf('/') + 1);
+
+/** How GAIA got ready rather than what it did: left out of the line once a real step ran. Its rows stay. */
+const GETTING_READY_TOOLS = new Set(['load_skill', 'use_skill', 'unload_skill', 'list_skills', 'search_tools', 'update_plan']);
+
+/** Tools whose failed try is no news once another try answered instead; one that opens a page needs a later one. */
+const RETRIED_TOOLS = new Set(['search_web', 'fetch_page', 'fetch_webpage', 'browser_open']);
+
+/** The steps the line speaks for: what was done, without getting ready for it or a failed try another made up for. */
+function worthSaying(rows: ActivityRow[], answered: boolean): ActivityRow[] {
+    const worked = (r: ActivityRow) => r.type === 'tool' && r.success !== false && !declinedCall(r) && !r.timedOut && !r.skipped;
+    const madeUpFor = (r: ActivityRow, at: number) => r.success === false && !declinedCall(r) && !r.timedOut
+        && RETRIED_TOOLS.has(bareTool(r.tool))
+        && rows.some((o, i) => o.tool === r.tool && worked(o) && (i > at || bareTool(r.tool) !== 'browser_open'));
+    const said = answered ? rows.filter((r, i) => !madeUpFor(r, i)) : rows;
+    const gettingReady = (r: ActivityRow) => r.type === 'plan' || (worked(r) && GETTING_READY_TOOLS.has(bareTool(r.tool)));
+    return said.some((r) => worked(r) && !gettingReady(r)) ? said.filter((r) => !gettingReady(r)) : said;
+}
+
+/** A call with no outcome, on a turn that is over: it was cut off, maybe before it began. */
+const neverFinished = (step: AgentStep) => !step.active && step.success == null && !step.result;
 
 /** "searching web": a tool's action in the middle of a sentence. */
 function actionRef(tool: string | undefined, meta: ToolMeta): MessageRef {
@@ -744,7 +733,7 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
 }
 
 function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; tool?: string }[] = [];
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
     const notSaved = new Map<string, number>();
@@ -761,6 +750,9 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');
         else if (row.type === 'tool' && row.refused) label = ref('activity.gaiaRefused');
+        else if (row.type === 'tool' && FILE_WRITING_TOOLS.has(bareTool(row.tool)) && neverFinished(row)) {
+            label = ref('tool.unfinished', { label: getToolMeta(row.tool, row).activeLabel });
+        }
         else if (row.type === 'tool') {
             const skill = skillName(row);
             const meta = getToolMeta(row.tool, row);
@@ -782,13 +774,15 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
         // The same page read four times is one page: what it was read for is in the row.
         const target = counted ? (row.narration ?? row.detail ?? `#${row.id}`) : undefined;
+        const made = target && FILE_WRITING_TOOLS.has(bareTool(row.tool)) ? new Set(failures ? [] : [target]) : undefined;
         const seen = kinds.find((k) => k.id === id);
         if (seen) {
             seen.count += n;
             seen.failures += failures;
             if (target) seen.targets?.add(target);
+            made?.forEach((file) => seen.made?.add(file));
         }
-        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, tool: failedLabel ? row.tool : undefined });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -797,11 +791,14 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
     if (kinds.length === 0) return sayIn('activity.thoughtThrough');
     const phrase = (k: (typeof kinds)[number]): string => {
         const label = allFailed(k) ? k.failedLabel! : k.label;
-        const things = k.targets?.size ?? k.count;
+        // "Wrote 5 files, 4 failed" would claim four files nobody has.
+        const onlyMade = !!k.made && !allFailed(k);
+        const count = onlyMade ? k.count - k.failures : k.count;
+        const things = (onlyMade ? k.made : k.targets)?.size ?? count;
         let text: string;
-        if (things >= k.count) text = countedPhrase(label, k.count, sayIn);
+        if (things >= count) text = countedPhrase(label, count, sayIn);
         // "Read web page 4 times", not "Read 4 web pages", when it was one page.
-        else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: k.count });
+        else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: count });
         else text = countedPhrase(label, things, sayIn);
         const refused = k.tool ? notSaved.get(k.tool) : undefined;
         return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
@@ -1168,14 +1165,14 @@ function StageList({ steps, stages, running, awaitingUser = false, moodHost = fa
     );
 }
 
+/** A plan's marks, in the same shapes the chat list uses. */
+export const PLAN_RING: Record<StageMark, RingStatus> = {
+    done: 'ready', running: 'current', waiting: 'needs', failed: 'failed', stopped: 'stopped', pending: 'idle',
+};
+
 /** A stage's mark: ticked, under way, waiting on the user, stopped short or not started. */
 function StageIcon({ status }: { status: StageMark }) {
-    if (status === 'done') return <CheckCircle2 size={14} className="plan-icon-done" />;
-    if (status === 'running') return <CircleDot size={14} className="stage-icon-running" />;
-    if (status === 'waiting') return <Hourglass size={14} className="stage-icon-waiting" />;
-    if (status === 'failed') return <AlertCircle size={14} className="plan-icon-failed" />;
-    if (status === 'stopped') return <CircleStop size={14} className="plan-icon-stopped" />;
-    return <Circle size={14} className="plan-icon-pending" />;
+    return <StatusRing status={PLAN_RING[status]} />;
 }
 
 const STEPS_WINDOW_MIN_ROWS = 8;
@@ -1519,11 +1516,10 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, answere
 
 /** A folded line's mark: an error or a run where every call failed, a step the user declined, where it stopped, else a check. */
 function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean }) {
-    if (rows.some(isTurnError)) return <AlertCircle size={13} className="agent-icon-error" />;
-    if (allCallsFailed(rows)) return <AlertCircle size={13} className="flow-tool-icon is-error" />;
-    if (rows.some(declinedCall)) return <Ban size={13} className="flow-steps-done" />;
-    if (stopped) return <CircleStop size={13} className="flow-steps-done" />;
-    return <CheckCircle2 size={13} className="flow-steps-done" />;
+    if (rows.some(isTurnError) || allCallsFailed(rows)) return <StatusRing status="failed" size={14} />;
+    if (rows.some(declinedCall)) return <Ban size={14} className="flow-steps-done" />;
+    // Finished work is not news: its check stays grey.
+    return <span className="flow-steps-done"><StatusRing status={stopped ? 'stopped' : 'ready'} size={14} /></span>;
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
@@ -1673,6 +1669,13 @@ function FlowDone({ step }: { step: AgentStep }) {
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
 function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
+    const note = useMemo(() => drawMarkdown({
+        remarkPlugins: [remarkGfm],
+        rehypePlugins: [rehypeRemoteImageLinks],
+        disallowedElements: [...SAFE_DISALLOWED_ELEMENTS],
+        urlTransform: safeUrlTransform,
+        children: text,
+    }), [text]);
     return (
         // An English note in the Arabic UI keeps its full stop at its own end.
         <div
@@ -1680,14 +1683,7 @@ function FlowNote({ text, className = 'flow-note' }: { text: string; className?:
             dir="auto"
             style={className === 'flow-note' ? undefined : { fontSize: '13px', color: 'var(--text-secondary)', padding: '2px 0' }}
         >
-            <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeRemoteImageLinks]}
-                disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
-                urlTransform={safeUrlTransform}
-            >
-                {text}
-            </ReactMarkdown>
+            {note}
         </div>
     );
 }
@@ -1931,11 +1927,7 @@ const PLAN_STATUS_LABEL: Record<PlanItemStatus, MessageKey> = {
 };
 
 function PlanStatusIcon({ status }: { status?: PlanItemStatus }) {
-    if (status === 'done') return <CheckCircle2 size={13} className="plan-icon-done" />;
-    if (status === 'running') return <Loader2 size={13} className="flow-tool-spinner" />;
-    if (status === 'failed') return <AlertCircle size={13} className="plan-icon-failed" />;
-    if (status === 'stopped') return <CircleStop size={13} className="plan-icon-stopped" />;
-    return <Circle size={13} className="plan-icon-pending" />;
+    return <StatusRing status={PLAN_RING[status ?? 'pending']} size={14} />;
 }
 
 /** The plan as a checklist: each step done, running, failed or not started. */

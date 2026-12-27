@@ -41,8 +41,8 @@ export function groupSessionsByRecency(sessions: Session[], now: Date = new Date
 
 // ── The chat list as a queue (#5221) ─────────────────────────────────────
 
-/** A row's status dot. `queued` waits for the GPU; `waiting` waits on you. */
-export type RowStatus = 'running' | 'queued' | 'waiting' | 'done' | 'failed';
+/** A row's status. `queued` waits for the GPU; `waiting` waits on you. */
+export type RowStatus = 'running' | 'queued' | 'waiting' | 'done' | 'stopped' | 'failed';
 
 export interface LiveRuns {
     running: readonly string[];
@@ -58,7 +58,7 @@ export function sessionRowStatus(s: Session, live: LiveRuns): RowStatus | null {
     if (live.queued.includes(s.id)) return 'queued';
     if (live.running.includes(s.id)) return 'running';
     if (s.last_run_status === 'failed') return 'failed';
-    if (s.last_run_status === 'done' || s.last_run_status === 'stopped') return 'done';
+    if (s.last_run_status === 'done' || s.last_run_status === 'stopped') return s.last_run_status;
     return null;
 }
 

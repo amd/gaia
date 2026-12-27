@@ -364,6 +364,32 @@ def test_damaged_memory_keeps_what_can_be_read_and_can_be_searched(memory):
     assert hr.find_damaged_memory() is None
 
 
+def test_repair_keeps_learned_request_vectors_when_a_fact_page_is_damaged(memory):
+    request = b"source vector"
+    store = MemoryStore(memory)
+    try:
+        skill = store.put_skill(
+            "example",
+            "Trigger",
+            "Steps",
+            embedding=b"trigger vector",
+            goal_embeddings=[request],
+        )
+    finally:
+        store.close()
+    overwrite(memory, leaf_pages(memory, b"Fact ")[4:6])
+
+    hr.repair_memory()
+
+    store = MemoryStore(memory)
+    try:
+        assert list(store.iter_procedure_goals()) == [
+            {"id": skill, "embedding": request}
+        ]
+    finally:
+        store.close()
+
+
 def test_unreadable_memory_starts_empty_and_is_kept(memory):
     memory.write_bytes(b"not a database" * 1000)
     result = hr.repair_memory()
