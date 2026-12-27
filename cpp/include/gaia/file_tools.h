@@ -61,7 +61,7 @@ GAIA_API std::string programExtensions();
 GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
                               const std::string& pathext);
 
-/// Ask separately for a project's mcp_servers.json, a .git part, a folder on PATH,
+/// Ask separately for a project's mcp_servers.json or the file it links to, a .git part, a folder on PATH,
 /// or on Windows a file that shadows a program on PATH. This rule covers both
 /// "always" folder grants and accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);

@@ -36,6 +36,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/secure_random.h"
+#include "gaia/workspace.h"
 #include "text_util.h"
 #include "user_folders.h"
 #include "utf8_encode.h"
@@ -1795,14 +1796,37 @@ std::string protectedWriteReason(const std::string& path) {
            "themselves.";
 }
 
-bool landsWhereCodeRuns(const fs::path& resolved) {
-    // A trusted project can start the programs this file names. Its contents
-    // need their own approval even after the folder was approved.
-    std::string file = resolved.filename().u8string();
+namespace {
+// `path` is a folder's own MCP server list, or the file that the list in a folder above it
+// links to. The same rule as lists_mcp_servers in src/gaia/agents/base/write_safety.py.
+bool listsMcpServers(const fs::path& path) {
+    constexpr char kList[] = "mcp_servers.json";
+    std::string file = path.filename().u8string();
 #ifdef _WIN32
     file = detail::windowsOpenedName(file);
 #endif
-    if (detail::lowerAscii(file) == "mcp_servers.json") return true;
+    if (detail::lowerAscii(file) == kList) return true;
+    const std::string target = resolveWriteTarget(path.u8string());
+    if (target.empty()) return true;  // leads nowhere that can be judged
+    const fs::path real = fs::u8path(target);
+    for (fs::path folder = real.parent_path();; folder = folder.parent_path()) {
+        const fs::path listed = folder / kList;
+        std::error_code ec;
+        if (fs::equivalent(listed, real, ec) && !ec) return true;
+        // A link may name a file that does not exist yet.
+        if (fs::is_symlink(fs::symlink_status(listed, ec)) &&
+            pathKey(fs::u8path(resolveWriteTarget(listed.u8string()))) == pathKey(real)) {
+            return true;
+        }
+        if (folder == folder.parent_path()) return false;
+    }
+}
+}  // namespace
+
+bool landsWhereCodeRuns(const fs::path& resolved) {
+    // A trusted project can start the programs this file names. Its contents
+    // need their own approval even after the folder was approved.
+    if (listsMcpServers(resolved)) return true;
     for (const auto& part : resolved) {
         if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }
