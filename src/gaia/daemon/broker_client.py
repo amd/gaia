@@ -149,6 +149,11 @@ def lease_cancel_scope(cancel) -> ContextManager[None]:
     return _scoped(_cancel_scope, cancel)
 
 
+def current_lease_cancel() -> Optional[object]:
+    """The cancel signal this context's :func:`lease_cancel_scope` set, if any."""
+    return _cancel_scope.get()
+
+
 @contextmanager
 def interactive_turn(
     *,
