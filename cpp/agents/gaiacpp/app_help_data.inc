@@ -2880,16 +2880,17 @@ constexpr SectionEntry kSections[] = {
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
          "  Saving a file in the chat's own folder never asks because the file is long.\n"
          "- **When it can't check.** If the model isn't loaded or stops, the check fails or the\n"
-         "  answer can't be read, GAIA asks and says so; open **Details** on the card\n"
-         "  for what went wrong. A failed check is never a yes.\n"
+         "  answer can't be read, GAIA asks you to decide. To see what went wrong,\n"
+         "  open **Details** or **Technical details** on the card. A failed check\n"
+         "  is never a yes.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"
-         "  the language you wrote in.\n"
-         "  A local chat is never checked by a cloud model.",
+         "  the language you wrote in.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
-     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+     "  A local chat is never checked by a cloud model.\n"
+         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
          "  ran without a question.\n"
          "\n"
          "Auto uses the model for each action it checks, so a turn with many commands\n"
@@ -5552,9 +5553,10 @@ constexpr SectionEntry kSections[] = {
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
      "A command GAIA doesn't run unasked \342\200\224 `python script.py`, `git commit`, `npm test`\n"
-         "with no skill loaded for it \342\200\224 gets this prompt rather than an error. `a` covers\n"
-         "that one command family (`git commit`, `python (any script)`) for the session and\n"
-         "nothing wider, until `/clear` starts the conversation over or `/sessions`\n"
+         "with no skill loaded for it \342\200\224 gets this prompt. When the prompt names a command\n"
+         "family, `a` covers only that family (`git commit`, `python (any script)`). When\n"
+         "it names **these places**, `a` grants access to the listed folders instead.\n"
+         "The grant lasts until `/clear` starts the conversation over or `/sessions`\n"
          "reopens another one. If you deny it, the agent is told that this one command is off:\n"
          "it must not run it through another tool or script, and it carries on with the\n"
          "rest of the task by other means and says what it could not do.\n"
@@ -5599,7 +5601,7 @@ constexpr SectionEntry kSections[] = {
      "| Key | What it does |\n"
          "|---|---|\n"
          "| `y` | Run it this once |\n"
-         "| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. When the prompt says **these places**, GAIA can read and change files in every listed location. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |\n"
+         "| `a`, then `Enter` | Run it and grant the scope the prompt names for this session. When the prompt says **these places**, GAIA can read and change files in every listed location. `a` highlights the choice and `Enter` confirms it. `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |\n"
          "| `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |\n"
          "| `n` / `Esc` | Don't run it. The agent is told you said no |\n"
          "| `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |",

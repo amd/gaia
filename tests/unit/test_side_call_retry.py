@@ -398,6 +398,8 @@ def test_stop_ends_an_auto_check_that_is_waiting(held_request):
     mock.add_callback(responses.POST, f"{BASE}/chat/completions", callback=hold)
     verdict = _review(stopped=sent.is_set)
     assert not release.is_set()
+    assert not verdict.allow
+    assert verdict.code == "check_failed"
     assert "turn was stopped" in verdict.detail
 
 

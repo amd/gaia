@@ -962,9 +962,10 @@ session in another folder. A `WRITE` or `RUNS CODE` command gets one plain line
 saying what it can do.
 
 A command GAIA doesn't run unasked — `python script.py`, `git commit`, `npm test`
-with no skill loaded for it — gets this prompt rather than an error. `a` covers
-that one command family (`git commit`, `python (any script)`) for the session and
-nothing wider, until `/clear` starts the conversation over or `/sessions`
+with no skill loaded for it — gets this prompt. When the prompt names a command
+family, `a` covers only that family (`git commit`, `python (any script)`). When
+it names **these places**, `a` grants access to the listed folders instead.
+The grant lasts until `/clear` starts the conversation over or `/sessions`
 reopens another one. If you deny it, the agent is told that this one command is off:
 it must not run it through another tool or script, and it carries on with the
 rest of the task by other means and says what it could not do.
@@ -1003,7 +1004,7 @@ such as `.env`. It gives you no approval card for these reads.
 | Key | What it does |
 |---|---|
 | `y` | Run it this once |
-| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. When the prompt says **these places**, GAIA can read and change files in every listed location. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \| tail`), never a different program. A command that runs code it does not show says so — `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |
+| `a`, then `Enter` | Run it and grant the scope the prompt names for this session. When the prompt says **these places**, GAIA can read and change files in every listed location. `a` highlights the choice and `Enter` confirms it. `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \| tail`), never a different program. A command that runs code it does not show says so — `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |
 | `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |
 | `n` / `Esc` | Don't run it. The agent is told you said no |
 | `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |
