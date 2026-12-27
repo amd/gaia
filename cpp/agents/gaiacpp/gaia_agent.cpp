@@ -6117,49 +6117,15 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
-// A line in a description or quoted procedure is not a new instruction.
-static std::string withoutDescribedSteps(const std::string& text) {
+// Only the initial instructions may authorize a save. Once prose starts,
+// even a task heading can belong to a pasted message.
+static std::vector<std::string> outputInstructions(const std::string& text) {
+    if (text.size() > 16384u) return {};
     static const std::regex taskList(
         R"(^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:do|perform|complete|follow|write|save|create)\s+)"
         R"((?:the\s+)?(?:following|these)(?:\s+(?:steps|tasks|files|outputs))?\s*:$)", std::regex::icase);
-    // If the user supplies a message to read, even a task heading belongs
-    // to that message. Do not infer a closing write from any of its lines.
-    static const std::regex pasted(
-        R"(\b(?:e-?mails?|messages?|threads?|transcripts?|notes?|quotes?|pasted|copied|forwarded|)"
-        R"(summari[sz]e|review|translate|paraphrase|proofread|rewrite|classify|explain)\b)",
-        std::regex::icase);
-    static const std::regex mailHeader(R"(^(?:from|subject|sent|reply-to)\s*:)", std::regex::icase);
-    static const std::regex pointsToText(
-        R"(\b(?:this|these|following|below|pasted|copied|forwarded|e-?mails?|messages?|transcripts?)\b)",
-        std::regex::icase);
-    static const std::regex namedFile(R"(\w\.[a-zA-Z0-9]{1,10}\b)");
-    std::istringstream lines(text);
-    std::string line, kept;
-    bool describing = false, possiblePaste = false;
-    while (std::getline(lines, line)) {
-        const auto trimmed = detail::trim(line);
-        // A description can span paragraphs. A blank line alone never
-        // starts a new list of instructions.
-        // The first line of a pasted message may share its heading.
-        if ((possiblePaste && trimmed.empty()) || std::regex_search(trimmed, mailHeader)) break;
-        const auto colon = trimmed.find(':');
-        const bool introduction = std::regex_search(trimmed.substr(0, colon), pasted);
-        if (colon != std::string::npos && introduction) break;
-        if (!trimmed.empty() && trimmed.back() == ':') {
-            describing = !std::regex_match(trimmed, taskList);
-        } else if (!describing) {
-            kept += line + '\n';
-        }
-        // Keep the user's own line, including any destination on it. A
-        // pasted block need not have a colon or even a blank first line.
-        possiblePaste = introduction && !std::regex_search(trimmed, namedFile);
-        if (introduction && std::regex_search(trimmed, pointsToText)) break;
-    }
-    return kept;
-}
-
-static std::vector<std::string> outputInstructions(const std::string& text) {
-    if (text.size() > 16384u) return {};
+    static const std::regex describedList(R"(^(?:the|our|my) [\w -]+ (?:should|must):$)", std::regex::icase);
+    static const std::regex step(R"(^\d+[.)]\s+)");
     // A filename in advice, quoted instructions or a conditional is not a request to create it.
     static const std::regex qualified(
         R"(\b(?:never|no|not|don'?t|avoid|without|instead|explain|instructions?|how\s+to|read[- ]only|dry[- ]run|)"
@@ -6175,29 +6141,55 @@ static std::vector<std::string> outputInstructions(const std::string& text) {
     static const std::regex input(start +
         R"((?:read|open|analy[sz]e|summari[sz]e|review|process|clean|convert|compare|calculate|extract)\s+)",
         std::regex::icase);
-    static const std::regex file(R"([`'"]?[\w.~/\\-]+\.\w+[`'"]?\s*,?\s*(?:(?:and|then|also)\s+)?)",
+    static const std::regex file(R"([`'"]?[\w.~/\\-]+\.\w+[`'"]?\s*,?\s*(?:(?:and(?:\s+then)?|then|also)\s+)?)",
                                  std::regex::icase);
-    static const std::regex sentenceEnd(R"([;!?\n]|\.(?=\s|$))");
+    static const std::regex namedFile(R"(\w\.[a-zA-Z0-9]{1,10}\b)");
+    static const std::regex preserveInput(start +
+        R"((?:do\s+not|don'?t)\s+(?:modify|edit|change|overwrite)\s+(?:the\s+)?(?:original|input)(?:\s+files?)?$)",
+        std::regex::icase);
+    static const std::regex sentenceEnd(R"([;!?]|\.(?=\s|$))");
     std::vector<std::string> instructions;
-    for (std::sregex_token_iterator it(text.begin(), text.end(), sentenceEnd, -1), end; it != end; ++it) {
-        const std::string sentence = it->str();
-        if (std::regex_search(sentence, qualified)) continue;
-        auto begin = sentence.cbegin();
-        std::smatch m;
-        if (std::regex_search(begin, sentence.cend(), m, input, std::regex_constants::match_continuous)) {
-            begin = m[0].second;
-            const auto first = begin;
-            while (std::regex_search(begin, sentence.cend(), m, file, std::regex_constants::match_continuous))
-                begin = m[0].second;
-            if (begin == first) continue;
+    std::istringstream lines(text);
+    std::string line;
+    bool describing = false;
+    while (std::getline(lines, line)) {
+        line = detail::trim(line);
+        if (line.empty()) continue;
+        if (std::regex_match(line, taskList)) {
+            describing = false;
+            continue;
         }
-        if (std::regex_search(begin, sentence.cend(), write, std::regex_constants::match_continuous))
-            instructions.emplace_back(begin, sentence.cend());
+        if (std::regex_match(line, describedList)) {
+            describing = true;
+            continue;
+        }
+        std::smatch m;
+        if (std::regex_search(line, m, step)) line.erase(0, m.length());
+        for (std::sregex_token_iterator it(line.begin(), line.end(), sentenceEnd, -1), end; it != end; ++it) {
+            const std::string sentence = detail::trim(it->str());
+            if (sentence.empty() || std::regex_match(sentence, preserveInput)) continue;
+            auto begin = sentence.cbegin();
+            if (std::regex_search(begin, sentence.cend(), m, input, std::regex_constants::match_continuous)) {
+                begin = m[0].second;
+                const auto first = begin;
+                while (std::regex_search(begin, sentence.cend(), m, file, std::regex_constants::match_continuous))
+                    begin = m[0].second;
+                if (begin == first) return instructions;
+                if (begin == sentence.cend()) continue;
+            }
+            if (!std::regex_search(begin, sentence.cend(), write, std::regex_constants::match_continuous) ||
+                !std::regex_search(begin, sentence.cend(), namedFile) || std::regex_search(sentence, qualified))
+                return instructions;
+            if (!describing) instructions.emplace_back(begin, sentence.cend());
+        }
     }
     return instructions;
 }
 
-static std::vector<std::string> outputNames(const std::string& request, bool forCreation) {
+enum class OutputUse { Delivery, Reminder, Closing };
+
+static std::vector<std::string> outputNames(const std::string& request, OutputUse use) {
+    const bool forCreation = use != OutputUse::Delivery;
     std::vector<std::string> out;
     if (request.size() > (forCreation ? 16384u : 2000u) || GaiaAgent::asksForNoAction(request)) return out;
     // "How do I save a DataFrame as out.csv?" asks for advice, not a file.
@@ -6223,8 +6215,7 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
     // A narrow closing save must not hide ordinary delivery checks on a longer brief.
-    const std::string plain = plainPunctuation(request, "-");
-    const std::string text = forCreation ? withoutDescribedSteps(plain) : plain;
+    const std::string text = plainPunctuation(request, "-");
     static const std::regex directive(
         R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
@@ -6236,7 +6227,15 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
     // A creation candidate must cover the whole destination. For example, if the path after
     // "save input.csv as" cannot be resolved, never take input.csv as a new file.
     static const std::regex endOfList(R"([`'"]?\s*[.!]?\s*)");
+    // Continue after a named file or a simple output like "save the totals to a.csv".
+    // Free prose before the destination can introduce pasted text, even in
+    // "save this as a.md". Keep that destination and stop there.
+    static const std::regex simpleTarget(
+        R"(^\w+\s+(?:(?:it|[`'"]?[\w.~/\\-]+\.\w+[`'"]?|(?:(?:a|the)\s+)?(?:summary|report|results?|totals?))\s+)?)"
+        R"((?:to|into|as|in)\s+[`'"]?$)", std::regex::icase);
+    // Return whether another clause may supply a destination.
     const auto scan = [&](const std::string& clause) {
+        bool resolved = false;
         for (const std::regex* re : {&toTarget, &made, &direct}) {
             if (re == &direct && !forCreation) continue;
             for (std::sregex_iterator it(clause.begin(), clause.end(), *re), end; it != end; ++it) {
@@ -6247,27 +6246,35 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
                     const std::string file = match[1].str();
                     const auto after = match[1].second;
                     if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
+                    // A reminder needs a named target, even if the folder after it is unresolved.
+                    if (use == OutputUse::Reminder) return false;
                     if (!forCreation) break;
                     if (std::regex_search(after, clause.cend(), match, next, std::regex_constants::match_continuous))
                         continue;
-                    if (!std::regex_match(after, clause.cend(), endOfList)) out.resize(before);
+                    if (std::regex_match(after, clause.cend(), endOfList)) {
+                        if (re == &toTarget && !std::regex_match((*it)[0].first, (*it)[1].first, simpleTarget))
+                            return false;
+                        resolved = true;
+                    } else {
+                        out.resize(before);
+                    }
                     break;
                 }
             }
         }
+        return resolved;
     };
     if (!forCreation) {
         scan(text);
     } else {
         static const std::regex conjunction(
-            R"(\b(?:and|then|also)\s+(?=(?:please\s+)?(?:write|create|make|produce|generate|save|export)\b))",
+            R"(\b(?:and(?:\s+then)?|then|also)\s+(?=(?:please\s+)?(?:write|create|make|produce|generate|save|export)\b))",
             std::regex::icase);
         for (const auto& sentence : outputInstructions(text)) {
             for (std::sregex_token_iterator part(sentence.begin(), sentence.end(), conjunction, -1), end;
                  part != end; ++part) {
-                const auto before = out.size();
-                scan(part->str());
-                if (out.size() == before) break;  // an unresolved first instruction can qualify the next
+                // "Write a reply about orders.csv" can introduce a message, even with a filename.
+                if (!scan(part->str())) return out;
             }
         }
     }
@@ -6275,7 +6282,7 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
 }
 
 std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request) {
-    return outputNames(request, false);
+    return outputNames(request, OutputUse::Delivery);
 }
 
 bool GaiaAgent::canSuggestFileWrites() {
@@ -6287,7 +6294,7 @@ bool GaiaAgent::canSuggestFileWrites() {
         std::regex::icase);
     const auto request = plainPunctuation(turnRequest(), "-");
     return request.size() <= 16384u && !std::regex_search(request, forbidden) &&
-           !outputInstructions(withoutDescribedSteps(request)).empty();
+           !outputNames(request, OutputUse::Reminder).empty();
 }
 
 std::vector<std::string> GaiaAgent::pendingOutputFiles() {
@@ -6304,7 +6311,7 @@ std::vector<std::string> GaiaAgent::pendingOutputFiles() {
     const auto root = fs::weakly_canonical(here, ec);
     if (ec || !root.is_absolute()) return {};
     std::vector<std::string> pending;
-    for (const auto& file : outputNames(turnRequest(), true)) {
+    for (const auto& file : outputNames(turnRequest(), OutputUse::Closing)) {
         const auto path = fs::u8path(file);
         if (!text.count(detail::lowerAscii(path.extension().u8string())) || path.has_root_path() ||
             file.find("..") != std::string::npos || file.find('~') != std::string::npos ||

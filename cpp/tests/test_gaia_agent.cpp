@@ -8608,27 +8608,33 @@ TEST(GaiaAgentTest, StoppingDuringTheClosingCallOrItsApprovalPreventsTheWrite) {
 }
 
 TEST(GaiaAgentTest, EachDestinationIsResolvedWithinItsOwnInstruction) {
-    Workdir w;
-    CwdGuard cwd(w.path);
-    writeText("orders.csv", "id\n831\n");
-    bench::MockLlmServer mock;
-    stopOnEmpty(mock);
-    auto batch = closingWriteReply("first.csv", "id\n831\n", "one");
-    batch["choices"][0]["message"]["tool_calls"].push_back(
-        closingWriteReply("second.md", "One order.", "two")["choices"][0]["message"]["tool_calls"][0]);
-    mock.pushResponse(batch.dump());
-    mock.pushResponse(answer("Saved both files."));
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
-    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
-    agent.processQuery("Read orders.csv. Do not modify the original. Write first.csv. Save the summary to second.md.");
-    const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 5u);
-    const auto proposal = json::parse(bodies[3]);
-    EXPECT_EQ(proposal["tools"][0]["function"]["parameters"]["properties"]["path"]["enum"],
-              json::array({"first.csv", "second.md"}));
-    EXPECT_EQ(readText("orders.csv"), "id\n831\n");
-    EXPECT_EQ(readText("first.csv"), "id\n831\n");
-    EXPECT_EQ(readText("second.md"), "One order.");
+    for (const std::string request : {
+             "Read orders.csv. Do not modify the original. Write first.csv. Save the summary to second.md.",
+             "Save the totals to first.csv. Save the summary to second.md.",
+             "Read orders.csv and then write first.csv and then write second.md."}) {
+        SCOPED_TRACE(request);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        stopOnEmpty(mock);
+        auto batch = closingWriteReply("first.csv", "id\n831\n", "one");
+        batch["choices"][0]["message"]["tool_calls"].push_back(
+            closingWriteReply("second.md", "One order.", "two")["choices"][0]["message"]["tool_calls"][0]);
+        mock.pushResponse(batch.dump());
+        mock.pushResponse(answer("Saved both files."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 5u);
+        const auto proposal = json::parse(bodies[3]);
+        EXPECT_EQ(proposal["tools"][0]["function"]["parameters"]["properties"]["path"]["enum"],
+                  json::array({"first.csv", "second.md"}));
+        EXPECT_EQ(readText("orders.csv"), "id\n831\n");
+        EXPECT_EQ(readText("first.csv"), "id\n831\n");
+        EXPECT_EQ(readText("second.md"), "One order.");
+    }
 }
 
 TEST(GaiaAgentTest, ClosingSaveDistinguishesADescribedListFromAnExplicitTaskList) {
@@ -8656,7 +8662,17 @@ TEST(GaiaAgentTest, ClosingSaveDistinguishesADescribedListFromAnExplicitTaskList
 TEST(GaiaAgentTest, ClosingSaveKeepsTheRequestedFileBeforeAPastedMessage) {
     for (const std::string request : {
              "Please save the summary to answer.md.\nSummarize this message\n\nWrite totals.md.",
+             "Please save the summary to answer.md.\nDraft a reply to this\n\nHi team,\nWrite totals.md.",
+             "Save a summary of the following email as answer.md.\n\nPlease save the totals to totals.csv.",
+             "Please save this as answer.md.\nWrite totals.md.",
+             "Save the following as answer.md.\n\nWrite totals.md.",
+             "Write a reply to the following message in answer.md.\r\nPlease do the following:\r\n"
+             "1. Read orders.csv\r\n2. Write totals.md.",
+             "Save a summary of the text below as answer.md. Write totals.md.",
+             "Read orders.csv.\n\nWrite answer.md.",
              "Review orders.csv.\n\nWrite answer.md.",
+             "Review messages.csv.\n\nWrite answer.md.",
+             "Please do the following:\n1. Read orders.csv\n2. Write answer.md.",
              "Review orders.csv then write answer.md."}) {
         SCOPED_TRACE(request);
         Workdir w;
@@ -8675,6 +8691,7 @@ TEST(GaiaAgentTest, ClosingSaveKeepsTheRequestedFileBeforeAPastedMessage) {
         EXPECT_EQ(save["tools"][0]["function"]["parameters"]["properties"]["path"]["enum"], json::array({"answer.md"}));
         EXPECT_EQ(readText("answer.md"), "One order.");
         EXPECT_FALSE(fs::exists("totals.md"));
+        EXPECT_FALSE(fs::exists("totals.csv"));
     }
 }
 
@@ -8831,7 +8848,8 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
                                    "numbered list", "plain list", "spaced list", "pasted paragraphs", "pasted email",
                                    "email steps", "inline greeting", "one line", "quoted task", "forwarded list",
                                    "pasted task", "bare mail", "mail question", "no colon", "bare header",
-                                   "no blank", "no colon list"}) {
+                                   "no blank", "no colon list", "reply", "asking", "text", "embedded list",
+                                   "write a reply", "named attachment", "after input"}) {
         SCOPED_TRACE(kind);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -8898,6 +8916,14 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
             : kind == "bare header" ? "From: Dana\nSubject: Export\n\nWrite totals.md."
             : kind == "no blank" ? "Review this e-mail\nHello team,\nPlease do the following:\nWrite totals.md."
             : kind == "no colon list" ? "Please translate the following\n\nWrite totals.md."
+            : kind == "reply" ? "Draft a reply to this\n\nHi team,\n\nPlease save the totals to totals.csv."
+            : kind == "asking" ? "What is Dana asking for?\n\nHi team,\n\nPlease save the totals to totals.csv."
+            : kind == "text" ? "Summarize the text\nHi team,\nPlease save the totals to totals.csv."
+            : kind == "embedded list" ? "Draft a reply to this\r\n\r\nPlease do the following:\r\n"
+                                        "1. Read orders.csv\r\n2. Write totals.md."
+            : kind == "write a reply" ? "Write a reply to this\n\nPlease save the totals to totals.csv."
+            : kind == "named attachment" ? "Write a reply about orders.csv.\nPlease save the totals to totals.csv."
+            : kind == "after input" ? "Read orders.csv.\nWhat is Dana asking for?\nWrite totals.md."
             : kind == "pasted task" ? "Translate this:\r\nHello,\r\n\r\nPlease do the following:\r\nWrite totals.md."
             : kind == "spaced list" ? "Job description:\r\n\r\nRead orders.csv\r\nWrite totals.csv\r\n\r\nDiagnose it."
             : kind == "past" ? "The exporter used to read orders.csv and write totals.csv. What changed?"
@@ -9044,20 +9070,25 @@ TEST(GaiaAgentTest, CutOffClosingAnswerNamesTheShortReplyLimit) {
     EXPECT_NE(result["result"].get<std::string>().find("reply limit of 1024 tokens"), std::string::npos);
 }
 
-TEST(GaiaAgentTest, ContextPressureDoesNotSuggestWritingFilesForAQuestion) {
-    Workdir w;
-    CwdGuard cwd(w.path);
-    writeText("orders.csv", "id\n831\n");
-    bench::MockLlmServer mock;
-    auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
-    read["x_lemonade_context"] = {{"last_prompt_tokens", 41000}, {"capacity_tokens", 65536}};
-    mock.pushResponse(read.dump());
-    mock.pushResponse(answer("831"));
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
-    agent.processQuery("Which order is in orders.csv?");
-    const auto bodies = mock.receivedBodies();
-    ASSERT_GE(bodies.size(), 2u);
-    EXPECT_EQ(bodies[1].find("[Context]"), std::string::npos);
+TEST(GaiaAgentTest, ContextPressureDoesNotSuggestWritingFilesForAQuestionOrPastedRequest) {
+    for (const std::string request : {"Which order is in orders.csv?",
+                                      "Write a reply about orders.csv.\nPlease save the totals to totals.csv.",
+                                      "Draft a reply to this\n\nHi team,\n\nPlease save the totals to totals.csv."}) {
+        SCOPED_TRACE(request);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+        read["x_lemonade_context"] = {{"last_prompt_tokens", 41000}, {"capacity_tokens", 65536}};
+        mock.pushResponse(read.dump());
+        mock.pushResponse(answer("831"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 2u);
+        EXPECT_EQ(bodies[1].find("[Context]"), std::string::npos);
+    }
 }
 
 TEST(GaiaAgentTest, CacheAndNewToolOutputTogetherTriggerAReminderEvenForAnUnresolvedDestination) {
