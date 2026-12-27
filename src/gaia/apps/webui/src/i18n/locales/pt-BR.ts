@@ -520,6 +520,7 @@ const messages: Messages = {
     'live.reconnectingStream': 'Conexão perdida. Reconectando (tentativa {attempt} de {max})…',
     'live.waitingStart': 'Aguardando o GAIA começar esta resposta…',
     'live.serverRestarting': 'O servidor de modelos parou. O GAIA está reiniciando-o…',
+    'live.modelReloading': 'O modelo parou de funcionar e está sendo carregado de novo. Depois, a solicitação é enviada mais uma vez; isso pode levar alguns minutos.',
     'live.serverStarting': 'Iniciando o servidor de modelos…',
     'live.fullAccessAuto': 'O acesso total está ativo, então o GAIA não perguntou antes. {action}',
     'live.acceptEditsAuto': 'Aceitar edições está ativo, então o GAIA não perguntou antes. {action}',

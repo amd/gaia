@@ -47,6 +47,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - A failed `gaiacpp` turn now includes `final.provider_error` when an online
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
+- **A request that kills a local model server is sent once more.** `gaiacpp` sends
+  it again at a slightly different length, if nothing of the reply had arrived. It
+  used to end the turn with an error.
 
 ### Fixed
 
