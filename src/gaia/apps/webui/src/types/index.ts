@@ -1033,6 +1033,8 @@ export interface ActiveModel {
     /** Who answers a cloud model, including one GAIA has no provider tab for; null when local. */
     provider_name?: string | null;
     is_default: boolean;
+    /** The active model came from Advanced > Custom model ID, not the picker. */
+    is_custom?: boolean;
     /** Local model on disk; null for a cloud model, one GAIA can't place, or while the server starts. */
     downloaded?: boolean | null;
     /** Where the model runs; null when GAIA can't tell. */
@@ -1210,6 +1212,7 @@ export interface ProviderModelsResponse {
     blocked?: boolean;
     blocked_reason?: string | null;
     memory_gb?: number | null;
+    capacity_gb?: number | null;
     memory_source?: string | null;
     capacity_error?: string | null;
 }

@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -21,6 +22,32 @@ namespace gaia::detail {
 
 const char* pdfPasswordProtectedMessage() {
     return "it is password-protected. Open it in your PDF viewer and save an unlocked copy, then share that. Never guess or try passwords.";
+}
+
+std::string pdfReaderError(const std::string& reader, const ProcessResult& result) {
+    if (result.cancelled) return "reading was cancelled. Try again when you're ready.";
+    if (result.timedOut) {
+        return reader + " timed out after " + std::to_string(kPdfReaderTimeoutMinutes) +
+               " minutes. Split the PDF into smaller files and try again.";
+    }
+    // A password error can follow a long list of warnings.
+    const std::string text = lowerAscii(result.stderr_output);
+    if (text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos) {
+        return pdfPasswordProtectedMessage();
+    }
+    std::ostringstream why;
+    if (result.exitCode < -1) {
+        why << reader << " crashed (exit code 0x" << std::hex << std::uppercase
+            << static_cast<std::uint32_t>(result.exitCode) << ").";
+    } else if (text.find("syntax error") != std::string::npos || text.find("not a readable pdf") != std::string::npos) {
+        return "the PDF looks damaged, so download a fresh copy or export it again.";
+    } else {
+        why << reader << " stopped unexpectedly (exit code " << result.exitCode << ").";
+    }
+    why << " Open the PDF in a viewer and save a new copy, then try again.";
+    // A reader may print private paths or document text. Keep its raw output
+    // out of direct tool replies as well as the attachment summary.
+    return why.str();
 }
 
 namespace {

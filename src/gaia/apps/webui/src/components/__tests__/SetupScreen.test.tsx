@@ -107,7 +107,7 @@ function renderSetup(props: { onClose?: () => void } = {}) {
 
 /** The checks stop on what they found; Continue goes on to the recommendation. */
 const planScreen = () => waitFor(() => {
-    const plan = screen.queryByRole('region', { name: 'Recommended setup' });
+    const plan = screen.queryByRole('region', { name: /^(Recommended setup|Your setup)$/ });
     if (plan) return plan;
     if (screen.queryByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })) {
         const go = screen.queryByRole('button', { name: 'Continue' });
@@ -560,6 +560,18 @@ describe('SetupScreen: the recommendation', () => {
         expect(await planScreen()).toHaveTextContent(`${QWEN.name} is a bigger model that answers better, but it needs about 25.2 GB of memory and this PC has 14.9 GB.`);
     });
 
+    it('uses the same memory budget for the selected model and its larger alternative', async () => {
+        const big = { ...QWEN, fits: false as const, fit_code: 'memory' as const, need_gb: 27.1, capacity_gb: 16, planned: false, selected: false, recommended: false };
+        const small = { ...GEMMA_CHAT, chat_choice: true, capacity_gb: 16, need_gb: 5.9 };
+        mockedApi.getSetupPlan.mockResolvedValue(plan([small, big, EMBED], {
+            capacity_gb: 6.4, chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false },
+        }));
+        await open();
+        const card = await planScreen();
+        expect(card).toHaveTextContent('needs about 25.2 GB of memory and this PC has 6.0 GB');
+        expect(card).not.toHaveTextContent('this PC has 14.9 GB');
+    });
+
     it('says how much memory the pick leaves for other apps', async () => {
         const small = { ...GEMMA_CHAT, chat_choice: true };
         mockedApi.getSetupPlan.mockResolvedValue(plan([small, EMBED], { left_for_apps_gb: 13.1, chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false } }));
@@ -575,6 +587,33 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED], { left_for_apps_gb: 13.1, chat_model: { id: QWEN.id, user_set: true, size_gb: 23.3, downloaded: false } }));
         await open();
         expect(await planScreen()).not.toHaveTextContent('for your other apps');
+    });
+
+    it('offers cloud and asks before running the smallest model on a low-memory PC', async () => {
+        const tiny = { ...GEMMA_CHAT, id: 'Qwen3.5-2B-GGUF', name: 'Qwen3.5 2B', tight: true, need_gb: 4.2, capacity_gb: 7.5 };
+        mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, ram_gb: 12 });
+        mockedApi.getSetupPlan.mockResolvedValue(plan([tiny, EMBED], { capacity_gb: 2.1, left_for_apps_gb: 8.5 }));
+        renderSetup();
+        await screen.findByRole('heading', { name: 'This PC is checked' });
+        expect(await screen.findByRole('region', { name: 'What setup found' })).toHaveTextContent('2.0 GB');
+        clickContinue();
+        await screen.findByRole('heading', { name: 'Your setup' });
+        expect(screen.queryByText('Recommended for this PC')).toBeNull();
+        expect(screen.queryByText(/Picked to fit this PC/)).toBeNull();
+        expect(screen.queryByText(/of memory for your other apps/)).toBeNull();
+        expect(screen.getByText(/Leaves your other apps little memory/)).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: /Run Qwen3.5 2B/ })).toBeChecked();
+        clickStart();
+        expect(await screen.findByRole('button', { name: 'Use it anyway' })).toBeEnabled();
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
+        await toModels();
+        const row = chatRadio(/Qwen3\.5 2B/).closest('li');
+        expect(row).toHaveTextContent('Leaves your other apps little memory');
+        expect(row).not.toHaveTextContent('Recommended for this PC');
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        await toKey();
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
     });
 
     it('warns about a kept model that leaves other apps little memory, instead of calling it a fit', async () => {
@@ -593,6 +632,16 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([noFit, EMBED], { chat_model: { id: GEMMA.id, user_set: true, size_gb: 0, downloaded: true } }));
         await open();
         expect(await planScreen()).toHaveTextContent('Needs about 7.9 GB; this PC has 4.0 GB. It may be very slow or fail to load.');
+    });
+
+    it('uses memory left for models in the plan and the confirmation', async () => {
+        const noFit = { ...GEMMA_CHAT, chat_choice: true, fits: false as const, fit_code: 'memory' as const, need_gb: 8.5, capacity_gb: 7.5 };
+        mockedApi.getSetupPlan.mockResolvedValue(plan([noFit, EMBED], { capacity_gb: 2.1, chat_model: { id: GEMMA.id, user_set: true, size_gb: 0, downloaded: true } }));
+        await open();
+        const warning = 'Needs about 7.9 GB; this PC has 2.0 GB.';
+        expect(await planScreen()).toHaveTextContent(warning);
+        await clickStart();
+        expect(await screen.findByRole('alertdialog')).toHaveTextContent(warning);
     });
 
     it("calls no model this PC can't run a bigger model", async () => {
@@ -690,6 +739,41 @@ describe('SetupScreen: first run, local', () => {
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
         clickContinue();
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+
+    it('checks a newly selected search download before saving or starting setup', async () => {
+        const tiny = { ...GEMMA_CHAT, id: 'Qwen3.5-2B-GGUF', name: 'Qwen3.5 2B', need_gb: 5.9, capacity_gb: 9.7 };
+        const skipped = plan([tiny, { ...EMBED, selected: false, skipped: true }], { capacity_gb: 6.4 });
+        const enabled = plan([{ ...tiny, tight: true, need_gb: 6.8 }, EMBED], { capacity_gb: 6.4 });
+        mockedApi.getSetupPlan.mockImplementation(async (_, skipSearch) => skipSearch === false ? enabled : skipped);
+        mockedApi.skipSetupModel.mockResolvedValue(enabled);
+        await open();
+        await toModels();
+        fireEvent.click(screen.getByRole('checkbox', { name: /embeddinggemma/ }));
+        clickContinue();
+        const ask = await screen.findByRole('alertdialog');
+        expect(ask).toHaveTextContent('leaves your other apps little memory');
+        expect(mockedApi.getSetupPlan).toHaveBeenCalledWith(false, false);
+        expect(mockedApi.skipSetupModel).not.toHaveBeenCalled();
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        fireEvent.click(within(ask).getByRole('button', { name: 'Use it anyway' }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+        expect(mockedApi.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, false, false);
+    });
+
+    it('uses the smaller plan when search is unticked and absent', async () => {
+        const tiny = { ...GEMMA_CHAT, id: 'Qwen3.5-2B-GGUF', name: 'Qwen3.5 2B', need_gb: 5.9, capacity_gb: 9.7 };
+        const skipped = plan([tiny, { ...EMBED, selected: false, skipped: true }], { capacity_gb: 6.4 });
+        const enabled = plan([{ ...tiny, tight: true, need_gb: 6.8 }, EMBED], { capacity_gb: 6.4 });
+        mockedApi.getSetupPlan.mockImplementation(async (_, skipSearch) => skipSearch ? skipped : enabled);
+        mockedApi.skipSetupModel.mockResolvedValue(skipped);
+        await open();
+        await toModels();
+        fireEvent.click(screen.getByRole('checkbox', { name: /embeddinggemma/ }));
+        clickContinue();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+        expect(mockedApi.getSetupPlan).toHaveBeenCalledWith(false, true);
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
 
     it('starts with keep-trying ticked and sends it off once the user unticks it', async () => {
