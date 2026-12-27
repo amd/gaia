@@ -53,10 +53,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from gaia import home as home_mod
 from gaia.env import child_env
+from gaia.home import runtime_home as gaia_home
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
+from gaia.this_pc import urlopen
 from gaia.utils.archive import ArchiveError, safe_extract
 from gaia.utils.file_lock import replace_retrying
 from gaia.utils.process_tree import taskkill_exe
@@ -208,6 +209,19 @@ class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
     """lemond quit during start, not over its port: often damaged files."""
 
 
+class FedoraOpenSSL3Missing(EmbeddedLemonadeError):
+    """Reinstalling lemond cannot supply Fedora's missing system libraries."""
+
+    def __init__(self, message: str, *, ostree: bool):
+        self.ostree = ostree
+        tool = "rpm-ostree" if ostree else "dnf"
+        retry = "Restart your PC, then try again." if ostree else "Then try again."
+        super().__init__(
+            f"GAIA needs OpenSSL 3 on Fedora 45. Run `sudo {tool} install openssl3-libs`. "
+            f"{retry}\n{message}"
+        )
+
+
 class _PortTaken(Exception):
     """lemond exited because another program holds the port it was given."""
 
@@ -276,9 +290,7 @@ def answers_liveness(host: str, port: int, timeout: float = 1.0) -> bool:
         True when the route returns lemond's ``{"status": "ok"}``.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout
-        ) as response:
+        with urlopen(f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8")) == {"status": "ok"}
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -463,6 +475,23 @@ _STARTUP_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _STARTUP_WARNING_RE = re.compile(r"\b(?:error|failed|cannot|denied|abort)", re.I)
+# Match the boot marker used for image-based systems in gpu_memory.SystemPaths.
+_OSTREE_BOOTED = Path("/run/ostree-booted")
+
+
+def _missing_fedora_openssl3(message: str) -> bool:
+    if not re.search(
+        r"error while loading shared libraries: lib(?:ssl|crypto)\.so\.3: "
+        r"cannot open shared object file: No such file or directory",
+        message,
+    ):
+        return False
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError as exc:
+        log.warning("Could not identify the Linux distribution: %s", exc)
+        return False
+    return release.get("ID") == "fedora" and release.get("VERSION_ID") == "45"
 
 
 def _startup_output(log_path: Path, offset: int, known: Tuple[str, ...]) -> str:
@@ -551,21 +580,6 @@ def vulkan_workarounds() -> Dict[str, str]:
             )
             return {"GGML_VK_DISABLE_COOPMAT": "1"}
     return {}
-
-
-def gaia_home() -> Path:
-    """Return GAIA's state directory.
-
-    The fallback is :func:`gaia.home.default_gaia_home`, so relocating the
-    default moves this lookup too.
-
-    Returns:
-        ``$GAIA_HOME`` when set, otherwise the shared ``~/.gaia`` default.
-    """
-    override = home_mod.env_path(os.environ.get("GAIA_HOME"))
-    if override:
-        return override.resolve()
-    return home_mod.default_gaia_home()
 
 
 def is_gaias_to_start(embedded: "EmbeddedLemonade") -> bool:
@@ -1101,7 +1115,7 @@ class EmbeddedLemonade:
         log.info("Downloading %s", url)
         request = urllib.request.Request(url, headers={"User-Agent": "GAIA/1.0"})
         try:
-            with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
+            with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
                 total = int(response.headers.get("content-length", 0))
                 done = 0
                 with open(dest, "wb") as handle:
@@ -1406,7 +1420,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -2350,9 +2364,10 @@ class EmbeddedLemonade:
                     taken = False
                 if taken:
                     raise _PortTaken(port)
-                raise EmbeddedLemonadeExitedError(
-                    self._exit_message(process, port, api_key)
-                )
+                message = self._exit_message(process, port, api_key)
+                if _missing_fedora_openssl3(message):
+                    raise FedoraOpenSSL3Missing(message, ostree=_OSTREE_BOOTED.exists())
+                raise EmbeddedLemonadeExitedError(message)
             if self._health(port, api_key) is not None:
                 return
             time.sleep(0.25)
@@ -2589,7 +2604,7 @@ class EmbeddedLemonade:
             request.add_header("Content-Type", "application/json")
         what = name or "its models"
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
             if name and getattr(e, "code", None) == 404:
@@ -2680,7 +2695,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=30) as response:
                 info = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise EmbeddedLemonadeError(

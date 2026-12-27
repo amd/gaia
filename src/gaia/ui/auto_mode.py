@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.agents.base.console import edit_is_inside, edit_target
 from gaia.agents.base.tool_grants import (
     _UNGRANTABLE_TOOLS,
@@ -228,6 +228,9 @@ class AutoReviewer:
         if tool in PATH_TOOLS:
             if self._edits_inside(args):
                 return Verdict(True)
+        saves = args.get(NEW_FILES_ARG)
+        if saves and all(edit_is_inside(f, self._folders) for f in saves):
+            return Verdict(True)
         if tool == WRITE_FILES_PROMPT and not truncated:
             files = args.get("files")
             if isinstance(files, list) and files:

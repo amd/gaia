@@ -145,7 +145,8 @@ struct JsonEventOutputHandler::State {
     ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args,
                             const std::string& riskNote, Agent* agent, const std::function<bool()>& stop) {
         const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
-        const std::string key = offered ? *offered : alwaysOffer(agent ? agent->tools().findTool(tool) : nullptr, args, riskNote);
+        const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
+        const std::string key = offered ? *offered : alwaysOffer(info, args, riskNote);
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
@@ -162,6 +163,11 @@ struct JsonEventOutputHandler::State {
         }
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
         if (!key.empty()) event["always_scope"] = grantLabel(key);
+        // Which connector an MCP tool belongs to, so a card can name it.
+        if (info && info->mcpServer) {
+            event["mcp_server"] = *info->mcpServer;
+            if (info->mcpToolName) event["mcp_tool"] = *info->mcpToolName;
+        }
         if (review) {
             const AutoVerdict verdict = review(tool, args, !riskNote.empty() || !note.empty());
             const bool stopped = stop && stop();

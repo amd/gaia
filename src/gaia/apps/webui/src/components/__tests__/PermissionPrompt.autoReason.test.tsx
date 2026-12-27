@@ -66,6 +66,15 @@ describe('a prompt Auto mode raised', () => {
         expect(screen.queryByTestId('perm-always')).toBeNull();
     });
 
+    it.each([undefined, [], ['   '], ['/one', null]].map((places) => ({ places })))(
+        'offers no answer for the chat when it cannot list every place ($places)',
+        ({ places }) => {
+            show({ alwaysScope: 'these places', toolArgs: { command: 'ls a', _places: places } });
+            const buttons = [...document.querySelectorAll('.perm-card-actions button')].map((b) => b.textContent);
+            expect(buttons).toEqual(['Allow once', 'Deny']);
+        },
+    );
+
     it('says plainly that a check could not run, with what went wrong under Details', () => {
         const raw = 'Error in chat completions (status 500) from the model server at localhost:59331: {"error":"x"}';
         show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: raw });

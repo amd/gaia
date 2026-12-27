@@ -1989,6 +1989,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         bool noPdftotext = r.exitCode == 127;
 #endif
         const char* reader = "pdftotext";
+#ifdef _WIN32
+        const std::string program = pdftotext;
+#else
+        std::string program;
+        if (!noPdftotext && r.exitCode != 0) {
+            program = detail::trim(ProcessRunner::run("command -v pdftotext", 5000).stdout_output);
+        }
+#endif
 #ifdef __APPLE__
         // No poppler on a stock Mac: the system's own PDF reader, one form feed after each page.
         if (noPdftotext) {
@@ -2007,7 +2015,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         }
         if (r.cancelled || r.timedOut || r.exitCode != 0) {
             throw std::runtime_error("Can't read PDF " + fs::u8path(path).filename().u8string() + ": " +
-                                     detail::pdfReaderError(reader, r));
+                                     detail::pdfReaderError(reader, r, program));
         }
         if (r.stdout_output.size() >= kMaxExtractBytes) {
             throw std::runtime_error("PDF " + path + " has more than " +

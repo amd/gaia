@@ -13,6 +13,8 @@ never touched, so approvals and grants still reach the tool that asked.
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from gaia.agents.base.tool_grants import MCP_SCOPE_PREFIX
+
 _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 
 #: gaiacpp's one card for several new files in one folder: ``{folder, files: [{path, content}]}``.
@@ -22,18 +24,16 @@ WRITE_FILES_PROMPT = "write_files"
 PLACES_SCOPE = "these places"
 
 #: What an "always" answer covers when it also opens a place outside the chat's
-#: folders or runs any code of a language. It ends with the chat, so it is never
-#: kept for every chat.
+#: folders, runs any code of a language or uses a skill's tool. It ends with the
+#: chat, so it is never kept for every chat.
 _CHAT_ONLY_SCOPES = (
     "new files in ",
     "reading files in ",
     "bash_execute:chat:",
     "wait_for_condition:chat:",
     PLACES_SCOPE,
+    "run_skill_tool:",
 )
-
-#: The places outside the chat's folders a command's prompt lists, among its arguments.
-PLACES_ARG = "_places"
 
 
 _CHANGES_SCOPE = "changes to files in "
@@ -46,7 +46,7 @@ def is_changes_scope(scope: Optional[str]) -> bool:
 
 def is_chat_only_scope(scope: str) -> bool:
     """Whether *scope* may be allowed for this chat but never for every chat."""
-    return scope.startswith(_CHAT_ONLY_SCOPES)
+    return scope.startswith(_CHAT_ONLY_SCOPES) or scope.startswith(MCP_SCOPE_PREFIX)
 
 
 def changes_label(scope: str) -> str:

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ref, type MessageKey, type Param } from '../i18n/registry';
-import type { Translate } from '../i18n/useT';
+import type { Translate } from '../i18n/translator';
 
 /** Fast and light's note on a shell command it can't check (cpp `shellApprovalNote`). */
 const UNCHECKED = /^GAIA can't check where this command reads or writes: (.+)\. It can reach files outside the folders this chat may use(, and GAIA can't tell whether it goes online)?\.$/s;

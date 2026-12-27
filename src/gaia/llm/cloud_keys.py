@@ -41,6 +41,7 @@ from gaia.llm.local_only import (
 )
 from gaia.llm.providers.fireworks import API_KEY_SECRET_NAME
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -482,6 +483,7 @@ def _request(
             headers=headers,
             timeout=_TIMEOUT,
             allow_redirects=False,
+            proxies=proxies_for(url),
         )
     except requests.RequestException as e:
         raise CloudKeyError(
