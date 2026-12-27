@@ -11681,7 +11681,9 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         parseFailures = 0;
 
         const json& cmd = *parsedCmd;
-        const std::string action = detail::lowerAscii(cmd["action"].get<std::string>());
+        // Step results name the outer tools (browser_tabs); the worker's own actions have no prefix.
+        std::string action = detail::lowerAscii(cmd["action"].get<std::string>());
+        if (action.rfind("browser_", 0) == 0) action.erase(0, 8);
 
         const std::string stepNote =
             (action != "note" && cmd.contains("note") && cmd["note"].is_string())

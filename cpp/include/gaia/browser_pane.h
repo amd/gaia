@@ -153,6 +153,9 @@ public:
     /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
     std::string activeTabSummary() const noexcept;
 
+    /// "" when a tab's title and address may be told to the model (a new tab, or an approved site), else what to say instead.
+    std::string unapprovedTab(const std::string& url) const;
+
     /// Enforce the chat's internet-off policy for a normalized URL.
     void checkInternetPolicy(const std::string& url) const;
 

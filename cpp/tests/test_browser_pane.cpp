@@ -739,9 +739,10 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
     TestAgent agent(cfg, opts);
     agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
 
-    // Active tab appears in turnContext().
-    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: Start Page (https://example.com/start)"),
+    // The tab's site isn't approved yet, so turnContext() names the site and not the page.
+    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: a page on https://example.com that the user hasn't approved"),
               std::string::npos);
+    EXPECT_EQ(agent.turnContext().find("example.com/start"), std::string::npos);
 
     // Confirm callback approves browser_browse once, denies destructive browser_click inside the loop.
     std::vector<std::string> confirmLog;
@@ -3847,11 +3848,11 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
         {"new tab elsewhere", {{"after", {"It opened a new tab (tab-2) on https://shop.example, which the user hasn't approved."}}},
          {}, false, "https://shop.example", true},
         {"stopped from leaving", {{"after", {"The page then tried to go to https://shop.example."}}, {"blockedUrl", "https://shop.example/pay"}},
-         {}, false, "tried to go to", true},
+         {}, false, "call browser_open with the address in blocked_url, which asks", true},
         {"page moved while read", none, {"off_scope", "The page is on https://shop.example, which this call was not approved to read."},
-         false, "a site the user hasn't approved", false},
+         false, "To read it, call browser_snapshot, which asks", false},
         {"redirect while read", none, {"blocked_navigation", "The destination was not approved."},
-         false, "not approved", false},
+         false, "To open that address, call browser_open with it, which asks", false},
         {"input unconfirmed", {{"uncertain", true}}, {}, false, "may have been done", true},
         {"tab closed", none, {"no_such_tab", "That tab is gone."}, false, "That tab is gone.", false},
         {"element gone", none, {"element_not_found", "Gone."}, false, "Gone.", false},
@@ -3970,4 +3971,55 @@ TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {
     rig.actError = "not_actionable";
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 0);
+}
+
+TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly) {
+    const std::string token = "tab-names-tok";
+    const auto tab = [](const char* id, const char* url, const char* title, bool active) {
+        return gaia::json{{"id", id}, {"url", url}, {"title", title}, {"active", active}, {"openedBy", "chat-names"}, {"control", "shared"}};
+    };
+    std::string active = "t2";
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto body = gaia::json::parse(req.body);
+        if (body.value("op", "") == "select") active = body.value("tabId", "");
+        res.set_content(gaia::json({{"activeTabId", active},
+            {"tabs", {tab("t1", "https://example.com/a", "Example", active == "t1"),
+                      tab("t2", "https://bank.example/acct?token=s3cret", "Balance s3cret", active == "t2"),
+                      tab("t3", "https://always.example/", "Always", active == "t3"),
+                      tab("t4", "", "", active == "t4")}}}).dump(), "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serving([&] { bridge.listen_after_bind(); });
+    struct Stop {
+        httplib::Server& s;
+        std::thread& t;
+        ~Stop() { s.stop(); t.join(); }
+    } stop{bridge, serving};
+    const fs::path disc = fs::temp_directory_path() / ("gaia-bp-names-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(disc) << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
+
+    gaia::BrowserPaneSession session("chat-names");
+    session.setOriginGrantCheck([](const std::string& origin) { return origin == "https://always.example"; });
+    session.allowOrigin("https://example.com");
+
+    for (const char* switchTo : {"", "t2"}) {
+        const auto res = session.tabs(switchTo);
+        ASSERT_EQ(res["tabs"].size(), 4u) << res.dump();
+        EXPECT_EQ(res["tabs"][0].value("title", ""), "Example");
+        EXPECT_EQ(res["tabs"][2].value("url", ""), "https://always.example/");
+        EXPECT_EQ(res["tabs"][1].value("id", ""), "t2");
+        EXPECT_NE(res["tabs"][1].value("page", "").find("a page on https://bank.example that"), std::string::npos) << res.dump();
+        EXPECT_EQ(res.dump().find("s3cret"), std::string::npos) << res.dump();
+        EXPECT_EQ(res.dump().find("bank.example/"), std::string::npos) << res.dump();
+    }
+    EXPECT_NE(session.activeTabSummary().find("a page on https://bank.example that"), std::string::npos);
+    EXPECT_EQ(session.activeTabSummary().find("bank.example/"), std::string::npos);
+    session.allowOrigin("https://bank.example");
+    EXPECT_NE(session.activeTabSummary().find("bank.example/acct"), std::string::npos);
+
+    std::error_code ec;
+    fs::remove(disc, ec);
 }

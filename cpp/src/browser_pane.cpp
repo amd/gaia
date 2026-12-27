@@ -935,6 +935,7 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
 
     json out;
     bool approvalNeeded = reply.contains("blockedUrl");
+    if (approvalNeeded) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
     if (reply.contains("dialog") && reply["dialog"].is_object()) {
         const json& box = reply["dialog"];
         const std::string words = box.value("message", "");
@@ -948,8 +949,12 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
             approvalNeeded = approvalNeeded || e.code() == "off_scope" || e.code() == "blocked_navigation";
             if (e.code() != "off_scope") {
                 next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+                if (e.code() == "blocked_navigation") {
+                    next += " To open that address, call browser_open with it, which asks the user first.";
+                }
             } else if (next.find(" The page is now on ") == std::string::npos) {
-                next += " The page is now on a site the user hasn't approved, so nothing on it was read.";
+                next += " The page is now on a site the user hasn't approved, so nothing on it was read. To read it, call "
+                        "browser_snapshot, which asks the user first.";
             }
         } catch (const std::exception& e) {
             next += std::string(" GAIA could not read the page afterwards: ") + e.what();
@@ -1629,15 +1634,45 @@ json BrowserPaneSession::back() {
     return readAfterStep(reply, "GAIA went back a page.");
 }
 
+std::string BrowserPaneSession::unapprovedTab(const std::string& url) const {
+    const std::string at = detail::trimAllSpace(url);
+    if (at.empty() || detail::lowerAscii(at) == "about:blank") return "";
+    const std::string origin = browserOriginOf(at);
+    std::function<bool(const std::string&)> always;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        always = isOriginAlwaysAllowed_;
+    }
+    if (!origin.empty() && (isOriginAllowed(origin) || (always && always(origin)))) return "";
+    return "a page on " + (origin.empty() ? std::string("a site") : origin) +
+           " that the user hasn't approved; browser_snapshot on it asks the user first";
+}
+
 json BrowserPaneSession::tabs(const std::string& switchTo) {
     const std::string sid = requireSessionId();
     json req = {{"sessionId", sid}, {"op", switchTo.empty() ? "list" : "select"}};
     if (!switchTo.empty()) req["tabId"] = switchTo;
     json reply = postBridge("tabs", req);
+    json tabs = json::array();
+    if (reply.contains("tabs") && reply["tabs"].is_array()) {
+        for (const auto& t : reply["tabs"]) {
+            if (!t.is_object()) continue;
+            const std::string page = unapprovedTab(t.contains("url") && t["url"].is_string() ? t["url"].get<std::string>() : "");
+            if (page.empty()) {
+                tabs.push_back(t);
+                continue;
+            }
+            json named = {{"page", page}};
+            for (const char* key : {"id", "active", "openedBy", "control"}) {
+                if (t.contains(key)) named[key] = t[key];
+            }
+            tabs.push_back(std::move(named));
+        }
+    }
     return {
         {"status", "ok"},
         {"active_tab_id", reply.contains("activeTabId") ? reply["activeTabId"] : json(nullptr)},
-        {"tabs", reply.contains("tabs") ? reply["tabs"] : json::array()},
+        {"tabs", std::move(tabs)},
     };
 }
 
@@ -2057,6 +2092,7 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
             if (url.empty() || detail::lowerAscii(url) == "about:blank") {
                 return "blank (new tab — no page loaded yet)";
             }
+            if (const std::string page = unapprovedTab(url); !page.empty()) return page;
             const std::string title =
                 t.contains("title") && t["title"].is_string() ? detail::trimAllSpace(t["title"].get<std::string>()) : "";
             return title.empty() ? url : (title + " (" + url + ")");

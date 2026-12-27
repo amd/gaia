@@ -42,6 +42,10 @@ async function run() {
   }
 }
 
+const DONE = "This step is done; don't do it again.";
+const UNCONFIRMED =
+  "This step was sent but not confirmed, so it may have been done. Don't do it again unless the page shows it wasn't.";
+
 let result;
 const ran = () => (result ||= run());
 
@@ -50,12 +54,18 @@ test("a step the page got is reported as done, whatever the page does next", asy
   for (const [name, { orders, said, url }] of Object.entries(acted)) {
     assert.equal(orders, 1, `${name}: ordered ${orders} times. ${said}`);
     // Late leaves only once GAIA has read the page, so there is nothing to tell.
-    if (name !== "Late") assert.match(said, /don't do it again/, name);
+    if (name !== "Late") {
+      const outcomes = [DONE];
+      // A page that closes at once can take the click's receipt with it.
+      if (name === "Close") outcomes.push(UNCONFIRMED);
+      assert.ok(outcomes.some((text) => said.includes(text)), `${name}: ${said}`);
+    }
     assert.doesNotMatch(said, /Tool execution failed|Nothing was done|secret/, name);
     if (name === "Popup" || name === "Leave") {
       assert.match(said, new RegExp(`127\\.0\\.0\\.1:${strangerPort}, which the user hasn't approved`), name);
       assert.equal(url, `http://127.0.0.1:${shopPort}/?${name}`, "GAIA stays on its page");
     }
+    if (name === "Leave") assert.match(said, /call browser_open with the address in blocked_url, which asks the user first/);
   }
 });
 
@@ -81,5 +91,7 @@ test("the result says how to read the tab a click opened, and that works", async
   const { acted, followed, strangerPort } = await ran();
   assert.doesNotMatch(acted.Popup.said, /order-41|secret/, "only the site is named");
   assert.deepEqual(followed.asked, [`Read http://127.0.0.1:${strangerPort} in GAIA Browser`]);
+  assert.match(followed.said[0], new RegExp(`a page on http://127\\.0\\.0\\.1:${strangerPort} that the user hasn't approved`));
+  assert.doesNotMatch(followed.said[0], /order-41|secret/, "listing the tabs names only the site");
   assert.match(followed.said.at(-1), /secret words for \/order-41/);
 });
