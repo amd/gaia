@@ -876,7 +876,11 @@ def test_install_reports_a_missing_hub_file(
     else:
         assert result["error_type"] == "SkillNotFoundError"
     if surface == "agent_ui":
-        assert "Hub" in message and "connection" in message
+        assert "connection" in message and "try again" in message
+        if missing == "instructions":
+            assert "instructions" in message and "another published version" in message
+        else:
+            assert "skill name" in message
         assert "gaia skill" not in message and "list_skills" not in message
         assert hub.store.BASE_URL not in message
     else:
@@ -1237,7 +1241,9 @@ def test_capture_refuses_what_the_configured_hub_publishes(
         assert "signature" in result["error"]
         assert "list_skills" not in result["error"]
         if surface == "agent_ui":
-            assert "Hub" in result["error"] and "gaia skill" not in result["error"]
+            assert "published skill" in result["error"]
+            assert "install" in result["error"] and "gaia skill" not in result["error"]
+            assert hub.store.BASE_URL not in result["error"]
     if surface == "cli":
         assert pasted["error"] == published_on_hub_message("hub-notes")
         assert "gaia skill search" in generic["error"]
@@ -1422,14 +1428,19 @@ def test_search_skill_hub_fails_loudly_when_the_hub_is_unreachable(
     assert captured["error_type"] == "SkillCaptureError"
     assert not (session.library.user / "offline-notes").exists()
     if surface == "agent_ui":
+        assert "list of published skills" in result["error"]
+        assert "offline copy" in result["error"]
+        assert "published" in captured["error"] and "signature" in captured["error"]
         for failure in (result, captured):
             message = failure["error"]
-            assert "catalog" in message and "connection" in message
+            assert "connection" in message and "try again" in message
             assert "gaia skill" not in message and "GAIA_HUB_URL" not in message
             assert "list_skills" not in message
     else:
         assert "GAIA_HUB_URL" in result["error"]
-        assert "gaia skill install" in captured["error"]
+        assert "GAIA_HUB_URL" in captured["error"]
+        assert "signature check at install" in captured["error"]
+        assert "Reconnect and retry" in captured["error"]
 
 
 class TestTheListViewNeverLosesASkill:
