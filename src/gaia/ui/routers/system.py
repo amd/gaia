@@ -1681,6 +1681,94 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
     }
 
 
+def _apply_network_policy(db: ChatDatabase, policy: str) -> Dict[str, Any]:
+    """Keep the policy, its cleanup and the resulting pick together in one worker."""
+    from gaia.llm import local_only
+
+    from .providers import model_choice_lock
+
+    with model_choice_lock:
+        try:
+            result = local_only.apply_policy(policy)
+        except (ValueError, OSError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
+            notice = _pick_local_under_local_only(db)
+            if notice:
+                result["notices"].append(notice)
+                result["warnings"].append(notice["reason"])
+        return result
+
+
+def _set_custom_model(db: ChatDatabase, model: str, expected: Optional[str]) -> None:
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    from ..database import resolved_default_model
+    from .providers import (
+        PICKED_MODEL_SETTING,
+        ProviderError,
+        _active_view,
+        _save_pick,
+        clear_restore_notice,
+        custom_model_override,
+        model_after_clearing_custom,
+        model_choice_lock,
+        refuse_blocked_cloud_model,
+    )
+
+    with model_choice_lock:
+        if expected is not None and custom_model_override(db) != expected:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "status": "custom_model_changed",
+                    "message": "The custom model ID has changed. Nothing was cleared.",
+                },
+            )
+        value = model.strip() or None
+        clearing = value is None
+        if value:
+            refuse_blocked_cloud_model(value)
+            logger.info("Custom model override set: %s", value)
+        else:
+            # Back to the model chosen under Model, as the field says.
+            value = model_after_clearing_custom(db)
+        # last_model is what the flagship sidecar warms and the next start restores;
+        # a model saved here also moves the run mode, as a pick under Model does.
+        try:
+            # A manual clear can keep a cloud-only user's current model. A
+            # failed turn must not keep that ID through a pick or the default.
+            if expected is not None and (value or resolved_default_model()) == expected:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "status": "custom_model_needs_pick",
+                        "message": "Choose another model first. Clearing this ID would keep the same model.",
+                    },
+                )
+            if value:
+                _save_pick(value, _active_view(db)["model"])
+            else:
+                GaiaConfig.save_keys({"last_model": None, "last_provider": None})
+        except (GaiaConfigError, ProviderError) as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"The custom model was not saved: {e} Then save it again.",
+            ) from e
+        previous = (db.get_setting("custom_model") or "").strip() or None
+        changed = (value is None) != (previous is None) or (
+            value is not None and not _model_ids_match(value, previous)
+        )
+        if clearing and value:
+            db.set_setting(PICKED_MODEL_SETTING, value)
+        db.set_setting("custom_model", value)
+        if clearing:
+            logger.info("Custom model override cleared; running %s", value or "default")
+        clear_restore_notice()
+        if changed:
+            _load_newly_selected_model(db)
+
+
 @router.put("/api/settings", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
@@ -1696,6 +1784,8 @@ async def update_settings(
     Pydantic *can* distinguish an explicit ``null`` from an unset field
     via ``model_fields_set``; we don't lean on that distinction here so
     clients have a single, simple rule (omit to keep, ``""`` to clear).
+    A clear with ``expected_custom_model`` must be the only change. It returns
+    409 if the override changed or clearing it would keep the same failed ID.
 
     Setting ``agent_mode`` controls background behaviour:
     'manual' | 'goal_driven' (default). 'autonomous' is rejected until its
@@ -1703,48 +1793,9 @@ async def update_settings(
     'goal_driven'.
     """
     if request.custom_model is not None:
-        value = request.custom_model.strip() if request.custom_model else None
-        from gaia.config import GaiaConfig, GaiaConfigError
-
-        from .providers import (
-            PICKED_MODEL_SETTING,
-            ProviderError,
-            _active_view,
-            _save_pick,
-            clear_restore_notice,
-            model_after_clearing_custom,
-            refuse_blocked_cloud_model,
+        await run_in_threadpool(
+            _set_custom_model, db, request.custom_model, request.expected_custom_model
         )
-
-        if value:
-            refuse_blocked_cloud_model(value)
-            logger.info("Custom model override set: %s", value)
-        else:
-            # Back to the model chosen under Model, as the field says.
-            value = model_after_clearing_custom(db)
-            logger.info("Custom model override cleared; running %s", value or "default")
-            if value:
-                db.set_setting(PICKED_MODEL_SETTING, value)
-        # last_model is what the flagship sidecar warms and the next start restores;
-        # a model saved here also moves the run mode, as a pick under Model does.
-        try:
-            if value:
-                _save_pick(value, _active_view(db)["model"])
-            else:
-                GaiaConfig.save_keys({"last_model": None, "last_provider": None})
-        except (GaiaConfigError, ProviderError) as e:
-            raise HTTPException(
-                status_code=500,
-                detail=f"The custom model was not saved: {e} Then save it again.",
-            ) from e
-        previous = (db.get_setting("custom_model") or "").strip() or None
-        changed = (value is None) != (previous is None) or (
-            value is not None and not _model_ids_match(value, previous)
-        )
-        db.set_setting("custom_model", value)
-        clear_restore_notice()
-        if changed:
-            _load_newly_selected_model(db)
 
     if "agent_mode" in request.model_fields_set and request.agent_mode is not None:
         mode = request.agent_mode.strip()
@@ -1834,21 +1885,11 @@ async def update_settings(
         and request.network_policy is not None
     ):
         security.require_local_pc(http_request)
-        from gaia.llm import local_only
-
-        try:
-            result = await run_in_threadpool(
-                local_only.apply_policy, request.network_policy
-            )
-        except (ValueError, OSError) as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+        result = await run_in_threadpool(
+            _apply_network_policy, db, request.network_policy
+        )
         policy_warnings = result["warnings"]
         policy_notices = result["notices"]
-        if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
-            notice = _pick_local_under_local_only(db)
-            if notice:
-                policy_notices.append(notice)
-                policy_warnings.append(notice["reason"])
         logger.info("Network policy set: %s", result["policy"].value)
 
     from .providers import custom_model_override

@@ -3438,9 +3438,45 @@ TEST(AgentStreaming, ARequestWhoseReplyFailedIsNotLeftOpenForTheNextTurn) {
     const json messages = json::parse(mock.receivedBodies()[1])["messages"];
     ASSERT_EQ(rolesOf(messages), (std::vector<std::string>{"system", "user", "assistant", "user"})) << messages.dump(2);
     const std::string note = messages[2]["content"];
-    EXPECT_NE(note.find("This reply failed before it finished"), std::string::npos) << note;
+    EXPECT_EQ(note.rfind("Once upon\n\n(This reply was cut off here", 0), 0u) << "the user still reads that text: " << note;
     EXPECT_NE(note.find("unless they ask again"), std::string::npos) << note;
-    EXPECT_EQ(note.find("Once upon"), std::string::npos) << "none of the failed reply is kept as an answer";
+}
+
+TEST(AgentStreaming, ACutOffRepliesTextReachesTheNextRequestOnceEvenWhenRetried) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string cut = "data: " + delta({{"content", "The ferry Maren"}}).dump() + "\n\n";
+    mock.pushDroppedSseStream(cut);
+    mock.pushSseStream(sse({delta({{"content", "The whole story."}}, "stop")}));
+    mock.pushSseStream(sse({delta({{"content", "A ferry."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a story.")["status"], "error");
+    EXPECT_EQ(agent.processQuery("Write a story.")["result"], "The whole story.");
+    EXPECT_EQ(agent.processQuery("What was it about?")["result"], "A ferry.");
+    for (const size_t request : {1u, 2u}) {
+        const std::string sent = json::parse(mock.receivedBodies()[request])["messages"].dump();
+        const size_t at = sent.find("The ferry Maren");
+        ASSERT_NE(at, std::string::npos) << "request " << request << ": " << sent;
+        EXPECT_EQ(sent.find("The ferry Maren", at + 1), std::string::npos) << "request " << request << ": " << sent;
+    }
+}
+
+TEST(AgentStreaming, AReplyThatFailedBeforeAnyTextLeavesOnlyTheNote) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n");
+    mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81");
+    const std::string note = json::parse(mock.receivedBodies()[1])["messages"][2]["content"];
+    EXPECT_EQ(note.rfind("(This reply failed before it finished", 0), 0u) << note;
 }
 
 TEST(AgentResilience, ALoopWarningIsEarnedAgainAfterADifferentCallSucceeds) {
@@ -4674,6 +4710,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("If an optional broad run uses the full timeout, do not repeat it"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("if the answer format permits"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("say the full suite did not finish"), std::string::npos) << ask;
+            EXPECT_EQ(ask.find("run the whole suite once more"), std::string::npos) << ask;
             EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
             // DeepSWE pest: the model tested the two packages it changed and broke a third.
             EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
@@ -5233,6 +5273,23 @@ TEST(AgentHeadlessChecks, BlankOptionalTimeoutsCannotOutliveTheTurn) {
             EXPECT_NE(record.name, "call_tool");
             EXPECT_EQ(record.args, agent.argsOf.at(record.name));
         }
+    }
+}
+
+TEST(AgentHeadlessChecks, NonpositiveShellTimeoutsUseTheDefaultWithinTheTurn) {
+    for (int timeout : {0, -1}) {
+        bench::MockLlmServer mock;
+        const json args = {{"command", "x"}, {"timeout_ms", timeout}};
+        mock.pushResponse(call("c1", "bash_execute", args.dump()));
+        mock.pushResponse(answerReply("Ran."));
+        auto cfg = cfgFor(mock);
+        cfg.timeLimitSec = 100;
+        TimedAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("Run it.");
+        const auto effective = agent.argsOf.at("bash_execute").at("timeout_ms").get<int>();
+        EXPECT_GT(effective, 0);
+        EXPECT_LE(effective, 70000);
     }
 }
 

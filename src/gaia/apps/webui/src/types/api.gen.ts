@@ -472,6 +472,7 @@ export interface ActiveModelResponse {
   downloaded: boolean | null;
   inference_description?: string | null;
   inference_remote?: boolean | null;
+  is_custom?: boolean;
   is_default: boolean;
   label: string | null;
   lost: LostModel | null;
@@ -2384,6 +2385,9 @@ export interface InstallRequest {
   version?: string | null;
 }
 export interface InternetRequest {
+  /**
+   * False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   on: boolean;
 }
 /**
@@ -3856,12 +3860,21 @@ export interface SessionDetachResponse {
   [k: string]: unknown | undefined;
 }
 /**
- * The folders this chat may touch and whether it may use the internet.
+ * This chat's folder permissions and Internet filter settings.
  */
 export interface SessionEnvironment {
+  /**
+   * Whether GAIA enforces this chat's folder scope.
+   */
   enforced: boolean;
   folders: ScopeEntry[];
+  /**
+   * Saved switch position. False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   internet: boolean;
+  /**
+   * True when GAIA manages the Internet filter for this chat, even when internet is on. False means the agent uses its own network rules. This flag does not guarantee network isolation.
+   */
   internet_enforced: boolean;
   removed: string[];
   session_id: string;
@@ -3982,7 +3995,7 @@ export interface SettingsUpdateRequest {
    */
   agent_mode?: string | null;
   /**
-   * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.
+   * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to an empty string to clear the override. Null leaves it unchanged.
    */
   custom_model?: string | null;
   /**
@@ -4001,6 +4014,10 @@ export interface SettingsUpdateRequest {
    * Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.
    */
   dynamic_tools?: boolean | null;
+  /**
+   * Only clear the override if this exact custom model ID is still set.
+   */
+  expected_custom_model?: string | null;
   /**
    * Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.
    */

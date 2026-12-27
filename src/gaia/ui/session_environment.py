@@ -675,5 +675,5 @@ def _tell_running_relay(session_id: str, internet_off: bool) -> None:
             ) from exc
         raise RelayedSwitchError(
             f"Internet is on from the next message, but the running agent "
-            f"couldn't be told ({exc}), so this turn stays offline."
+            f"couldn't be told ({exc}), so Internet stays off for this turn."
         ) from exc
