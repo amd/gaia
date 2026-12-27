@@ -806,7 +806,7 @@ def split_for_embedding(text: str, max_chars: int = EMBED_MAX_CHARS) -> List[str
 
 def default_rag_cache_dir() -> str:
     """Absolute default RAG cache directory: ``<GAIA_CONFIG_DIR>/cache/rag``."""
-    return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
+    return str(Path(gaia_config.GAIA_CONFIG_DIR).absolute() / "cache" / "rag")
 
 
 def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
@@ -1179,7 +1179,9 @@ class RAGSDK:
         self._evicted_for_size = False
         self._state_lock = threading.RLock()
 
-        # Create cache directory
+        # Keep the original profile protected if a caller later changes directories.
+        self._config_dir = Path(gaia_config.GAIA_CONFIG_DIR).absolute()
+        self._gaia_home = gaia_config.gaia_home().absolute()
         os.makedirs(self.config.cache_dir, exist_ok=True)
 
         # Initialize chat SDK for LLM responses
@@ -1483,7 +1485,7 @@ class RAGSDK:
         if self._hmac_key is not None:
             return self._hmac_key
 
-        key_dir = gaia_config.gaia_home() / "cache"
+        key_dir = self._gaia_home / "cache"
         key_path = key_dir / "hmac.key"
 
         # Locked so two first-run processes cannot each mint a key and leave
@@ -6031,12 +6033,24 @@ Answer:"""
             ValueError: If ``cache_dir`` resolves to ``$HOME`` or the GAIA home
                 directory, which hold far more than the RAG cache.
         """
-        cache_dir = Path(self.config.cache_dir).expanduser().resolve()
+        # An expanded profile variable can introduce a literal tilde.
+        configured = Path(self.config.cache_dir)
+        cache_dir = configured.resolve()
+        profile = Path(gaia_config.GAIA_CONFIG_DIR)
         protected = {
             Path.home().resolve(),
-            Path(gaia_config.GAIA_CONFIG_DIR).expanduser().resolve(),
+            gaia_config.default_gaia_home().resolve(),
+            gaia_config.gaia_home().resolve(),
+            profile.resolve(),
+            self._config_dir.resolve(),
+            self._gaia_home.resolve(),
+            Path(os.path.expanduser(profile)).resolve(),
         }
-        if cache_dir in protected:
+        # Keep refusing home aliases without using them as deletion targets.
+        if (
+            cache_dir in protected
+            or Path(os.path.expanduser(configured)).resolve() in protected
+        ):
             raise ValueError(
                 f"Refusing to clear RAG cache_dir {cache_dir}: it is your home or "
                 "GAIA home directory, not a dedicated cache. Point "
