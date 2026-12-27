@@ -178,6 +178,39 @@ TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     EXPECT_FALSE(tools.hasTool("start_gaia_fix"));
 }
 
+TEST(EngineeringTools, CategorizesOnlyKnownToolsAndKeepsHealthyTurnsLocal) {
+    ToolRegistry tools;
+    EngineeringObserver observe;
+    std::string model = "fireworks.deepseek-v4p1-flash-1214";
+    std::vector<json> received;
+    auto clear = registerEngineeringTools(tools, [&] { return model; },
+        [&](const std::string& method, const json& params) {
+            EXPECT_EQ(method, "observe");
+            received.push_back(params);
+            return json::object();
+        }, &observe);
+    ASSERT_TRUE(observe);
+    EngineeringTurn turn;
+    turn.record("private-tool-label", false, 80, true);
+    turn.record("list_inbox", true, 2, false);
+    observe(turn);
+    EXPECT_TRUE(received.empty());
+    EXPECT_EQ(turn.latest, "inbox/feedback");
+    turn.record("read_email", false, 1, true);
+    EXPECT_EQ(turn.latest, "mail-read/timeout");
+    turn.record("read_email", false, 2, false);
+    turn.record("file_search", true, 31, false);
+    turn.record("load_skill", false, 2, false);
+    observe(turn);
+    ASSERT_EQ(received.size(), 1u);
+    EXPECT_EQ(received[0].size(), 2u);
+    EXPECT_EQ(received[0]["codes"], json::array({"files/slow","mail-read/repeated","skills/failed"}));
+    model = "local";
+    observe(turn);
+    EXPECT_EQ(received.size(), 1u);
+    clear();
+}
+
 TEST(EngineeringTools, RepairReadsSourceOnlyAndReturnsRelativePaths) {
     EXPECT_TRUE(repairFileRequest("file_read", {{"path", "src/gaia/example.py"}}));
     EXPECT_TRUE(repairFileRequest("file_search", {{"path", "."}, {"pattern", "**/*.md"}}));

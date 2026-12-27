@@ -4,6 +4,7 @@
 #pragma once
 
 #include <gaia/tool_registry.h>
+#include <map>
 
 namespace gaia {
 
@@ -11,7 +12,14 @@ bool developerModel(std::string model);
 bool repairFileRequest(const std::string& tool, const json& args);
 void makeRepairPathsRelative(json& result, const std::string& root);
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);
+// Reduces a turn to fixed categories in process. No tool inputs or outputs cross this boundary.
+struct EngineeringTurn {
+    void record(const std::string& tool, bool ok, double elapsed, bool timeout);
+    std::map<std::string, std::string> failures;
+    std::string latest;
+};
+using EngineeringObserver = std::function<void(const EngineeringTurn&)>;
 using EngineeringRequest = std::function<json(const std::string&, const json&)>;
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
-                              EngineeringRequest request = {});
+                              EngineeringRequest request = {}, EngineeringObserver* observe = nullptr);
 }  // namespace gaia

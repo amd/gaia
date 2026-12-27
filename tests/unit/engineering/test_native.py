@@ -15,6 +15,7 @@ from gaia.engineering import native
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_ENGINEERING_HOME", str(tmp_path / "jobs"))
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     return native.EngineeringHost()
 
 
@@ -54,25 +55,37 @@ def test_revision_and_coding_app_are_from_the_store(host):
 
 
 def test_background_fix_keeps_approved_coder_and_reports_failures(host, monkeypatch):
-    monkeypatch.setattr(native.coder, "running_checkout", lambda: None)
     monkeypatch.setattr(
         native.coder, "coder_command", lambda *args: ([], "approved-model")
     )
 
-    def fail(problem, coder, model):
-        assert (problem, coder, model) == ("fix this", "gaia", "approved-model")
-        raise RuntimeError("coder unavailable")
+    calls = []
+
+    def fail(problem, coder, model, **kwargs):
+        calls.append((problem, coder, model))
+        raise RuntimeError("private-user entered a personal code")
 
     monkeypatch.setattr(native.coder, "start_fix", fail)
     action = "start_gaia_fix"
-    shown = host.prepare(action, dict(problem="fix this", coder="gaia"))
+    shown = host.prepare(
+        action,
+        dict(problem="fix this for private-user", coder="gaia"),
+        previous="inbox/failed",
+    )
+    assert "private-user" not in str(shown)
+    assert shown["finding"] == "inbox/failed"
     result = host.execute(action, shown)
     deadline = time.monotonic() + 3
     while result["status"] == "running" and time.monotonic() < deadline:
         time.sleep(0.01)
         result = host.execute("gaia_fix_status", dict(fix_id=result["fix_id"]))
     assert result["status"] == "failed"
-    assert result["error"] == "coder unavailable"
+    assert "prerequisites" in result["error"]
+    assert calls == [(shown["problem"], "gaia", "approved-model")]
+    assert "private-user" not in str(result)
+    assert all(
+        "private-user" not in p.read_text() for p in host.service.root.rglob("*.json")
+    )
 
 
 @pytest.mark.parametrize(

@@ -203,6 +203,10 @@ class _FakeACL:
     def AddAccessAllowedAce(self, revision, mask, sid):
         self.aces.append({"revision": revision, "mask": mask, "sid": sid})
 
+    def AddAccessAllowedAceEx(self, revision, flags, mask, sid):
+        self.AddAccessAllowedAce(revision, mask, sid)
+        self.aces[-1]["flags"] = flags
+
     def GetAceCount(self):
         return len(self.aces)
 
@@ -229,6 +233,8 @@ def _install_fake_pywin32(monkeypatch, *, readback_sids=(USER_SID,), null_dacl=F
     win32api.GetCurrentProcess = lambda: "FAKE-PROCESS-HANDLE"
 
     win32security = type(sys)("win32security")
+    win32security.OBJECT_INHERIT_ACE = 1
+    win32security.CONTAINER_INHERIT_ACE = 2
     win32security.ACL = _FakeACL
     win32security.ACL_REVISION = 2
     win32security.SE_FILE_OBJECT = 1
@@ -270,6 +276,7 @@ def test_private_directory_locks_down_windows_acl(tmp_path, monkeypatch, fake_os
     private_directory(target)
 
     assert len(calls["set"]) == 1
+    assert calls["set"][0]["dacl"].aces[0]["flags"] == 3
     flags = calls["set"][0]["flags"]
     assert flags & 0x00000004, "DACL_SECURITY_INFORMATION must be set"
     assert flags & 0x80000000, (

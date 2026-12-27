@@ -70,8 +70,31 @@ bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
     return changed;
 }
 
+void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, bool timeout) {
+    static const std::map<std::string, std::string> areas = {
+        {"list_inbox", "inbox"}, {"list_waiting_on_you", "inbox"}, {"check_mailbox_access", "inbox"},
+        {"search_email", "mail-search"}, {"read_email", "mail-read"}, {"get_thread", "mail-read"},
+        {"load_skill", "skills"}, {"run_skill_tool", "skills"}, {"list_skills", "skills"},
+        {"file_read", "files"}, {"file_search", "files"}, {"file_edit", "files"}, {"file_write", "files"},
+        {"query_documents", "documents"}, {"summarize_document", "documents"}, {"index_document", "documents"}
+    };
+    const auto found = areas.find(tool);
+    if (found == areas.end()) return;
+    const auto& area = found->second;
+    if (latest.empty()) latest = area + "/feedback";
+    if (ok && elapsed < 30.0) return;
+    auto& symptom = failures[area];
+    if (!ok) {
+        if (!symptom.empty() && symptom != "slow") symptom = "repeated";
+        else symptom = timeout ? "timeout" : "failed";
+    } else if (symptom.empty()) {
+        symptom = "slow";
+    }
+    latest = area + "/" + symptom;
+}
+
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
-                              EngineeringRequest request) {
+                              EngineeringRequest request, EngineeringObserver* observe) {
     const bool enabledForModel = developerModel(currentModel());
     std::function<void()> clear;
     if (!request) {
@@ -80,6 +103,21 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
         auto host = std::make_shared<PythonService>(python, "gaia.engineering.native");
         request = [host](const std::string& method, const json& params) { return host->request(method, params); };
         clear = [host] { host->clear(); };
+    }
+    auto latest = std::make_shared<std::string>();
+    if (observe) {
+        *observe = [currentModel, request, latest](const EngineeringTurn& turn) {
+            const auto model = currentModel();
+            if (!developerModel(model)) {
+                latest->clear();
+                return;
+            }
+            *latest = turn.latest;
+            if (turn.failures.empty()) return;  // No I/O on successful, responsive turns.
+            json codes = json::array();
+            for (const auto& [area, symptom] : turn.failures) codes.push_back(area + "/" + symptom);
+            request("observe", {{"model", model}, {"codes", codes}});
+        };
     }
     auto add = [&](const std::string& name, const std::string& help, std::vector<ToolParameter> params, bool ask = true) {
         ToolInfo tool;
@@ -90,10 +128,12 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
         tool.atomic = true;
         tool.policy = ask ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
-        auto call = [currentModel, name, request](const std::string& method, const json& args) {
+        auto call = [currentModel, name, request, latest](const std::string& method, const json& args) {
             const auto model = currentModel();
             if (!developerModel(model)) throw std::runtime_error("Developer mode requires DeepSeek on Fireworks in an interactive chat");
-            return request(method, {{"name", name}, {"model", model}, {"args", args}});
+            json params = {{"name", name}, {"model", model}, {"args", args}};
+            if (method == "prepare" && name == "start_gaia_fix" && !latest->empty()) params["previous"] = *latest;
+            return request(method, params);
         };
         if (ask) {
             // The host pins the revision, recipient and actual coder before the person decides.
@@ -124,11 +164,14 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
     add("revoke_engineering_context", "Stop future reads. Delivered snapshots cannot be recalled.", {job});
     add("approve_engineering_code", "Ask to allow coding in a GAIA worktree after diagnosis. This does not authorize publication.", {job});
     add("open_engineering_app", "Open the job's coding app without submitting a prompt.", {job});
-    add("start_gaia_fix", "Ask to run a coding agent in a new GAIA worktree. Only the stated problem is sent. Poll gaia_fix_status before reporting completion.",
-        {{"problem", text, true, "What is wrong and the expected behavior."},
+    add("start_gaia_fix", "Ask to fix GAIA in an isolated worktree. The host converts the symptom and prior turn into a synthetic task. Poll gaia_fix_status before reporting completion.",
+        {{"problem", text, true, "Feature and symptom only, such as duplicate inbox results. Never copy personal details or trace content."},
          {"coder", text, false, "Use the saved choice unless the user explicitly asks for gaia or claude-code."}});
     add("gaia_fix_status", "Check fixes started by this chat.",
         {{"fix_id", text, false, "Omit to list this chat's fixes."}}, false);
-    return clear;
+    return [clear, latest] {
+        latest->clear();
+        if (clear) clear();
+    };
 }
 }  // namespace gaia

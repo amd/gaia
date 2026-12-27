@@ -4,11 +4,10 @@
 
 from __future__ import annotations
 
-import threading
-import uuid
-
 from gaia import developer_mode
 from gaia.engineering import coder
+from gaia.engineering.findings import Finding, Findings
+from gaia.engineering.repairs import Repairs
 from gaia.engineering.service import EngineeringService
 from gaia.native_service import run_service, serve_requests
 
@@ -18,11 +17,12 @@ class EngineeringHost:
 
     def __init__(self):
         self.service = EngineeringService(developer_mode=True)
-        self.fixes = {}
+        self.findings = Findings(self.service.root)
+        self.repairs = Repairs(self.service)
+        self.fixes = set()
         self.pending = None
-        self.lock = threading.Lock()
 
-    def prepare(self, name, args):
+    def prepare(self, name, args, previous=None):
         # Build the entire approval from known fields. Ignore any model-supplied
         # disclosure, revision, recipient or grant, even on a repeated call.
         self.pending = None
@@ -34,16 +34,23 @@ class EngineeringHost:
                 "Share this snapshot with the coding app and its configured model provider."
             )
         elif name == "start_gaia_fix":
-            if not args["problem"].strip():
-                raise ValueError("Describe the problem to fix")
+            finding = Finding.feedback(
+                args["problem"], Finding.from_code(previous) if previous else None
+            )
             chosen = args.get("coder") or developer_mode.saved_coder()
-            coder.running_checkout()
             _, model = coder.coder_command(chosen, "", None, coder.DEFAULT_TIME_LIMIT_S)
             shown = dict(
-                problem=args["problem"],
+                finding=finding.code,
+                problem=finding.task(),
                 coder=chosen,
                 model=model,
-                scope="Run this coder in a new GAIA worktree with your permissions. It approves its own tool calls.",
+                scope=(
+                    "Send this synthetic task and public source to Fireworks. Edit files in a new worktree. "
+                    "Review changes separately before publication."
+                    if chosen == coder.GAIA
+                    else "Share this synthetic task with the selected coding CLI. It runs with your permissions. "
+                    "GAIA cannot publish its changes."
+                ),
             )
         elif name in (
             "append_engineering_context",
@@ -80,22 +87,19 @@ class EngineeringHost:
                 return self.service.status(job)
             return {
                 "status": "ready",
-                "message": "Engineering service ready. Source checkout is checked when starting a fix.",
+                "findings": self.findings.list(),
+                "message": "Engineering service ready. Use Developer settings to review a repair.",
             }
         if name == "gaia_fix_status":
             key = args.get("fix_id")
-            with self.lock:
-                if not key:
-                    return {
-                        "status": "ok",
-                        "fixes": [
-                            dict(fix_id=k, status=v["status"], problem=v["problem"])
-                            for k, v in self.fixes.items()
-                        ],
-                    }
-                if key not in self.fixes:
-                    raise ValueError("No such fix in this chat")
-                return dict(self.fixes[key], fix_id=key)
+            if not key:
+                return {
+                    "status": "ok",
+                    "fixes": [self.repairs.get(k) for k in sorted(self.fixes)],
+                }
+            if key not in self.fixes:
+                raise ValueError("No such fix in this chat")
+            return self.repairs.get(key)
         pending, self.pending = self.pending, None
         if pending != (name, args):
             raise PermissionError(
@@ -104,7 +108,11 @@ class EngineeringHost:
         if name == "share_engineering_context":
             return self.service.share(args["backend"], args["summary"], args["context"])
         if name == "start_gaia_fix":
-            return self.start_fix(args)
+            finding = Finding.from_code(args["finding"])
+            self.findings.record([finding])
+            result = self.repairs.start(finding, args["coder"], args["model"])
+            self.fixes.add(result["fix_id"])
+            return result
         job = args["job_id"]
         if name == "approve_engineering_code":
             return self.service.approve_code(job, expected_revision=args["revision"])
@@ -115,31 +123,6 @@ class EngineeringHost:
         if name == "open_engineering_app":
             return self.service.open(job)
         raise ValueError("Unknown engineering action")
-
-    def start_fix(self, args):
-        key = uuid.uuid4().hex[:12]
-        with self.lock:
-            self.fixes[key] = dict(
-                status="running", problem=args["problem"], coder=args["coder"]
-            )
-
-        def work():
-            try:
-                fix = coder.start_fix(
-                    args["problem"], coder=args["coder"], model=args["model"]
-                )
-                result = dict(
-                    fix.as_dict(),
-                    status="finished" if fix.exit_code == 0 else "failed",
-                    summary="\n".join(coder.describe(fix)),
-                )
-            except Exception as exc:  # Report worker failures through gaia_fix_status.
-                result = dict(status="failed", error=str(exc))
-            with self.lock:
-                self.fixes[key].update(result)
-
-        threading.Thread(target=work, daemon=True, name=f"gaia-fix-{key}").start()
-        return dict(status="running", fix_id=key)
 
 
 def serve(reader, writer):
@@ -153,8 +136,17 @@ def serve(reader, writer):
             raise PermissionError("Developer mode requires DeepSeek on Fireworks")
         if host is None:
             host = EngineeringHost()
-        operation = {"prepare": host.prepare, "execute": host.execute}[method]
-        return operation(params["name"], params["args"])
+        if method == "observe":
+            codes = params["codes"]
+            if not isinstance(codes, list) or not 1 <= len(codes) <= 12:
+                raise ValueError("Invalid observation batch")
+            host.findings.record([Finding.from_code(code) for code in codes])
+            return {"recorded": True}
+        if method == "prepare":
+            return host.prepare(params["name"], params["args"], params.get("previous"))
+        if method == "execute":
+            return host.execute(params["name"], params["args"])
+        raise ValueError("Unknown engineering operation")
 
     serve_requests(reader, writer, dispatch)
 

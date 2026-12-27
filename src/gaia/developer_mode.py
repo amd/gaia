@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
 ENV_VAR = "GAIA_DEVELOPER_MODE"
+SAVED_LAUNCH = "GAIA_DEVELOPER_MODE_FROM_SETTINGS"
 CONFIG_KEY = "developer_mode"
 
 #: Lemonade's prefix for a model Fireworks serves.
@@ -92,7 +93,10 @@ def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[bool]:
 def requested(environ: Optional[Mapping[str, str]] = None) -> Tuple[bool, bool]:
     """``(asked for, locked)``; locked means the environment decided it."""
     override = env_override(environ)
-    if override is not None:
+    # Native children need ENV_VAR to register tools. A launch from Settings
+    # must still notice a later opt-out before serving another request.
+    inherited = environ is None and os.environ.get(SAVED_LAUNCH) == "1"
+    if override is not None and not (inherited and override):
         return override, True
     from gaia.config import GaiaConfig
 
@@ -131,12 +135,16 @@ def interpreter() -> Optional[str]:
 
 def launch_env() -> dict[str, str]:
     """Carry the saved switch through to this native session."""
-    if not is_requested():
+    enabled, locked = requested()
+    if not enabled:
         return {}
     python = interpreter()
     if python is None:
         return {}
-    return {ENV_VAR: "1", "GAIA_ENGINEERING_PYTHON": python}
+    env = {ENV_VAR: "1", "GAIA_ENGINEERING_PYTHON": python}
+    if not locked:
+        env[SAVED_LAUNCH] = "1"
+    return env
 
 
 def check_coder(name: object) -> str:

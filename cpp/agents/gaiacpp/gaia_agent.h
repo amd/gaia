@@ -987,6 +987,7 @@ private:
     std::function<bool()> goalRunCheck_;
     std::function<void()> clearScratchpad_;
     std::function<void()> clearEngineering_;
+    std::function<void(const struct EngineeringTurn&)> observeEngineering_;
     std::function<void()> clearBrowser_;
     MailTools mail_;
     std::function<void()> clearSkillPackages_;

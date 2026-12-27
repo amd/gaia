@@ -1,0 +1,120 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The private-to-public boundary is a finite set of categories."""
+
+import io
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from gaia import developer_mode
+from gaia.engineering import native
+from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
+
+
+@pytest.mark.parametrize(
+    ("feedback", "code"),
+    [
+        ("My inbox listed the offer twice", "inbox/duplicate"),
+        ("The activity panel is clipped on my screen", "activity/layout"),
+        ("A tool card overlaps with another one", "activity/layout"),
+        ("The file_read errored", "files/failed"),
+        ("My mail search hangs", "mail-search/timeout"),
+        ("This skill missed a step", "skills/missing"),
+        ("Agent response empty", "response/empty"),
+        ("developer settings failed", "developer/failed"),
+        ("Document lookup was too slow", "documents/slow"),
+        ("My UI button wraps", "interface/layout"),
+        ("Reading a thread crashed", "mail-read/failed"),
+    ],
+)
+def test_feedback_never_copies_text_to_the_scope(feedback, code):
+    text = (
+        feedback
+        + " PrivateExample Name@local.invalid +1 202 555 0104 SecretMeetingName"
+    )
+    finding = Finding.feedback(text)
+    assert finding.code == code
+    assert finding.summary() == Finding.from_code(code).summary()
+    assert not any(
+        word in finding.task()
+        for word in ("PrivateExample", "local.invalid", "555", "SecretMeetingName")
+    )
+
+
+def test_an_ambiguous_fix_uses_the_previous_turn_or_asks_for_the_feature():
+    latest = Finding("inbox", "timeout")
+    assert Finding.feedback("fix this", latest) == latest
+    assert (
+        Finding.feedback("this duplicated everything", latest).code == "inbox/duplicate"
+    )
+    assert Finding.feedback("the UI", latest).code == "interface/feedback"
+    with pytest.raises(ValueError, match="affected feature"):
+        Finding.feedback("fix this")
+
+
+def test_every_synthetic_task_is_finite_and_has_a_reproduction():
+    for area in AREAS:
+        for symptom in SYMPTOMS:
+            item = Finding(area, symptom)
+            assert Finding.from_code(item.code) == item
+            assert 220 < len(item.task()) < 1024
+            assert "synthetic" in item.task()
+
+
+def test_counts_are_bounded_locked_and_deduplicated_per_turn(tmp_path):
+    log = Findings(tmp_path)
+    a, b = Finding("inbox", "failed"), Finding("files", "slow")
+    assert not log.list() and not log.path.exists()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda _: log.record([a, a]), range(6)))
+    log.record([b])
+    assert json.loads(log.path.read_text()) == {"inbox/failed": 6, "files/slow": 1}
+    assert log.list()[0]["code"] == b.code
+    log.dismiss(b.code)
+    assert [entry["code"] for entry in log.list()] == [a.code]
+    log.path.write_text('{"inbox/failed":999}')
+    log.record([a])
+    assert log.list()[0]["count"] == 999
+    log.path.write_text('{"inbox/failed":"private-value"}')
+    with pytest.raises(ValueError, match="Invalid developer count"):
+        log.list()
+
+
+@pytest.mark.parametrize(
+    "code", ["inbox/private", "untrusted/error", "inbox/failed/input", {}, [], None]
+)
+def test_untrusted_codes_cannot_reach_storage(code):
+    with pytest.raises(ValueError, match="finding"):
+        Finding.from_code(code)
+
+
+def test_trusted_native_observations_fail_closed_on_opt_out(tmp_path, monkeypatch):
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setenv("GAIA_ENGINEERING_HOME", str(tmp_path / "jobs"))
+    monkeypatch.delenv(developer_mode.ENV_VAR, raising=False)
+    GaiaConfig.save_key("developer_mode", True)
+    for k, v in developer_mode.launch_env().items():
+        monkeypatch.setenv(k, v)
+    assert developer_mode.requested() == (True, False)
+
+    def send(codes):
+        request = dict(
+            id=1,
+            method="observe",
+            params=dict(model=developer_mode.RECOMMENDED_MODEL, codes=codes),
+        )
+        out = io.StringIO()
+        native.serve([json.dumps(request)], out)
+        return json.loads(out.getvalue())
+
+    assert "error" in send(["inbox/failed", "bad/private"])
+    assert "result" in send(["inbox/failed", "inbox/failed"])
+    GaiaConfig.save_key("developer_mode", False)
+    assert "error" in send(["inbox/failed"])
+    assert json.loads((tmp_path / "jobs" / "findings.json").read_text()) == {
+        "inbox/failed": 1
+    }

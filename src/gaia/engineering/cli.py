@@ -25,6 +25,16 @@ def add_parser(subparsers) -> None:
         "doctor", help="Check Git, gaiacpp, Fireworks and your GitHub login and fork"
     )
     commands.add_parser("setup", help="Prepare the official repository cache")
+    commands.add_parser("findings", help="List local, categorized developer findings")
+    commands.add_parser("repairs", help="List recent managed repairs")
+    report = commands.add_parser(
+        "report", help="Classify feedback locally without sending it"
+    )
+    report.add_argument(
+        "problem", help="Short description, or - to read privately from standard input"
+    )
+    dismiss = commands.add_parser("dismiss", help="Forget a finding and its count")
+    dismiss.add_argument("code", help="Finding code from the findings command")
     connect = commands.add_parser(
         "connect", help="Write a private MCP configuration for a coding app"
     )
@@ -39,7 +49,19 @@ def add_parser(subparsers) -> None:
         "fix",
         help="Run a coding agent on a problem in a worktree of this GAIA's source",
     )
-    fix.add_argument("problem", help="What is wrong, in your own words")
+    fix.add_argument(
+        "problem",
+        help="Describe the symptom for local classification, or - to read from standard input",
+    )
+    source = fix.add_mutually_exclusive_group()
+    source.add_argument(
+        "--finding", action="store_true", help="Use an exact code from findings"
+    )
+    source.add_argument(
+        "--public-task",
+        action="store_true",
+        help="Send this developer-written public source brief verbatim. Never use for feedback, logs or private information.",
+    )
     fix.add_argument(
         "--coder",
         choices=["gaia", "claude-code"],
@@ -84,27 +106,59 @@ def _consent(backend: str, content: str) -> None:
         raise PermissionError("Sharing declined; no data sent")
 
 
+def _problem(value):
+    if value == "-":
+        import sys
+
+        return sys.stdin.read(4097)
+    return value
+
+
 def _fix(args) -> None:
     from gaia import developer_mode
     from gaia.engineering import coder
-
-    developer_mode.require(explicit=args.developer_mode)
+    from gaia.engineering.findings import Finding
+    from gaia.engineering.privacy import public_task
+    from gaia.engineering.repairs import Repairs
     from gaia.engineering.service import EngineeringService
 
-    result = coder.start_fix(
-        args.problem,
-        coder=args.coder,
-        model=args.model,
-        repo=args.repo,
-        worktrees_dir=args.worktrees_dir,
-        time_limit_s=args.time_limit,
-        service=(
-            EngineeringService(args.root, developer_mode=True)
-            if not args.repo
-            else None
-        ),
-        explicit=args.developer_mode,
-    )
+    developer_mode.require(explicit=args.developer_mode)
+    problem = _problem(args.problem)
+    if args.public_task:
+        task = public_task(problem)
+        finding = None
+    else:
+        finding = (
+            Finding.from_code(problem) if args.finding else Finding.feedback(problem)
+        )
+        task = finding.task()
+    if args.repo:
+        result = coder.start_fix(
+            task,
+            coder=args.coder,
+            model=args.model,
+            repo=args.repo,
+            worktrees_dir=args.worktrees_dir,
+            time_limit_s=args.time_limit,
+            explicit=args.developer_mode,
+        )
+    else:
+        if args.worktrees_dir:
+            raise ValueError(
+                "--worktrees-dir requires --repo. Use --root to move the managed cache."
+            )
+        repairs = Repairs(
+            EngineeringService(args.root, developer_mode=True),
+            explicit=args.developer_mode,
+        )
+        record = repairs.create(finding, args.coder or developer_mode.saved_coder())
+        try:
+            result = repairs.edit(
+                record, task, model=args.model, time_limit_s=args.time_limit
+            )
+        except (OSError, RuntimeError, ValueError):
+            repairs.save(record, status="failed")
+            raise
     if args.json:
         print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
     else:
@@ -118,6 +172,24 @@ def _fix(args) -> None:
 def run(args) -> None:
     from gaia import developer_mode
 
+    if args.engineering_action in ("findings", "repairs", "report", "dismiss"):
+        developer_mode.require(explicit=args.developer_mode)
+        from gaia.engineering.findings import Finding, Findings
+        from gaia.engineering.repairs import Repairs
+        from gaia.engineering.service import EngineeringService
+
+        service = EngineeringService(args.root, developer_mode=True)
+        findings = Findings(service.root)
+        if args.engineering_action == "repairs":
+            result = Repairs(service, explicit=args.developer_mode).list()
+        else:
+            if args.engineering_action == "report":
+                findings.record([Finding.feedback(_problem(args.problem))])
+            elif args.engineering_action == "dismiss":
+                findings.dismiss(args.code)
+            result = findings.list()
+        print(json.dumps(result, indent=2))
+        return
     if args.engineering_action in ("doctor", "setup"):
         developer_mode.require(explicit=args.developer_mode)
         if args.engineering_action == "doctor":

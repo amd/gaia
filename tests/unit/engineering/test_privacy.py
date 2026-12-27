@@ -1,0 +1,92 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Private examples stay out of source briefs even if the CLI is called directly."""
+
+import argparse
+import json
+
+import pytest
+
+from gaia.engineering import cli, coder
+from gaia.engineering.findings import Finding
+from gaia.engineering.privacy import public_task
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "someone@example.invalid",
+        "person＠example.invalid",
+        "From: Example Person",
+        "Subject: synthetic project",
+        r"C:\Users\Example\notes",
+        "/home/test/work",
+        "~/private",
+        "https://example.invalid/path?value=synthetic",
+        "192.0.2.1",
+        "123-456-7890",
+        "+44 7799 555 888",
+        "Bearer abcxyz123",
+        "sk-abcdefghijklmnopqrst",
+        "ghp_01234567890123456789",
+        "api_key = 'not-for-sharing'",
+        "-----BEGIN PRIVATE KEY-----",
+        "Hidden\u200bsection",
+        "hidden\x1bsequence",
+        "a" * 80,
+    ],
+)
+def test_private_indicators_are_blocked_without_echoing(fragment):
+    with pytest.raises(ValueError, match="private data") as caught:
+        public_task("Check this\n" + fragment)
+    assert fragment not in str(caught.value)
+
+
+def test_explicit_source_task_is_verbatim_and_separate_from_feedback():
+    task = "Fix the boolean parser in src/gaia/developer_mode.py and test both truth values."
+    assert public_task(task) == task
+    assert Finding.feedback(task).task() != task
+
+
+def test_private_feedback_cannot_supply_the_coders_input_or_record(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    parser = argparse.ArgumentParser()
+    cli.add_parser(parser.add_subparsers())
+    calls = []
+
+    def run(problem, **kwargs):
+        calls.append(problem)
+        return coder.FixResult(
+            "local",
+            "branch",
+            "a" * 40,
+            "gaia",
+            coder.NATIVE_MODEL,
+            0,
+            fix_id=kwargs["fix_id"],
+            answer="private-result",
+            changed_files=["private-filename.py"],
+        )
+
+    monkeypatch.setattr(coder, "start_fix", run)
+    root = tmp_path / "private"
+    task = "My inbox repeats PrivateCustomer@example.invalid"
+
+    def invoke(*args):
+        cli.run(parser.parse_args(["engineering", "--root", str(root), *args]))
+        return json.loads(capsys.readouterr().out)
+
+    assert invoke("report", task)[0]["code"] == "inbox/duplicate"
+    assert invoke("findings")[0]["count"] == 1
+    result = invoke("fix", task, "--coder", "gaia", "--json")
+    assert calls == [Finding("inbox", "duplicate").task()]
+    assert result["fix_id"] == invoke("repairs")[0]["fix_id"]
+    assert invoke("dismiss", "inbox/duplicate") == []
+    stored = "".join(file.read_text() for file in root.rglob("*.json"))
+    for marker in ("PrivateCustomer", "private-result", "private-filename"):
+        assert marker not in stored
+    with pytest.raises(ValueError, match="private data"):
+        invoke("fix", task, "--public-task")
+    assert len(calls) == 1

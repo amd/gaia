@@ -1556,7 +1556,7 @@ void GaiaAgent::registerTools() {
         clearEngineering_ = registerEngineeringTools(toolRegistry(), [this, available]() -> std::string {
             if (!available()) return {};
             return config().modelId;
-        });
+        }, {}, &observeEngineering_);
     }
     if (!fastMode() && options_.desktop && !options_.unattended) registerDesktopTools(toolRegistry(), systemDesktop());
     {
@@ -2720,8 +2720,8 @@ std::string GaiaAgent::getSystemPrompt() const {
 )" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
            (tools().isEnabled("engineering_status")
                 ? "\nFor GAIA engineering requests only, clarify expected and observed behavior. Use start_gaia_fix "
-                  "for a requested fix, then gaia_fix_status before claiming completion. Report the worktree and "
-                  "branch for review. For a handoff, ask which coding app and share only selected evidence with "
+                  "for a requested fix, then gaia_fix_status before claiming completion. Report the fix ID and "
+                  "direct the user to Developer settings for review. For an explicit handoff, ask which coding app and share only selected evidence with "
                   "share_engineering_context. Never include credentials or use other tools to bypass consent. A "
                   "handoff or an open app does not mean work has started. Publication needs separate review.\n"
                 : "") +
@@ -3575,6 +3575,24 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    if (observeEngineering_) {
+        // onTurnEnd runs in a scope guard, including while a turn is unwinding.
+        try {
+            EngineeringTurn turn;
+            if (!isCancelled() && !memoryPrivate() && tools().isEnabled("engineering_status")) {
+                for (const auto& call : turnToolCalls()) {
+                    if (!call.executed) continue;
+                    const auto error = detail::lowerAscii(call.error);
+                    const bool timeout = error.find("timed out") != std::string::npos ||
+                                         error.find("timeout") != std::string::npos;
+                    turn.record(call.name, call.ok(), call.wallSeconds - call.approvalWaitSeconds, timeout);
+                }
+            }
+            observeEngineering_(turn);
+        } catch (const std::exception&) {
+            std::cerr << "gaiacpp: could not record Developer mode counters. Check Developer settings.\n";
+        }
+    }
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();

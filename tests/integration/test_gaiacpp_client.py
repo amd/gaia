@@ -435,6 +435,19 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "repair the previous example",
+        "tool_calls": [
+            {
+                "name": "start_gaia_fix",
+                "arguments": {
+                    "problem": "fix this for private-customer-4477@example.invalid",
+                    "coder": "gaia",
+                },
+            }
+        ],
+        "then": "Asked for a repair.",
+    },
+    {
         "when": "check the engineering service",
         "tool_calls": [{"name": "engineering_status", "arguments": {}}],
         "then": "Checked engineering.",
@@ -569,9 +582,14 @@ def download_server():
 
 
 @pytest.fixture(scope="module")
-def model_server(tmp_path_factory, export_source, download_server):
-    folder = tmp_path_factory.mktemp("model-server")
-    script, port_file = folder / "script.json", folder / "port.txt"
+def model_script(tmp_path_factory):
+    return tmp_path_factory.mktemp("model-server") / "script.json"
+
+
+@pytest.fixture(scope="module")
+def model_server(model_script, export_source, download_server):
+    folder, script = model_script.parent, model_script
+    port_file = folder / "port.txt"
     export = {
         "when": "export the indexed sales report",
         "tool_calls": [
@@ -3343,6 +3361,63 @@ def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_p
     assert not asked[0].get("always_scope")
     jobs = list((tmp_path / "private" / "jobs").iterdir())
     assert bool(jobs) == (decision == "allow"), result.answer
+
+
+def test_native_engineering_uses_only_the_previous_failure_category(
+    pc, tmp_path, service_python, model_script
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "engineering"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_GAIACPP_PATH=str(common["binary"].resolve()),
+        GAIA_ENGINEERING_HOME=str(root),
+    )
+    asked = []
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "deny", **common
+    ) as agent:
+        # The fixture matches the earliest scripted request in the whole history.
+        # Use a one-turn rule so the second turn keeps the first failure in context.
+        original = model_script.read_bytes()
+        try:
+            model_script.write_text(
+                json.dumps(
+                    [
+                        {
+                            "when": "private synthetic missing file",
+                            "tool_calls": [
+                                {
+                                    "name": "file_read",
+                                    "arguments": {"path": "private-customer-4477.txt"},
+                                }
+                            ],
+                            "then": "Tried to read.",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            first = agent.ask("private synthetic missing file", timeout=90)
+        finally:
+            model_script.write_bytes(original)
+        assert first.ok, first.error
+        result = agent.ask("repair the previous example", timeout=90)
+        assert result.ok, result.error
+    assert json.loads((root / "findings.json").read_text()) == {"files/failed": 1}
+    assert len(asked) == 1, result.answer
+    assert asked[0]["action"] == "start_gaia_fix"
+    assert "files/failed" in asked[0]["summary"]
+    assert "private-customer-4477" not in str(asked)
+    assert "private-customer-4477" not in "".join(
+        p.read_text() for p in root.rglob("*.json")
+    )
+    assert not (root / "cache").exists()
 
 
 def test_chat_lists_native_tools_without_running_a_query(pc, monkeypatch, capsys):
