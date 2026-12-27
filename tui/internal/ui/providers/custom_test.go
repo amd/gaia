@@ -345,3 +345,37 @@ func TestRemovingWorksWithoutTheGaiaCLI(t *testing.T) {
 		t.Errorf("calls = %q", *calls)
 	}
 }
+
+// Qwen4 on Loom shows its Experimental tag in the list and, once focused, the
+// warning that it may crash and what to switch to.
+func TestTheLocalPickerTagsAnExperimentalModel(t *testing.T) {
+	var loom *lemonade.Recommended
+	for _, r := range lemonade.RecommendedFor("local") {
+		if r.ID == "Qwen4-35B-A3B-Loom" {
+			loom = &r
+		}
+	}
+	if loom == nil {
+		t.Fatal("recommended_models.json lost Qwen4-35B-A3B-Loom")
+	}
+	m := New("", 140, 40)
+	m.stage = "models"
+	m.entries = []lemonade.Entry{
+		{Model: lemonade.Model{ID: "Qwen4-35B-A3B-Loom", Recipe: "loom", Downloaded: true, Size: 38.2}, Recommended: loom, Listed: true, Fits: true},
+		{Model: lemonade.Model{ID: "Gemma-4-E4B-it-GGUF", Downloaded: true}, Listed: true, Fits: true},
+	}
+	view := m.View()
+	if !strings.Contains(view, "· "+lemonade.ExperimentalTag) {
+		t.Fatalf("no Experimental tag:\n%s", view)
+	}
+	if strings.Contains(view, "★ Qwen4") {
+		t.Fatalf("an experimental model is starred as recommended:\n%s", view)
+	}
+	if !strings.Contains(view, lemonade.ExperimentalWarning) {
+		t.Fatalf("focused on Qwen4 on Loom, the warning is missing:\n%s", view)
+	}
+	m.focus = 1
+	if strings.Contains(m.View(), lemonade.ExperimentalWarning) {
+		t.Fatal("the warning shows for a model that is not experimental")
+	}
+}

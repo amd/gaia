@@ -74,6 +74,12 @@ def agent(tmp_path, data, monkeypatch):
         include_claude_roots=False,
     )
     built.load_skill(SKILL_DIR.name, manager=manager)
+    # The user allows the chart; the folder rules below still apply to it.
+    monkeypatch.setattr(
+        built.console,
+        "confirm_tool_execution",
+        lambda tool, args: tool == f"{SKILL_DIR.name}/chart_into_workbook",
+    )
     yield built
     for name in list(built.loaded_skills):
         built.unload_skill(name)

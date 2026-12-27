@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from gaia.ui import setup_plan as sp
 from gaia.ui.routers import setup as setup_router
+from tests.unit.setup_plan_helpers import full_setup_plan
 
 pytestmark = pytest.mark.allow_network  # TestClient only; nothing leaves the machine
 
@@ -22,55 +23,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 UI = {"X-Gaia-UI": "1"}
 
 
-def _full_plan(**over):
-    """A complete plan, as ``build_plan`` returns it; *over* sets what a test checks."""
-    plan = {
-        "profile": "gaia",
-        "lemonade": {"mode": "gaia", "url": None, "reachable": False},
-        "chat_model": {
-            "id": "Gemma-4-E4B-it-GGUF",
-            "user_set": False,
-            "size_gb": None,
-            "downloaded": None,
-        },
-        "recommended_model": None,
-        "decided_after_server": True,
-        "memory_gb": None,
-        "memory_source": None,
-        "capacity_gb": None,
-        "disk": {"path": None, "free_gb": None, "source": None},
-        "download_gb": None,
-        "disk_warning": None,
-        "skipped_models": [],
-        "options": [],
-        "models": [],
-        "catalog": [],
-        "components": [],
-        "backends": [],
-        "npu": {"present": False, "ready": False, "problems": []},
-        "system": {
-            "gaia_build": {
-                "version": "0.0.0",
-                "kind": "source",
-                "rc": None,
-                "commit": None,
-            },
-            "gaia_version": "0.0.0",
-            "gaia_home": "/home/gaia",
-            "agent_version": None,
-            "lemonade_version": None,
-            "os": None,
-            "processor": None,
-            "physical_memory": None,
-            "devices": [],
-        },
-        "vision_model": None,
-    }
-    plan.update(over)
-    return plan
-
-
-PLAN = _full_plan(
+PLAN = full_setup_plan(
     lemonade={"mode": "gaia", "url": "http://127.0.0.1:9/api/v1", "reachable": True},
 )
 

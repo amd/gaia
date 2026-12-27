@@ -1,0 +1,58 @@
+{
+  "about": "What the Agent UI sends the agent, and the user's own words in it. test_history_compaction_adversarial.py and test_history_summary.cpp both read this.",
+  "cases": [
+    {
+      "id": "one_folder",
+      "message": "My parking spot is B-14.",
+      "folders": [
+        "C:\\Users\\sam\\Projects\\a long folder name\\docs"
+      ],
+      "sent": "[This chat is working in the folder C:\\Users\\sam\\Projects\\a long folder name\\docs. When the user says \"this folder\" or \"here\", they mean it.]\n\nMy parking spot is B-14."
+    },
+    {
+      "id": "two_folders",
+      "message": "The build tag is ORCHID-22.",
+      "folders": [
+        "/home/sam/a",
+        "/home/sam/b"
+      ],
+      "sent": "[This chat is working in these folders: /home/sam/a, /home/sam/b. When the user says \"this folder\" or \"here\", they mean these.]\n\nThe build tag is ORCHID-22."
+    },
+    {
+      "id": "brackets_in_the_folder",
+      "message": "Priya moved teams.",
+      "folders": [
+        "/home/sam/[old] notes"
+      ],
+      "sent": "[This chat is working in the folder /home/sam/[old] notes. When the user says \"this folder\" or \"here\", they mean it.]\n\nPriya moved teams."
+    },
+    {
+      "id": "no_folder",
+      "message": "Hello there.",
+      "folders": [],
+      "sent": "Hello there."
+    },
+    {
+      "id": "a_bracketed_line_the_user_typed",
+      "message": "[todo]\n\nBook the train.",
+      "folders": [
+        "/w"
+      ],
+      "sent": "[This chat is working in the folder /w. When the user says \"this folder\" or \"here\", they mean it.]\n\n[todo]\n\nBook the train."
+    },
+    {
+      "id": "the_note_quoted_mid_message",
+      "message": "Why do I see \"[This chat is working in the folder /w.]\"?\n\nThanks",
+      "folders": [],
+      "sent": "Why do I see \"[This chat is working in the folder /w.]\"?\n\nThanks"
+    },
+    {
+      "id": "arabic",
+      "message": "مكتبي في الإسكندرية",
+      "folders": [
+        "/w"
+      ],
+      "sent": "[This chat is working in the folder /w. When the user says \"this folder\" or \"here\", they mean it.]\n\nمكتبي في الإسكندرية"
+    }
+  ]
+}

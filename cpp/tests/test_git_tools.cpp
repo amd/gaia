@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/git_tools.h>
@@ -470,6 +471,21 @@ TEST(GitToolsTest, ARepositoryWhoseSettingsStartAProgramIsAskedAboutFirst) {
     EXPECT_EQ(asked.size(), 2 * kEveryGitCall.size()) << "every call asks, none is let through by an earlier answer";
     EXPECT_FALSE(tfs::exists(marker)) << "a program the repository named ran";
     tfs::remove(marker);
+}
+
+TEST(GitToolsTest, APathInTheHomeFolderIsReadThere) {
+    if (!gitAvailable()) GTEST_SKIP() << "git is not on PATH";
+    TempRepo repo("");
+    if (!repo.ok()) GTEST_SKIP() << "git could not make a test repository";
+    testsupport::EnvGuard home("HOME"), profile("USERPROFILE");
+    const std::string folder = tfs::canonical(repo.path()).u8string();
+    home.set(folder);
+    profile.set(folder);
+    const json diff = GitTools::gitDiff().callback({{"path", "~/file.txt"}});
+    EXPECT_EQ(diff.value("files_changed", 0), 1) << diff.dump();
+    const json log = GitTools::gitLog().callback({{"path", "~/file.txt"}});
+    EXPECT_EQ(log.value("commits", 0), 1) << log.dump();
+    EXPECT_TRUE(GitTools::gitLog().callback({{"path", "~/a;b"}}).contains("error"));
 }
 
 // The same calls in an ordinary repository run without asking and do their job.

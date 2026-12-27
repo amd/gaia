@@ -22,8 +22,12 @@ import { openLinkFromPress } from '@/platform/openLink';
 import { Icon, Text } from '@/ui';
 import { FileText } from '@/ui/icons';
 
+import { footnoteLabel, plainText } from './parse';
+
 export interface InlineContext {
     index: CitationIndex;
+    /** Where reference links point, from `linkTargets`. */
+    targets: ReadonlyMap<string, string>;
     t: Translate;
     onOpenCitation?: (doc: LibraryDoc, page?: number) => void;
 }
@@ -164,12 +168,6 @@ function link(url: string, children: ReactNode, key: string, ctx: InlineContext)
     );
 }
 
-/** The text of a phrasing node, for choosing a block's direction. */
-export function plainText(node: { value?: string; children?: unknown[] }): string {
-    if (typeof node.value === 'string') return node.value;
-    return (node.children ?? []).map((c) => plainText(c as { value?: string; children?: unknown[] })).join(' ');
-}
-
 export function renderInline(nodes: PhrasingContent[], ctx: InlineContext, keyBase = ''): ReactNode[] {
     const out: ReactNode[] = [];
     let carried: LibraryDoc | null = null;
@@ -219,7 +217,23 @@ export function renderInline(nodes: PhrasingContent[], ctx: InlineContext, keyBa
             case 'image':
                 out.push(link(node.url, node.alt || node.url, key, ctx));
                 return;
+            case 'linkReference':
+                out.push(link(ctx.targets.get(node.identifier) ?? '', renderInline(node.children, ctx, `${key}.`), key, ctx));
+                return;
+            case 'imageReference': {
+                const url = ctx.targets.get(node.identifier) ?? '';
+                out.push(link(url, node.alt || url, key, ctx));
+                return;
+            }
+            case 'footnoteReference':
+                out.push(isolate(footnoteLabel(node), 'ltr'));
+                return;
+            case 'html':
+                // Shown as written: a phone runs no HTML, and `List<String>` parses as a tag.
+                out.push(node.value);
+                return;
             default:
+                out.push(plainText(node));
                 return;
         }
     });

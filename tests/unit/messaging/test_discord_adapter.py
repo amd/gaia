@@ -18,6 +18,7 @@ from gaia.messaging.discord import state
 
 EPOCH_MS = 1420070400000
 _SEQUENCE = itertools.count()
+_MADE = []
 
 
 def snowflake(at: float) -> str:
@@ -130,7 +131,11 @@ DM = "555"
 @pytest.fixture(autouse=True)
 def gaia_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_CONFIG_DIR", str(tmp_path))
-    return tmp_path
+    yield tmp_path
+    # An unanswered approval's timer would fire minutes later, into the real home.
+    while _MADE:
+        for pending in _MADE.pop()._pending.values():
+            pending.timer.cancel()
 
 
 class Clock:
@@ -158,6 +163,7 @@ def make(paired=True, **kwargs):
         hostname="desk",
         **kwargs,
     )
+    _MADE.append(adapter)
     adapter.start_agent()
     return adapter, clock
 
@@ -618,6 +624,21 @@ def test_split_message_fits_and_keeps_code_fences_balanced():
         assert chunk.count("```") % 2 == 0, chunk[:80]
 
 
+def test_blank_reply_uses_the_no_answer_message():
+    assert da.split_message(" " * 5000) == ["-# (no answer)"]
+
+
+def test_short_messages_keep_fences_when_they_fit():
+    pages = da.split_message("```py\n" + "a" * 100 + "\n```", limit=64)
+    assert all(len(page) <= 64 and page.count("```") == 2 for page in pages)
+
+
+def test_small_message_limit_still_makes_progress():
+    assert da.split_message("abcdef", limit=3) == ["abc", "def"]
+    with pytest.raises(ValueError, match="limit"):
+        da.split_message("a", limit=0)
+
+
 def test_split_message_handles_one_huge_line():
     chunks = da.split_message("z" * 5000)
     assert all(len(c) <= da.DISCORD_MESSAGE_LIMIT for c in chunks)
@@ -679,6 +700,24 @@ def test_a_written_file_is_uploaded_only_from_an_upload_root(tmp_path):
         ad._on_agent_event({"type": "tool_result", "data": {"success": True}}, turn)
     uploads = [m["file_path"] for m in ad.transport.sent if m["file_path"]]
     assert uploads == [inside.resolve()]
+
+
+@pytest.mark.parametrize("result", [{"error": "denied"}, {"truncated": True}, None])
+def test_an_unconfirmed_native_edit_never_uploads_the_original(tmp_path, result):
+    path = tmp_path / "kept.md"
+    path.write_text("original")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    ad.handle_message(message(clock, "edit it"))
+    turn = ad._agent().turns[-1]
+    ad._on_agent_event(
+        {"type": "tool_call", "tool": "file_edit", "args": {"path": str(path)}},
+        turn,
+    )
+    ad._on_agent_event(
+        {"type": "tool_result", "tool": "file_edit", "data": result}, turn
+    )
+    assert not [m for m in ad.transport.sent if m["file_path"]]
 
 
 def test_the_agents_scratch_files_are_not_sent(tmp_path, monkeypatch):
@@ -985,6 +1024,43 @@ def test_always_allow_is_remembered_across_a_restart_and_not_asked_again():
     shown = fresh.transport.sent[sent:]
     assert not _allow_buttons(shown), "no prompt for a remembered grant"
     assert any("you chose Always allow" in m["text"] for m in shown), "visible"
+
+
+def test_always_allow_on_a_connector_tool_is_never_saved(monkeypatch):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    monkeypatch.setitem(
+        _TOOL_REGISTRY,
+        "mcp_tide_tide_height",
+        {"_mcp_server": "tide", "_mcp_tool": "tide_height"},
+    )
+    ad, clock = make()
+    ad.on_ready()
+    posted = _prompt(
+        ad,
+        clock,
+        action="mcp_tide_tide_height",
+        always_scope="tide_height (tide)",
+        args={"harbour": "Whitby"},
+    )
+    _click(ad, posted, da.BUTTON_ALWAYS)
+    assert (da.DECISION_ALWAYS, "c-1") in ad._agent().decisions
+    assert state.always_keys(OWNER) == set()
+
+    state.remember_always(OWNER, ["mcp:tide:tide_height"], "tide_height (tide)")
+    fresh, _ = make(clock=clock)
+    fresh.on_ready()
+    clock.now += 0.001
+    again = _prompt(
+        fresh,
+        clock,
+        action="mcp_tide_tide_height",
+        confirm_id="c-9",
+        always_scope="tide_height (tide)",
+        args={"harbour": "Whitby"},
+    )
+    assert _allow_buttons([again]), "a new conversation asks again"
+    assert (da.DECISION_ALWAYS, "c-9") not in fresh._agent().decisions
 
 
 def test_a_remembered_grant_never_covers_another_tool_or_command():
@@ -1459,3 +1535,34 @@ def test_choosing_always_again_renews_it_and_drops_lapsed_ones(monkeypatch):
     assert set(grants) == {_GH}
     assert grants[_GH]["label"] == "gh pr comment"
     assert abs(grants[_GH]["at"] - state.time.time()) < 5
+
+
+def test_the_stage_list_shows_the_current_stage_not_a_tool_phrase():
+    """update_plan used to read "Updating the plan…" on every tick."""
+    ad, clock = make()
+    ad.on_ready()
+    ad.handle_message(message(clock, "look it up"))
+    turn = ad._agent().turns[-1]
+
+    def stages(*pairs):
+        return {
+            "type": "tool_call",
+            "tool": "update_plan",
+            "args": {"items": [{"content": c, "status": s} for c, s in pairs]},
+        }
+
+    for event in (
+        stages(("Find recent coverage", "in_progress"), ("Write the post", "pending")),
+        {"type": "tool_result", "tool": "update_plan", "data": {"status": "success"}},
+        {"type": "tool_call", "tool": "run_shell_command", "args": {}},
+        stages(
+            ("Find recent coverage", "completed"), ("Write the `post`", "in_progress")
+        ),
+        {"type": "tool_result", "tool": "update_plan", "data": {"status": "success"}},
+    ):
+        ad._on_agent_event(event, turn)
+    texts = [m["text"] for m in ad.transport.sent] + [e[2] for e in ad.transport.edits]
+    assert "-# Stage 1 of 2: Find recent coverage…" in texts
+    assert "-# Stage 2 of 2: Write the ˋpostˋ…" in texts
+    assert not any("plan" in t.lower() and "Stage" not in t for t in texts)
+    assert "update_plan" not in turn.context.tools

@@ -30,20 +30,26 @@ const EnvHome = "GAIA_DAEMON_HOME"
 // HostDir returns the directory holding instance.json, the start lock, and the
 // daemon log.
 func HostDir() (string, error) {
-	if override := os.Getenv(EnvHome); override != "" {
-		return override, nil
-	}
 	home, homeErr := os.UserHomeDir()
-	// GAIA_HOME isolates the whole runtime; a daemon outside it would manage
-	// another home's Lemonade. Expand ~ then $VARS like Python does, or
-	// an unexpanded value resolves relative to cwd instead of $HOME. Mirrors
-	// src/gaia/daemon/paths.py.
-	if gaiaHome := strings.TrimSpace(os.Getenv("GAIA_HOME")); gaiaHome != "" {
-		if gaiahome.HasTildePrefix(gaiaHome) && homeErr != nil {
+	// Expand ~ then $VARS like Python does, or an unexpanded value resolves
+	// relative to cwd instead of $HOME. Mirrors src/gaia/daemon/paths.py.
+	expand := func(name string) (string, error) {
+		raw := strings.TrimSpace(os.Getenv(name))
+		if gaiahome.HasTildePrefix(raw) && homeErr != nil {
 			return "", fmt.Errorf(
-				"cannot resolve the home directory to expand GAIA_HOME=%q: %w", gaiaHome, homeErr)
+				"cannot resolve the home directory to expand %s=%q: %w", name, raw, homeErr)
 		}
-		return filepath.Join(gaiahome.ExpandPath(gaiaHome), "host"), nil
+		return gaiahome.ExpandPath(raw), nil
+	}
+	if override, err := expand(EnvHome); override != "" || err != nil {
+		return override, err
+	}
+	// GAIA_HOME isolates the whole runtime; a daemon outside it would manage
+	// another home's Lemonade.
+	if gaiaHome, err := expand("GAIA_HOME"); err != nil {
+		return "", err
+	} else if gaiaHome != "" {
+		return filepath.Join(gaiaHome, "host"), nil
 	}
 	if homeErr != nil {
 		return "", fmt.Errorf(

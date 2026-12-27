@@ -29,7 +29,7 @@
     padding: 0;
     margin-block-end: 4px;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--text-muted);
@@ -53,7 +53,7 @@
     color: var(--text-muted);
 }
 .resource-choice { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
-.resource-choice-auto { font-weight: 500; }
+.resource-choice-auto { font-weight: var(--fw-text); }
 
 .resource-choices-unit {
     display: flex;
@@ -82,7 +82,7 @@
 .resource-unit-seg button.is-on {
     background: var(--accent-fill);
     color: var(--accent-fill-text);
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 .resource-unit-seg button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
 

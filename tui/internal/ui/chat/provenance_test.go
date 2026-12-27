@@ -5,6 +5,7 @@ package chat
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,47 @@ func TestWebResearchListsThePagesItUsed(t *testing.T) {
 	// Each source is a terminal hyperlink to the page itself.
 	if styled := m.View(); !strings.Contains(styled, osc8Prefix+"https://www.nps.gov/yose/planyourvisit/fees.htm"+osc8Sep) {
 		t.Errorf("sources are not links")
+	}
+}
+
+// Pages that differ only past what a short address shows print it in full, so
+// the list never repeats a line.
+func TestSourcesThatLookAlikeShowWhatDiffers(t *testing.T) {
+	m, now := frameChat(t, 100, 40)
+	startTurn(m, *now, "What's the weather in Seattle?")
+	for _, u := range []string{
+		"https://wttr.in/Seattle?format=3",
+		"https://wttr.in/Seattle?format=%C%20%t",
+		"https://weather.com/today?unit=f",
+	} {
+		at(t, m, now, time.Second, call("fetch_page", `{"url":`+jsonString(u)+`}`))
+		at(t, m, now, 2*time.Second, result("fetch_page", `{"success":true}`))
+	}
+	at(t, m, now, time.Second, event.CanonicalFinalEvent{Type: "final", Answer: "Sunny, 45°F."})
+	got := screen(*m)
+	for _, want := range []string{"wttr.in/Seattle?format=3", "wttr.in/Seattle?format=%C%20%t", "weather.com/today"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no source %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "unit=f") {
+		t.Errorf("an address nothing else looks like is not shortened:\n%s", got)
+	}
+}
+
+// On a narrow terminal the end of a look-alike address survives the cut, and
+// documents with one file name show their folders.
+func TestLookAlikeSourcesStayApartWhenCut(t *testing.T) {
+	m, _ := frameChat(t, 100, 40)
+	long := "https://youtube.com/watch?list=" + strings.Repeat("x", 80) + "&v="
+	rows := strings.Join(m.renderProvenance(&provenance{sources: []string{
+		long + "abc", long + "abd",
+		filepath.Join("docs", "january", "report.pdf"), filepath.Join("docs", "february", "report.pdf"),
+	}}), "\n")
+	for _, want := range []string{"v=abc", "v=abd", "january", "february"} {
+		if !strings.Contains(ansi.Strip(rows), want) {
+			t.Errorf("no %q in:\n%s", want, rows)
+		}
 	}
 }
 

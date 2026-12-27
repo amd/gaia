@@ -521,9 +521,15 @@ def _loaded(*models):
     ],
 )
 def test_scans_use_a_vision_model_already_loaded(configured, loaded, expected):
-    with patch(
-        "gaia.llm.lemonade_client.LemonadeClient.health_check",
-        return_value=_loaded(*loaded),
+    with (
+        patch(
+            "gaia.llm.lemonade_client.LemonadeClient.health_check",
+            return_value=_loaded(*loaded),
+        ),
+        patch(
+            "gaia.llm.lemonade_client.LemonadeClient.list_models",
+            return_value={"data": []},
+        ),
     ):
         assert resident_vision_model(configured) == expected
 

@@ -59,6 +59,8 @@ export const SCHEDULE_RESULTS_LIMIT = 20;
 export const SCHEDULES_POLL_MS = 10_000;
 /** How often the app, while open, re-reads the schedules and which chats are running, as the web's app-wide poll does (30 s). */
 export const APP_POLL_MS = 30_000;
+/** How often the running chats are re-read while there are any, so an approval or an answer is noticed soon. */
+export const RUNNING_CHATS_POLL_MS = 5_000;
 /** How often the goals are re-read while their screen is open (30 s). */
 export const GOALS_POLL_MS = 30_000;
 /** How often to re-read the PC's status while it is still starting or warming up. */

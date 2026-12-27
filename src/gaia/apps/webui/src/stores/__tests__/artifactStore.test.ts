@@ -93,6 +93,14 @@ describe('opening while GAIA writes', () => {
         expect(state().turn[CHAT]).toEqual([{ path: PLAN, status: 'writing' }]);
     });
 
+    it('marks an appending draft, whose text is only the new part', () => {
+        followDocumentEvent(CHAT, { ...draft('more lines'), append: true } as StreamEvent);
+        expect(state().live[CHAT]).toEqual({ path: PLAN, text: 'more lines', status: 'writing', append: true });
+        // The next draft is the whole part so far again, not a second copy of it.
+        followDocumentEvent(CHAT, { ...draft('more lines, and more'), append: true } as StreamEvent);
+        expect(state().live[CHAT]?.text).toBe('more lines, and more');
+    });
+
     it('ignores a draft that names no document', () => {
         expect(followDocumentEvent(CHAT, { type: 'draft', tool: 'slide-decks/build_deck_from_markdown', text: '# Deck' } as StreamEvent)).toBe(true);
         followDocumentEvent(CHAT, draft('print(1)', '/home/me/build.py'));

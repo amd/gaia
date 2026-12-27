@@ -4,10 +4,15 @@
 import type { ReactNode } from 'react';
 import { Platform } from 'react-native';
 
+import { GaiaPinMismatchError } from '@/api/errors';
+import { useQueryFailure, useSystemStatus } from '@/data';
+import { describeError, useT } from '@/i18n/useT';
 import { useConnectionStore } from '@/state/connection';
 import { Screen, Spinner, Stack } from '@/ui';
 
+import { useDropPcDataOnChange, usePairAgain } from './pairedPcs';
 import { PairingFlow } from './PairingFlow';
+import { PinMismatchScreen } from './PinMismatchScreen';
 
 /**
  * The first-launch gate: with no PC connected the person sees the welcome and pairing screens, not the app.
@@ -17,10 +22,10 @@ import { PairingFlow } from './PairingFlow';
 export function PairingGate({ children }: { children: ReactNode }) {
     const connected = useConnectionStore((s) => s.connection !== null);
     const restored = useConnectionStore((s) => s.restored);
+    useDropPcDataOnChange();
     // A browser can't pin a certificate: the web build uses the same-origin or seeded connection.
     if (Platform.OS === 'web') return <>{children}</>;
-    // Paired, not reachable: an unreachable PC is the connection banner's to show, never a reason to re-pair.
-    if (connected) return <>{children}</>;
+    if (connected) return <CertificateGate>{children}</CertificateGate>;
     if (!restored) {
         return (
             <Screen banner={null}>
@@ -31,4 +36,20 @@ export function PairingGate({ children }: { children: ReactNode }) {
         );
     }
     return <PairingFlow />;
+}
+
+/** An unreachable PC is the connection banner's to show, never a reason to re-pair; a PC whose certificate changed is one. */
+function CertificateGate({ children }: { children: ReactNode }) {
+    const t = useT();
+    const status = useSystemStatus();
+    const held = useQueryFailure(status).error;
+    const pairAgain = usePairAgain();
+    if (!((status.error ?? held) instanceof GaiaPinMismatchError)) return <>{children}</>;
+    return (
+        <PinMismatchScreen
+            onPairAgain={() => pairAgain.mutate()}
+            busy={pairAgain.isPending}
+            failure={pairAgain.error ? describeError(pairAgain.error, t) : undefined}
+        />
+    );
 }

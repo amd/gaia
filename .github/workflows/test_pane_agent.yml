@@ -1,0 +1,77 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# The agent (C++) and the browser pane (Electron) are tested apart, each against
+# a mock of the other. This runs the two real ones together on a change to either.
+
+name: Agent and Browser Pane
+
+on:
+  push:
+    branches: [ main ]
+    paths: &paths
+      - 'cpp/**'
+      - 'hub/skills/browser-pane/**'
+      - 'src/gaia/apps/webui/main.cjs'
+      - 'src/gaia/apps/webui/package-lock.json'
+      - 'src/gaia/apps/webui/services/browser-pane/**'
+      - 'tests/electron/pane-agent-electron.test.mjs'
+      - 'tests/electron/fixtures/pane-agent-main.cjs'
+      - '.github/workflows/test_pane_agent.yml'
+  pull_request:
+    # No `branches:` filter: it matches the PR base, so stacked PRs would be skipped.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths: *paths
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pane-agent:
+    name: The real agent opens pages in the real pane
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '>=26.15.1 <27'
+          cache: 'npm'
+          cache-dependency-path: src/gaia/apps/webui/package-lock.json
+
+      - name: Install the Agent UI's Electron
+        working-directory: src/gaia/apps/webui
+        run: npx -y npm@11 ci
+
+      - name: Install OpenSSL and xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev xvfb
+
+      - name: Restore FetchContent cache
+        uses: actions/cache@v6
+        with:
+          path: cpp/build/_deps
+          key: fetchcontent-ubuntu-latest-${{ hashFiles('cpp/CMakeLists.txt') }}
+          restore-keys: fetchcontent-ubuntu-latest-
+
+      - name: Build gaiacpp
+        run: |
+          cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build cpp/build --target gaiacpp --parallel 4
+
+      - name: Open pages and refuse addresses
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          GAIACPP="${bin}" xvfb-run -a node --test tests/electron/pane-agent-electron.test.mjs

@@ -82,12 +82,11 @@ jobs:
       # reads that field to pick the production Node, so CI and prod build alike.
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: npm
           cache-dependency-path: website/package-lock.json
 
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: npx -y npm@11 ci
 
       - name: Type-check (astro check)

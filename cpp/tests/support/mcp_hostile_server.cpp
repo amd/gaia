@@ -8,7 +8,7 @@
 //
 // Usage: mcp_hostile_server [log-file]
 // Every line the server reads is appended to the log file, flushed at once, and
-// its first line is "pid <n>".
+// its first line is "pid <n>" with the process creation time appended on Windows.
 // mcp_hostile_server --sleep <pid-file> writes its pid there and sleeps a minute:
 // the grandchild a `spawn_sleeper` step starts.
 
@@ -144,7 +144,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc > 1) logFile.open(argv[1], std::ios::app);
-    logLine("pid " + std::to_string(getpid()));
+    std::string identity = "pid " + std::to_string(getpid());
+#ifdef _WIN32
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 1;
+    identity += " " + std::to_string(created.dwHighDateTime) + " " + std::to_string(created.dwLowDateTime);
+#endif
+    logLine(identity);
 
     std::string line;
     while (readLine(line)) {
@@ -154,6 +160,8 @@ int main(int argc, char** argv) {
         const std::string method = message.value("method", "");
         const json params = message.value("params", json::object());
         if (method == "initialize") {
+            // A second argument names a file: while it exists, the server never answers the handshake.
+            if (argc > 2 && std::ifstream(argv[2]).good()) std::this_thread::sleep_for(std::chrono::seconds(60));
             emit(reply(id, {{"protocolVersion", "2025-11-25"},
                             {"capabilities", {{"tools", json::object()}}},
                             {"serverInfo", {{"name", "hostile"}}}}));

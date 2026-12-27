@@ -11,11 +11,13 @@ to the version this GAIA targets. A ``LEMONADE_BASE_URL``, or the saved
 the daemon leaves Lemonade alone -- and :meth:`EmbeddedLemonadeOwner.reconfigure`
 stops GAIA's own when the user switches to theirs.
 
-The daemon owns every instance of GAIA's own server, whoever started it. One
-that ``gaia init`` or ``gaia lemonade embedded start`` brought up is claimed the
-first time the daemon finds it healthy, and stops with the daemon. One a
-crashed daemon left behind is adopted while it still answers on the right
-version, and reaped otherwise. Nothing is signalled until
+The daemon owns every instance of GAIA's own server that no other running
+daemon owns. One that ``gaia init`` or ``gaia lemonade embedded start`` brought
+up is claimed the first time the daemon finds it healthy, and stops with the
+daemon. One a crashed daemon left behind is adopted while it still answers on
+the right version, and reaped otherwise; normally there is none, because the OS
+ends the server with the daemon (:mod:`gaia.utils.end_with_me`). One a live
+daemon owns is used, never claimed or stopped. Nothing is signalled until
 :meth:`~gaia.llm.lemonade_embedded.EmbeddedLemonade.stop` has confirmed the pid
 is GAIA's lemond, so a user's Lemonade or a recycled pid is never touched.
 
@@ -25,10 +27,12 @@ whoever started it.
 """
 
 import os
+import subprocess
 import threading
 from dataclasses import asdict, dataclass
 from typing import Callable, Optional, Tuple
 
+from gaia.daemon.singleton import owner_alive as _owner_alive
 from gaia.logger import get_logger
 from gaia.version import parse_version
 
@@ -61,6 +65,17 @@ class EnsuredLemonade:
 
 
 @dataclass(frozen=True)
+class LoadedModel:
+    """One model in GAIA's server. ``kind`` is Lemonade's, e.g. ``image``."""
+
+    name: str
+    kind: str
+    last_use: str
+    busy: bool = False
+    pinned: bool = False
+
+
+@dataclass(frozen=True)
 class LemonadeActivity:
     """What GAIA's server is doing right now, from its ``/health``.
 
@@ -73,6 +88,7 @@ class LemonadeActivity:
     busy: bool
     marker: Tuple
     detail: str = ""
+    models: Tuple[LoadedModel, ...] = ()
 
 
 def activity_from_health(health: dict) -> LemonadeActivity:
@@ -93,6 +109,16 @@ def activity_from_health(health: dict) -> LemonadeActivity:
         busy=bool(busy),
         marker=marker,
         detail=f"serving {', '.join(busy)}" if busy else "",
+        models=tuple(
+            LoadedModel(
+                name=str(m.get("model_name")),
+                kind=str(m.get("type")),
+                last_use=str(m.get("last_use")),
+                busy=bool(m.get("is_busy") or m.get("is_streaming")),
+                pinned=bool(m.get("pinned")),
+            )
+            for m in models
+        ),
     )
 
 
@@ -110,24 +136,6 @@ def _process_started(pid: int) -> Optional[float]:
         return psutil.Process(pid).create_time()
     except psutil.Error:
         return None
-
-
-def _owner_alive(pid: int, started: Optional[float]) -> bool:
-    """Whether the daemon recorded as *pid* (started at *started*) still runs.
-
-    A process GAIA may not inspect counts as alive: an orphan is only reaped on
-    proof its owner is gone. A record without a start time can only be checked
-    by pid.
-    """
-    import psutil
-
-    try:
-        actual = psutil.Process(pid).create_time()
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied:
-        return True
-    return started is None or abs(actual - started) < 1.0
 
 
 def restore_cloud_keys() -> None:
@@ -168,6 +176,58 @@ def restore_cloud_keys() -> None:
             logger.info("daemon: restored %s on the restarted Lemonade", provider)
 
 
+def restore_cloud_keys_without_blocking() -> None:
+    """:func:`restore_cloud_keys`, in the background while Lemonade is stuck.
+
+    Every key needs ``/system-info``, which can take a minute with no internet,
+    and a local chat must not wait for that. When chat runs on a cloud model
+    the keys are what it waits for, so they still come first.
+    """
+    from gaia.llm.local_only import cloud_blocked
+
+    if cloud_blocked():
+        return
+    if _chat_is_cloud() or _answers_system_info():
+        restore_cloud_keys()
+        return
+    logger.warning(
+        "daemon: Lemonade is not answering /system-info, which it does when the "
+        "internet is slow or off; handing it the kept cloud keys in the background"
+    )
+    threading.Thread(
+        target=restore_cloud_keys, name="restore-cloud-keys", daemon=True
+    ).start()
+
+
+def _chat_is_cloud() -> bool:
+    from gaia.config import GaiaConfigError
+    from gaia.llm.cloud_keys import known_providers
+    from gaia.llm.lemonade_client import resolve_chat_model
+
+    try:
+        # ``<provider>.<model>``; a dot alone is also in local names.
+        return resolve_chat_model().split(".", 1)[0] in known_providers()
+    except GaiaConfigError as e:
+        logger.warning("daemon: could not read which model chat uses: %s", e)
+        return True
+
+
+def _answers_system_info() -> bool:
+    """Whether the server answers ``/system-info`` within a few seconds."""
+    from gaia.llm.hardware_facts import LIVE_WAIT_S, read_system_info
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    try:
+        client = LemonadeClient(verbose=False)
+        _info, live = read_system_info(
+            client.base_url, client.get_system_info, first_wait=LIVE_WAIT_S
+        )
+    except LemonadeClientError as e:
+        logger.info("daemon: /system-info gave no answer to wait for: %s", e)
+        return False
+    return live
+
+
 class EmbeddedLemonadeOwner:
     """Starts GAIA's embedded Lemonade on demand and stops it with the daemon.
 
@@ -181,6 +241,8 @@ class EmbeddedLemonadeOwner:
             owner. Defaults to the current process.
         owner_alive: Whether a recorded owner ``(pid, start time)`` still runs.
             Injected so tests can stage a crashed daemon.
+        tie: Has the OS end the server's process when this one ends, so a
+            killed daemon does not leave a loaded model behind.
     """
 
     def __init__(
@@ -189,8 +251,11 @@ class EmbeddedLemonadeOwner:
         owner_pid: Optional[int] = None,
         owner_alive: Optional[Callable[[int, Optional[float]], bool]] = None,
         restore_keys: Callable[[], None] = lambda: None,
+        tie: Callable[[int], None] = lambda pid: None,
     ):
         self._factory = factory
+        self._tie = tie
+        self._tie_refused: Optional[int] = None  # said once per server, not per request
         self._restore_keys = restore_keys
         self._lock = threading.Lock()
         self._owner_pid = owner_pid if owner_pid is not None else os.getpid()
@@ -218,25 +283,53 @@ class EmbeddedLemonadeOwner:
             and not self._owner_alive(owner, current.owner_started)
         )
 
+    def _owned_elsewhere(self, current) -> bool:
+        """Whether *current* belongs to another daemon that still runs."""
+        owner = current.owner_pid
+        return owner not in (None, self._owner_pid) and not self._orphaned(current)
+
     def ensure(self) -> EnsuredLemonade:
         """Return the running embedded server, starting it if it is stopped.
 
         A server this call started gets the cloud keys GAIA keeps before it is
         returned: Lemonade holds them in memory only, so without this every
-        cloud model is missing after the idle stop. See :meth:`_ensure_running`
+        cloud model is missing after the idle stop. The keys follow later when
+        the server is stuck looking files up online. See :meth:`_ensure_running`
         for what is raised.
         """
         ensured = self._ensure_running()
+        self._tie_to_daemon(ensured.pid)
         if ensured.started:
             # Outside the lock: the replay finds the server through this daemon.
             self._restore_keys()
         return ensured
 
+    def _tie_to_daemon(self, pid: Optional[int]) -> None:
+        """Have the server end with this daemon; a failure is logged, as it still serves."""
+        import psutil
+
+        if pid is None:
+            return
+        try:
+            self._tie(pid)
+        except (OSError, subprocess.SubprocessError, psutil.Error) as e:
+            if pid == self._tie_refused:
+                return
+            self._tie_refused = pid
+            logger.warning(
+                "daemon: could not tie embedded Lemonade (pid %s) to this daemon: "
+                "%s. If the daemon is killed, the server keeps running until GAIA "
+                "starts again or `gaia daemon stop` is run.",
+                pid,
+                e,
+            )
+
     def _ensure_running(self) -> EnsuredLemonade:
         """Return the running embedded server, starting it if it is stopped.
 
-        A healthy server someone else started is claimed, so this daemon stops
-        it later. One a crashed daemon left that is not answering, or runs
+        A healthy server nobody owns, or whose owner has exited, is claimed, so
+        this daemon stops it later; one another running daemon owns is used
+        as it is. One a crashed daemon left that is not answering, or runs
         another version, is reaped and replaced. One on a mismatched version, or
         an install of another version, is repaired to the version this GAIA targets.
 
@@ -294,6 +387,17 @@ class EmbeddedLemonadeOwner:
                     f"restart it. Its log is {embedded.log_path}."
                 )
             if current.running and current.version == embedded.version:
+                if self._owned_elsewhere(current):
+                    # Never claimed, so this daemon's stop() leaves it running.
+                    logger.warning(
+                        "daemon: embedded Lemonade (pid %s, port %s) belongs to "
+                        "daemon pid %s, which still runs; using it without "
+                        "taking it over",
+                        current.pid,
+                        current.port,
+                        current.owner_pid,
+                    )
+                    return self._ensured(current)
                 return self._claim(embedded, current)
             if (
                 current.running
@@ -368,6 +472,10 @@ class EmbeddedLemonadeOwner:
                     else "gaia init or the CLI"
                 ),
             )
+        return self._ensured(current)
+
+    @staticmethod
+    def _ensured(current) -> EnsuredLemonade:
         return EnsuredLemonade(
             base_url=current.base_url,
             port=current.port,
@@ -476,12 +584,29 @@ class EmbeddedLemonadeOwner:
             return False
         return self._factory().unload_models()
 
+    def unload_model(self, name: str, still_wanted: Callable[[], bool]) -> bool:
+        """Unload one model from GAIA's own server; the others stay.
+
+        Args:
+            name: The model, as ``/health`` names it.
+            still_wanted: Checked last, so a request that just landed wins.
+
+        Returns:
+            True if this call unloaded it.
+
+        Raises:
+            EmbeddedLemonadeError: The server refused the unload.
+        """
+        if self.configured_url() or not still_wanted():
+            return False
+        return self._factory().unload_models(name)
+
     def stop(
         self,
         reason: str = "the daemon is shutting down",
         still_wanted: Callable[[], bool] = lambda: True,
     ) -> bool:
-        """Stop GAIA's embedded server, whoever started it.
+        """Stop GAIA's embedded server, unless another running daemon owns it.
 
         Bounded so the daemon's shutdown fits `gaia daemon stop`'s wait: a
         start still in flight is left to finish, and `gaia daemon stop` stops
@@ -511,6 +636,14 @@ class EmbeddedLemonadeOwner:
             embedded = self._factory()
             current = embedded.status()
             if not (current.running or current.unresponsive_pid):
+                return False
+            if self._owned_elsewhere(current):
+                logger.info(
+                    "daemon: leaving embedded Lemonade (pid %s) running; daemon "
+                    "pid %s owns it",
+                    current.pid or current.unresponsive_pid,
+                    current.owner_pid,
+                )
                 return False
             # Last, right before the signal, so a request that just landed wins.
             if not still_wanted():

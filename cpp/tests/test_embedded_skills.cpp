@@ -63,6 +63,36 @@ TEST(EmbeddedSkills, AreUnpackedByteForByteIntoAFolderNamedByTheirDigest) {
     EXPECT_EQ(entries, 1);
 }
 
+TEST(EmbeddedSkills, OnlyTheOriginalInstructionsAndTheirAssetsQualifyForAutoLoad) {
+    TempDir tmp;
+    const auto pack = unpackSkillFiles(kPack, 3, "abc123", tmp.path.u8string());
+    const auto dir = fs::u8path(pack) / "demo";
+    auto skill = parseSkillFile(dir.u8string(), "agent-bundled");
+    ASSERT_TRUE(matchesSkillPack(skill, pack, kPack, 3));
+    auto different = skill;
+    different.body += " extra";
+    EXPECT_FALSE(matchesSkillPack(different, pack, kPack, 3));
+    const auto other = unpackSkillFiles(kPack, 3, "adjacent", tmp.path.u8string());
+    EXPECT_FALSE(matchesSkillPack(skill, other, kPack, 3));
+    SkillLibrary lib({{"agent-bundled", pack}});
+    lib.setBundleVerifier([&](const Skill& s) { return matchesSkillPack(s, pack, kPack, 3); });
+    EXPECT_TRUE(lib.loadMatched("demo", 32768, false));
+    std::ofstream(dir / "extra.py") << "different";
+    EXPECT_FALSE(matchesSkillPack(skill, pack, kPack, 3));
+    fs::remove(dir / "extra.py");
+    std::ofstream(dir / "assets" / "blob.bin", std::ios::binary) << "xyz";
+    EXPECT_FALSE(matchesSkillPack(skill, pack, kPack, 3));
+    fs::remove(dir / "assets" / "blob.bin");
+    EXPECT_FALSE(matchesSkillPack(skill, pack, kPack, 3));
+    std::ofstream(dir / "assets" / "blob.bin", std::ios::binary).write(reinterpret_cast<const char*>(kAsset), 3);
+    ASSERT_TRUE(matchesSkillPack(skill, pack, kPack, 3));
+    std::ofstream(dir / "SKILL.md", std::ios::app) << "extra";
+    EXPECT_FALSE(matchesSkillPack(skill, pack, kPack, 3));
+    lib.beginSkillTurn(false);
+    EXPECT_FALSE(lib.isLoaded("demo"));
+    EXPECT_FALSE(lib.loadMatched("demo", 32768, false));
+}
+
 TEST(EmbeddedSkills, ACompletePackIsNotWrittenAgain) {
     TempDir tmp;
     const std::string pack = unpackSkillFiles(kPack, 3, "abc123", tmp.path.u8string());

@@ -109,9 +109,9 @@ describe('translate', () => {
 
     it('resolves a message param in each language, without nested brackets', () => {
         expect(ar('tool.failed', { label: ref('tool.query_documents.active') }))
-            .toBe('تعذّر: الاستعلام في المستندات (Querying documents failed)');
+            .toBe('تعذّر: الاستعلام في المستندات (Searching your documents failed)');
         expect(translate('en', 'tool.failed', { label: ref('tool.query_documents.active') }))
-            .toBe('Querying documents failed');
+            .toBe('Searching your documents failed');
     });
 
     it('fails loudly when a param is missing', () => {
@@ -211,7 +211,7 @@ describe('useT and the language setting', () => {
         expect(useChatStore.getState().locale).toBe('ar');
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');
         expect(screen.getByRole('heading', { name: readsAs('عام (General)') })).toBeInTheDocument();
-        expect(screen.getByText(readsAs('رمادي دافئ (Warm gray)'))).toBeInTheDocument();
+        expect(screen.getByText(readsAs('أردوازي (Slate)'))).toBeInTheDocument();
     });
 
     it('names every palette in English exactly as the palette list does', () => {

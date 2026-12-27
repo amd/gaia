@@ -39,6 +39,20 @@ const ready: ComparisonState = {
 
 const ltrPieces = (el: Element) => [...el.querySelectorAll('bdi[dir="ltr"]')].map((b) => stripIsolates(b.textContent ?? ''));
 
+it('shows a dash for an answer too short to time', () => {
+    const { container } = render(
+        <AnswerComparison
+            original={{ ...original, stats: { ...original.stats!, tokens_per_second: 0 } }}
+            originalModel="Gemma-4-E4B-it-GGUF"
+            originalLatencyMs={8_000}
+            state={ready}
+            onKeep={() => {}}
+            onClose={() => {}}
+        />,
+    );
+    expect(ltrPieces(container.querySelector('.compare-meta')!)).toEqual(['8.0 s', '– tok/s']);
+});
+
 describe('AnswerComparison in Arabic', () => {
     afterEach(() => useChatStore.setState({ locale: 'en' }));
 

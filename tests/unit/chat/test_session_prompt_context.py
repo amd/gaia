@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
 
@@ -34,8 +34,8 @@ def gaia_docs(tmp_path, monkeypatch):
 def _build(**overrides) -> ChatAgent:
     config = ChatAgentConfig(silent_mode=True, **overrides)
     with (
-        patch("gaiapy.chat_agent.RAGSDK"),
-        patch("gaiapy.chat_agent.RAGConfig"),
+        patch("gaia_reference.chat_agent.RAGSDK"),
+        patch("gaia_reference.chat_agent.RAGConfig"),
     ):
         return ChatAgent(config)
 
@@ -76,7 +76,7 @@ def test_saving_to_my_documents_names_the_users_folder_not_gaias(
 ):
     # "my Documents folder" sent new files into the hidden GAIA folder.
     documents = Path.home() / "OneDrive" / "Documents"
-    monkeypatch.setattr("gaiapy.chat_agent.documents_dir", lambda: documents)
+    monkeypatch.setattr("gaia_reference.chat_agent.documents_dir", lambda: documents)
     agent = _build(allowed_paths=[str(gaia_docs)])
     try:
         line = _folders_line(agent.get_session_folders_system_prompt())
@@ -159,6 +159,25 @@ def test_only_the_agent_ui_is_pointed_at_scheduled_tasks(gaia_docs, surface):
         agent.__del__()
 
     assert ("**Scheduled**" in context) == (surface == "agent_ui")
+
+
+# Asked about a library document not attached to the chat, the model searched
+# the disk and asked for the home folder instead of saying how to attach it.
+@pytest.mark.parametrize("surface", [None, "tui", "agent_ui"])
+def test_only_the_agent_ui_says_to_attach_a_library_document(gaia_docs, surface):
+    agent = _build(allowed_paths=[str(gaia_docs)], surface=surface)
+    try:
+        context = agent.session_context
+        prompt = agent.system_prompt
+    finally:
+        agent.__del__()
+
+    says = "isn't attached to this chat" in context
+    assert says == (surface == "agent_ui")
+    if says:
+        assert "Documents in the sidebar" in context
+        assert "Don't search the disk" in context
+    assert "Document library: this chat" not in prompt
 
 
 # Gemma follows whichever of two contradicting lines it read last, so no

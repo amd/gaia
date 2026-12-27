@@ -96,7 +96,7 @@ A file is restored only when its fingerprint matches: model id and file checksum
 Inside a matching file, llama.cpp compares tokens itself and re-reads from the first difference. A changed history is therefore slow, never wrong. What causes it:
 
 - **History compaction** rewrites older turns into a summary, so only the system prompt survives. Save a fresh file after compaction.
-- **The system prompt changes.** gaiacpp's prompt holds today's date, so a chat resumed the next day re-reads everything. Moving the date to the per-turn context (where the time already is) is a prerequisite. A change to the tool list, memory, or skills does the same.
+- **The system prompt changes.** gaiacpp's prompt used to hold today's date, so a chat resumed the next day re-read everything. Done: the date now goes with each turn, where the time already was (#10825). A change to the tool list, memory, or skills does the same.
 - **Editing or regenerating** an earlier turn re-reads from that turn.
 
 ### Two harnesses
@@ -141,7 +141,7 @@ All fail loudly and fall back to re-reading the history, which is always correct
 ## Plan
 
 1. **Measure on Qwen4.** Same test, real chats of 8K to 60K tokens, on a Strix Halo with the memory free. Decide whether it is worth Phase 2.
-2. **Prerequisites.** gaiacpp pins slot 0 and reports its session id; today's date moves out of the system prompt. Both are LLM-affecting and need the prompt evals.
+2. **Prerequisites.** gaiacpp pins slot 0 and reports its session id; today's date moves out of the system prompt (done, #10825). Both are LLM-affecting and need the prompt evals.
 3. **Save and restore on switch.** In the turn queue: save on switch-out, restore on switch-in, fingerprinted files under `~/.gaia/cache/kv/`, the disk cap, and the status lines. GPU only.
 4. **Save before every unload GAIA causes.** Hook the daemon's idle and app-close rules.
 5. **Settings and clearing** in the Agent UI and `gaia config`, with the guide updated.

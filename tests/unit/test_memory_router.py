@@ -33,6 +33,7 @@ Endpoints covered:
 
 import contextlib
 import json
+import os
 import sqlite3
 from unittest.mock import MagicMock, patch
 
@@ -255,6 +256,55 @@ class TestKnowledgeCRUD:
     def test_delete_nonexistent_returns_404(self, client):
         resp = client.delete("/api/memory/knowledge/no-such-id")
         assert resp.status_code == 404
+
+    @pytest.mark.parametrize(
+        "fact,note,other",
+        [
+            ("My cat is named Pickle", "I have a cat called Pickle", "I love pickles"),
+            ("I live in Calgary", "I'm based in Calgary, Alberta", "Flew to Calgary"),
+        ],
+    )
+    def test_review_a_rewording_then_undo(self, client, test_store, fact, note, other):
+        first = _create_knowledge(client, fact)["knowledge_id"]
+        second = _create_knowledge(client, note, category="note")["knowledge_id"]
+        keep = _create_knowledge(client, other, category="note")["knowledge_id"]
+        result = client.delete(f"/api/memory/knowledge/{first}").json()
+        assert "knowledge_ids" not in result
+        (offer,) = result["suggestions"]
+        assert offer["id"] == second and offer["content"] == note
+        assert test_store.get_item(second) and test_store.get_item(keep)
+        response = client.delete(
+            f"/api/memory/knowledge/{second}/suggestion",
+            params={"revision": offer["revision"]},
+        )
+        assert response.status_code == 200
+        assert test_store.get_item(first) is None
+        assert test_store.get_item(second) is None
+        assert test_store.get_item(keep)
+        assert set(test_store.get_forgotten()) == {fact, note}
+
+        _create_knowledge(client, fact)
+        (copy,) = response.json()["copies"]
+        assert copy["content"] == note and copy["category"] == "note"
+        _create_knowledge(client, **copy)
+        assert test_store.get_forgotten() == []
+
+    @pytest.mark.parametrize(
+        "edit", [{"content": "I work in Calgary"}, {"sensitive": True}]
+    )
+    def test_review_refuses_a_changed_row(self, client, test_store, edit):
+        first = _create_knowledge(client, "I live in Calgary")["knowledge_id"]
+        second = _create_knowledge(client, "I'm based in Calgary", category="note")[
+            "knowledge_id"
+        ]
+        (offer,) = client.delete(f"/api/memory/knowledge/{first}").json()["suggestions"]
+        path = f"/api/memory/knowledge/{second}/suggestion"
+        assert client.delete(path).status_code == 422
+        assert test_store.update(second, **edit)
+        resp = client.delete(path, params={"revision": offer["revision"]})
+        assert resp.status_code == 409
+        assert "Calgary" not in resp.text
+        assert test_store.get_item(second)
 
     def test_delete_of_the_visible_copy_takes_the_sensitive_one(
         self, client, test_store
@@ -1045,6 +1095,13 @@ class TestReconcileEndpoint:
         memory_router_mod._reconcile_fn = None
         yield
         memory_router_mod._reconcile_fn = None
+
+    @pytest.fixture(autouse=True)
+    def downloaded_local_model(self):
+        with patch.object(
+            memory_router_mod, "local_chat_model", return_value="Gemma-4-E4B-it-GGUF"
+        ):
+            yield
 
     def test_reconcile_standalone_derives_dim_from_vectors(self, client, test_store):
         """Standalone reconcile builds the vector index at the stored vectors'
@@ -2050,6 +2107,13 @@ class TestStreamInferencePlatformReporting:
                 patch("gaia.agents.base.discovery._LINUX_DESKTOP_DIRS", ())
             )
             stack.enter_context(patch("gaia.agents.base.discovery.winreg", None))
+            stack.enter_context(
+                patch.object(
+                    memory_router_mod,
+                    "local_chat_model",
+                    return_value="Gemma-4-E4B-it-GGUF",
+                )
+            )
             for extra in extra_patches:
                 stack.enter_context(extra)
             return client.get("/api/memory/stream-inference")
@@ -2135,52 +2199,45 @@ class TestStreamInferencePlatformReporting:
         assert "scan exploded" not in body, "exception detail must stay server-side"
 
 
-class TestCollectSignalGate:
-    """`gaia memory bootstrap --infer` applies the same gate as the UI stream."""
+class TestScanOrReason:
+    """`gaia memory bootstrap --infer` and the UI stream share this gate."""
 
-    def test_unsupported_source_is_named_and_returns_empty(self, capsys):
-        from gaia.cli import _collect_signal
+    @staticmethod
+    def _scan(source, scanner):
+        from gaia.agents.base.profile_inference import scan_or_reason
 
-        def _must_not_run():
-            raise AssertionError("scanner ran on a platform with no branch")
+        return scan_or_reason(source, scanner, lambda key, e: f"{key} failed: {e}")
 
+    @staticmethod
+    def _must_not_run():
+        raise AssertionError("scanner ran on a platform with no branch")
+
+    def test_unsupported_source_is_named_and_returns_empty(self):
         with patch("sys.platform", "linux"):
-            result = _collect_signal("windows_userassist", _must_not_run)
+            items, message = self._scan("windows_userassist", self._must_not_run)
 
-        assert result == []
-        out = capsys.readouterr().out
-        assert "windows_userassist" in out and "linux" in out
+        assert items == []
+        assert "windows_userassist" in message and "linux" in message
 
-    def test_another_os_twin_is_skipped_without_a_line(self, capsys):
-        from gaia.cli import _collect_signal
-
-        def _must_not_run():
-            raise AssertionError("scanner ran on a platform with no branch")
-
+    def test_another_os_twin_is_skipped_without_a_line(self):
         with patch("sys.platform", "win32"):
-            assert _collect_signal("macos_app_usage", _must_not_run) == []
-        assert capsys.readouterr().out == ""
+            assert self._scan("macos_app_usage", self._must_not_run) == ([], None)
 
     def test_supported_source_runs(self):
-        from gaia.cli import _collect_signal
-
         with patch("sys.platform", "darwin"):
-            result = _collect_signal("installed_apps", lambda: [{"content": "app"}])
+            result = self._scan("installed_apps", lambda: [{"content": "app"}])
 
-        assert result == [{"content": "app"}]
+        assert result == ([{"content": "app"}], None)
 
-    def test_scanner_failure_is_reported_not_swallowed(self, capsys):
-        from gaia.cli import _collect_signal
-
+    def test_scanner_failure_is_reported_not_swallowed(self):
         def _boom():
             raise RuntimeError("scan exploded")
 
         with patch("sys.platform", "darwin"):
-            result = _collect_signal("installed_apps", _boom)
+            items, message = self._scan("installed_apps", _boom)
 
-        assert result == []
-        out = capsys.readouterr().out
-        assert "installed_apps" in out and "scan exploded" in out
+        assert items == []
+        assert message == "installed_apps failed: scan exploded"
 
 
 # ===========================================================================
@@ -2392,9 +2449,8 @@ class TestStreamInferenceModel:
         with contextlib.ExitStack() as stack:
             if downloaded is not None:
                 stack.enter_context(
-                    patch.object(
-                        memory_router_mod,
-                        "_downloaded_on_this_pc",
+                    patch(
+                        "gaia.llm.local_model.downloaded_on_this_pc",
                         return_value=downloaded,
                     )
                 )
@@ -2647,6 +2703,19 @@ class TestStreamInferenceModel:
         assert "Manage downloads and disk space" in resp.text
         assert "Calling local LLM" not in resp.text
 
+    def test_nothing_is_scanned_without_a_usable_model(self, client, tmp_path):
+        with patch("gaia.agents.base.profile_inference.collect_sections") as scan:
+            resp, create = self._stream(
+                client,
+                tmp_path,
+                default_model="Gemma-4-E4B-it-GGUF",
+                downloaded=False,
+            )
+
+        assert "isn't downloaded on this PC" in resp.text
+        scan.assert_not_called()
+        create.assert_not_called()
+
     def test_a_downloaded_default_model_runs(self, client, tmp_path):
         from gaia.llm import lemonade_client as lc
 
@@ -2676,7 +2745,7 @@ class TestStreamInferenceModel:
             ],
         }
         with (
-            patch("gaia.ui._chat_helpers._runs_on_this_pc", return_value=True),
+            patch("gaia.llm.local_model.runs_on_this_pc", return_value=True),
             patch.object(lc.LemonadeClient, "list_models", return_value=payload),
         ):
             resp, create = self._stream(
@@ -2705,8 +2774,8 @@ class TestStreamInferenceModel:
         assert "isn't downloaded on this PC" in resp.text
 
     def test_a_cloud_default_never_reads_the_download_catalog(self, client, tmp_path):
-        with patch.object(
-            memory_router_mod, "_downloaded_on_this_pc", side_effect=AssertionError
+        with patch(
+            "gaia.llm.local_model.downloaded_on_this_pc", side_effect=AssertionError
         ) as check:
             resp, create = self._stream(
                 client,
@@ -2885,3 +2954,84 @@ class TestDeleteForgetsOnlyFactsAboutTheUser:
         data = client.get("/api/memory/knowledge?about_user=true").json()
 
         assert [i["content"] for i in data["items"]] == ["User lives in Calgary"]
+
+
+# ---------------------------------------------------------------------------
+# A damaged memory file
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def damaged_memory(tmp_path, monkeypatch):
+    """The page on a damaged memory file, and the ids of the agents stopped."""
+    path = tmp_path / "memory.db"
+    path.write_bytes(b"not a database" * 1000)
+    monkeypatch.setenv("GAIA_MEMORY_DB", str(path))
+    stopped = []
+    monkeypatch.setattr("gaia.ui.sidecar.daemon_client.stop_sidecar", stopped.append)
+    memory_router_mod.close_store()
+    app = FastAPI()
+    app.include_router(memory_router_mod.router)
+    with TestClient(app, headers={"X-Gaia-UI": "1"}) as c:
+        yield c, path, stopped
+    memory_router_mod.close_store()
+
+
+def test_a_damaged_memory_file_is_named_and_repaired_on_request(damaged_memory):
+    client, path, stopped = damaged_memory
+    health = client.get("/api/memory/health").json()
+    assert health["damaged"] and health["path"] == str(path)
+    assert path.exists() and not stopped
+
+    done = client.post("/api/memory/repair")
+
+    assert done.status_code == 200, done.text
+    assert done.json()["memories"] == 0
+    assert os.path.exists(done.json()["kept_at"])
+    # The agent has the file open, so it goes first.
+    assert stopped == ["gaia"]
+    assert client.get("/api/memory/health").json()["damaged"] is False
+    assert client.get("/api/memory/knowledge").json()["total"] == 0
+    assert client.post("/api/memory/repair").status_code == 409
+
+
+def test_memory_is_not_repaired_under_a_running_reply(damaged_memory, monkeypatch):
+    client, path, stopped = damaged_memory
+    before = path.read_bytes()
+    monkeypatch.setattr("gaia.ui._chat_helpers.active_turns_in_flight", lambda: "busy")
+    refused = client.post("/api/memory/repair")
+    assert refused.status_code == 409 and "reply is running" in refused.text
+    assert path.read_bytes() == before and not stopped
+
+
+def test_a_memory_file_in_use_is_not_reported_as_sound(damaged_memory):
+    client, path, _ = damaged_memory
+    path.unlink()
+    MemoryStore(path).close()
+    with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("PRAGMA locking_mode=EXCLUSIVE")
+        other.execute("BEGIN EXCLUSIVE")
+        assert client.get("/api/memory/health").json()["damaged"] is False
+        refused = client.post("/api/memory/repair")
+    assert refused.status_code == 503 and "locked" in refused.text
+    assert "close other GAIA windows" in refused.text
+
+
+def test_failed_page_loads_do_not_hold_a_damaged_file_open(damaged_memory):
+    client, path, _ = damaged_memory
+    failures = []  # Keeps each traceback, and so its half-opened store, alive.
+    for page in ("knowledge", "entities", "upcoming"):
+        with pytest.raises(sqlite3.DatabaseError) as failure:
+            client.get(f"/api/memory/{page}")
+        failures.append(failure)
+    stores = [
+        entry.frame.f_locals["self"]
+        for failure in failures
+        for entry in failure.traceback
+        if isinstance(entry.frame.f_locals.get("self"), MemoryStore)
+    ]
+    assert stores
+    for store in stores:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            store._conn.execute("SELECT 1")
+    assert client.post("/api/memory/repair").status_code == 200

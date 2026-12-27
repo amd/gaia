@@ -143,81 +143,147 @@ test("killBackend escalates to SIGKILL when SIGTERM is trapped/ignored", async (
 });
 
 // ─── writeDiagnosticsBundle ──────────────────────────────────────────
-//
-// Redirect GAIA_HOME to a tempdir via `GAIA_HOME_OVERRIDE` so the test
-// never touches a developer's real ~/.gaia. The module reads this env
-// var at call-time (not require-time), so mutating it here works.
 
-test("writeDiagnosticsBundle produces a tar.gz containing seeded log files", async () => {
-  const fakeGaia = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-home-"));
-  const markerPath = path.join(fakeGaia, "electron-install.log");
-  fs.writeFileSync(markerPath, "test-marker-from-port-manager-test\n");
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-diag-"));
-  const dest = path.join(tmpDir, "bundle.tgz");
-
-  const prevOverride = process.env.GAIA_HOME_OVERRIDE;
-  process.env.GAIA_HOME_OVERRIDE = fakeGaia;
-
-  try {
-    const written = await writeDiagnosticsBundle(dest);
-    assert.ok(
-      fs.existsSync(written),
-      `bundle should exist at ${written}`,
-    );
-    const stat = fs.statSync(written);
-    assert.ok(stat.size > 0, "bundle should be non-empty");
-
-    // If the writer produced a real tgz (expected on Linux/macOS where
-    // tar is always present), inspect its entries.
-    if (written.endsWith(".tgz")) {
-      const listing = execFileSync("tar", ["-tzf", written], {
-        encoding: "utf8",
-      });
-      assert.ok(
-        listing.includes("electron-install.log"),
-        `archive should contain the seeded electron-install.log; got:\n${listing}`,
-      );
-    }
-  } finally {
-    if (prevOverride === undefined) {
-      delete process.env.GAIA_HOME_OVERRIDE;
-    } else {
-      process.env.GAIA_HOME_OVERRIDE = prevOverride;
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.rmSync(fakeGaia, { recursive: true, force: true });
+/**
+ * Run `body` with a throwaway user folder and a separate GAIA_HOME, both read
+ * at call time, and return what it returns. `files` maps "home/…" or "gaia/…"
+ * to file contents.
+ */
+async function withGaiaFolders(files, body, { gaiaHome = true, env = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-diag-"));
+  const home = path.join(root, "home");
+  const gaia = path.join(root, "gaia");
+  fs.mkdirSync(home);
+  fs.mkdirSync(gaia);
+  for (const [rel, text] of Object.entries(files)) {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
   }
+  const vars = {
+    HOME: home,
+    USERPROFILE: home,
+    GAIA_CONFIG_DIR: undefined,
+    GAIA_HOME: gaiaHome ? gaia : undefined,
+    ...env,
+  };
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const apply = (values) => {
+    for (const [k, v] of Object.entries(values)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  apply(vars);
+  try {
+    return await body({ root, home, gaia, dest: path.join(root, "out", "bundle.tgz") });
+  } finally {
+    apply(before);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const quiet = { log: () => {}, error: () => {} };
+
+/** Bundle entries by name, from either format the writer produces. */
+function readBundle(file) {
+  if (file.endsWith(".tgz")) {
+    const cwd = path.dirname(file);
+    const run = (args) => execFileSync("tar", [...args], { encoding: "utf8", cwd });
+    const names = run(["-tzf", path.basename(file)]).split(/\r?\n/).filter(Boolean);
+    return Object.fromEntries(names.map((n) => [n, run(["-xzOf", path.basename(file), n])]));
+  }
+  const parts = fs.readFileSync(file, "utf8").split(/^==== (.*) ====\n/m).slice(1);
+  return Object.fromEntries(parts.flatMap((p, i) => (i % 2 ? [] : [[p, parts[i + 1]]])));
+}
+
+test("the bundle takes the app's logs from ~/.gaia and the backend's from GAIA_HOME", async () => {
+  const files = {
+    "home/.gaia/electron-main.log": "app log\n",
+    "gaia/gaia.log": "backend log\n",
+    "gaia/logs/backend-faults.log": "Fatal Python error: current\n",
+    "gaia/logs/backend-faults.log.1": "Fatal Python error: older\n",
+  };
+  await withGaiaFolders(files, async ({ dest }) => {
+    const bundle = readBundle(await writeDiagnosticsBundle(dest, quiet));
+    assert.deepEqual(Object.keys(bundle).sort(), [
+      "electron-main.log",
+      "gaia.log",
+      "logs/backend-faults.log",
+      "logs/backend-faults.log.1",
+    ]);
+    assert.match(bundle["gaia.log"], /backend log/);
+  });
 });
 
-test("writeDiagnosticsBundle includes the backend's fault log and its rotated copy", async () => {
-  const fakeGaia = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-home-"));
-  fs.mkdirSync(path.join(fakeGaia, "logs"));
-  fs.writeFileSync(path.join(fakeGaia, "logs", "backend-faults.log"), "Fatal Python error: current\n");
-  fs.writeFileSync(path.join(fakeGaia, "logs", "backend-faults.log.1"), "Fatal Python error: older\n");
+test("without GAIA_HOME every log comes from ~/.gaia, and the bundle is saved there", async () => {
+  const files = {
+    "home/.gaia/electron-install.log": "install log\n",
+    "home/.gaia/gaia.log": "backend log\n",
+  };
+  await withGaiaFolders(files, async ({ home }) => {
+    const written = await writeDiagnosticsBundle(undefined, quiet);
+    assert.equal(path.dirname(written), path.join(home, ".gaia"));
+    assert.deepEqual(Object.keys(readBundle(written)).sort(), ["electron-install.log", "gaia.log"]);
+  }, { gaiaHome: false });
+});
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-diag-"));
-  const dest = path.join(tmpDir, "bundle.tgz");
-  const prevOverride = process.env.GAIA_HOME_OVERRIDE;
-  process.env.GAIA_HOME_OVERRIDE = fakeGaia;
+test("no log to save is an error naming the folders, and writes no file", async () => {
+  await withGaiaFolders({ "home/.gaia/electron-install-state.json": "{}" }, async ({ home, gaia, dest }) => {
+    await assert.rejects(writeDiagnosticsBundle(dest, quiet), (err) => {
+      assert.ok(err.message.includes(path.join(home, ".gaia")), err.message);
+      assert.ok(err.message.includes(gaia), err.message);
+      return true;
+    });
+    assert.equal(fs.existsSync(dest), false);
+  });
+});
 
+const SECRETS = {
+  shaped: `hf_${"a1B2".repeat(6)}`,
+  env: "env-value-0123",
+  lemonade: "own-server-key-4567",
+};
+const LOG_WITH_SECRETS = {
+  "gaia/gaia.log": `kept line\ndownload with ${SECRETS.shaped}\nsaw ${SECRETS.env}\nstart ${SECRETS.lemonade}\n`,
+  "gaia/lemonade/state.json": JSON.stringify({ api_key: SECRETS.lemonade }),
+};
+
+function assertMasked(bundle) {
+  const text = bundle["gaia.log"];
+  assert.match(text, /kept line/);
+  assert.equal(text.match(/\[redacted\]/g)?.length, 3, text);
+  for (const secret of Object.values(SECRETS)) assert.ok(!text.includes(secret), text);
+}
+
+test("credentials in the logs are masked", async () => {
+  await withGaiaFolders(LOG_WITH_SECRETS, async ({ dest }) => {
+    assertMasked(readBundle(await writeDiagnosticsBundle(dest, quiet)));
+  }, { env: { GAIA_TEST_API_KEY: SECRETS.env } });
+});
+
+test("the plain-text bundle written without tar is masked too", async () => {
+  await withGaiaFolders(LOG_WITH_SECRETS, async ({ root, dest }) => {
+    const written = await writeDiagnosticsBundle(dest, quiet);
+    assert.equal(written, path.join(root, "out", "bundle.txt"));
+    assertMasked(readBundle(written));
+  }, { env: { GAIA_TEST_API_KEY: SECRETS.env, PATH: "", Path: "" } });
+});
+
+test("a log that can't be masked is not written", async () => {
+  const redaction = require(path.join(path.dirname(portManagerPath), "log-redaction.cjs"));
+  const real = redaction.redact;
+  redaction.redact = () => { throw new Error("mask failed"); };
+  delete require.cache[require.resolve(portManagerPath)];
   try {
-    const written = await writeDiagnosticsBundle(dest);
-    const contents = written.endsWith(".tgz")
-      ? execFileSync("tar", ["-tzf", written], { encoding: "utf8" })
-      : fs.readFileSync(written, "utf8");
-    // A tar listing names one entry per line; the plain-text fallback heads each with "==== name ====".
-    const entries = contents.split(/\r?\n/).map((line) => line.replace(/^==== (.*) ====$/, "$1"));
-    assert.ok(entries.includes("logs/backend-faults.log"), `missing the fault log in:\n${contents}`);
-    assert.ok(entries.includes("logs/backend-faults.log.1"), `missing the rotated fault log in:\n${contents}`);
+    const fresh = require(portManagerPath);
+    await withGaiaFolders(LOG_WITH_SECRETS, async ({ root, dest }) => {
+      await assert.rejects(fresh.writeDiagnosticsBundle(dest, quiet), /mask failed/);
+      assert.equal(fs.existsSync(path.join(root, "out")), false);
+    });
   } finally {
-    if (prevOverride === undefined) {
-      delete process.env.GAIA_HOME_OVERRIDE;
-    } else {
-      process.env.GAIA_HOME_OVERRIDE = prevOverride;
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.rmSync(fakeGaia, { recursive: true, force: true });
+    redaction.redact = real;
+    delete require.cache[require.resolve(portManagerPath)];
   }
 });
 

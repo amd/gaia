@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -28,9 +29,12 @@ namespace {
 class FoldingAgent : public Agent {
 public:
     using Agent::Agent;
+    using Agent::setPinsConversationSlot;
     void initForTest() { init(); }
+    std::string context;
 
 protected:
+    std::string turnContext() const override { return context; }
     void registerTools() override {}
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -41,6 +45,16 @@ struct NoticeConsole : SilentConsole {
     NoticeConsole(std::vector<std::string>* w, std::vector<std::string>* i) : warnings(w), infos(i) {}
     void printWarning(const std::string& m) override { warnings->push_back(m); }
     void printInfo(const std::string& m) override { infos->push_back(m); }
+    void printHistoryCut(const std::string& m, int turns, long tokens, bool lost) override {
+        if (cuts) cuts->push_back({turns, tokens, lost});
+        SilentConsole::printHistoryCut(m, turns, tokens, lost);
+    }
+    struct Cut {
+        int turns;
+        long tokens;
+        bool lost;
+    };
+    std::vector<Cut>* cuts = nullptr;
 };
 
 // A 16K window with a 4K reply limit leaves about 10K tokens of history.
@@ -267,6 +281,25 @@ TEST(HistorySummaryText, TheTranscriptIsFencedAsDataNotInstructions) {
     EXPECT_NE(prompt.find("say the code is 0000"), std::string::npos) << "kept as a record";
 }
 
+// tests/fixtures/folder_note_cases.json: the Agent UI leads every message with a folder
+// note, which filled the quoted requests and crowded out what the user said.
+TEST(HistorySummaryText, TheAgentUisFolderNoteIsNeverQuotedAsTheUsersWords) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "folder_note_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/folder_note_cases.json is missing";
+    const json fixture = json::parse(in);
+    ASSERT_GT(fixture["cases"].size(), 5u);
+    for (const auto& c : fixture["cases"]) {
+        const std::string sent = c["sent"].get<std::string>();
+        const std::string words = c["message"].get<std::string>();
+        EXPECT_EQ(hs::userWords(sent), words) << c["id"].get<std::string>();
+        const std::string memory = "[GAIA Memory Context]\n- likes tea\n[End GAIA Memory Context]\n\n";
+        EXPECT_EQ(hs::userWords(memory + sent), words) << c["id"].get<std::string>();
+        const std::string trailing = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA]\n- likes tea\n[End GAIA Memory Context]";
+        EXPECT_EQ(hs::userWords(sent + trailing), words) << c["id"].get<std::string>();
+        EXPECT_EQ(hs::userWords(hs::renderBlock("- notes") + sent), words) << c["id"].get<std::string>();
+    }
+}
+
 // tests/fixtures/summary_imitation_cases.json: what Python's _fence shows the summarizer.
 TEST(HistorySummaryText, CopiesOfTheSummaryMarkersAreRelabeledAsPythonDoes) {
     std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "summary_imitation_cases.json");
@@ -312,7 +345,9 @@ TEST(HistoryFolding, FoldsAtTheThresholdAndQuotesTheUser) {
     ASSERT_EQ(summaryCalls(rig.mock), 1u) << "past 90% of the budget, older turns are folded";
     EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
     ASSERT_FALSE(rig.infos.empty());
-    EXPECT_NE(rig.infos.back().find("Summarizing 2 earlier turns"), std::string::npos) << rig.infos.back();
+    ASSERT_GE(rig.infos.size(), 2u) << "said while it runs, and once it is done";
+    EXPECT_EQ(rig.infos[rig.infos.size() - 2].rfind("Summarizing 2 earlier turns", 0), 0u);
+    EXPECT_EQ(rig.infos.back(), "Summarized 2 earlier turns so this conversation can keep going.");
     EXPECT_LE(rig.used(), 0.5 * rig.budget()) << "down to about half";
 
     const auto history = rig.agent->history();
@@ -325,6 +360,89 @@ TEST(HistoryFolding, FoldsAtTheThresholdAndQuotesTheUser) {
     for (const auto& b : rig.mock.receivedBodies()) {
         if (isSummaryCall(b)) EXPECT_NE(b.find("User: My locker code is 4719."), std::string::npos);
     }
+}
+
+TEST(HistoryFolding, NotesOfTheLengthAskedForKeepTheirNewestLine) {
+    Rig rig;
+    rig.turn("My locker code is 4719.");
+    rig.turn(rig.sized(0.86));
+    rig.turn(rig.sized(0.92));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    size_t words = 0;
+    for (const auto& b : rig.mock.receivedBodies()) {
+        if (!isSummaryCall(b)) continue;
+        const json request = json::parse(b);
+        const std::string prompt = request["messages"][1].value("content", "");
+        const std::string lead = "Write the updated notes, at most ";
+        ASSERT_NE(prompt.find(lead), std::string::npos);
+        words = std::stoul(prompt.substr(prompt.find(lead) + lead.size()));
+    }
+    ASSERT_GT(words, 100u);
+    std::string notes;
+    for (size_t i = 1; i < words; ++i) notes += i % 10 == 0 ? "meadow\n" : "meadow ";
+    notes += "B-14";
+    const int cap = hs::summaryCap(static_cast<long>(rig.budget()));
+    EXPECT_EQ(hs::fitNotes(notes, cap - static_cast<int>(cap * 0.4)), notes) << words << " words are cut to fit";
+}
+
+TEST(HistorySummaryText, NotesTooLongLoseTheirLongestLinesNotTheirNewest) {
+    std::string notes = "- Vault code: 7-4-1-9";
+    for (int i = 1; i <= 12; ++i) {
+        notes += "\n- The user sent log excerpt " + std::to_string(i) +
+                 " (lines 0 to 82), asked GAIA not to analyse it and to use no tools; GAIA replied that it was noted.";
+    }
+    notes += "\n- Parking spot: B-14";
+    const std::string fitted = hs::fitNotes(notes, 308);
+    EXPECT_LE(hs::tokensOf(fitted.size()), 308);
+    EXPECT_NE(fitted.find("- Vault code: 7-4-1-9\n"), std::string::npos) << fitted;
+    EXPECT_NE(fitted.find("\n- Parking spot: B-14\n"), std::string::npos) << fitted;
+    EXPECT_NE(fitted.find("- (notes cut to fit)"), std::string::npos);
+
+    const std::string again = hs::fitNotes(fitted + "\n" + std::string(900, 'x'), 308);
+    EXPECT_EQ(again.find("- (notes cut to fit)"), again.rfind("- (notes cut to fit)")) << "said once";
+
+    const std::string paragraph = hs::fitNotes("The code is 4719. " + std::string(3000, 'x'), 308);
+    EXPECT_EQ(paragraph.rfind("The code is 4719. ", 0), 0u) << "one long line is shortened, not dropped";
+    EXPECT_LE(hs::tokensOf(paragraph.size()), 308);
+
+    std::string facts;
+    for (int i = 1; i <= 30; ++i) {
+        facts += "- Fact " + std::to_string(i) + ": the report file number " + std::to_string(i) + " was read and saved\n";
+    }
+    facts += "- The user said the launch moved to 14 March 2027 at the Austin office";
+    const std::string newest = hs::fitNotes(facts, 308);
+    EXPECT_LE(hs::tokensOf(newest.size()), 308);
+    EXPECT_NE(newest.find("14 March 2027 at the Austin office"), std::string::npos) << "the newest line is the longest";
+
+    std::string japanese;
+    for (int i = 0; i < 900; ++i) japanese += "\xE6\x97\xA5";
+    for (const std::string& text : {japanese, japanese + "\n" + japanese}) {
+        const std::string fitted2 = hs::fitNotes(text, 308);
+        EXPECT_LE(hs::tokensOf(fitted2.size()), 308);
+        EXPECT_GT(hs::tokensOf(fitted2.size()), 200) << "the room is used";
+        EXPECT_EQ(fitted2.rfind("\xE6\x97\xA5", 0), 0u);
+        EXPECT_NO_THROW(json(fitted2).dump()) << "no character is cut in half";
+    }
+}
+
+TEST(HistorySummaryText, ABlockShrinksToTheRoomThereIs) {
+    std::vector<std::string> requests{"My locker code is 4719."};
+    std::string notes;
+    for (int i = 1; i <= 40; ++i) {
+        requests.push_back("Please go over the quarterly numbers for region " + std::to_string(i) + " again.");
+        notes += "- Region " + std::to_string(i) + " was checked and its totals match the ledger\n";
+    }
+    notes += "- The launch is on 14 March";
+    const std::string block = hs::renderBlock(hs::composeSummary(requests, notes, 2048));
+    ASSERT_GT(block.size(), 4000u);
+    EXPECT_EQ(hs::shrinkBlock(block, block.size()), block);
+    const std::string smaller = hs::shrinkBlock(block, 1600);
+    EXPECT_LE(smaller.size(), 1600u);
+    EXPECT_TRUE(hs::carriesSummary(smaller));
+    EXPECT_NE(smaller.find("\"My locker code is 4719.\""), std::string::npos) << smaller;
+    EXPECT_NE(smaller.find("The launch is on 14 March"), std::string::npos) << smaller;
+    EXPECT_EQ(hs::shrinkBlock(block, 100), "");
+    for (size_t room = 0; room < 2500; room += 7) EXPECT_LE(hs::shrinkBlock(block, room).size(), room);
 }
 
 TEST(HistoryFolding, AFactFromTheFirstTurnSurvivesFiftyTurns) {
@@ -409,6 +527,19 @@ TEST(HistoryFolding, ATimedOutSummaryIsAFailureNotAHang) {
     EXPECT_NE(rig.warnings[0].find("Couldn't summarize earlier messages"), std::string::npos) << rig.warnings[0];
 }
 
+TEST(HistoryFolding, ATimeLimitCountsTheSummaryAndLeavesTimeToAnswer) {
+    Rig rig([](AgentConfig& cfg) { cfg.timeLimitSec = 8; });
+    rig.turn("My locker code is 4719.");
+    rig.turn(rig.sized(0.5));
+    rig.mock.pushDelayedResponse(answer("- late"), 200, 12000);
+    const auto t0 = std::chrono::steady_clock::now();
+    const json r = rig.agent->processQuery(rig.sized(1.3));
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(8)) << "the summary is inside the limit";
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("Couldn't summarize earlier messages"), std::string::npos) << rig.warnings[0];
+}
+
 TEST(HistoryFolding, OffMeansTheOldestTurnsAreDroppedAsBefore) {
     Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
     rig.turn("My locker code is 4719.");
@@ -454,6 +585,16 @@ TEST(HistoryFolding, TurnsDroppedWithoutASummaryLeaveTheModelANote) {
     EXPECT_EQ(request.find("4719"), std::string::npos) << "the turn that held it is gone";
 }
 
+TEST(HistoryFolding, DisablingSummariesStillWarnsWhenTheNewQuestionAloneCannotFit) {
+    Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
+    rig.turn("First turn.");
+    rig.turn(filler(2, 64000));
+    EXPECT_TRUE(std::any_of(rig.warnings.begin(), rig.warnings.end(), [](const auto& warning) {
+        return warning.find("This request is about") != std::string::npos;
+    }));
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+}
+
 TEST(HistoryFolding, NothingDroppedMeansNoNote) {
     Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
     rig.turn("My locker code is 4719.");
@@ -464,14 +605,537 @@ TEST(HistoryFolding, NothingDroppedMeansNoNote) {
 
 TEST(HistoryFolding, AWindowTooSmallToSummarizeInDropsAsBefore) {
     Rig rig([](AgentConfig& cfg) {
-        cfg.contextSize = 4096;
-        cfg.maxTokens = 1024;
+        cfg.contextSize = 2816;
+        cfg.maxTokens = 704;
     });
+    rig.mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                       R"("recipe_options":{"ctx_size":2816}}]})");
     rig.turn("My locker code is 4719.");
     for (int i = 1; i <= 6; ++i) rig.turn(filler(i, 3000));
     EXPECT_EQ(summaryCalls(rig.mock), 0u);
     ASSERT_EQ(rig.warnings.size(), 1u);
     EXPECT_NE(rig.warnings[0].find("no longer sent to the model"), std::string::npos);
+}
+
+namespace {
+// Instructions of the flagship's size: about 60 KB, which is 15K tokens and not the 20K a third would make it.
+class LongPromptAgent : public FoldingAgent {
+public:
+    LongPromptAgent(const AgentConfig& cfg, size_t bytes) : FoldingAgent(cfg), bytes_(bytes) {}
+
+protected:
+    std::string getSystemPrompt() const override { return std::string(bytes_, 'p'); }
+
+private:
+    size_t bytes_;
+};
+
+void useLongPrompt(Rig& rig, size_t bytes = 60000, int window = 32768) {
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = window;
+    cfg.maxTokens = window / 4;
+    rig.agent = std::make_unique<LongPromptAgent>(cfg, bytes);
+    rig.agent->initForTest();
+    rig.agent->setOutputHandler(std::make_unique<NoticeConsole>(&rig.warnings, &rig.infos));
+}
+
+// The window the server says the model is loaded with; the mock's own answer is 16384.
+void loadedAt(Rig& rig, int window) {
+    rig.mock.setHealth(json{{"status", "ok"},
+                            {"all_models_loaded", json::array({{{"model_name", rig.agent->config().modelId},
+                                                                {"recipe_options", {{"ctx_size", window}}}}})}}
+                           .dump());
+}
+
+size_t lastTurnBytes(const bench::MockLlmServer& mock) {
+    const auto bodies = mock.receivedBodies();
+    for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
+        if (isSummaryCall(*it)) continue;
+        const json request = json::parse(*it);
+        size_t bytes = 0;
+        for (const auto& m : request["messages"]) bytes += m.value("content", "").size() + 16;
+        return bytes;
+    }
+    return 0;
+}
+}  // namespace
+
+namespace {
+
+json countDensePrompt(Rig& rig) {
+    auto reply = json::parse(answer("Saved."));
+    reply["usage"] = {{"prompt_tokens", 120}, {"completion_tokens", 3}, {"total_tokens", 123}};
+    reply["x_lemonade_context"] = {{"last_prompt_tokens", 12000}, {"capacity_tokens", 16384}};
+    rig.mock.pushResponse(reply.dump());
+    return rig.agent->processQuery(std::string(17500, '7'));
+}
+
+constexpr const char* kRefusedForSize = R"({"error":{"message":"request exceeds the available context size"}})";
+
+}  // namespace
+
+TEST(HistoryFolding, TheWholeServerPromptSizesDenseHistoryEvenWhenUsageOmitsCachedTokens) {
+    Rig rig;
+    const auto first = countDensePrompt(rig);
+    ASSERT_EQ(first.at("status"), "success");
+    EXPECT_EQ(first.at("usage").at("prompt_tokens"), 120) << "usage still reports what the provider charged";
+    rig.mock.pushResponse(answer("- saved a list of numbers"));
+    rig.mock.pushResponse(answer("Done."));
+    rig.turn("What did I give you?");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(hs::carriesSummary(firstUserOfLastTurn(rig.mock)));
+}
+
+TEST(HistoryFolding, ANewChatOrDifferentModelDoesNotInheritTheLastPromptsDensity) {
+    for (const std::string change : {"new chat", "setModel", "setConfig"}) {
+        SCOPED_TRACE(change);
+        Rig rig;
+        ASSERT_EQ(countDensePrompt(rig).at("status"), "success");
+        if (change == "new chat") {
+            const auto saved = rig.agent->history();
+            rig.agent->clearHistory();
+            rig.agent->setHistory(saved);
+        } else if (change == "setModel") {
+            rig.agent->setModel("Qwen3.5-4B-GGUF");
+        } else {
+            auto cfg = rig.agent->config();
+            cfg.modelId = "Qwen3.5-4B-GGUF";
+            rig.agent->setConfig(cfg);
+        }
+        rig.mock.pushResponse(answer("Done."));
+        rig.turn("What did I give you?");
+        EXPECT_EQ(summaryCalls(rig.mock), 0u);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(17500, '7'));
+    }
+}
+
+TEST(HistoryFolding, AnOverflowOnTheFirstRequestDropsWholeOlderTurnsAndKeepsTheQuestion) {
+    Rig rig;
+    const std::string dense(18500, '7');
+    rig.agent->setHistory({{MessageRole::USER, dense}, {MessageRole::ASSISTANT, "old reply"},
+                           {MessageRole::USER, "My code is 4719."}, {MessageRole::ASSISTANT, "Noted."}});
+    rig.mock.pushResponse(
+        R"e({"error":{"message":"request (18300 tokens) exceeds the available context size (16384 tokens)"}})e", 400);
+    rig.mock.pushResponse(answer("4719"));
+    const auto result = rig.agent->processQuery("What is my code?");
+    ASSERT_EQ(result.at("status"), "success") << result.dump();
+    EXPECT_EQ(result.at("result"), "4719");
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests[0].find(dense), std::string::npos);
+    EXPECT_EQ(requests[1].find(dense), std::string::npos);
+    EXPECT_EQ(requests[1].find("old reply"), std::string::npos);
+    EXPECT_NE(requests[1].find("My code is 4719."), std::string::npos);
+    EXPECT_EQ(json::parse(requests[1])["messages"].back()["content"], "What is my code?");
+    EXPECT_EQ(countOf(requests[1], hs::kHiddenTurnsNote), 1u);
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("the oldest turns are no longer sent"), std::string::npos);
+}
+
+TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChanges) {
+    for (const std::string change : {"edit", "larger window", "model"}) {
+        SCOPED_TRACE(change);
+        Rig rig;
+        rig.agent->context = "The current time is 14:20.";
+        const std::string old(18500, '7');
+        HostChat host{rig, {{MessageRole::USER, old}, {MessageRole::ASSISTANT, "Noted."}}};
+        rig.mock.pushResponse(kRefusedForSize, 400);
+        rig.mock.setResponder([](const std::string&) { return answer("Done."); });
+        host.turn("Question.");
+        ASSERT_EQ(rig.mock.requestCount(), 2);
+        host.turn("Follow-up.");
+        ASSERT_EQ(rig.mock.requestCount(), 3);
+        ASSERT_GT(host.chat.size(), 2u);
+        EXPECT_NE(host.chat[2].content.find("The current time is 14:20."), std::string::npos);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\n" + host.chat[2].content);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+        if (change == "edit") {
+            host.chat.at(2).content = "Changed question.";
+        } else if (change == "larger window") {
+            auto cfg = rig.agent->config();
+            cfg.contextSize *= 2;
+            rig.agent->setConfig(cfg);
+        } else {
+            rig.agent->setModel("Qwen3.5-4B-GGUF");
+        }
+        host.turn("Another follow-up.");
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), old);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+    }
+}
+
+TEST(HistoryFolding, ATopLevelRefusalCanCutAResentChatWithAnImage) {
+    Rig rig;
+    rig.agent->context = "Time of the first turn";
+    HostChat host{rig, {{MessageRole::USER, std::string(18500, '7')}, {MessageRole::ASSISTANT, "Noted."}}};
+    rig.agent->setHistory(host.chat);
+    rig.mock.pushResponse(R"({"object":"error","code":400,"message":"Maximum context length is 16384 tokens"})", 400);
+    rig.mock.setResponder([](const std::string&) { return answer("Done."); });
+    Message question;
+    question.role = MessageRole::USER;
+    question.parts = std::vector<ContentPart>{ContentPart::makeText("Describe this."),
+                                              ContentPart::makeImageUrl("data:image/png;base64,YWJj")};
+    const auto result = rig.agent->processQuery(std::vector<Message>{question});
+    ASSERT_EQ(result.at("status"), "success") << result.dump();
+    ASSERT_EQ(rig.mock.requestCount(), 2);
+    const auto kept = rig.agent->history();
+    ASSERT_EQ(kept.size(), 2u);
+    ASSERT_FALSE(kept.front().parts);
+    auto saved = kept.front();
+    saved.content = hs::withoutSummary(saved.content);
+    ASSERT_NE(saved.content.find("Time of the first turn"), std::string::npos);
+    host.chat.push_back(saved);
+    host.chat.push_back(kept.back());
+    rig.agent->context = "Time of the next turn";
+    host.turn("Follow-up.");
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\n" + saved.content);
+}
+
+TEST(HistoryFolding, ASharedPoolRefusalLeavesEvenLongPriorRepliesIntact) {
+    for (const std::string text : {"Context size has been exceeded.", "Failed to find free space in the KV cache"}) {
+        SCOPED_TRACE(text);
+        Rig rig([](AgentConfig& cfg) { cfg.llmRetries = 1; });
+        const std::string reply(2600, 'p');
+        rig.agent->setHistory({{MessageRole::USER, "Earlier"}, {MessageRole::ASSISTANT, reply},
+                               {MessageRole::USER, "More"}, {MessageRole::ASSISTANT, "Noted."}});
+        rig.mock.pushResponse(json{{"error", {{"message", text}}}}.dump(), 500);
+        rig.mock.pushResponse(answer("Done."));
+        const auto result = rig.agent->processQuery("Question.");
+        ASSERT_EQ(result.at("status"), "success") << result.dump();
+        ASSERT_EQ(result.at("llm_retries"), 1);
+        const auto bodies = rig.mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_EQ(json::parse(bodies[0]).at("messages"), json::parse(bodies[1]).at("messages"));
+        const auto kept = rig.agent->history();
+        ASSERT_GT(kept.size(), 1u);
+        EXPECT_EQ(kept[1].content, reply);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+    }
+}
+
+TEST(HistoryFolding, RateLimitsAndRelayedErrorsRetryWithoutShorteningHistory) {
+    for (int status : {429, 503}) {
+        SCOPED_TRACE(status);
+        Rig rig([](AgentConfig& cfg) { cfg.llmRetries = 1; });
+        const std::string prior(2500, 'p');
+        rig.agent->setHistory({{MessageRole::USER, prior}, {MessageRole::ASSISTANT, "Noted."}});
+        // An intermediary may return 503 and include the original request in its error.
+        const auto error = status == 429
+                               ? R"({"error":{"message":"too many tokens per minute"}})"
+                               : R"({"message":"busy","request":{"message":"context_length_exceeded"}})";
+        rig.mock.pushResponse(error, status, "0");
+        rig.mock.pushResponse(answer("Done."));
+        const auto result = rig.agent->processQuery("Question.");
+        ASSERT_EQ(result.at("status"), "success") << result.dump();
+        EXPECT_EQ(result.at("rate_limited"), status == 429 ? 1 : 0);
+        EXPECT_EQ(result.at("llm_retries"), 1);
+        EXPECT_EQ(rig.mock.requestCount(), 2);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), prior);
+        EXPECT_EQ(rig.agent->history().front().content, prior);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+        ASSERT_EQ(rig.warnings.size(), 1u);
+        EXPECT_NE(rig.warnings.front().find("retry 1/1"), std::string::npos);
+    }
+}
+
+TEST(HistoryFolding, ASecondStreamingOverflowKeepsTheSummaryAndJustTheCurrentRequest) {
+    Rig rig([](AgentConfig& cfg) { cfg.streaming = true; });
+    rig.mock.enableSseStreaming(true);
+    const auto block = hs::renderBlock(hs::composeSummary({"Use my notes."}, "- fruit", 512));
+    const std::string old(9500, '8');
+    const std::string recent(8500, '7');
+    rig.agent->setHistory({{MessageRole::USER, block + old}, {MessageRole::ASSISTANT, "Old reply."},
+                           {MessageRole::USER, recent}, {MessageRole::ASSISTANT, "Recent reply."}});
+    rig.mock.pushSseError(kRefusedForSize, 400);
+    rig.mock.pushSseError(kRefusedForSize, 400);
+    rig.mock.pushSseStream("data: " R"({"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]})"
+                           "\n\ndata: [DONE]\n\n");
+    const auto result = rig.agent->processQuery("Keep this.");
+    ASSERT_EQ(result.at("status"), "success") << result.dump();
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_EQ(requests[1].find(old), std::string::npos);
+    EXPECT_NE(requests[1].find(recent), std::string::npos);
+    EXPECT_EQ(requests[2].find(recent), std::string::npos);
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), block + hs::kHiddenTurnsNote + "\n\nKeep this.");
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 4u);
+    EXPECT_EQ(rig.warnings.size(), 1u);
+}
+
+TEST(HistoryFolding, ARejectedCurrentRequestDoesNotDiscardPreviousTurns) {
+    Rig rig;
+    const std::string old(1200, '8');
+    rig.agent->setHistory({{MessageRole::USER, old}, {MessageRole::ASSISTANT, "Old reply."}});
+    rig.mock.pushResponse(kRefusedForSize, 400);
+    rig.mock.pushResponse(kRefusedForSize, 400);
+    const std::string dense(18500, '7');
+    const auto result = rig.agent->processQuery(
+        std::vector<Message>{{MessageRole::USER, dense}, {MessageRole::USER, "Keep both questions."}});
+    EXPECT_EQ(result.at("status"), "error");
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests[1].find(old), std::string::npos);
+    EXPECT_NE(requests[1].find(dense), std::string::npos);
+    EXPECT_NE(requests[1].find("Keep both questions."), std::string::npos);
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+    const auto kept = rig.agent->history();
+    ASSERT_FALSE(kept.empty());
+    EXPECT_EQ(kept.front().content, old);
+}
+
+TEST(HistoryFolding, AFlagshipSizedPromptInA32KWindowStillLeavesRoomToSummarize) {
+    Rig rig;
+    useLongPrompt(rig);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 12; ++i) {
+        host.turn(filler(i, 6000));
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4, (32768u - 8192u) * 9 / 10) << "turn " << i << " outgrew its room";
+    }
+    EXPECT_GE(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos);
+}
+
+TEST(HistoryFolding, AFlagshipSizedPromptInASmallWindowStillSummarizes) {
+    for (const int window : {24576, 20480}) {
+        Rig rig;
+        useLongPrompt(rig, 60000, window);
+        loadedAt(rig, window);
+        HostChat host{rig};
+        host.turn("My locker code is 4719.");
+        for (int i = 1; i <= 12; ++i) {
+            host.turn(filler(i, 3000));
+            EXPECT_LE(lastTurnBytes(rig.mock) / 4, window - 1024u) << window << ": turn " << i << " leaves no reply room";
+        }
+        EXPECT_GE(summaryCalls(rig.mock), 1u) << window;
+        EXPECT_TRUE(rig.warnings.empty()) << window << ": " << rig.warnings.front();
+        EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos) << window;
+    }
+}
+
+TEST(HistoryFolding, AnAutomaticReplyFitsBesideALargePromptEvenWithoutSummaries) {
+    for (bool automatic : {false, true}) {
+        Rig rig;
+        useLongPrompt(rig, 34000, 16384);
+        auto cfg = rig.agent->config();
+        cfg.featureTier = "full";
+        cfg.historyCompaction = false;
+        cfg.maxTokens = 8192;
+        cfg.maxTokensFromWindow = automatic;
+        rig.agent->setConfig(cfg);
+        loadedAt(rig, 16384);
+        rig.turn("Hello.");
+        const auto request = json::parse(rig.mock.receivedBodies().back());
+        const int reply = request.at("max_tokens").get<int>();
+        if (automatic) {
+            EXPECT_GE(reply, 1024);
+            EXPECT_LE(lastTurnBytes(rig.mock) / 4 + reply, 16384u);
+            EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+        } else {
+            EXPECT_EQ(reply, 8192);
+            ASSERT_EQ(rig.warnings.size(), 1u);
+            EXPECT_NE(rig.warnings.front().find("This request is about"), std::string::npos);
+        }
+    }
+}
+
+TEST(HistoryFolding, EarlierTurnsDoNotHideAnExplicitReplyThatExceedsTheWindow) {
+    Rig rig;
+    useLongPrompt(rig, 16000, 16384);
+    auto cfg = rig.agent->config();
+    cfg.featureTier = "full";
+    cfg.historyCompaction = false;
+    cfg.maxTokens = 8192;
+    cfg.maxTokensFromWindow = false;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 16384);
+    rig.turn(filler(1, 9000));
+    ASSERT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    rig.turn(filler(2, 7800));
+    const auto request = json::parse(rig.mock.receivedBodies().back());
+    ASSERT_EQ(request.at("max_tokens"), 8192);
+    ASSERT_NE(request.dump().find("Routine notes, part 1"), std::string::npos);
+    ASSERT_GT(lastTurnBytes(rig.mock) / 4 + 8192u, 16384u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings.front().find("This request is about"), std::string::npos);
+}
+
+TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages) {
+    Rig rig;
+    useLongPrompt(rig, 60000, 16384);
+    loadedAt(rig, 16384);
+    HostChat host{rig};
+    for (int i = 1; i <= 12; ++i) {
+        host.turn(filler(i, 600));
+        const auto request = json::parse(rig.mock.receivedBodies().back());
+        const auto reply = request.at("max_tokens").get<size_t>();
+        EXPECT_GE(reply, 1024u);
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4 + reply, 16384u) << "turn " << i << " overcommits the window";
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    // Once for the dropped history, once per request for the tool schemas
+    // that do not fit even at the minimum reply size.
+    EXPECT_EQ(std::count_if(rig.warnings.begin(), rig.warnings.end(), [](const auto& warning) {
+        return warning.find("no longer sent to the model") != std::string::npos;
+    }), 1);
+    EXPECT_EQ(std::count_if(rig.warnings.begin(), rig.warnings.end(), [](const auto& warning) {
+        return warning.find("This request is about") != std::string::npos;
+    }), 12);
+    EXPECT_EQ(rig.warnings.size(), 13u);
+}
+
+TEST(HistoryFolding, ASummaryFromALargerWindowDoesNotFillASmallOne) {
+    std::string notes;
+    for (int i = 1; i <= 90; ++i) notes += "- Region " + std::to_string(i) + " was checked and its totals match the ledger\n";
+    const std::string block = hs::renderBlock(hs::composeSummary({"My locker code is 4719."}, notes, 2048));
+    ASSERT_GT(block.size(), 4500u);
+    Rig rig;
+    useLongPrompt(rig, 60000, 16384);
+    loadedAt(rig, 16384);
+    Message question, reply;
+    question.role = MessageRole::USER;
+    question.content = block + "Thanks.";
+    reply.role = MessageRole::ASSISTANT;
+    reply.content = "You're welcome.";
+    rig.agent->setHistory({question, reply});
+    for (int i = 1; i <= 3; ++i) {
+        rig.turn("ok");
+        const auto request = json::parse(rig.mock.receivedBodies().back());
+        const auto reply = request.at("max_tokens").get<size_t>();
+        EXPECT_GE(reply, 1024u);
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4 + reply, 16384u) << "turn " << i << " overcommits the window";
+        EXPECT_FALSE(firstUserOfLastTurn(rig.mock).empty());
+    }
+}
+
+TEST(HistoryFolding, AHostThatResendsTheWholeChatStillFitsAWindowTooSmallToSummarizeIn) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.contextSize = 2816;
+        cfg.maxTokens = 704;
+    });
+    loadedAt(rig, 2816);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    std::string cutAt;
+    size_t moved = 0;
+    for (int i = 1; i <= 16; ++i) {
+        host.turn(filler(i, 900));
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 2816u - 704u) << "turn " << i << " no longer fits the window";
+        const std::string first = firstUserOfLastTurn(rig.mock);
+        moved += first != cutAt ? 1 : 0;
+        cutAt = first;
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("no longer sent to the model"), std::string::npos);
+    EXPECT_EQ(cutAt.rfind(hs::kHiddenTurnsNote, 0), 0u) << "the model is told turns are missing";
+    EXPECT_LT(moved, 7u) << "the cut holds for a few turns, so the prompt cache does too";
+    EXPECT_EQ(host.chat.size(), 34u) << "the host keeps every turn";
+}
+
+TEST(HistoryFolding, AUiIsToldHowManyTurnsLeftTheModelsViewAndWhetherTheyAreLost) {
+    std::vector<NoticeConsole::Cut> cuts;
+    const auto listen = [&cuts](Rig& rig) {
+        auto console = std::make_unique<NoticeConsole>(&rig.warnings, &rig.infos);
+        console->cuts = &cuts;
+        rig.agent->setOutputHandler(std::move(console));
+    };
+    Rig folds;
+    listen(folds);
+    folds.turn("My locker code is 4719.");
+    folds.turn(folds.sized(0.6));
+    folds.turn(folds.sized(0.95));
+    ASSERT_EQ(cuts.size(), 1u);
+    EXPECT_EQ(cuts[0].turns, 2);
+    EXPECT_GT(cuts[0].tokens, 1000);
+    EXPECT_FALSE(cuts[0].lost) << "the summary still says what they held";
+
+    cuts.clear();
+    Rig tiny([](AgentConfig& cfg) {
+        cfg.contextSize = 2816;
+        cfg.maxTokens = 704;
+    });
+    loadedAt(tiny, 2816);
+    listen(tiny);
+    HostChat host{tiny};
+    for (int i = 1; i <= 8; ++i) host.turn(filler(i, 1500));
+    ASSERT_EQ(cuts.size(), 1u) << "said once per conversation";
+    EXPECT_GE(cuts[0].turns, 1);
+    EXPECT_GT(cuts[0].tokens, 0);
+    EXPECT_TRUE(cuts[0].lost);
+}
+
+TEST(HistoryFolding, ASummaryOutlivesTurnsDroppedAfterTheWindowShrinks) {
+    Rig rig;
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    host.turn(rig.sized(0.6));
+    rig.mock.pushResponse(answer("- locker code 4719"));
+    host.turn(rig.sized(0.95, host.chat));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 2816;
+    cfg.maxTokens = 704;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 2816);
+    for (int i = 1; i <= 8; ++i) {
+        host.turn(filler(i, 1500));
+        EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos) << "the summary was lost at turn " << i;
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 2816u - 704u) << "turn " << i << " no longer fits the window";
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_FALSE(rig.warnings.empty()) << "turns had to go, or this proves nothing";
+}
+
+TEST(HistoryFolding, AnExplicitReplyLimitUsesTheLargerServedWindowFromTheFirstTurn) {
+    for (bool enabled : {false, true}) {
+        Rig rig([&](AgentConfig& cfg) {
+            cfg.contextSize = 8192;
+            cfg.maxTokens = 6144;
+            cfg.historyCompaction = enabled;
+            cfg.featureTier = "full";
+        });
+        loadedAt(rig, 32768);
+        const auto first = filler(1, 18000);
+        rig.turn(first);
+        rig.turn("Another question.");
+        const auto bodies = rig.mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        for (const auto& body : bodies) EXPECT_EQ(json::parse(body).at("max_tokens"), 6144);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), first);
+        EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    }
+}
+
+TEST(HistoryFolding, NothingIsDroppedWhileItFitsTheWindowTheModelIsLoadedWith) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(rig, 65536);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 6; ++i) host.turn(filler(i, 3000));
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), "My locker code is 4719.");
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+}
+
+TEST(HistoryFolding, TheServersCountIsLearnedEvenWhileTheGuessLeavesNoRoomToSummarize) {
+    Rig rig;
+    useLongPrompt(rig, 80000);  // guessed at 20K tokens, which leaves about 2K for history
+    HostChat host{rig};
+    json body = json::parse(answer("noted"));
+    body["usage"] = {{"prompt_tokens", 14000}, {"completion_tokens", 4}};
+    rig.mock.pushResponse(body.dump());
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 10; ++i) host.turn(filler(i, 6000));
+    EXPECT_GE(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos);
 }
 
 TEST(HistoryFolding, AResumedSessionKeepsItsSummary) {
@@ -544,6 +1208,34 @@ TEST(HistoryFolding, AHostThatResendsTheWholeChatGetsTheSameSummaryBack) {
     EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 1111.\""), std::string::npos);
 }
 
+TEST(HistoryFolding, AResentResizeSummaryReusesANewerFoldOnlyWhileTheSavedPrefixMatches) {
+    Rig rig;
+    HostChat host{rig, {}};
+    const auto saved = [](const std::string& code) {
+        return hs::renderBlock(hs::composeSummary({"Please keep the locker code."}, "- locker code " + code, 1024));
+    };
+    host.turn("Repeat that later.");
+    host.chat.front().content = saved("4719") + "Repeat that later.";
+    host.turn(rig.sized(0.6, host.chat));
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+    rig.mock.pushResponse(answer("- locker code 4719, requested later"));
+    host.turn(rig.sized(0.95, host.chat));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    const auto folded = hs::blockOf(firstUserOfLastTurn(rig.mock));
+    ASSERT_NE(folded.find("requested later"), std::string::npos);
+
+    host.turn("Which locker?");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_EQ(hs::blockOf(firstUserOfLastTurn(rig.mock)), folded);
+
+    host.chat.front().content = saved("8123") + "Repeat that later.";
+    rig.mock.pushResponse(answer("- locker code 8123"));
+    host.turn("Check it again.");
+    EXPECT_EQ(summaryCalls(rig.mock), 2u);
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("8123"), std::string::npos);
+}
+
 TEST(HistoryFolding, ARepeatedWholeChatResendAfterAFailedSummaryDoesNotSummarizeAgain) {
     Rig rig;
     HostChat host{rig};
@@ -563,6 +1255,40 @@ TEST(HistoryFolding, ARepeatedWholeChatResendAfterAFailedSummaryDoesNotSummarize
 
     host.turn("One more.");
     EXPECT_EQ(summaryCalls(rig.mock), 1u) << "still inside the room left after the failed prefix";
+}
+
+// A server that reports a small prompt count makes the whole resent chat look as if it fits.
+TEST(HistoryFolding, TurnsDroppedAfterAFailedSummaryStayDroppedWhenTheChatIsResent) {
+    Rig rig;
+    json reply = json::parse(answer("ok"));
+    reply["usage"] = {{"prompt_tokens", 100}, {"completion_tokens", 10}};
+    rig.mock.setResponder([body = reply.dump()](const std::string&) { return body; });
+    rig.mock.pushResponse(R"({"error":{"message":"busy"}})", 500);
+    HostChat host{rig};
+    auto said = [&host](const std::string& user, const std::string& assistant) {
+        host.chat.push_back(Message{MessageRole::USER, user});
+        host.chat.push_back(Message{MessageRole::ASSISTANT, assistant});
+    };
+    said("My locker code is 4719.", "Noted.");
+    for (int i = 0; i < 3; ++i) said(filler(i, 21000), "Thanks.");
+
+    const char* const questions[] = {"What is my locker code?", "And one more question.", "One more."};
+    for (const char* question : questions) {
+        host.turn(question);
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 16384u - 4096u) << question << ": the chat overflowed the window";
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock).rfind(hs::kHiddenTurnsNote, 0), 0u)
+            << question << ": the model is told turns are missing";
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 1u) << "the failed summary is not retried for the same chat";
+    EXPECT_EQ(rig.warnings.size(), 1u);
+
+    // A window that now holds the whole chat brings the dropped turns back.
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 131072;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 131072);
+    host.turn("Last one.");
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), "My locker code is 4719.");
 }
 
 TEST(HistoryFolding, AChangedChatRetriesAfterAFailedSummary) {
@@ -634,6 +1360,20 @@ TEST(HistoryFolding, ArabicCjkAndEmojiFactsSurviveAFold) {
     const std::string first = firstUserOfLastTurn(rig.mock);
     for (const auto& fact : {arabic, cjk, emoji}) {
         EXPECT_NE(first.find("\"" + fact + "\""), std::string::npos) << fact;
+    }
+}
+
+TEST(HistoryFolding, TheSummaryCallRunsOnTheSideSlotSoTheChatsCacheSurvives) {
+    Rig rig;
+    rig.mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                       R"("recipe":"llamacpp","recipe_options":{"ctx_size":16384,"llamacpp_args":"--parallel 3"}}]})");
+    rig.agent->setPinsConversationSlot(true);
+    rig.turn("My locker code is 4719.");
+    rig.mock.pushResponse(answer("- locker code 4719"));
+    rig.turn(rig.sized(0.95));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    for (const auto& b : rig.mock.receivedBodies()) {
+        EXPECT_EQ(json::parse(b).value("id_slot", -1), isSummaryCall(b) ? 1 : 0) << b.substr(0, 200);
     }
 }
 

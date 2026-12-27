@@ -228,6 +228,15 @@ describe('ArtifactPane', () => {
         expect(read).not.toHaveBeenCalled();
     });
 
+    it('says an appending draft is being added to the end, not that the file is rewritten', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: 'more lines', target: PLAN, append: true } as StreamEvent); });
+        expect(await screen.findByText('Adding to the end of the file')).toBeTruthy();
+        expect(screen.queryByText('GAIA is writing')).toBeNull();
+        expect(screen.getByText('more lines')).toBeTruthy();
+    });
+
     it('does not read a live draft the server says is not there yet', async () => {
         // #10068/#10067: while GAIA writes the file it is not on disk yet, so
         // the pane must not read it at all, and never once per 404.
@@ -267,6 +276,15 @@ describe('ArtifactPane', () => {
         expect(screen.getByText('You declined this write, so the file was not saved.')).toBeTruthy();
         expect(screen.getByText('All of it')).toBeTruthy();
         expect(screen.queryByText(/stopped before it finished/)).toBeNull();
+    });
+
+    it('scrolls the tab of a newly opened file into view', async () => {
+        await openPlan();
+        const scrolled = vi.mocked(HTMLElement.prototype.scrollIntoView);
+        scrolled.mockClear();
+        act(() => useArtifactStore.getState().show(CHAT, '/home/me/notes/budget.md'));
+        const tab = screen.getByRole('button', { name: 'budget.md' }).closest('.dp-tab');
+        await waitFor(() => expect(scrolled.mock.contexts).toContain(tab));
     });
 
     it('closes for good in this chat when the user closes it', async () => {

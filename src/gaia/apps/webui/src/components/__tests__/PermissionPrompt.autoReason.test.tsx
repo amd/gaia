@@ -41,14 +41,14 @@ describe('a prompt Auto mode raised', () => {
         expect(screen.getByRole('button', { name: /Deny/ })).toBeInTheDocument();
     });
 
-    it('shows a fixed reason from its code, in the chosen language', () => {
+    it('shows a fixed reason from its code, in the chosen language, without repeating Auto mode', () => {
         show({ autoReason: 'Auto mode always asks before this.', autoReasonCode: 'always_asked' });
-        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent('Auto mode always asks before this.');
+        expect(screen.getByTestId('perm-auto-reason').textContent).toBe('Auto mode always asks before this.');
     });
 
     it('keeps what went wrong when a check could not run', () => {
         show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: 'timed out' });
-        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent("Auto mode couldn't check this action (timed out).");
+        expect(screen.getByTestId('perm-auto-reason').textContent).toBe("Auto mode couldn't check this action (timed out).");
     });
 
     it('shows the reason the model wrote, as it wrote it', () => {

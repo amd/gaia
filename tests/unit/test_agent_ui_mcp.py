@@ -65,6 +65,39 @@ class TestNormalizeError:
         assert "localhost:4200" not in str(result)
 
 
+def _refused(status, detail):
+    import requests
+
+    response = MagicMock(spec=requests.Response, status_code=status)
+    response.json.return_value = {"detail": detail}
+    return requests.exceptions.HTTPError(response=response)
+
+
+class TestStructuredDetail:
+    """A 422 sends ``detail`` as a list, and some routes send an object."""
+
+    def test_validation_errors_become_readable_text(self):
+        from gaia.mcp.servers.agent_ui_mcp import _normalize_error
+
+        detail = [
+            {"type": "missing", "loc": ["body", "message"], "msg": "Field required"},
+            {"type": "value_error", "loc": ["body"], "msg": "Bad body"},
+        ]
+        assert _normalize_error(_refused(422, detail), "http://localhost:4200") == {
+            "status": "error",
+            "detail": "message: Field required; Bad body",
+        }
+
+    def test_an_object_detail_becomes_its_message(self):
+        from gaia.mcp.servers.agent_ui_mcp import _normalize_error
+
+        error = _refused(409, {"code": "busy", "message": "A turn is running."})
+        assert (
+            _normalize_error(error, "http://localhost:4200")["detail"]
+            == "A turn is running."
+        )
+
+
 class TestOpenSessionInBrowser:
     """P1: open_session_in_browser must return hash URL and trigger activate."""
 
@@ -225,22 +258,50 @@ class TestErrorEnvelopeCallers:
         assert url.endswith("/api/documents/upload-path")
         assert post.call_args.kwargs["timeout"] >= 600
 
+    def _index(self, replies, **kwargs):
+        pytest.importorskip("mcp")
+        tool = self._build_server()._tool_manager._tools["index_document"].fn
+        with (
+            patch("gaia.mcp.servers.agent_ui_mcp._api", side_effect=replies) as api,
+            patch("gaia.mcp.servers.agent_ui_mcp.INDEX_DOCUMENT_POLL_S", 0),
+        ):
+            return tool(filepath="/tmp/big.pdf", **kwargs), api
 
-class TestStreamChatModelPin:
-    """The /api/chat/send model pin must be provider-aware (eval plan §5c).
+    def test_index_document_waits_for_a_file_still_being_read(self):
+        """The server lists a long file at once; the caller asks about it next."""
+        reading = {"id": "doc-1", "indexing_status": "indexing", "chunk_count": 0}
+        done = {"id": "doc-1", "indexing_status": "complete", "chunk_count": 6110}
+        result, api = self._index(
+            [reading, {"documents": [reading]}, {"documents": [done]}, {}],
+            session_id="sess-1",
+        )
+        assert result["chunk_count"] == 6110
+        assert result["linked_to_session"] == "sess-1"
+        assert [c.args[2] for c in api.call_args_list] == [
+            "/documents/upload-path",
+            "/documents",
+            "/documents",
+            "/sessions/sess-1/documents",
+        ]
 
-    env unset -> DEFAULT_MODEL_NAME pinned, byte-identical to today.
-    GAIA_EVAL_AGENT_PROVIDER=claude -> NO Lemonade pin (the backend's
-    use_claude opt-in is authoritative). Anything else -> loud error,
-    never a silent Lemonade fallback.
-    """
+    def test_index_document_says_when_the_file_was_removed_meanwhile(self):
+        reading = {"id": "doc-1", "indexing_status": "indexing", "chunk_count": 0}
+        result, _ = self._index([reading, {"documents": []}])
+        assert result["status"] == "error"
+        assert "removed" in result["detail"]
+
+
+class TestStreamChatRequest:
+    """What /api/chat/send is sent."""
 
     @staticmethod
     def _capture_payload():
         """Patch requests.post to capture the json payload and end the stream."""
         captured = {}
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             captured["payload"] = json
             captured["headers"] = headers
             resp = MagicMock()
@@ -250,9 +311,7 @@ class TestStreamChatModelPin:
 
         return captured, _fake_post
 
-    def test_default_payload_pins_the_lemonade_model(self, monkeypatch):
-        monkeypatch.delenv("GAIA_EVAL_AGENT_PROVIDER", raising=False)
-        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+    def test_payload_holds_only_fields_the_backend_reads(self):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
         captured, fake_post = self._capture_payload()
@@ -263,7 +322,6 @@ class TestStreamChatModelPin:
             "session_id": "sess-1",
             "message": "hi",
             "stream": True,
-            "model": DEFAULT_MODEL_NAME,
         }
         # The backend refuses a call without the CSRF header or the API token;
         # a mock that does not check them turns that contract into a silent pass.
@@ -271,26 +329,6 @@ class TestStreamChatModelPin:
             "X-Gaia-UI": "1",
             "Authorization": "Bearer test-agent-ui-token",
         }
-
-    def test_claude_provider_omits_the_lemonade_pin(self, monkeypatch):
-        monkeypatch.setenv("GAIA_EVAL_AGENT_PROVIDER", "claude")
-        from gaia.mcp.servers.agent_ui_mcp import _stream_chat
-
-        captured, fake_post = self._capture_payload()
-        with patch("gaia.mcp.servers.agent_ui_mcp.requests.post", fake_post):
-            _stream_chat("http://localhost:4200", "sess-1", "hi")
-
-        assert "model" not in captured["payload"]
-        assert captured["payload"]["session_id"] == "sess-1"
-
-    def test_unknown_provider_fails_loudly_not_a_lemonade_fallback(self, monkeypatch):
-        monkeypatch.setenv("GAIA_EVAL_AGENT_PROVIDER", "lemonade")
-        from gaia.mcp.servers.agent_ui_mcp import _model_pin
-
-        with pytest.raises(ValueError) as excinfo:
-            _model_pin()
-        assert "GAIA_EVAL_AGENT_PROVIDER" in str(excinfo.value)
-        assert "claude" in str(excinfo.value)
 
 
 class TestStreamChatEventLog:
@@ -300,7 +338,9 @@ class TestStreamChatEventLog:
     def _run(events):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             resp = MagicMock()
             resp.raise_for_status.return_value = None
             lines = [f"data: {json_module.dumps(e)}" for e in events]
@@ -324,6 +364,14 @@ class TestStreamChatEventLog:
         )
         assert log == ["[tool] list_skills"]
 
+    def test_a_question_to_the_user_is_logged(self):
+        from gaia.ui._chat_helpers import _canonicalize_user_input_request
+
+        event = _canonicalize_user_input_request(
+            {"type": "user_input_request", "request_id": "r", "message": "Which one?"}
+        )
+        assert "[question to user] Which one?" in self._run([event])
+
     def test_real_arguments_are_still_shown(self):
         log = self._run(
             [
@@ -346,7 +394,9 @@ class TestStreamChatFailedTurn:
     def _run(events):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             resp = MagicMock()
             resp.raise_for_status.return_value = None
             lines = [f"data: {json_module.dumps(e)}" for e in events]

@@ -12,7 +12,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from gaia.agents.base.call_risk import EXACT_TEXT_ARG, RISK_NOTE_ARG
+from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.agents.base.person_approval import visible, visible_strict
 from gaia.agents.base.tool_grants import (
     NAME_ARGS,
@@ -60,11 +60,18 @@ except ImportError:
     )
 
 
+# Error handlers that never raise while encoding; any other one (strict, and
+# the surrogateescape Windows CPython gives a redirected stdout) can raise.
+_NON_RAISING_ENCODE_ERRORS = frozenset(
+    {"replace", "backslashreplace", "xmlcharrefreplace", "namereplace", "ignore"}
+)
+
+
 def _tolerate_unencodable_output() -> None:
     """Let a non-UTF-8 stdout/stderr replace emoji instead of raising.
 
     Embedding apps skip ``gaia.logger.configure()``, so a redirected stdout on
-    Windows stays strict cp1252 and the first emoji raises UnicodeEncodeError.
+    Windows keeps cp1252 and the first emoji raises UnicodeEncodeError.
     The host's encoding is kept; only the error handler changes.
     """
     for name in ("stdout", "stderr"):
@@ -76,7 +83,10 @@ def _tolerate_unencodable_output() -> None:
         ):
             continue
         encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
-        if encoding.startswith("utf") or getattr(stream, "errors", None) != "strict":
+        if (
+            encoding.startswith("utf")
+            or getattr(stream, "errors", None) in _NON_RAISING_ENCODE_ERRORS
+        ):
             continue
         try:
             stream.reconfigure(errors="replace")
@@ -260,8 +270,9 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
     Never auto-accepted, even inside a workspace: anything under ``.git`` (a
     hook or config runs on the next git command), any hidden file or folder
     (``.bashrc``, ``.envrc``, ``.github/workflows`` run code on their own), a
-    file in a folder on ``PATH``, and on Windows a file cmd.exe would run in
-    place of a real program (``git.bat`` in the folder a command runs from).
+    file in a folder on ``PATH``, a project's ``mcp_servers.json`` (GAIA starts
+    the programs it names), and on Windows a file cmd.exe would run in place of
+    a real program (``git.bat`` in the folder a command runs from).
     A home folder or drive root is never a workspace: started there, every
     file the user owns would be "inside".
     """
@@ -272,7 +283,7 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
         resolved = os.path.realpath(target)
     except (OSError, ValueError):
         return False
-    if lands_where_code_runs(resolved):
+    if lands_where_code_runs(target) or lands_where_code_runs(resolved):
         return False
     for root in roots:
         real_root = os.path.realpath(root)
@@ -607,6 +618,9 @@ class OutputHandler(ABC):
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
+    def report_tool_output(self, lines: List[str]) -> None:
+        """The last few lines the running tool's command printed, masked. Optional."""
+
     def report_context(self, usage: Dict[str, Any]) -> None:
         """What a model call held, in the ``context_usage`` shape, after each call. Optional."""
 
@@ -781,9 +795,12 @@ class OutputHandler(ABC):
         """
         if not (self.accept_edits or self.workspace_access):
             return False
-        if tool_name not in PATH_TOOLS:
-            return False
         if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
+            return False
+        saves = tool_args.get(NEW_FILES_ARG) if isinstance(tool_args, dict) else None
+        if saves:
+            return all(edit_is_inside(f, self.edit_roots) for f in saves)
+        if tool_name not in PATH_TOOLS:
             return False
         target = edit_target(tool_args)
         return bool(target) and edit_is_inside(target, self.edit_roots)
@@ -1287,6 +1304,9 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
     Confirmation-gated tools prompt on the terminal when stdin is interactive and
     are denied otherwise (#2210) — see ``confirm_tool_execution``.
     """
+
+    #: Seconds a stopped spinner gets to clear its transient line before printing.
+    progress_clear_s: float = 0.15
 
     def __init__(self, auto_approve_gated_tools: bool = False):
         """Initialize the AgentConsole with appropriate display capabilities.
@@ -2065,7 +2085,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         """Stop the spinner but keep _last_progress_message so resume_progress can restart it."""
         self.progress.stop()
         if self.rich_available:
-            time.sleep(0.15)
+            time.sleep(self.progress_clear_s)
             print()
 
     def resume_progress(self) -> None:
@@ -2096,7 +2116,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         # Ensure clean line separation after progress stops
         if self.rich_available:
             # Longer delay to ensure the transient display is FULLY cleared
-            time.sleep(0.15)
+            time.sleep(self.progress_clear_s)
             # Explicitly move to a new line
             print()  # Use print() instead of console.print() to avoid Live display conflicts
 

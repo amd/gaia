@@ -133,6 +133,13 @@ const (
 	gpuRestartHow    = "GAIA never restarts it for you; save your work first."
 )
 
+// The Agent UI's setup.label.experimental, a mark in place of Verified on a model
+// that may crash, and setup.label.experimentalWarning, under it once chosen.
+const (
+	labelExperimental  = lemonade.ExperimentalTag
+	experimentalPicked = lemonade.ExperimentalWarning
+)
+
 // visionBuiltIn says the chat model reads images itself.
 func visionBuiltIn(name string) string { return "Handled by " + name + " · " + nothingMore }
 
@@ -488,7 +495,7 @@ func plural(n int, word string) string {
 // leftForAppsLine says how much memory other apps keep with the pick loaded;
 // the Agent UI says the same (setup.plan.why.headroom).
 func leftForAppsLine(gb float64) string {
-	return "Leaves " + formatGBShort(gb) + " of memory for your other apps, so your PC stays quick while GAIA runs."
+	return "Leaves " + formatGBShort(gb) + " of memory for your other apps."
 }
 
 // tightChip and tightLine mark a model that fits but leaves other apps little

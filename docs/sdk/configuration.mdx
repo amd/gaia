@@ -121,6 +121,9 @@ subsequent local-model reloads. For example:
 GAIA_CTX_SIZE=131072 gaia chat
 ```
 
+`gaiacpp` reads it too, for local models, when no `--ctx-size` or `GAIA_CONTEXT_SIZE`
+is given; see [Context size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia).
+
 Without an override, each model gets its own window. GPU/CPU models default to
 65,536 tokens, and unknown local models use the same default. Registered models
 keep their own default, and a registered model that declares its native maximum
@@ -130,8 +133,9 @@ memory) and 10% headroom, up to that maximum and never below its default.
 `max_context_tokens` in `~/.gaia/config.json` (0, the default, is no cap) lowers
 that maximum for every model, and the window a cloud turn's history and document context are fitted to,
 but never below a model's default. NPU
-(FLM) models are capped at 32,768 tokens with a warning; `default_device = npu`
-does not cap a GPU model. Invalid nonempty values fail with an actionable error;
+(FLM) models are sized the same way against system RAM: `gemma4-it-e4b-FLM`
+reaches 128K. An FLM build GAIA has no memory figures for starts at 32,768
+tokens. `default_device = npu` does not change a GPU model's window. Invalid nonempty values fail with an actionable error;
 unset or blank values use the default.
 
 That window is then checked against the memory free right now, for a model GAIA
@@ -213,7 +217,7 @@ never repeats output. Each retry shows a status line such as
 | `GAIA_LLM_RETRY_MAX_DELAY` | `30` | Longest single wait in seconds, `Retry-After` included. |
 | `GAIA_LLM_RETRY_DEADLINE` | `120` | Seconds one request may spend across all its attempts and waits, apart from time spent behind a model load (below) and time the PC spends in S3 sleep or hibernation (Modern Standby counts as running time). |
 | `GAIA_LLM_LOAD_WAIT` | `600` | Seconds one request may wait for Lemonade while it is busy or loading a model. `0` gives up at once. Also bounds the model load in `create_lemonade_client(auto_load=True)`, which always gets at least 60 s. |
-| `GAIA_LLM_STREAM_IDLE_TIMEOUT` | `120` | Seconds a stream may send nothing before it counts as stalled. Time the PC spends in S3 sleep or hibernation doesn't count; Modern Standby does. |
+| `GAIA_LLM_STREAM_IDLE_TIMEOUT` | `120` | Seconds a stream may send nothing before it counts as stalled. gaiacpp applies it to hosted models only. Time the PC spends in S3 sleep or hibernation doesn't count; Modern Standby does. |
 | `GAIA_LLM_HOSTED_REPLY_TIMEOUT` | `300`, or longer for a long reply | Seconds a hosted model may take to send a whole reply without streaming. |
 
 **A stalled stream** is one that stops sending data. A hosted model gets the

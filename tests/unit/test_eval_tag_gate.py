@@ -8,6 +8,7 @@ self-hosted pool: no PR or nightly triggers, and every self-hosted job of a
 tag-triggered eval waits on the gate.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -38,6 +39,13 @@ SCHEDULE_ALLOWED = {
     # The weekly backlog lane (maintainer-approved): always-fail and high-flip
     # scenarios on 3 machines, skipped while a release eval holds the pool.
     "eval_flagship.yml",
+}
+#: The one exception to "weekly at most" (maintainer-approved): the memory
+#: benchmark, a nightly subset and a weekly full run, both on one cron each that
+#: eval/ci_tiers.json's `memory` block names.
+MEMORY_CRONS = {
+    json.loads((REPO_ROOT / "eval" / "ci_tiers.json").read_text("utf-8"))["memory"][key]
+    for key in ("nightly_cron", "full_cron")
 }
 
 
@@ -199,6 +207,9 @@ def test_no_self_hosted_eval_runs_on_prs_or_a_schedule():
 @pytest.mark.parametrize("name", sorted(SCHEDULE_ALLOWED))
 def test_an_allowed_schedule_is_one_weekly_cron(name):
     crons = [entry["cron"] for entry in _load(name)["on"]["schedule"]]
+    if name == "eval_flagship.yml":
+        assert MEMORY_CRONS <= set(crons), crons
+        crons = [c for c in crons if c not in MEMORY_CRONS]
     assert len(crons) == 1, crons
     minute, hour, dom, month, dow = crons[0].split()
     assert dom == "*" and month == "*", crons[0]
@@ -239,7 +250,8 @@ def test_failing_tag_run_files_an_issue_but_a_skipped_one_does_not():
     condition = job["if"]
     assert "github.event_name == 'push'" in condition
     assert "github.ref_type == 'tag'" in condition
-    assert "needs.eval-gate.outputs.run == 'true'" in condition
+    # A gate that crashed sets no output: the run must still say nothing was measured.
+    assert "needs.eval-gate.outputs.run != 'false'" in condition
 
 
 # --- release evals report, they never gate (#5172) ----------------------------

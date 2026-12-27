@@ -16,6 +16,7 @@ from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.env import load_env
 from gaia.utils.image_alpha import UnreadableImageError, flatten_image_bytes
+from gaia.utils.image_fit import fit_image_bytes
 
 # Load environment variables from .env file
 load_env()
@@ -207,12 +208,11 @@ class VLMClient:
                 index the error as content (#3555).
         """
         try:
-            image_bytes = flatten_image_bytes(image_bytes)
-        except UnreadableImageError as e:
+            image_bytes = fit_image_bytes(flatten_image_bytes(image_bytes))
+        except (UnreadableImageError, ValueError) as e:
             logger.error(f"Unreadable image {image_num} on page {page_num}: {e}")
             raise VLMExtractionError(str(e), page_num, image_num) from e
 
-        # Note: Image size optimization happens in pdf_utils.py during extraction
         image_b64 = base64.b64encode(image_bytes).decode("utf-8")
         mime_type = detect_image_mime_type(image_bytes)
 
@@ -337,6 +337,7 @@ Output format: Clean markdown with the ACTUAL text from the image."""
             LemonadeClientError,
             _model_ids_match,
             cloud_model_provider,
+            listed_download_gb,
         )
         from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 
@@ -367,7 +368,7 @@ Output format: Clean markdown with the ACTUAL text from the image."""
         if self._use_downloaded_tested_model(entries):
             return
 
-        size = entry.get("size")
+        size = listed_download_gb(self.vlm_model, entry.get("size"))
         size_hint = f" (about {size:g} GB)" if isinstance(size, (int, float)) else ""
         raise VisionModelMissingError(
             f"Vision model '{self.vlm_model}' is not downloaded{size_hint}, so "

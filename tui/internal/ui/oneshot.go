@@ -314,6 +314,9 @@ func RunOneShot(
 			res.TerminalType = event.CanonicalTypeError
 			res.ErrorDetail = e.Content
 			fmt.Fprintf(errW, "❌ %s\n", e.Content)
+			if e.Output != "" {
+				fmt.Fprintf(errW, "Output from the process that exited:\n%s\n", e.Output)
+			}
 		case event.ToolStartEvent:
 			fmt.Fprintf(errW, "  🔧 %s\n", e.Tool)
 		case event.StepEvent:

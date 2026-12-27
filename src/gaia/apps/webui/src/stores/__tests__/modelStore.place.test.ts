@@ -114,6 +114,21 @@ describe('selectInferenceLocation', () => {
         expect(selectInferenceLocation(sessions, null)?.inference_remote).toBe(true);
         expect(selectInferenceLocation([], null)).toBeUndefined();
     });
+
+    it('with no chat open, a chat on another model never answers for the pick', () => {
+        const chat = (effective_model: string, inference_remote: boolean) =>
+            ({ id: 'a', effective_model, inference_remote } as unknown as Session);
+        const place = (active: ActiveModel, session: Session, open: string | null) =>
+            inferencePlace(active, selectInferenceLocation([session], open, active.model));
+
+        const localChat = chat('Gemma-4-E4B-it-GGUF', false);
+        expect(place(CLOUD_ACTIVE, localChat, null)?.remote).toBe(true);
+        expect(place(CLOUD_ACTIVE, localChat, 'a')?.remote).toBe(false);
+
+        const cloudChat = chat('fireworks.deepseek-v4p1-flash', true);
+        expect(place({ ...LOCAL_ACTIVE, inference_remote: false }, cloudChat, null)?.remote).toBe(false);
+        expect(place(LOCAL_ACTIVE, cloudChat, null)).toBeNull();
+    });
 });
 
 describe('inferencePlace in Arabic (#7626)', () => {

@@ -163,9 +163,19 @@ describe('the expanded view finds name-like args by their key shape', () => {
     });
 
     it.each([
-        ['content'], ['query'], ['text'], ['message'], ['new_text'], ['_risk_note'], ['valid'], ['paid'], ['profile'],
+        ['content'], ['query'], ['text'], ['message'], ['new_text'], ['valid'], ['paid'], ['profile'],
     ])('keeps prose joiners in %s as written', (key) => {
         expect(expanded({ [key]: `${prose} ${family}` })).toContain(`${prose} ${family}`);
+    });
+
+    // The relay risk note is spoken as the note on the card, not listed as an
+    // argument sent, so a connector call's Details omits it like its summary line.
+    it('leaves GAIA\'s own risk note out of a connector call\'s expanded view', () => {
+        expect(expanded({ _risk_note: `${prose} ${family}` })).toBe('{}');
+    });
+
+    it('still lists a connector call\'s real arguments beside the omitted risk note', () => {
+        expect(expanded({ _risk_note: 'note', harbour: 'Whitby' })).toContain('"harbour": "Whitby"');
     });
 
     it('leaves numbers, booleans and null alone', () => {

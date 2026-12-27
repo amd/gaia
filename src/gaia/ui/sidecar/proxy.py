@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -40,7 +41,7 @@ _SWITCH_TIMEOUT = 10.0
 
 # End-session DELETE timeout: it runs inside a chat delete, which a hung sidecar
 # must not stall; the session still idles out on its own.
-_END_SESSION_TIMEOUT = 10.0
+END_SESSION_TIMEOUT = 10.0
 
 
 class SidecarTimeoutError(SidecarError):
@@ -123,14 +124,20 @@ class SidecarProxy:
 
     def _post(self, path: str, payload: dict) -> dict:
         resp = self._session.post(
-            f"{self.base_url}{path}", json=payload, timeout=self.timeout
+            f"{self.base_url}{path}",
+            json=payload,
+            timeout=self.timeout,
+            proxies=proxies_for(self.base_url),
         )
         self._raise_for_status(resp, path)
         return resp.json()
 
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> dict:
         resp = self._session.get(
-            f"{self.base_url}{path}", params=params, timeout=self.timeout
+            f"{self.base_url}{path}",
+            params=params,
+            timeout=self.timeout,
+            proxies=proxies_for(self.base_url),
         )
         self._raise_for_status(resp, path)
         return resp.json()
@@ -144,7 +151,17 @@ class SidecarProxy:
 
     def capabilities(self) -> dict:
         """What the agent can do beyond its contract version (``GET /v1/<agent>/version``)."""
-        found = self._get(f"{self.prefix}/version").get("capabilities")
+        import requests
+
+        try:
+            version = self._get(f"{self.prefix}/version")
+        except (requests.exceptions.RequestException, ValueError) as exc:
+            raise SidecarError(
+                f"could not read {self.agent_id} sidecar capabilities: {exc}"
+            ) from exc
+        if not isinstance(version, dict):
+            raise SidecarError(f"invalid {self.agent_id} sidecar version response")
+        found = version.get("capabilities")
         return found if isinstance(found, dict) else {}
 
     def init(self) -> tuple:
@@ -157,7 +174,11 @@ class SidecarProxy:
         sidecars answer this shape deliberately.
         """
         path = f"{self.prefix}/init"
-        resp = self._session.get(f"{self.base_url}{path}", timeout=self.timeout)
+        resp = self._session.get(
+            f"{self.base_url}{path}",
+            timeout=self.timeout,
+            proxies=proxies_for(self.base_url),
+        )
         if resp.status_code not in (200, 503):
             self._raise_for_status(resp, path)
         return resp.status_code, resp.json()
@@ -240,6 +261,7 @@ class SidecarProxy:
                 f"{self.base_url}{path}",
                 params={"key": key} if key is not None else None,
                 timeout=self.timeout,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.RequestException as exc:
             raise SidecarError(
@@ -287,12 +309,14 @@ class SidecarProxy:
         path = f"{self.prefix}/sessions/{session_id}"
         try:
             resp = self._session.delete(
-                f"{self.base_url}{path}", timeout=_END_SESSION_TIMEOUT
+                f"{self.base_url}{path}",
+                timeout=END_SESSION_TIMEOUT,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.Timeout as exc:
             raise SidecarTimeoutError(
                 f"the {self.agent_id} sidecar did not answer the end-session "
-                f"request within {_END_SESSION_TIMEOUT:g} s: {exc}"
+                f"request within {END_SESSION_TIMEOUT:g} s: {exc}"
             ) from exc
         except requests.exceptions.RequestException as exc:
             raise SidecarError(
@@ -333,7 +357,7 @@ class SidecarProxy:
 
     def set_workspace(self, session_id: str, folders: List[str]) -> dict:
         """Turn the sidecar session's workspace access on over *folders*, or off
-        with none (contract >= 2.35).
+        with none (workspace_folders capability or contract >= 2.35).
 
         Raises on any failure, including the 404 for a session the sidecar has
         not created yet.
@@ -364,6 +388,7 @@ class SidecarProxy:
                 f"{self.base_url}{path}",
                 json={"internet_off": bool(internet_off)},
                 timeout=_SWITCH_TIMEOUT,
+                proxies=proxies_for(self.base_url),
             )
             self._raise_for_status(resp, path)
             return resp.json()
@@ -408,6 +433,7 @@ class SidecarProxy:
             json=body,
             stream=True,
             timeout=(_QUERY_CONNECT_TIMEOUT, read_timeout),
+            proxies=proxies_for(self.base_url),
         )
         if resp.status_code >= 400:
             try:
@@ -469,7 +495,11 @@ class SidecarProxy:
 
         path = f"{self.prefix}/query/{run_id}/cancel"
         try:
-            resp = self._session.post(f"{self.base_url}{path}", timeout=_CANCEL_TIMEOUT)
+            resp = self._session.post(
+                f"{self.base_url}{path}",
+                timeout=_CANCEL_TIMEOUT,
+                proxies=proxies_for(self.base_url),
+            )
         except requests.exceptions.RequestException as exc:
             logger.warning(
                 "%s sidecar: best-effort cancel for run_id=%s failed at "

@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "long_option.h"
 #include "text_util.h"
 
 #include <nlohmann/json.hpp>
@@ -289,6 +290,10 @@ bool fetchLeavesThisPc(const std::string& command, const std::string& bare) {
         if (!fetching) continue;
         // wget -i (alone or in a cluster such as -qi) reads its destinations from a file.
         if (wget && w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find('i') != std::string::npos) return true;
+        for (const char* option : {"--input-file", "--config", "--execute", "--proxy", "--preproxy", "--resolve",
+                                   "--connect-to"}) {
+            if (detail::mayBeLongOption(w, option)) return true;
+        }
         if (w[0] == '-') {
             // wget -O takes a file; curl -O takes none, and then the next word is a URL anyway.
             skipNext = takesValue.count(w) > 0;
@@ -332,7 +337,11 @@ bool wrapperFlagTakesValue(const std::string& wrapper, const std::string& flag) 
         {"run", {"--with", "--with-requirements", "--python", "-p", "--package", "--directory", "--project",
                  "--env-file", "--group", "--extra", "--index", "--from"}}};
     const auto found = valued.find(wrapper);
-    return found != valued.end() && found->second.count(flag) > 0;
+    if (found == valued.end()) return false;
+    if (found->second.count(flag) > 0) return true;
+    return wrapper != "run" && flag.find('=') == std::string::npos &&
+           std::any_of(found->second.begin(), found->second.end(),
+                       [&](const std::string& option) { return detail::mayBeLongOption(flag, option); });
 }
 
 // A wrapper's bare number: timeout 10, timeout 5s, chrt 10, taskset 0x3.
@@ -1391,6 +1400,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
+    if (tool.name == "download_file") return "Web access is off. No file was downloaded.";
     if (tool.name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1431,6 +1441,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if (name == "web_search") {
         return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
     }
+    if (name == "download_file") return "The internet is off. No file was downloaded.";
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1450,6 +1461,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         return "";
     }
     // Every install reaches a package index (winget, brew, apt), as the Python agent judges it.
+    if (name == "sign_in_cli") return why + "GitHub sign-in. Turn the internet on to sign in.";
     if (name == "install_cli") {
         const auto named = args.is_object() ? args.find("binary") : args.end();
         const std::string binary = named != args.end() && named->is_string() ? named->get<std::string>() : "";

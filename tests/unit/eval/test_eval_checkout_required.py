@@ -4,6 +4,7 @@
 
 import pytest
 
+from gaia import cli
 from gaia.eval import runner
 from gaia.eval.runner import AgentEvalRunner
 
@@ -43,3 +44,33 @@ def test_run_exits_before_searching_for_scenarios(wheel_install, monkeypatch, ca
     err = capsys.readouterr().err
     assert "source checkout" in err
     assert "No scenarios found" not in err
+
+
+def test_audit_only_exits_without_reporting_findings(wheel_install, capsys):
+    with pytest.raises(SystemExit) as exc:
+        AgentEvalRunner().run(audit_only=True)
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "source checkout" in captured.err
+    assert "architecture_audit" not in captured.out
+
+
+def test_audit_only_still_runs_in_a_checkout(capsys):
+    result = AgentEvalRunner().run(audit_only=True)
+    assert result["architecture_audit"]["tool_results_in_history"] is True
+    assert "architecture_audit" in capsys.readouterr().out
+
+
+def test_generate_corpus_names_the_checkout_not_git_restore(
+    wheel_install, monkeypatch, capsys
+):
+    corpus = wheel_install.parent / "corpus"
+    monkeypatch.setattr(runner, "CORPUS_DIR", corpus)
+    monkeypatch.setattr(runner, "MANIFEST", corpus / "manifest.json")
+    monkeypatch.setattr("sys.argv", ["gaia", "eval", "agent", "--generate-corpus"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "source checkout" in err
+    assert "git checkout --" not in err

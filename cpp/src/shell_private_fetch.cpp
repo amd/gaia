@@ -7,6 +7,7 @@
 #include "gaia/security.h"
 #include "gaia/web_tools.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <set>
@@ -14,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "long_option.h"
 #include "settings.h"
 #include "text_util.h"
 
@@ -109,9 +111,12 @@ bool localTextualName(const std::string& host, bool& loopbackName) {
     loopbackName = host == "localhost" || endsWithText(host, ".localhost") || host == "localtest.me" ||
                    host == "lvh.me" || host == "vcap.me" || endsWithText(host, ".localtest.me") ||
                    endsWithText(host, ".lvh.me") || endsWithText(host, ".vcap.me");
-    if (loopbackName) return true;
+    // The web tools' opt-in opens this PC and private networks by name too.
+    const bool opened = setting(Setting::WebFetchAllowPrivate) == "1";
+    if (loopbackName) return !opened;
     // A name carrying its address (127.0.0.1.nip.io, app-10-0-0-1.sslip.io):
-    // the last four number groups before the ending are the address.
+    // the last four number groups before the ending are the address. It may also
+    // be eight hex digits (7f000001.nip.io) or IPv6 with dashes (--1.sslip.io).
     for (const char* ending : {".nip.io", ".sslip.io", ".xip.io", ".traefik.me"}) {
         if (!endsWithText(host, ending)) continue;
         std::string label = host.substr(0, host.size() - std::strlen(ending));
@@ -119,7 +124,7 @@ bool localTextualName(const std::string& host, bool& loopbackName) {
         for (size_t at = label.size(); at > 0 && groups.size() < 4;) {
             size_t begin = at;
             while (begin > 0 && std::isdigit(static_cast<unsigned char>(label[begin - 1]))) --begin;
-            if (begin == at || begin == 0) break;
+            if (begin == at) break;
             // A group longer than three digits belongs to the name before it.
             if (at - begin > 3) break;
             groups.push_back(label.substr(begin, at - begin));
@@ -131,10 +136,18 @@ bool localTextualName(const std::string& host, bool& loopbackName) {
             if (begin == 0 || (label[begin - 1] != '.' && label[begin - 1] != '-')) break;
             at = begin - 1;
         }
-        return false;
+        const std::string packed = label.substr(label.size() - (std::min)(label.size(), size_t{8}));
+        const bool apart = label.size() <= 8 || label[label.size() - 9] == '.' || label[label.size() - 9] == '-';
+        if (packed.size() == 8 && apart && packed.find_first_not_of("0123456789abcdef") == std::string::npos) {
+            return !WebTools::blockedLiteralAddress("0x" + packed).empty();
+        }
+        std::string v6 = label.substr(label.rfind('.') + 1);
+        std::replace(v6.begin(), v6.end(), '-', ':');
+        return v6.find(':') != std::string::npos && !WebTools::blockedLiteralAddress(v6).empty();
     }
-    return endsWithText(host, ".local") || endsWithText(host, ".lan") || endsWithText(host, ".internal") ||
-           endsWithText(host, ".home.arpa");
+    if (host == "metadata.google.internal") return true;  // a link-local address, which no setting opens
+    return !opened && (endsWithText(host, ".local") || endsWithText(host, ".lan") || endsWithText(host, ".internal") ||
+           endsWithText(host, ".home.arpa"));
 }
 
 bool privateFetchHost(const std::string& writtenHost) {
@@ -417,6 +430,14 @@ std::string privateHostAmong(const std::string& program, const std::vector<std::
                     }
                 }
             }
+            if (opt.rfind("--", 0) == 0 && destinations.count(optName) == 0 && takesValue.count(optName) == 0) {
+                for (const std::string& option : destinations) {
+                    if (option.size() > 1 && detail::mayBeLongOption(opt, "--" + option)) {
+                        optName = option;
+                        break;
+                    }
+                }
+            }
             if (destinations.count(optName) != 0) {
                 std::string value;
                 if (hasAttached) {
@@ -454,9 +475,7 @@ std::string privateHostAmong(const std::string& program, const std::vector<std::
 }  // namespace
 
 std::string shellPrivateFetchNote(const std::string& command) {
-    // The web tools refuse these targets unless the user opted into private
-    // hosts, so the shell asks the user before reaching them.
-    if (setting(Setting::WebFetchAllowPrivate) == "1") return "";
+    // The web tools refuse these targets, so the shell asks the user before reaching them.
     for (const auto& segment : fetchWords(command)) {
         for (size_t i = 0; i < segment.size(); ++i) {
             const std::vector<std::string> subs = splitSubWords(segment[i]);

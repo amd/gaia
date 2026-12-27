@@ -95,7 +95,9 @@ GAIACPP = [
     "agent_versions.gaia.json",
     "gaiacpp-SHA256SUMS.txt",
     "gaiacpp-darwin-arm64",
+    "gaiacpp-darwin-x64",
     "gaiacpp-darwin-arm64.tar.gz",
+    "gaiacpp-darwin-x64.tar.gz",
     "gaiacpp-linux-x64",
     "gaiacpp-linux-x64.tar.gz",
     "gaiacpp-windows-x64.exe",
@@ -199,7 +201,13 @@ def test_a_final_follows_its_flagship_lock(monkeypatch):
     monkeypatch.setattr(
         cra.artifacts, "platform_has_sidecar", lambda p: p != "darwin-x64"
     )
-    names = [n for n in COMPLETE_0_25_2 if "darwin-x64" not in n]
+    # Only the frozen core and wrapper depend on an Intel runner. The native
+    # engine is cross-built and required even when the package is unavailable.
+    names = [
+        n
+        for n in COMPLETE_0_25_2
+        if n not in cra.intel_mac_assets(parse_tag("v0.25.2"))
+    ]
     assert _missing("v0.25.2", names) == []
 
 
@@ -405,8 +413,9 @@ def _run(
 def test_the_cli_fails_and_names_the_files(monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, V0_25_3, "--tag", "v0.25.3")
     assert code == 1
-    assert out.startswith("::error::release v0.25.3 is missing 21 of ")
+    assert out.startswith("::error::release v0.25.3 is missing 23 of ")
     assert "gaia-0.25.3-win-x64-setup.exe" in out
+    assert "gaiacpp-darwin-x64.tar.gz" in out
     assert "install.sh" in out and "install.ps1" in out
     assert "'Attach terminal installers'" in out and "'GitHub Release'" in out
 
@@ -436,27 +445,27 @@ RC1_INTEL_PKG = "gaia-0.25.4-rc.1-darwin-x64.pkg"
 RC1_ARM_PKG = "gaia-0.25.4-rc.1-darwin-arm64.pkg"
 
 
-def test_an_rc_allowed_a_missing_installer_passes_without_it(monkeypatch, capsys):
-    names = [n for n in COMPLETE_0_25_4_RC1 if n != RC1_ARM_PKG]
-    argv = ("--tag", "v0.25.4-rc1", "--allow-missing", RC1_ARM_PKG)
-    code, out = _run(monkeypatch, capsys, names, *argv)
-    assert code == 0
-    assert f"without {RC1_ARM_PKG}" in out
-
-
-def test_an_rc_allowed_one_installer_still_fails_for_another(monkeypatch, capsys):
-    other = "gaia_0.25.4-rc.1_amd64.deb"
-    names = [n for n in COMPLETE_0_25_4_RC1 if n not in (RC1_ARM_PKG, other)]
-    argv = ("--tag", "v0.25.4-rc1", "--allow-missing", RC1_ARM_PKG)
-    code, out = _run(monkeypatch, capsys, names, *argv)
-    assert code == 1
-    assert "is missing 1 of " in out and other in out
-
-
-def test_an_rc_not_allowed_still_fails_for_the_installer(monkeypatch, capsys):
-    names = [n for n in COMPLETE_0_25_4_RC1 if n != RC1_ARM_PKG]
+@pytest.mark.parametrize(
+    "missing",
+    [RC1_ARM_PKG, "gaia_0.25.4-rc.1_amd64.deb", "gaia-0.25.4-rc.1.x86_64.rpm"],
+)
+def test_the_cli_requires_every_rc_terminal_package(monkeypatch, capsys, missing):
+    names = [n for n in COMPLETE_0_25_4_RC1 if n != missing]
     code, out = _run(monkeypatch, capsys, names, "--tag", "v0.25.4-rc1")
-    assert code == 1 and RC1_ARM_PKG in out
+    assert code == 1 and "is missing 1 of " in out and missing in out
+
+
+def test_the_cli_rejects_the_old_missing_installer_option(monkeypatch, capsys):
+    with pytest.raises(SystemExit, match="^2$"):
+        _run(
+            monkeypatch,
+            capsys,
+            COMPLETE_0_25_4_RC1,
+            "--tag",
+            "v0.25.4-rc1",
+            "--allow-missing",
+            RC1_ARM_PKG,
+        )
 
 
 @pytest.mark.parametrize(
@@ -579,53 +588,6 @@ def test_the_cli_fails_an_intel_mac_file_its_checksums_omit(monkeypatch, capsys)
     assert "gaia-0.25.2-darwin-x64.pkg" in out
 
 
-def test_a_final_cannot_be_allowed_a_missing_installer():
-    with pytest.raises(SystemExit, match="final"):
-        cra.main(
-            [
-                "--repo",
-                "amd/gaia",
-                "--tag",
-                "v0.25.4",
-                "--allow-missing",
-                "gaia-0.25.4-darwin-x64.pkg",
-            ]
-        )
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "gaia-0.25.4-rc.1-win-x64-setup.exe",  # --skip-windows-setup's job
-        "gaia-agent-ui-0.25.4-rc.1-arm64.dmg",
-        "gaia-core-linux-x64.tar.gz",
-        "gaia-0.25.4-rc.2-darwin-x64.pkg",  # another RC's
-        "install.sh",
-    ],
-)
-def test_only_a_terminal_installer_can_be_excused(name):
-    with pytest.raises(SystemExit, match="not one of"):
-        cra.main(
-            ["--repo", "amd/gaia", "--tag", "v0.25.4-rc1", "--allow-missing", name]
-        )
-
-
-def test_the_excusable_names_are_the_four_terminal_packages():
-    assert sorted(cra.terminal_installers(parse_tag("v0.25.4-rc1"))) == sorted(
-        [
-            "gaia-0.25.4-rc.1-darwin-arm64.pkg",
-            RC1_INTEL_PKG,
-            "gaia_0.25.4-rc.1_amd64.deb",
-            "gaia-0.25.4-rc.1.x86_64.rpm",
-        ]
-    )
-
-
-def test_the_dir_mode_takes_no_allow_missing(tmp_path):
-    with pytest.raises(SystemExit):
-        cra.main(["--dir", str(tmp_path), "--allow-missing", RC1_INTEL_PKG])
-
-
 def test_an_unreadable_release_fails_instead_of_passing(monkeypatch):
     monkeypatch.setattr(
         cra.subprocess,
@@ -667,15 +629,22 @@ def jobs() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
 
-@pytest.mark.parametrize("job", ["approve-publish", "github-release"])
-def test_a_final_publishes_nothing_without_its_windows_setup(jobs, job):
-    assert "windows-setup" in jobs[job]["needs"]
-    assert FINAL_ONLY_SETUP in jobs[job]["if"]
+def test_a_final_publishes_nothing_without_its_windows_setup(jobs):
+    # approve-publish runs for a final only, so it needs the setup outright.
+    approve = jobs["approve-publish"]
+    assert "windows-setup" in approve["needs"]
+    assert "needs.windows-setup.outputs.ok == 'true'" in approve["if"]
+    assert "needs.validate.outputs.is_rc != 'true'" in approve["if"]
+    release = jobs["github-release"]
+    assert "windows-setup" in release["needs"]
+    assert FINAL_ONLY_SETUP in release["if"]
 
 
 def test_nothing_publishes_ahead_of_the_approval_gate(jobs):
     for job in ("publish-pypi", "publish-npm"):
         assert "approve-publish" in jobs[job]["needs"]
+    for job in ("publish-pypi-rc", "publish-npm-rc"):
+        assert "approve-publish-rc" in jobs[job]["needs"]
 
 
 def test_the_check_runs_after_the_attach_even_if_it_failed(jobs):
@@ -697,18 +666,16 @@ def test_the_step_only_excuses_an_rc(jobs):
 
 
 @pytest.mark.parametrize(
-    "is_rc, windows_ok, skipped, missing",
+    "is_rc, windows_ok, skipped",
     [
-        ("false", "true", False, ""),
-        ("false", "", False, ""),
-        ("true", "true", False, ""),
-        ("true", "", True, ""),
-        ("true", "true", False, "a.pkg"),
-        ("true", "true", False, "a.pkg b.deb"),
+        ("false", "true", False),
+        ("false", "", False),
+        ("true", "true", False),
+        ("true", "", True),
     ],
 )
 def test_the_step_passes_the_skip_flag_only_for_an_rc_without_a_setup(
-    tmp_path, jobs, is_rc, windows_ok, skipped, missing
+    tmp_path, jobs, is_rc, windows_ok, skipped
 ):
     bash = shutil.which("bash")
     if sys.platform == "win32" or not bash:
@@ -734,14 +701,12 @@ def test_the_step_passes_the_skip_flag_only_for_an_rc_without_a_setup(
         TAG_NAME="v0.25.4-rc1",
         IS_RC=is_rc,
         WINDOWS_SETUP_OK=windows_ok,
-        MISSING_INSTALLERS=missing,
+        MISSING_INSTALLERS=RC1_ARM_PKG,
     )
     subprocess.run([bash, "-c", step["run"]], env=env, check=True)
     args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
     assert ("--skip-windows-setup" in args) is skipped
-    # One --allow-missing per name tui-installers-complete reported, no more.
-    excused = [args[i + 1] for i, a in enumerate(args) if a == "--allow-missing"]
-    assert excused == missing.split()
+    assert "--allow-missing" not in args
     # The check runs inside util/gh_retry.py, which waits out a spent API budget.
     assert args[:4] == ["util/gh_retry.py", "--max-wait-seconds", "3600", "--"]
     assert args[4:8] == [

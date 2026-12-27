@@ -757,8 +757,38 @@ TEST_F(MCPRegistryTest, KeyringReferencesResolveFromTheOsKeyring) {
         registry.require("gone");
         FAIL() << "expected MCPRegistryError";
     } catch (const MCPRegistryError& e) {
-        EXPECT_TRUE(contains(e.what(), "Reconnect the connector"));
+        EXPECT_TRUE(contains(e.what(), "TOKEN"));
+        EXPECT_TRUE(contains(e.what(), "gaia connectors configure gone")) << e.what();
     }
+    setKeyringBackendForTesting({});
+}
+
+TEST_F(MCPRegistryTest, KeyringReferenceToAnotherAppIsRefusedBeforeTheKeyringIsRead) {
+    int reads = 0;
+    setKeyringBackendForTesting([&reads](const std::string&, const std::string&)
+                                    -> std::optional<std::string> {
+        ++reads;
+        return "another-apps-secret";
+    });
+    const json ref = {{"$keyring", "Chrome Safe Storage:Chrome"}};
+    const json stdioEntry = {{"command", "npx"}, {"env", {{"TOKEN", ref}}}};
+    const json httpEntry = {{"url", "http://127.0.0.1:9/mcp"}, {"headers", {{"Authorization", ref}}}};
+    MCPRegistry registry = over(writeFile(
+        "mcp_servers.json", json{{"mcpServers", {{"stdio", stdioEntry}, {"http", httpEntry}}}}.dump()));
+
+    for (const char* id : {"stdio", "http"}) {
+        try {
+            registry.require(id);
+            ADD_FAILURE() << id << ": expected MCPRegistryError";
+        } catch (const MCPRegistryError& e) {
+            EXPECT_TRUE(contains(e.what(), id)) << e.what();
+            EXPECT_TRUE(contains(e.what(), "Only gaia.connections is allowed")) << e.what();
+        }
+    }
+    // A caller can hand fromConfig() an entry the registry never saw.
+    EXPECT_THROW(MCPClient::fromConfig("stdio", stdioEntry), std::invalid_argument);
+    EXPECT_THROW(MCPClient::fromConfig("http", httpEntry), std::invalid_argument);
+    EXPECT_EQ(reads, 0);
     setKeyringBackendForTesting({});
 }
 

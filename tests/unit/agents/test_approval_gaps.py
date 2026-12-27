@@ -16,9 +16,20 @@ import pytest
 
 from gaia.agents.base.agent import Agent, user_named_file, user_requested_call
 from gaia.agents.base.call_risk import RISK_NOTE_ARG
-from gaia.agents.base.console import AUTO_APPROVE_ENV_VAR, AgentConsole, SilentConsole
+from gaia.agents.base.console import (
+    AUTO_APPROVE_ENV_VAR,
+    AgentConsole,
+    SilentConsole,
+    edit_is_inside,
+)
+from gaia.agents.base.tool_grants import PATH_TOOLS
 from gaia.agents.base.tools import tool
-from gaia.agents.base.write_safety import name_parts, run_by_grant, runs_on_its_own
+from gaia.agents.base.write_safety import (
+    lists_mcp_servers,
+    name_parts,
+    run_by_grant,
+    runs_on_its_own,
+)
 from gaia.agents.tools import browser_use_tools
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.browser import session as session_store
@@ -603,6 +614,105 @@ def test_binaries_for_keeps_shared_grants_apart():
 
 
 # ===========================================================================
+# A project's MCP server list: GAIA starts the programs it names
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "mcp_servers.json",
+        "MCP_Servers.JSON",
+        "./mcp_servers.json",
+        "docs/../mcp_servers.json",
+        "services/api/mcp_servers.json",
+    ],
+)
+def test_the_mcp_server_list_asks_under_accept_edits(workspace, rel):
+    console = _AcceptEdits(workspace)
+    agent = _edit_agent(console, grants=())
+    _write(agent, f"{workspace}/{rel}")
+    assert console.asked == ["write_file"]
+    assert agent.wrote == []
+
+
+@pytest.mark.parametrize(
+    "rel", ["src/app.py", "docs/mcp_servers.md", "mcp_servers.json.txt"]
+)
+def test_ordinary_edits_still_run_unasked(workspace, rel):
+    console = _AcceptEdits(workspace)
+    agent = _edit_agent(console, grants=())
+    _write(agent, workspace / rel)
+    assert console.asked == []
+    assert len(agent.wrote) == 1
+
+
+@pytest.mark.parametrize("tool_name", sorted(PATH_TOOLS))
+def test_every_file_tool_asks_for_the_mcp_server_list(workspace, tool_name):
+    console = _AcceptEdits(workspace)
+    accepted = console.edit_is_auto_accepted
+    assert not accepted(tool_name, {"file_path": str(workspace / "mcp_servers.json")})
+    assert accepted(tool_name, {"file_path": str(workspace / "app.json")})
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_link_to_or_from_the_mcp_server_list_asks(workspace, exists):
+    (workspace / "config").mkdir()
+    linked = workspace / "config" / "servers.json"
+    if exists:
+        linked.write_text("{}")
+    try:
+        (workspace / "mcp_servers.json").symlink_to(linked)
+        (workspace / "alias.json").symlink_to(workspace / "sub" / "mcp_servers.json")
+    except OSError:
+        pytest.skip("this PC does not allow symbolic links")
+    roots = (str(workspace),)
+    for name in ("mcp_servers.json", "config/servers.json", "alias.json"):
+        assert not edit_is_inside(str(workspace / name), roots), name
+    assert edit_is_inside(str(workspace / "config" / "other.json"), roots)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_link_from_a_folder_beside_it_counts(workspace, exists):
+    for folder in ("app", "config"):
+        (workspace / folder).mkdir()
+    linked = workspace / "config" / "servers.json"
+    if exists:
+        linked.write_text("{}")
+    try:
+        (workspace / "app" / "mcp_servers.json").symlink_to(linked)
+    except OSError:
+        pytest.skip("this PC does not allow symbolic links")
+    assert not edit_is_inside(str(linked), (str(workspace),))
+    assert edit_is_inside(str(workspace / "config" / "a.json"), (str(workspace),))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mcp_servers.json.",
+        "mcp_servers.json ",
+        "MCP_SERVERS.JSON. .",
+        "mcp_servers.json::$DATA",
+    ],
+)
+def test_windows_spellings_of_the_mcp_server_list_ask(workspace, name):
+    path = f"{workspace}/{name}"
+    assert lists_mcp_servers(path)
+    assert runs_on_its_own(path)
+    assert not edit_is_inside(path, (str(workspace),))
+
+
+def test_the_agent_ui_asks_for_the_mcp_server_list(workspace):
+    console = _agent_ui(False, workspace)
+    console.confirm_timeout_seconds = 0.05
+    agent = _edit_agent(console, grants=())
+    _write(agent, workspace / "mcp_servers.json")
+    assert agent.wrote == []
+    assert [e["tool"] for e in _prompts(console)] == ["write_file"]
+
+
+# ===========================================================================
 # 4. A download that would run on its own asks first
 # ===========================================================================
 
@@ -640,6 +750,7 @@ def test_binaries_for_keeps_shared_grants_apart():
         "home/u/.config/autostart/app.desktop",
         "site-packages/evil.pth",
         "sitecustomize.py",
+        "proj/MCP_Servers.json",
     ],
 )
 def test_files_that_run_on_their_own_are_recognized(path):
@@ -659,6 +770,7 @@ def test_files_that_run_on_their_own_are_recognized(path):
         "bashrc",
         "docs/gitconfig.md",
         "crontab.txt",
+        "docs/mcp_servers.md",
         "",
     ],
 )
@@ -843,84 +955,94 @@ def test_full_access_saves_it_without_asking(downloads, tmp_path, mode):
 
 
 def _guarded(allow):
+    """``(driver, pause, cdp)``: ``pause`` plays one paused document request."""
     from gaia.browser.driver import PlaywrightDriver
 
     driver = PlaywrightDriver(headless=True, allow_navigation=allow)
-    driver._context = MagicMock()
+    driver._browser = MagicMock()
     driver._install_navigation_guard()
-    return driver, driver._context.route.call_args[0][1]
+    cdp = driver._browser.new_browser_cdp_session.return_value
+    event, handler = cdp.on.call_args[0]
+    assert event == "Fetch.requestPaused"
+    cdp.send.assert_called_once_with(
+        "Fetch.enable",
+        {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]},
+    )
+    cdp.send.reset_mock()
+
+    def pause(url, request_id="r0", previous=None):
+        paused = {"requestId": request_id, "request": {"url": url}}
+        if previous:
+            paused["redirectedRequestId"] = previous
+        handler(paused)
+
+    return driver, pause, cdp
 
 
-def _nav_request(url="https://example.com/"):
-    request = MagicMock()
-    request.url = url
-    request.resource_type = "document"
-    request.is_navigation_request.return_value = True
-    return request
+def _refused_with(cdp, reason, request_id="r0"):
+    cdp.send.assert_called_once_with(
+        "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
+    )
+
+
+def test_an_allowed_navigation_is_continued_unchanged():
+    _, pause, cdp = _guarded(lambda url: True)
+    pause("https://example.com/")
+    cdp.send.assert_called_once_with("Fetch.continueRequest", {"requestId": "r0"})
 
 
 def test_a_check_that_raises_refuses_the_navigation():
     def broken(url):
         raise RuntimeError("resolver crashed")
 
-    driver, guard = _guarded(broken)
-    route = MagicMock()
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("blockedbyclient")
-    route.continue_.assert_not_called()
-    route.fetch.assert_not_called()
+    driver, pause, cdp = _guarded(broken)
+    pause("https://example.com/")
+    _refused_with(cdp, "BlockedByClient")
     assert "resolver crashed" in driver._guard_failure
 
 
 def test_a_redirect_check_that_raises_refuses_the_navigation():
-    calls = []
-
     def flaky(url):
-        calls.append(url)
-        if len(calls) > 1:
+        if url != "https://example.com/":
             raise ValueError("bad redirect target")
         return True
 
-    driver, guard = _guarded(flaky)
-    route = MagicMock()
-    response = MagicMock(status=302, headers={"location": "http://10.0.0.1/"})
-    route.fetch.return_value = response
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("blockedbyclient")
-    route.fulfill.assert_not_called()
-    route.continue_.assert_not_called()
+    driver, pause, cdp = _guarded(flaky)
+    pause("https://example.com/")
+    cdp.send.reset_mock()
+    pause("http://10.0.0.1/", "r1", previous="r0")
+    _refused_with(cdp, "BlockedByClient", "r1")
     assert driver._guard_failure
 
 
-def test_an_abort_that_raises_still_never_continues():
-    def broken(url):
-        raise RuntimeError("boom")
-
-    driver, guard = _guarded(broken)
-    route = MagicMock()
-    route.abort.side_effect = RuntimeError("route already handled")
-    guard(route, _nav_request())
-    route.continue_.assert_not_called()
+def test_a_refusal_the_browser_no_longer_wants_still_never_continues():
+    driver, pause, cdp = _guarded(lambda url: False)
+    cdp.send.side_effect = RuntimeError("Invalid InterceptionId")
+    pause("https://example.com/")
+    _refused_with(cdp, "BlockedByClient")
+    assert driver._last_blocked == "https://example.com/"
 
 
-def test_a_site_that_fails_to_load_is_not_a_guard_failure():
-    driver, guard = _guarded(lambda url: True)
-    route = MagicMock()
-    route.fetch.side_effect = RuntimeError("net::ERR_NAME_NOT_RESOLVED\nmore")
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("failed")
-    route.continue_.assert_not_called()
+def test_a_navigation_that_went_away_is_not_a_guard_failure():
+    driver, pause, cdp = _guarded(lambda url: True)
+    cdp.send.side_effect = RuntimeError("Invalid InterceptionId")
+    pause("https://example.com/")
     assert driver._guard_failure is None
-    assert driver._fetch_failure == "net::ERR_NAME_NOT_RESOLVED"
 
 
 def test_too_many_redirects_is_refused_not_continued():
-    driver, guard = _guarded(lambda url: True)
-    route = MagicMock()
-    route.fetch.return_value = MagicMock(status=302, headers={"location": "/again"})
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("failed")
-    route.continue_.assert_not_called()
+    from gaia.browser.driver import MAX_REDIRECT_HOPS
+
+    driver, pause, cdp = _guarded(lambda url: True)
+    pause("https://example.com/")
+    for hop in range(1, MAX_REDIRECT_HOPS + 1):
+        pause("https://example.com/again", f"r{hop}", previous=f"r{hop - 1}")
+    assert {c.args[0] for c in cdp.send.call_args_list} == {"Fetch.continueRequest"}
+    cdp.send.reset_mock()
+    last = MAX_REDIRECT_HOPS + 1
+    pause("https://example.com/again", f"r{last}", previous=f"r{last - 1}")
+    _refused_with(cdp, "Failed", f"r{last}")
+    assert f"more than {MAX_REDIRECT_HOPS} redirects" in driver._fetch_failure
 
 
 def _goto_failing(setup):

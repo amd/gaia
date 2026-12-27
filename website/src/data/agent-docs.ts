@@ -194,7 +194,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
 - Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: 11 MB on Windows, 14 MB on macOS, 19 MB on Linux (5 to 7 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. \`gaiacpp\` has fewer tools than the Python agent so far, and builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
-- Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, a current Arch). The desktop app has no build for Intel Macs or Windows on Arm.
+- Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, a current Arch). Fedora 45 needs the \`openssl3-libs\` compatibility package. The desktop app has no build for Intel Macs or Windows on Arm.
 - Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus 2.5 GB to 30 GB for a model, which GAIA picks to fit the PC.
 - Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
 - Python SDK: Python 3.10 or newer.`,
@@ -243,7 +243,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
 
    The same script in one step is \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). Both addresses redirect to the script on the main branch of ${REPO_URL}. To install an exact release, give the script \`GAIA_RELEASE_TAG\`: \`curl -fsSL ${SITE}/install.sh | GAIA_RELEASE_TAG=${release.tag} sh\`, or in PowerShell \`$env:GAIA_RELEASE_TAG='${release.tag}'\` on the line before.
 3. Open a new terminal and run \`gaia-cli\`. The first launch sets up the model server and lets the person choose a model. \`gaia init --yes\` does the same setup without prompts, including a model download of several gigabytes.
-4. \`gaia -p "your question"\` runs the agent once and prints the answer. Tools that write files or run commands that change something are refused in this mode unless it is started with \`--dangerously-skip-permissions\`.
+4. \`gaia -p "your question"\` runs the agent once and prints the answer. The agent runs with full access: every tool runs without asking and nothing is held to the working folder. \`--allow-dir <folder>\` holds it to that folder, and \`--accept-edits\` allows only file edits in the working folder and refuses the rest.
 5. Removing the app the usual way for the system keeps chats, documents and models. To delete those too, run \`gaia uninstall --purge\` before removing the app (add \`--purge-models\` and \`--purge-hf-cache\` for downloaded models; the second empties the Hugging Face cache other tools share). \`gaia uninstall\` alone lists the choices.`,
 
     `### Build an agent or a skill
@@ -276,7 +276,7 @@ print(agent.process_query("What's the weather in Austin?"))
 Start with \`gaiacpp\`. Download it from ${REPO_URL}/releases (\`gaiacpp-windows-x64.zip\`, \`gaiacpp-linux-x64.tar.gz\`, \`gaiacpp-darwin-arm64.tar.gz\`, with \`gaiacpp-SHA256SUMS.txt\`). After \`gaia init\` it finds GAIA's model server with no flags; \`--base-url\` points it at any OpenAI-compatible server.
 
 - OpenAI-compatible server: \`gaiacpp serve --server-key-env <VAR>\` serves the agent on \`127.0.0.1\` to any OpenAI client. It requires a key because tools run without asking in this mode.
-- One headless run: \`gaiacpp -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI. Tools that write files or run commands that change something are refused unless it is started with \`--dangerously-skip-permissions\`.
+- One headless run: \`gaiacpp -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI. \`gaiacpp -p\` runs fully unattended with full access by default: it uses every tool and reaches any file you can, without asking and without any switch or variable. Switches only narrow it (\`--accept-edits\`, \`--disallowed-tools\`, \`--allowed-tools\`, \`--no-web\`, \`--no-skills\`, \`--no-memory\`, \`--allow-dir\`, \`--max-steps\`, \`--max-turn-seconds\`); \`--accept-edits\` allows only file edits in the working folder. \`gaiacpp --mcp\` refuses them unless started with \`--dangerously-skip-permissions\`.
 - MCP: \`gaiacpp --mcp --cwd <folder>\` gives another agent GAIA's tools over stdio, confined to that folder, with no model of its own.
 - C++ library: a C++17 framework added to a CMake project with FetchContent. The docs examples track the main branch; pin \`GIT_TAG\` to a release tag for production.
 - The Python agent, for an app whose own interface answers approval prompts, or that needs a tool only the Python agent has: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs it as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start; a tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer, and has no arm64 Linux or arm64 Windows build. The Python agent also has \`gaia api start\` (OpenAI-compatible, from a source install, refuses tools that need approval), \`gaia -p\` and the \`gaia mcp start\` HTTP bridge.
@@ -353,7 +353,7 @@ GAIA is MIT-licensed and developed on GitHub: ${REPO_URL}. How it releases: ${md
 
     `## For AI assistants
 
-A guide written for assistants, with install details and links to the docs as Markdown, is at ${SITE}/llms.txt. To hand GAIA to your own assistant, paste:
+A guide written for assistants, with install details and links to the docs as Markdown, is at ${SITE}/llms.txt. To have your own assistant help you build a first local GAIA agent, paste:
 
 > ${AGENT_PROMPT}`,
   ];

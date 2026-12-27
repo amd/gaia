@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -471,7 +472,7 @@ def _save_checkpoint(path: Optional[Path], key: str, windows: Dict[str, dict]) -
     partial = path.with_name(path.name + ".part")
     partial.parent.mkdir(parents=True, exist_ok=True)
     partial.write_text(json.dumps({"key": key, "windows": windows}), encoding="utf-8")
-    partial.replace(path)
+    replace_retrying(partial, path)
 
 
 def _boundary_pairs(items: Sequence[Item]) -> List[tuple[int, int]]:

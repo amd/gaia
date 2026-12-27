@@ -4,6 +4,7 @@ go 1.26.3
 
 require (
 	github.com/alecthomas/chroma/v2 v2.27.0
+	github.com/amd/gaia/tui/third_party/textarea v0.0.0-00010101000000-000000000000
 	github.com/atotto/clipboard v0.1.4
 	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.10
@@ -53,3 +54,5 @@ tool github.com/josephspurrier/goversioninfo/cmd/goversioninfo
 replace github.com/muesli/reflow => ./third_party/reflow
 
 replace github.com/charmbracelet/bubbletea => ./third_party/bubbletea
+
+replace github.com/amd/gaia/tui/third_party/textarea => ./third_party/textarea

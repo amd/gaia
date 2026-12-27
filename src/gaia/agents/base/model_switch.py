@@ -55,6 +55,8 @@ _NON_CHAT_LABELS = frozenset(
         "classification",
         "upscaling",
         "3d",
+        "video",
+        "image-to-video",
     }
 )
 
@@ -138,7 +140,7 @@ def _snapshot_switch_state(agent: Any) -> _SwitchState:
 
 
 #: What ``apply_context_eviction`` moves with the model on every agent.
-_FOLLOWER_ATTRS = ("context_eviction_enabled", "_context_evictor")
+_FOLLOWER_ATTRS = ("context_eviction_enabled", "_context_evictor", "_fit_evictor")
 
 
 def snapshot_followers(agent: Any) -> Dict[str, Any]:

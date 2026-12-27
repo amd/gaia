@@ -3,7 +3,7 @@
 
 import type { ReactNode } from 'react';
 import { View } from 'react-native';
-import { Pressable } from '../controls/Pressable';
+import { Pressable, PressTarget } from '../controls/Pressable';
 import { Row } from '../layout/layout';
 import { useTheme } from '../theme/ThemeProvider';
 import { Text } from '../text/Text';
@@ -16,6 +16,8 @@ export interface ListRowProps {
     subtitleTone?: Tone;
     leading?: ReactNode;
     trailing?: ReactNode;
+    /** `trailing` holds a control of its own, so a screen reader reads the row's text and that control as two elements. */
+    trailingControls?: boolean;
     onPress?: () => void;
     onLongPress?: () => void;
     selected?: boolean;
@@ -34,6 +36,7 @@ export function ListRow({
     subtitleTone = 'muted',
     leading,
     trailing,
+    trailingControls,
     onPress,
     onLongPress,
     selected,
@@ -44,6 +47,19 @@ export function ListRow({
     testID,
 }: ListRowProps) {
     const { colors, space } = useTheme();
+    const split = !!trailingControls && !!onPress;
+    const text = (
+        <>
+            <Text role="ui" weight={selected || emphasized ? 'semibold' : 'medium'} numberOfLines={titleLines}>
+                {title}
+            </Text>
+            {subtitle ? (
+                <Text role="caption" tone={subtitleTone} numberOfLines={subtitleLines}>
+                    {subtitle}
+                </Text>
+            ) : null}
+        </>
+    );
     const body = (
         <View
             style={{
@@ -57,14 +73,13 @@ export function ListRow({
             <Row gap="md">
                 {leading}
                 <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text role="ui" weight={selected || emphasized ? 'semibold' : 'medium'} numberOfLines={titleLines}>
-                        {title}
-                    </Text>
-                    {subtitle ? (
-                        <Text role="caption" tone={subtitleTone} numberOfLines={subtitleLines}>
-                            {subtitle}
-                        </Text>
-                    ) : null}
+                    {split ? (
+                        <PressTarget label={accessibilityLabel ?? [title, subtitle].filter(Boolean).join('. ')} selected={!!selected} onPress={onPress}>
+                            {text}
+                        </PressTarget>
+                    ) : (
+                        text
+                    )}
                 </View>
                 {trailing ? <View style={{ flexShrink: 0 }}>{trailing}</View> : null}
             </Row>
@@ -75,7 +90,8 @@ export function ListRow({
         <Pressable
             onPress={onPress}
             onLongPress={onLongPress}
-            accessibilityLabel={accessibilityLabel}
+            holdsControls={split}
+            accessibilityLabel={split ? undefined : accessibilityLabel}
             accessibilityState={{ selected: !!selected }}
             minSize={48}
             testID={testID}

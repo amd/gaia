@@ -166,13 +166,13 @@ func TestSubprocessClient_ExitReportsBoundedStderrTail(t *testing.T) {
 	var msg string
 	for evt := range ch {
 		if ae, ok := evt.(event.AgentErrorEvent); ok {
-			msg = ae.Content
+			msg = ae.Output
 		}
 	}
 	if msg == "" {
-		t.Fatal("expected an AgentErrorEvent for the exit")
+		t.Fatal("expected an AgentErrorEvent carrying the output of the exit")
 	}
-	if !strings.Contains(msg, exitedOutputLabel+"\n"+stderrDroppedMarker) {
+	if !strings.HasPrefix(msg, stderrDroppedMarker) {
 		t.Fatalf("dropped output is not marked: %.300q", msg)
 	}
 	if !strings.HasSuffix(strings.TrimRight(msg, "\r\n"), "Traceback: the real reason") {
@@ -182,6 +182,6 @@ func TestSubprocessClient_ExitReportsBoundedStderrTail(t *testing.T) {
 		t.Fatal("output from before the cap should have been dropped")
 	}
 	if len(msg) > agentStderrCap+1024 {
-		t.Fatalf("error message is %d bytes, cap is %d", len(msg), agentStderrCap)
+		t.Fatalf("kept output is %d bytes, cap is %d", len(msg), agentStderrCap)
 	}
 }

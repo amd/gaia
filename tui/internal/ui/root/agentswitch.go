@@ -70,6 +70,17 @@ func (m FlagshipModel) switchAgent(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// A launch into a hub agent has not resolved the flagship yet. Never
+	// start the legacy executable a previous install may have registered.
+	if id == catalog.FlagshipID && !next.Native {
+		if _, err := m.catalog.SelectFlagshipAgent(""); err != nil {
+			if m.chat != nil {
+				m.chat.AppendStatus(err.Error())
+			}
+			return m, nil
+		}
+	}
+
 	// The outgoing client is NOT touched here: the user can still back out of
 	// this gate (cancelFromGate) and land back on the live session, and a
 	// cancelled turn or a closed connection cannot be undone. launchAgent

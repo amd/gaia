@@ -30,8 +30,10 @@ const MAC_ORDER = ['Ctrl', 'Alt', 'Shift', 'Mod'];
  * matching handlers that accept `e.ctrlKey || e.metaKey`.
  */
 export function formatShortcut(shortcut: string, mac: boolean = isMacPlatform()): string {
-    const mods = shortcut.split('+');
-    const key = mods.pop() as string;
+    // The key is what follows the last separator, so `Mod++` is Mod and the plus key.
+    const cut = shortcut.lastIndexOf('+', shortcut.length - 2);
+    const key = shortcut.slice(cut + 1);
+    const mods = cut < 0 ? [] : shortcut.slice(0, cut).split('+');
     const unknown = mods.filter((m) => !(m in MAC_SYMBOLS));
     if (unknown.length) {
         throw new Error(`formatShortcut: unknown modifier(s) ${unknown.join(', ')} in "${shortcut}"; use Ctrl, Alt, Shift or Mod`);

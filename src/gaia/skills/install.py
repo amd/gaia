@@ -211,7 +211,11 @@ def install_skill(
         raise SkillInstallError(
             f"Skill '{name}' is already installed at {target}{installed}. Pass "
             f"--force to replace it, or remove it first with "
-            f"'gaia skill remove {name}'."
+            f"'gaia skill remove {name}'.",
+            app_message=(
+                f"Skill '{name}' is already installed{installed}. GAIA kept "
+                "the existing copy. Load that copy to use its instructions."
+            ),
         )
 
     remote = fetch_skill_manifest(name, base_url=base_url, fetcher=fetcher)
@@ -333,7 +337,11 @@ def install_skill(
                     raise SkillInstallError(
                         f"Skill '{name}' was installed at {target} by another "
                         "process while this install ran. Pass --force to "
-                        "replace it."
+                        "replace it.",
+                        app_message=(
+                            f"Another process just installed '{name}'. GAIA "
+                            "kept that copy. Check it before using it."
+                        ),
                     )
                 previous = lock.get(name) or previous
                 _swap_in(staged, target, retired)
@@ -569,7 +577,12 @@ def _gate_tier(
             f"Experimental skills are neither signed by a publisher GAIA trusts nor "
             f"audited, and v1 has no sandbox to contain one.{code_warning} "
             "Installing is therefore an explicit choice: re-run with "
-            f"--allow-experimental if you trust the source. See {_DOCS}"
+            f"--allow-experimental if you trust the source. See {_DOCS}",
+            app_message=(
+                f"GAIA did not install '{skill.name}'. It is experimental because "
+                f"{why}.{code_warning} Chat cannot approve experimental skills. "
+                "Choose a verified skill instead."
+            ),
         )
 
     risky = dangerous_grants(permissions)
@@ -585,7 +598,12 @@ def _gate_tier(
                 f"{listed} were not granted. Only a 'verified' (AMD-signed, "
                 "audited) skill has these pre-approved; at "
                 f"'{tier}' they need your explicit consent. Re-run with --yes to "
-                f"grant them non-interactively. See {_DOCS}"
+                f"grant them non-interactively. See {_DOCS}",
+                app_message=(
+                    f"GAIA did not install '{skill.name}'. Chat cannot grant "
+                    f"the requested permissions ({listed}). Choose a skill that "
+                    "doesn't need those permissions."
+                ),
             )
 
 
@@ -711,11 +729,19 @@ def remove_skill(name: str, *, manager: Optional[SkillManager] = None) -> Remove
                 f"'{discovered.root}' root ({discovered.directory}). "
                 "'gaia skill remove' only deletes skills you installed. Remove an "
                 "agent-bundled skill by uninstalling its agent; a Claude Code "
-                "import by deleting it from .claude/skills/."
+                "import by deleting it from .claude/skills/.",
+                app_message=(
+                    f"GAIA didn't remove '{name}'. It comes from '{discovered.root}'. "
+                    "GAIA can remove only skills you installed."
+                ),
             )
         raise SkillNotFoundError(
             f"No installed skill named '{name}' in {root}. List what is installed "
-            "with 'gaia skill list'."
+            "with 'gaia skill list'.",
+            app_message=(
+                f"No installed skill named {name!r}. Nothing was removed. "
+                "Check the skill name."
+            ),
         )
 
     with SkillLock.locked(root) as lock:

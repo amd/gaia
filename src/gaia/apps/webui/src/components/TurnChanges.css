@@ -59,6 +59,29 @@
     gap: 6px;
 }
 
+.turn-changes-versions {
+    flex-basis: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.turn-changes-versions label {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-block-start: 6px;
+    cursor: pointer;
+}
+
+.turn-changes-versions bdi {
+    display: block;
+    color: var(--text-muted);
+}
+
+:root[dir='rtl'] .turn-changes-versions bdi {
+    text-align: right;
+}
+
 .turn-changes.is-error {
     display: flex;
     gap: 6px;
@@ -131,9 +154,3 @@
     gap: 6px;
 }
 
-/* Where Undo would be, on an agent that keeps no record to undo from. */
-.turn-changes.is-unavailable {
-    display: flex;
-    flex-wrap: wrap;
-    color: var(--text-muted);
-}

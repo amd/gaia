@@ -40,11 +40,12 @@ def _mixin(**state) -> MemoryMixin:
 )
 def test_only_the_users_own_words_list_sensitive_memories(case):
     mixin = _mixin(_memory_turn_query=case["user_text"])
-    assert mixin._user_asked_for_sensitive() is case["listed"]
+    tier = mixin._sensitive_gate_tier()
+    assert (tier != "none") is case["listed"]
     # "tier" is optional for backward compatibility: listed cases without
     # it are explicit-word asks, unlisted ones open no tier at all.
     expected_tier = case.get("tier", "explicit" if case["listed"] else "none")
-    assert mixin._sensitive_gate_tier() == expected_tier
+    assert tier == expected_tier
 
 
 @pytest.mark.parametrize(

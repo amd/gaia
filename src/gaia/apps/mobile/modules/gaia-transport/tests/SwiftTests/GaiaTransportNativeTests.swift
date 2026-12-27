@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Security
 import XCTest
@@ -48,6 +49,23 @@ final class GaiaTransportNativeTests: XCTestCase {
     XCTAssertFalse(PinnedRequest(pin: Data(repeating: 0, count: 32)).matchesPin(trust))
   }
 
+  func testARequestThatNeverConnectsStopsAtItsSetupBudgetNotItsIdleTime() throws {
+    let (silentPC, port) = try silentListener()
+    defer { Darwin.close(silentPC) }
+    let stopped = expectation(description: "the request is stopped")
+    let url = try XCTUnwrap(URL(string: "https://127.0.0.1:\(port)/api/health"))
+    PinnedRequest(pin: Data(repeating: 0, count: 32)).start(URLRequest(url: url), idleSeconds: 60, setupSeconds: 1) { result in
+      switch result {
+      case .success:
+        XCTFail("A PC that never finishes the handshake answered.")
+      case .failure(let error):
+        XCTAssertEqual(error.code, "network")
+      }
+      stopped.fulfill()
+    }
+    wait(for: [stopped], timeout: 10)
+  }
+
   func testDeviceVaultSavesLoadsReplacesAndDeletesASecret() throws {
     let pcID = "xctest-\(UUID().uuidString)"
     defer { try? DeviceVault.delete(pcID) }
@@ -64,6 +82,24 @@ final class GaiaTransportNativeTests: XCTestCase {
 
     try DeviceVault.delete(pcID)
     XCTAssertNil(try DeviceVault.load(pcID))
+  }
+
+  /// A port that takes a TCP connection and never says a word, as a PC that went to sleep does.
+  private func silentListener() throws -> (Int32, UInt16) {
+    let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    XCTAssertGreaterThanOrEqual(listener, 0)
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &address) { pointer in
+      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+        Darwin.bind(listener, raw, size) == 0 && Darwin.listen(listener, 4) == 0 && getsockname(listener, raw, &size) == 0
+      }
+    }
+    XCTAssertTrue(bound)
+    return (listener, UInt16(bigEndian: address.sin_port))
   }
 
   private func fixtureCertificateDER() throws -> Data {

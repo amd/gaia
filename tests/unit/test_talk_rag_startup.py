@@ -66,6 +66,12 @@ def test_cli_index_failure_exits_without_starting_voice_session(
     start.assert_not_awaited()
     output = capsys.readouterr()
     assert "Could not index" in output.err
+    if isinstance(error, ImportError):
+        assert 'uv pip install "amd-gaia[talk,rag]"' in output.err
+    elif error:
+        assert str(error) in output.err
+    else:
+        assert "one or more documents failed to index" in output.err
     assert "Starting voice chat" not in output.out
     agent_sdk.enable_rag.assert_called_once_with(documents=["manual.pdf"])
 

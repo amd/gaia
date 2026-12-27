@@ -79,6 +79,21 @@ def _quality(q: Dict[str, Any]) -> List[str]:
             f"{r['index']['seconds']} ({r['index']['files_reparsed']}) |"
         )
     out += ["", "</details>"]
+    if q.get("size_checks"):
+        out += [
+            "",
+            "Repository size gate (one representative per repo, chosen as the "
+            "lexicographically smallest candidate issue ID):",
+            "",
+            "| Repo | Representative issue | Base commit | Chunks | Limit | Size s |",
+            "|---|---|---|---:|---:|---:|",
+        ]
+        out.extend(
+            f"| {check['repo']} | `{check['representative_id']}` | "
+            f"`{check['base_commit']}` | {check['chunks']:,} | {check['limit']:,} | "
+            f"{check['seconds']:.2f} |"
+            for check in q["size_checks"]
+        )
     if q["excluded"]:
         repos = sorted({e["repo"] for e in q["excluded"]})
         out += [
@@ -244,6 +259,11 @@ def compare(
         regressions.append("incremental re-index drifted from a fresh index")
     br, cr = baseline.get("robustness"), current.get("robustness")
     if br and cr:
+        for group, label in (("scenarios", "robustness"), ("tree", "hostile tree")):
+            names = {row["name"] for row in cr[group]}
+            for row in br[group]:
+                if row["name"] not in names:
+                    regressions.append(f"{label} {row['name']} did not run")
         before = {s["name"]: s for s in br["scenarios"]}
         for s in cr["scenarios"]:
             b = before.get(s["name"])

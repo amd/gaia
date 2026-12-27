@@ -22,6 +22,8 @@ import * as api from '../../services/api';
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
+/** The question the last send asked the server to replace, if any. */
+const replacedFrom = () => (mockedApi.sendMessageStream.mock.lastCall?.[2] as api.SendExtras | undefined)?.replaceFrom;
 
 const SESSION: Session = {
     id: 'session-1',
@@ -62,13 +64,6 @@ beforeEach(() => {
     mockedApi.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' });
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'session', mode: 'ask', grants: [] });
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        if (at < 0) throw new Error('Message not found');
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text) => {
         sends.push(text as string);
         return new AbortController();
@@ -101,41 +96,41 @@ describe('Try again after the backend restarted', () => {
         await tryAgain();
 
         await waitFor(() => expect(sends).toEqual([QUESTION]));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 322);
+        expect(replacedFrom()).toBe(322);
         expect(useChatStore.getState().systemStatus).toEqual(READY);
     });
 
-    it('deletes nothing while GAIA is still starting, and says so', async () => {
+    it('replaces nothing while GAIA is still starting, and says so', async () => {
         mockedApi.getSystemStatus.mockResolvedValue(STARTING);
         await tryAgain();
 
         await waitFor(() => expect(useNotificationStore.getState().notifications).toHaveLength(1));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(sends).toEqual([]);
         expect(server.map((m) => m.id)).toEqual([322, 323]);
         expect(useChatStore.getState().messages.map((m) => m.content)).toEqual([QUESTION, CUT_OFF]);
         expect(useNotificationStore.getState().notifications[0].message).toMatch(/still starting/);
     });
 
-    it('deletes nothing when the status cannot be read', async () => {
+    it('replaces nothing when the status cannot be read', async () => {
         mockedApi.getSystemStatus.mockRejectedValue(new TypeError('Failed to fetch'));
         await tryAgain();
 
         await waitFor(() => expect(useNotificationStore.getState().notifications).toHaveLength(1));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(sends).toEqual([]);
         expect(useChatStore.getState().messages.map((m) => m.content)).toEqual([QUESTION, CUT_OFF]);
     });
 
-    it('queues the question when the send throws after its old turn was deleted', async () => {
+    it('leaves the chat as it was when the send throws, and says so', async () => {
         mockedApi.getSystemStatus.mockResolvedValue(READY);
         mockedApi.sendMessageStream.mockImplementation(() => { throw new Error('stream setup failed'); });
         await tryAgain();
 
-        await waitFor(() => expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 322));
-        await waitFor(() => expect(
-            (useChatStore.getState().messageQueues[SESSION.id] ?? []).map((m) => m.text),
-        ).toEqual([QUESTION]));
+        await waitFor(() => expect(useNotificationStore.getState().notifications).toHaveLength(1));
+        expect(useChatStore.getState().messages.map((m) => m.content)).toEqual([QUESTION, CUT_OFF]);
+        expect(useChatStore.getState().isStreaming).toBe(false);
+        expect(useChatStore.getState().messageQueues[SESSION.id] ?? []).toEqual([]);
     });
 
     it('says GAIA is starting at once while the desktop app restarts the backend', async () => {
@@ -151,7 +146,7 @@ describe('Try again after the backend restarted', () => {
         await waitFor(() => expect(useNotificationStore.getState().notifications).toHaveLength(1));
         expect(useNotificationStore.getState().notifications[0].message).toMatch(/still starting/);
         expect(mockedApi.getSystemStatus).not.toHaveBeenCalled();
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(sends).toEqual([]);
     });
 
@@ -165,7 +160,7 @@ describe('Try again after the backend restarted', () => {
 
         await waitFor(() => expect(useNotificationStore.getState().notifications).toHaveLength(1));
         expect(useNotificationStore.getState().notifications[0].message).toMatch(/still starting/);
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
 
         mockedApi.getSystemStatus.mockResolvedValue(READY);
         await act(async () => {
@@ -191,7 +186,7 @@ describe('Continue after the backend restarted', () => {
         });
 
         await waitFor(() => expect(sends).toEqual(['Continue your answer from where it stopped.']));
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
     });
 
     it('is not offered when the turn had started no tool', async () => {

@@ -41,6 +41,14 @@ describe('write and edit prompts', () => {
         expect(screen.getByTestId('perm-write-preview').textContent).toBe('# Expenses\n\n| Month | Total |\n| Oct | 40 |');
     });
 
+    it('says an append is added to the end, not saved over the file', () => {
+        show('write_file', { file_path: 'C:\\docs\\plan.md', append: true, content: 'more notes\n' });
+
+        expect(screen.getByText('What will be added to the end')).toBeInTheDocument();
+        expect(screen.queryByText('What will be saved')).toBeNull();
+        expect(screen.getByTestId('perm-write-preview').textContent).toBe('more notes');
+    });
+
     it('shows an edit as the lines it removes and adds', () => {
         show('edit_file', { file_path: 'C:\\docs\\notes.txt', old_content: '- owner: Dana\n', new_content: '- owner: Dana\nreviewed\n' });
 

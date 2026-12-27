@@ -852,7 +852,8 @@ class BrowserToolsMixin:
                 response.raise_for_status()
             except BlockedHostError as e:
                 _refuse_host_this_turn(mixin, "fetch_page", {"url": url}, e)
-                return f"Error: {e}"
+                open_page = getattr(mixin, "open_page_hint", None)
+                return f"Error: {e}{open_page(url) if open_page else ''}"
             except ValueError as e:
                 return f"Error: {e}"
             except Exception as e:

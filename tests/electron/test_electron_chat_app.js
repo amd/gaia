@@ -1364,8 +1364,8 @@ describe('Chat App Integration', () => {
     });
 
     it('should lazy-load the heavy Connectors and Advanced sections', () => {
-      expect(dialogContent).toContain("lazy(() => import('./ConnectorsPane')");
-      expect(dialogContent).toContain("lazy(() => import('./AdvancedSettings')");
+      expect(dialogContent).toContain("lazyPage(() => import('./ConnectorsPane')");
+      expect(dialogContent).toContain("lazyPage(() => import('./AdvancedSettings')");
       expect(dialogContent).toContain('<Suspense');
     });
 
@@ -1382,7 +1382,7 @@ describe('Chat App Integration', () => {
       expect(developerContent).toContain('mcp-status-connected');
       expect(developerContent).toContain("t('settings.developer.coderTitle')");
       expect(developerContent).toContain("t('settings.developer.tierTitle')");
-      expect(dialogContent).toContain("lazy(() => import('./DeveloperSettings')");
+      expect(dialogContent).toContain("lazyPage(() => import('./DeveloperSettings')");
     });
 
     it('should choose the context size in Model, sized to what fits, not in Advanced', () => {
@@ -1426,11 +1426,11 @@ describe('Chat App Integration', () => {
       expect(dialogCss).toContain('.settings-body {');
     });
 
-    it('should go full-screen with a horizontal nav on mobile', () => {
+    it('should go full-screen on mobile, with the section list filling it', () => {
       const mobile = dialogCss.slice(dialogCss.indexOf('@media (max-width: 768px)'));
       expect(dialogCss).toContain('@media (max-width: 768px)');
       expect(mobile).toMatch(/\.settings-dialog\s*\{[^}]*flex-direction:\s*column/);
-      expect(mobile).toMatch(/\.settings-nav\s*\{[^}]*flex-direction:\s*row/);
+      expect(mobile).toMatch(/\.settings-nav\s*\{[^}]*flex:\s*1;[^}]*width:\s*100%/);
     });
 
     it('should have danger zone styles', () => {
@@ -1453,8 +1453,9 @@ describe('Chat App Integration', () => {
       expect(docContent).toContain('aria-modal="true"');
     });
 
-    it('should have aria-label on file path input', () => {
-      expectTranslated(docContent, "aria-label={t('docs.pathAria')}", 'docs.pathAria', 'File path to add');
+    it('should label the file path input with a visible label', () => {
+      expectTranslated(docContent, "htmlFor={pathInputId}>{t('docs.pathLabel')}</label>", 'docs.pathLabel', 'Add a file or folder by path');
+      expect(docContent).toContain('id={pathInputId}');
     });
 
     it('should have aria-label on close button', () => {

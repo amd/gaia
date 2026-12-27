@@ -89,7 +89,7 @@ class Lemonade:
             },
         ]
 
-    def __call__(self, method, path, payload=None):
+    def __call__(self, method, path, payload=None, **_kwargs):
         if self.down:
             raise providers.ProviderError(
                 "The local model server is not reachable.", 503
@@ -605,7 +605,7 @@ def test_an_unregistered_model_trained_below_32k_keeps_automatic(client, unregis
 def test_a_catalog_error_fails_the_context_view_loudly(
     client, unregistered, monkeypatch, method
 ):
-    def failing(m, path, payload=None):
+    def failing(m, path, payload=None, **_kwargs):
         if path == "models?show_all=true":
             return 500, {}
         return unregistered(m, path, payload)
@@ -632,7 +632,7 @@ def test_a_catalog_error_fails_the_context_view_loudly(
 def test_a_registered_model_never_reads_the_catalog_for_its_window(
     client, lemonade, monkeypatch
 ):
-    def no_catalog(m, path, payload=None):
+    def no_catalog(m, path, payload=None, **_kwargs):
         assert path != "models?show_all=true", "a registered model needs no catalog"
         return lemonade(m, path, payload)
 
@@ -676,7 +676,7 @@ def test_status_stopped(client, lemonade):
 def test_status_names_no_cause_for_another_failure(client, lemonade, monkeypatch):
     """Only the server not answering is worded by the UI; the rest keep their text."""
 
-    def refuse(method, path, payload=None):
+    def refuse(method, path, payload=None, **_kwargs):
         raise providers.ProviderError("Lemonade answered /health with HTTP 404.", 502)
 
     monkeypatch.setattr(providers, "_lemonade", refuse)

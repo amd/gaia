@@ -18,7 +18,9 @@ export function formatSize(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  let i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  // Promote on the rounded value, so 1048575 B reads 1 MB, not 1024 KB.
+  if (i < sizes.length - 1 && parseFloat((bytes / Math.pow(k, i)).toFixed(1)) >= k) i += 1;
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
@@ -47,9 +49,16 @@ export function findSessionByHash(sessions: { id: string }[], hash: string): str
   return match ? match.id : null;
 }
 
-/** A token count in short form: 950, 1.2K, 32K, 1.5M. */
+/** A token count in short form: 950, 1.2K, 12.4K, 32K, 1.5M. */
 export function formatTokens(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
-  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (Math.round(n) < 1000) return String(Math.round(n));
+  // Promote on the rounded value, so 999960 reads 1M, not 1000K.
+  const [value, unit] = Number((n / 1000).toFixed(1)) < 1000 ? [n / 1000, 'K'] : [n / 1_000_000, 'M'];
+  return `${Number(value.toFixed(1))}${unit}`;
+}
+
+/** Calendar days from *when* to *now* in local time; rounded because a day can last 23 or 25 hours. */
+export function calendarDaysAgo(when: Date, now: Date = new Date()): number {
+  const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.round((dayStart(now) - dayStart(when)) / 86_400_000);
 }

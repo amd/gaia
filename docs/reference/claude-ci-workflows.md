@@ -30,16 +30,18 @@ Reacts to issue/PR activity. The main jobs:
 
 | Job | Fires when | What it does |
 |-----|-----------|--------------|
-| **pr-review** | PR opened / reopened / marked ready | Full diff review (works on fork PRs too) |
-| **pr-rereview** | New commits pushed to a PR (`synchronize`) | Lightweight Sonnet re-check; flags *new* regressions and unfixed Request changes findings, silent otherwise |
+| **pr-review** | PR opened / reopened / marked ready | Full diff review at high effort. Traces a failing input and a nearby working case against the base and head, including fork PRs. |
+| **pr-rereview** | New commits pushed to a PR (`synchronize`) | Checks for new regressions since the last stamped review, using the full diff if that commit is unavailable. After a Request changes it always answers: still broken, or one line saying what was cleared. Silent otherwise |
 | **conversation-gate** | A maintainer's (OWNER / MEMBER / COLLABORATOR) comment without `@claude` | Cheap check: is the thread labelled `claude`, or an issue where the comment directly follows a Claude reply, and has the gate passed fewer than 3 follow-ups there in the last hour? Outsiders, the thread's own author included, bots, and edits never pass it; they reach Claude through a new issue or `@claude` |
-| **issue-handler** | New issue opened, a new (not edited) comment with `@claude`, or a follow-up `conversation-gate` let through | Conversational reply, posted by the workflow with a hidden marker so the gate can recognise it. Mentions and follow-ups queue separately per thread, so a follow-up never displaces a mention, and a burst of either collapses into one reply. On a follow-up it replies only when it adds something (an answer to its own question, a doc link, a correction) and otherwise stays silent |
+| **issue-triage** | New issue opened | Applies labels silently. The issue handler owns requests for missing details and duplicate links. |
+| **issue-handler** | New issue opened, a new (not edited) comment with `@claude`, or a follow-up `conversation-gate` let through | Skips a repeated opening reply, an issue that has closed or one with an open closing PR. When a reproduction detail is missing, asks one question and tells the reporter how to reply with `@claude`. The opening marker is separate from the conversation marker, so a previous reply never suppresses a new question. Mentions and follow-ups queue separately per thread, so a follow-up never displaces a mention, and a burst of either collapses into one reply. On a follow-up it replies only when it adds something (an answer to its own question, a doc link, a correction) and otherwise stays silent |
 | **pr-comment** | Review comment left on a PR | Responds (non-fork PRs only — GitHub hides secrets from forks on this event) |
-| **auto-fix** | Issue gets the `bug` label (or a bug issue is reopened), or a dispatch: from issue-triage when it labels a new issue `bug`, or from an audit for a new auto-fixable issue. Both dispatch because a label added with `GITHUB_TOKEN` starts no workflow | Attempts the fix with a read-only token: commits it on a local branch and writes the PR title, body and issue comment for **auto-fix-publish** (the PR opens ready for review, with a manual test plan if it can't self-validate). Skips an issue that already has an open fix PR. Every run writes its outcome (fix, proposal, decline, failure) to the job summary, and a run that reports nothing, or claims a fix it didn't commit, fails and comments on the issue. A run that fails after Claude started, or abandons the fix (`FAILED`), also labels the issue `needs-human` so a maintainer can filter for it |
-| **auto-fix-publish** | auto-fix finished with a fix (outcome A) | No Claude. The only auto-fix job that can write to the repo: checks the fix from a fresh checkout of main (one `autofix/issue-N` branch on main, at most 20 plain commits, no `.github/`, `.gitmodules` or submodule changes), then pushes it, opens the PR and posts the issue comment. A fix it refuses labels the issue `needs-human` |
+| **auto-fix** | Issue gets the `bug` label (or a bug issue is reopened), or a dispatch: from issue-triage when it labels a new issue `bug`, or from an audit for a new auto-fixable issue. Both dispatch because a label added with `GITHUB_TOKEN` starts no workflow | Attempts the fix with a read-only token: commits it on a local branch and writes the PR title, body and issue comment for **auto-fix-publish** (the PR opens ready for review with the `bug` label, with a manual test plan if it can't self-validate). Links an existing fix PR instead of creating a competing one. Every run writes its outcome (fix, proposal, decline, failure) to the job summary, and a run that reports nothing, or claims a fix it didn't commit, fails and comments on the issue. A run that fails after Claude started, or abandons the fix (`FAILED`), also labels the issue `needs-human` so a maintainer can filter for it |
+| **auto-fix-publish** | auto-fix finished with a fix (outcome A) | No Claude. The only auto-fix job that can write to the repo: checks the fix from a fresh checkout of main (one `autofix/issue-N` branch on main, at most 20 plain commits, no `.github/`, `.gitmodules` or submodule changes), then pushes it, opens the PR and posts the issue comment. Publication and deferral both record the PR number so a retry can recognise the same proposal even when the link was added later. A fix it refuses labels the issue `needs-human` |
 | **release-notes** | "Publish Release" workflow succeeds on a final tag (not an RC) | Read-only check, no Claude: fails and files one issue per tag when the tag lacks `docs/releases/<tag>.mdx` or the published body's commit count disagrees with git. Never writes notes, bumps the version, pushes, or edits the release |
 
-Every review also searches for sibling paths on PRs of 200+ changed lines, applies the
+Every review also works through the questions in `REVIEW.md` (the same rule elsewhere, what
+else a fix catches, whether each sentence is true), whatever the PR's size, applies the
 known bug classes in `scripts/audit/missed_bug_classes.md` (base-branch copy), and checks
 for documentation drift.
 
@@ -50,7 +52,8 @@ only if branch protection requires that status.
 
 It reads the verdict from the `review-verdict` artifact the review run uploads, never from
 comment text, and only a review that finished on the pinned model records one. A re-review
-that never finished leaves the status pending. The label counts only when a person with
+that never finished leaves the status pending, and one that ends silently after a Request
+changes keeps it failing. The label counts only when a person with
 write, maintain or admin access added it last. A PR opened by `GITHUB_TOKEN` (auto-fix) gets
 no review and no status until a human pushes to it or changes a label.
 

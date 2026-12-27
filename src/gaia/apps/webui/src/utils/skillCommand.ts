@@ -31,7 +31,7 @@ function withoutCode(text: string): string {
 }
 
 /** Every word shaped like a skill command, installed or not, in order. */
-function commandWords(text: string): SkillWord[] {
+export function commandWords(text: string): SkillWord[] {
     return Array.from(withoutCode(text).matchAll(COMMAND_WORD), (m) => ({
         start: m.index,
         end: m.index + 1 + m[1].length,

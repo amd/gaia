@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Phones and tablets: paired devices (`/api/devices`), PC-only. */
+/** Settings > Connectors > Phones and tablets: paired devices (`/api/devices`), PC-only. */
 
 import { apiFetch } from './api';
 import type { DeviceAccessStatus, DevicePairingOffer, PairedDevice, PairedDeviceList } from '../types/api.gen';

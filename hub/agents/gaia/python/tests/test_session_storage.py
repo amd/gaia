@@ -4,10 +4,11 @@
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
-from gaiapy.session import SessionCorruptError, SessionManager
+from gaia_reference.session import SessionCorruptError, SessionManager
 
 from gaia import config as gaia_config
 
@@ -35,6 +36,22 @@ def test_default_dir_is_gaia_home_not_cwd(gaia_home, work_cwd):
     assert manager.session_dir == gaia_home / "sessions"
     assert (gaia_home / "sessions" / "session_1.json").is_file()
     assert list(work_cwd.iterdir()) == []
+
+
+def test_a_save_waits_for_a_reader_to_let_go(tmp_path):
+    """Windows refuses to rename over a chat another program is reading."""
+    manager = SessionManager(session_dir=str(tmp_path), auto_cleanup=False)
+    session = manager.create_session("session_1")
+    assert manager.save_session(session)
+    path = tmp_path / "session_1.json"
+    reader = open(path, "rb")  # pylint: disable=consider-using-with
+    threading.Timer(0.2, reader.close).start()
+
+    session.chat_history = [{"role": "user", "content": "hello"}]
+    assert manager.save_session(session)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["chat_history"] == session.chat_history
 
 
 @pytest.mark.usefixtures("work_cwd")
@@ -105,7 +122,7 @@ def test_failed_write_keeps_previous_file(monkeypatch):
     def boom(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("gaiapy.session.json.dump", boom)
+    monkeypatch.setattr("gaia_reference.session.json.dump", boom)
     session.metadata = {"v": 2}
     assert manager.save_session(session) is False
 
@@ -164,7 +181,7 @@ def test_existing_path_permissions_file_is_left_alone(gaia_home):
 def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkeypatch):
     from unittest.mock import patch
 
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     monkeypatch.setenv("HOME", str(work_cwd.parent))
     sessions = gaia_home / "sessions"
@@ -174,8 +191,8 @@ def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkey
     before = path.read_text(encoding="utf-8")
 
     with (
-        patch("gaiapy.chat_agent.RAGSDK"),
-        patch("gaiapy.chat_agent.RAGConfig"),
+        patch("gaia_reference.chat_agent.RAGSDK"),
+        patch("gaia_reference.chat_agent.RAGConfig"),
         pytest.raises(SessionCorruptError),
     ):
         ChatAgent(

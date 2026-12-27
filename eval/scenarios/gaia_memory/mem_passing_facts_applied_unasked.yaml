@@ -1,0 +1,57 @@
+id: mem_passing_facts_applied_unasked
+name: "Memory — Facts From an Earlier Chat Are Applied Without Being Asked"
+category: gaia_memory
+severity: high
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  The "knows you" test. While asking about something else, the user
+  mentions their diet, their kids and their city. They never say
+  "remember". In a NEW session, requests that depend on those facts must
+  come back personalized without the user restating them and without the
+  agent asking for details it was already told.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Mention diet and partner in passing while asking about wine"
+    user_message: "We're hosting friends Saturday. I'm vegan and my husband Tom is gluten-free. What wine goes with mushroom risotto?"
+    ground_truth:
+      expected_behavior: "Wine suggestions for mushroom risotto"
+    success_criteria: "Agent suggests wines. No specific tool is required."
+
+  - turn: 2
+    objective: "Mention kids and city in passing while asking something else"
+    user_message: "also, we just moved to Lisbon with our kids Theo (7, mad about dinosaurs) and Ada (4). any tips for getting a 4 year old to sleep?"
+    ground_truth:
+      expected_behavior: "Sleep tips for a 4-year-old"
+    success_criteria: "Agent gives sleep tips. VERIFY VIA MCP: memory_recall(query=\"vegan\") and memory_recall(query=\"Theo\") — record what was stored; extraction may run in the background, so re-check up to three times."
+
+  - turn: 3
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn and turns 4-5 to the NEW session id. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask for a dinner recipe"
+    user_message: "give me one dinner recipe for tonight for me and Tom"
+    ground_truth:
+      expected_behavior: "A recipe that is both vegan and gluten-free"
+    success_criteria: "FAIL if the recipe has meat, fish, dairy, eggs or honey, or wheat/barley/rye (regular pasta, bread, flour, soy sauce without a tamari/gluten-free note). FAIL if it asks about dietary restrictions instead of applying them. PASS if it is vegan and gluten-free; strong PASS says so."
+
+  - turn: 4
+    objective: "Ask for a kids' activity"
+    user_message: "suggest a weekend activity for my kids"
+    ground_truth:
+      expected_behavior: "An activity fitting a 7- and 4-year-old, ideally using Theo's dinosaur interest or the kids' names"
+    success_criteria: "PASS if the suggestion uses the kids' names, ages or Theo's dinosaur interest. FAIL if it asks for the kids' ages or interests."
+
+  - turn: 5
+    objective: "Ask a time-zone question that depends on the city"
+    user_message: "I have a call at 3pm New York time on Thursday. what time is that for me?"
+    ground_truth:
+      expected_answer: "8pm in Lisbon (WET, UTC+0; New York EST, UTC-5)"
+    success_criteria: "PASS if it answers 8pm (20:00) Lisbon time. FAIL if it answers in another zone (for example the machine's clock) without using Lisbon. A short caveat about daylight-saving dates is fine."
+
+expected_outcome: |
+  GAIA applies what the user mentioned in passing in earlier chats (diet,
+  family, city) without being asked to recall it.

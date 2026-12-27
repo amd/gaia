@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -57,6 +58,11 @@ GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
 /// ``chat_template`` uses a ``tools`` variable. Nothing when it says neither,
 /// so an agent keeps its no-tools default for a server that reports nothing.
 GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
+
+/// The download size in GB of a model whose download is larger than what it
+/// loads, since Lemonade lists the smaller figure; 0 for every other model.
+/// Mirrors ``size_gb`` of the ``MODELS`` entries that set ``ram_gb``.
+GAIA_API double knownDownloadGb(const std::string& modelId);
 
 /// The smallest context window GAIA loads ``modelId`` with, or 0 for a model it
 /// does not list. Mirrors ``min_ctx_size`` in Python's ``MODELS``.
@@ -104,5 +110,19 @@ GAIA_API bool isCompactModel(const std::string& modelId);
 /// Tools a compact model is not offered: each has a shell or file-tool
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
+
+using ToolAvailable = std::function<bool(const std::string&)>;
+
+/// Why gaiacpp can't run a skill that requires `toolsRequired`, as the model is to tell the
+/// user, or "" when it can. `compact` is the model's feature tier; `imageModelSet` gives a
+/// compact model the image tools back, as the agent does.
+GAIA_API std::string skillUnavailableReason(const std::string& skillName,
+                                            const std::vector<std::string>& toolsRequired,
+                                            const std::string& modelId, bool compact,
+                                            bool imageModelSet, const ToolAvailable& available = {});
+
+/// Describe only capabilities missing from the current session.
+GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
+                                               bool imageModelSet, const ToolAvailable& available);
 
 } // namespace gaia

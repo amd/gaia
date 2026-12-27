@@ -4,7 +4,7 @@
 
 test_browser_use_live.py proves the driver works in real Chromium, but nothing
 proved a model picks the browser tools and uses them. This runs one headless
-gaiapy turn (`gaia -p --harness gaiapy`) against a page on a local server whose
+gaiacpp turn (`gaia -p --harness gaiacpp`) against a page on a local server whose
 code word only appears after a click, and checks the answer carries it.
 
 Opt in with GAIA_RUN_BROWSER_AGENT_LIVE=1. It needs the [browser] extra with
@@ -91,6 +91,9 @@ def _env(home: Path) -> dict:
         **os.environ,
         "GAIA_HOME": str(home),
         "GAIA_MEMORY_DB": str(home / "memory.db"),
+        "GAIA_CONFIG_DIR": str(home),
+        "GAIA_CONFIG_FILE": str(home / "config.json"),
+        "GAIA_BROWSER_PYTHON": sys.executable,
         # The page is on loopback, which the live browser refuses by default.
         "GAIA_BROWSER_ALLOW_PRIVATE": "1",
         "PYTHONPATH": os.pathsep.join(
@@ -115,7 +118,7 @@ def _turn(home: Path, prompt: str) -> dict:
             "-p",
             prompt,
             "--harness",
-            "gaiapy",
+            "gaiacpp",
             "--model",
             MODEL,
             "--output-format",

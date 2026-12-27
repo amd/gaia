@@ -40,17 +40,27 @@ Pass `-m <model>` or `--provider fireworks` only when the user names one.
 
 ## What it may do
 
-By default the run reads, searches files and documents, and searches the web.
-It refuses to write files or run commands that change something, and it says so
-on stderr. Add the narrowest switch the user's request needs, and only when the
-user has asked in this conversation for GAIA to make changes:
+This agent calls `gaiacpp -p`, which runs fully unattended with full access by
+default: it uses every tool and reaches any file you can, without asking and
+without any switch or variable. Switches only narrow it: `--accept-edits`,
+`--disallowed-tools` / `--allowed-tools`, `--no-web`, `--no-skills`,
+`--no-memory`, `--allow-dir` (holds the run to the working folder plus the
+folders named; `--allow-dir .` for the working folder alone), `--max-steps` and
+`--max-turn-seconds`. `--cwd` only sets where it works.
 
-- `--accept-edits` when the task only edits files in the working folder. Writes
-  there run; commands, the web and writes anywhere else are still refused.
-- `--dangerously-skip-permissions` only when the task also needs commands that
-  change something.
+Run it with no permission switch. Add one only when the user asks for a narrower
+run:
 
-Never add `--full-access` or `--yolo`.
+- `--accept-edits` when they want it to edit files in the working folder and do
+  nothing else. Commands, the web and writes anywhere else are then refused, and
+  the first refusal ends the run with exit 1 and says so on stderr.
+- `--allow-dir .` to hold it to the working folder, or `--allow-dir <folder>`
+  for each folder it may use.
+- `--disallowed-tools`, `--no-web` or `--no-memory` to withhold what they name.
+
+`--dangerously-skip-permissions` is accepted but changes nothing on `-p`.
+
+Never add `--full-access` or `--yolo`. A plain `-p` run already has that access.
 
 ## When it does not start
 

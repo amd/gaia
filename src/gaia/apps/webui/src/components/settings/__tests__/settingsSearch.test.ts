@@ -43,7 +43,7 @@ const FINDS: Case[] = [
     ['priv', 'settings.section.privacy', 1],
     ['notif', 'settings.section.notifications', 1],
     ['perm', 'settings.section.permissions', 1],
-    ['agent', 'settings.section.model', 1],
+    ['agent', 'settings.section.agent', 1],
     // What people call it, which is not what the screen calls it.
     ['dark mode', 'settings.appearance', 1],
     ['night mode', 'settings.appearance', 1],
@@ -78,8 +78,9 @@ const FINDS: Case[] = [
     ['delete model', 'settings.models.manage', 1],
     ['free disk space', 'settings.models.manage', 1],
     ['uninstall', 'settings.models.manage', 1],
-    ['change model', 'settings.model.inUseTitle', 1],
-    ['default model', 'settings.model.inUseTitle', 2],
+    ['change model', 'runMode.settings.title', 1],
+    ['default model', 'runMode.settings.title', 1],
+    ['model in use', 'settings.model.inUseTitle', 1],
     ['stable diffusion', 'settings.section.images', 1],
     ['ocr', 'setup.job.vision', 1],
     ['screenshots', 'setup.job.vision', 1],
@@ -128,13 +129,14 @@ const FINDS: Case[] = [
     ['help', 'settings.about.docs', 1],
     ['wizard', 'settings.setup.runAgain', 2],
     ['lightweight', 'features.customize', 2],
-    ['hybrid', 'settings.section.mode', 1],
+    ['hybrid', 'settings.section.model', 1],
+    ['gaiacpp', 'settings.section.agent', 1],
     ['lazy tool loading', 'settings.advanced.dynamicTitle', 1],
     ['model context protocol', 'settings.advanced.mcp', 1],
     // Word order, case, spacing and punctuation.
     ['size context', 'settings.ctx.label', 1],
     ['chats delete', 'settings.privacy.deleteTitle', 2],
-    ['AGENT & MODEL', 'settings.section.model', 1],
+    ['MODEL   provider', 'settings.section.model', 1],
     ['  Local   ONLY  ', 'settings.privacy.localOnlyTitle', 1],
     ['local-only', 'settings.privacy.localOnlyTitle', 1],
     ['full-access', 'settings.permissions.fullAccess', 1],
@@ -375,7 +377,7 @@ describe('every setting in the index', () => {
     });
 
     it('covers every section', () => {
-        const SECTIONS = ['general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about'];
+        const SECTIONS = ['general', 'setup', 'agent', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'browser', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about'];
         expect([...new Set(SEARCH_ENTRIES.map((e) => e.section))].sort()).toEqual([...SECTIONS].sort());
     });
 });

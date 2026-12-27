@@ -1,0 +1,14 @@
+{
+  "algorithm": "ed25519",
+  "files": {
+    "SKILL.md": "69e3db2918e9867f80f5d15aef2420bdfa1dae0d8fccc497a956cc1ccab32e34",
+    "refs/notes.md": "9d9ed2c199c51a4675de924beda584dd8baabd4ec083cb4d3e66f76b63b06cc4"
+  },
+  "key_id": "51f413486be3f2fb300a705d4e2a1052",
+  "name": "lock-demo",
+  "public_key": "LT9mkB/NzwsVJMofJ9u9B1IkG/rcKbUmDdXnEmvZLYk=",
+  "publisher": "Test Publisher",
+  "signature": "PPIgJvs/BLVNkJRF/tGMgdLyUhN0bqI4Rk/9UJKAUhjXfQlkcB71iZmsXKeTd5aGXcIXNERrumvYxWlAZ5xRBw==",
+  "signature_version": 1,
+  "version": "1.0.0"
+}

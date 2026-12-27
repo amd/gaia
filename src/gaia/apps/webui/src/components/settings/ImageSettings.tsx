@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ApiError, downloadModel } from '../../services/api';
 import * as api from '../../services/imageApi';
+import { keepRead, lastRead, setRead } from '../../utils/keptReads';
 import { useChatStore } from '../../stores/chatStore';
 import { displayModelName, useModelNames } from '../../stores/modelStore';
 import { VisionSetting } from './VisionSetting';
@@ -24,12 +25,15 @@ function errorText(err: unknown): string {
     return err instanceof ApiError ? err.detail || err.message : String(err);
 }
 
+const READ_KEY = 'image-settings';
+
 /** The model, size and steps GAIA creates images with. */
 export function ImageSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
     useModelNames();
-    const [settings, setSettings] = useState<api.ImageSettings | null>(null);
+    const [settings, setView] = useState<api.ImageSettings | null>(() => lastRead<api.ImageSettings>(READ_KEY) ?? null);
+    const setSettings = (next: api.ImageSettings) => { setRead(READ_KEY, next); setView(next); };
     const [loadError, setLoadError] = useState<{ unreachable: boolean; detail: string } | null>(null);
     const [saveError, setSaveError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
@@ -37,7 +41,7 @@ export function ImageSettings() {
 
     const load = () => {
         setLoadError(null);
-        api.getImageSettings().then(setSettings).catch((err) => setLoadError({
+        keepRead(READ_KEY, api.getImageSettings, true).then(setView).catch((err) => setLoadError({
             unreachable: err instanceof ApiError && err.httpStatus === 503,
             detail: errorText(err),
         }));
@@ -88,8 +92,20 @@ export function ImageSettings() {
             </div>
         );
     }
+    const intro = (
+        <>
+            {title}
+            <p className="settings-pane-lede">{t('images.settings.lede')}</p>
+            <VisionSetting />
+        </>
+    );
     if (!settings) {
-        return <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>;
+        return (
+            <div className="settings-pane">
+                {intro}
+                <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>
+            </div>
+        );
     }
 
     const current = settings.models.find((m) => m.id === settings.model);
@@ -104,9 +120,7 @@ export function ImageSettings() {
 
     return (
         <div className="settings-pane">
-            {title}
-            <p className="settings-pane-lede">{t('images.settings.lede')}</p>
-            <VisionSetting />
+            {intro}
 
             {!settings.chat_model_creates_images && (
                 <div className="settings-notice" role="status">
@@ -150,7 +164,6 @@ export function ImageSettings() {
                                         ? t('images.settings.downloading', { model: current.id, percent: ltr(`${Math.round(progress?.percent ?? 0)}%`) })
                                         : t('images.settings.notDownloaded', { model: current.id, size: ltr(`${current.size_gb ?? '?'} GB`) })}
                                 </span>
-                                {!downloading && <span className="model-action-desc">{t('images.settings.downloadHint')}</span>}
                             </div>
                             <button
                                 type="button"

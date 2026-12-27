@@ -11,7 +11,7 @@ import { DirectionNotice } from '@/features/language/DirectionNotice';
 import { useLocaleCode, useT } from '@/i18n/useT';
 import { notifyDirectionChange } from '@/state/direction';
 import { useLocaleStore } from '@/state/locale';
-import { Button, Disclosure, Icon, Pressable, Row, SegmentedControl, Select, Stack, Switch, Text, TextField, useAppearance, useTheme } from '@/ui';
+import { Button, Disclosure, Icon, Pressable, Row, SegmentedControl, Select, Stack, Text, TextField, useAppearance, useTheme } from '@/ui';
 import { Check } from '@/ui/icons';
 import { themeColors, type AppearancePaletteId, type Scheme } from '@/ui/theme/appearance';
 
@@ -128,7 +128,7 @@ export default function General() {
     const { scheme } = useTheme();
     const locale = useLocaleCode();
     const setLocale = useLocaleStore((s) => s.setLocale);
-    const { scheme: preference, palette, custom, showResources, setScheme, setPalette, setCustom, setShowResources } = useAppearance();
+    const { scheme: preference, palette, custom, setScheme, setPalette, setCustom } = useAppearance();
     const [colorsOpen, setColorsOpen] = useState(palette === 'custom');
 
     return (
@@ -145,9 +145,6 @@ export default function General() {
                             if (picked) notifyDirectionChange(picked.meta.dir);
                         }}
                     />
-                    <Text role="label" tone="muted">
-                        {t('settings.languageHint')}
-                    </Text>
                     <DirectionNotice />
                 </Stack>
             </SettingsAnchor>
@@ -164,8 +161,6 @@ export default function General() {
                 />
             </Stack>
 
-            <Switch label={t('resources.settings')} description={t('mobileApp.resources.settingsHint')} value={showResources} onValueChange={setShowResources} />
-
             <Disclosure title={t('settings.colors')} open={colorsOpen} onToggle={() => setColorsOpen((o) => !o)}>
                 <Stack gap="md">
                     <View accessibilityRole="radiogroup" accessibilityLabel={t('settings.colors')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -179,9 +174,6 @@ export default function General() {
                             <ColorField label={t('settings.colors.base')} hint={t('settings.colors.baseHint')} value={custom.base} onCommit={(base) => setCustom({ ...custom, base })} />
                             <Stack gap="xs" align="start">
                                 <Button variant="secondary" size="sm" label={t('settings.colors.reset')} onPress={() => setCustom(DEFAULT_CUSTOM)} />
-                                <Text role="label" tone="muted">
-                                    {t('settings.colors.hint')}
-                                </Text>
                             </Stack>
                         </Stack>
                     ) : null}

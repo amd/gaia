@@ -21,53 +21,73 @@ def create_engineering_mcp(
     # Imported after the refusal checks above, so a refused launch says why
     # even where the optional `mcp` package is not installed.
     from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 
     server = MCPServer(name="gaia-engineering")
 
     def authorize():
         service.authenticate(backend, token)
 
+    def run(call):
+        """Check the pairing, then run *call*, keeping a refusal's reason visible.
+
+        The SDK hides any other exception's text behind a generic "Error
+        executing tool", so a bad credential, a revoked or expired grant, or a
+        stale job revision, would reach the coding app as nothing. The pairing
+        check is inside the wrapper for the same reason: a pairing file that
+        changed under a live session must surface its own error, not vanish.
+        ToolError's message is shown as written; code_index_mcp wraps the same way.
+        """
+        try:
+            authorize()
+            return call()
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ToolError(str(exc)) from exc
+
     @server.tool()
     def connection_status() -> dict:
         """Verify pairing with GAIA without reading any private job."""
-        authorize()
-        return {
-            "connected": True,
-            "backend": backend,
-            "protocol": 1,
-            "task_access": "explicit grants only",
-        }
+        return run(
+            lambda: {
+                "connected": True,
+                "backend": backend,
+                "protocol": 1,
+                "task_access": "explicit grants only",
+            }
+        )
 
     @server.tool()
     def get_context(job_id: str, after_seq: int = 0) -> dict:
         """Read explicitly approved GAIA context. Updates are pulled, not pushed."""
-        authorize()
-        return service.store.context(job_id, backend, after_seq)
+        return run(lambda: service.store.context(job_id, backend, after_seq))
 
     @server.tool()
     def get_evidence(job_id: str, evidence_id: str) -> dict:
         """Read one approved evidence item; arbitrary filesystem paths are refused."""
-        authorize()
-        context = service.store.context(job_id, backend)
-        for item in context["evidence"]:
-            if item["id"] == evidence_id:
-                return item
-        raise ValueError("Evidence item not found in this approved job")
+
+        def find() -> dict:
+            context = service.store.context(job_id, backend)
+            for item in context["evidence"]:
+                if item["id"] == evidence_id:
+                    return item
+            raise ValueError("Evidence item not found in this approved job")
+
+        return run(find)
 
     @server.tool()
     def report_diagnosis(job_id: str, report: str) -> dict:
         """Record reproduction, model/configuration checks and recommended remedy."""
-        authorize()
-        return service.report_diagnosis(job_id, backend, report)
+        return run(lambda: service.report_diagnosis(job_id, backend, report))
 
     @server.tool()
     def prepare_worktree(
         job_id: str, operation_id: str, expected_revision: int
     ) -> dict:
         """Prepare a cached GAIA worktree after diagnosis and host code-scope approval."""
-        authorize()
-        return service.prepare_worktree(
-            job_id, backend, operation_id, expected_revision
+        return run(
+            lambda: service.prepare_worktree(
+                job_id, backend, operation_id, expected_revision
+            )
         )
 
     @server.tool()
@@ -79,14 +99,16 @@ def create_engineering_mcp(
         Build and launch in a separate process with isolated state first. This
         records your claim; it neither launches nor validates a preview process.
         """
-        authorize()
-        return service.register_preview(job_id, backend, target, commit, instructions)
+        return run(
+            lambda: service.register_preview(
+                job_id, backend, target, commit, instructions
+            )
+        )
 
     @server.tool()
     def report_result(job_id: str, report: str) -> dict:
         """Record tests, developer feedback or PR references as unverified reports."""
-        authorize()
-        return service.report_result(job_id, backend, report)
+        return run(lambda: service.report_result(job_id, backend, report))
 
     return server
 

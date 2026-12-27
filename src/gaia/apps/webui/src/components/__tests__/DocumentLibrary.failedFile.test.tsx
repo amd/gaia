@@ -54,8 +54,8 @@ beforeEach(() => {
 });
 
 function addByPath(path: string) {
-    fireEvent.change(screen.getByLabelText(/^File path to/), { target: { value: path } });
-    fireEvent.submit(screen.getByLabelText(/^File path to/).closest('form')!);
+    fireEvent.change(screen.getByLabelText(/^Add a file or folder by path/), { target: { value: path } });
+    fireEvent.submit(screen.getByLabelText(/^Add a file or folder by path/).closest('form')!);
 }
 
 describe('a file GAIA could not read', () => {
@@ -146,7 +146,7 @@ describe('a file the model server could not embed', () => {
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent("third.md couldn't be added: GAIA's model server isn't answering");
         expect(alert).not.toHaveTextContent("can't read it");
-        expect(screen.getByLabelText(/^File path to/)).toHaveValue('/tmp/third.md');
+        expect(screen.getByLabelText(/^Add a file or folder by path/)).toHaveValue('/tmp/third.md');
     });
 
     it('says so when the server refuses the add with a 503', async () => {
@@ -162,7 +162,7 @@ describe('a file the model server could not embed', () => {
         const toast = document.querySelector('.upload-error-toast')!;
         expect(toast).toHaveTextContent("GAIA's model server isn't answering");
         expect(toast).not.toHaveTextContent('Server error 503');
-        expect(screen.getByLabelText(/^File path to/)).toHaveValue('/tmp/third.md');
+        expect(screen.getByLabelText(/^Add a file or folder by path/)).toHaveValue('/tmp/third.md');
     });
 
     it('is not counted as a file that could not be read', async () => {
@@ -245,6 +245,102 @@ describe('a file the model server could not embed', () => {
         const badge = document.querySelector('.doc-failure .doc-status-badge')!;
         expect(badge).toHaveTextContent('Waiting');
         expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+    });
+});
+
+describe('a missing document search model', () => {
+    const missing: Document = { ...BROKEN, filename: 'report.pdf', error_kind: 'embedder_missing', last_error: 'raw backend error' };
+
+    it('points to the download on the failed row and notice, and leaves the file unattached', async () => {
+        mockedApi.uploadDocumentByPath.mockResolvedValue(missing);
+        mockedApi.listDocuments
+            .mockResolvedValueOnce({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 })
+            .mockResolvedValue({ documents: [missing], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+        addByPath('/tmp/report.pdf');
+
+        const notice = await screen.findByRole('alert');
+        expect(notice).toHaveTextContent('report.pdf');
+        expect(notice).toHaveTextContent('Settings › Models › Model provider');
+        await screen.findByText('report.pdf');
+        const row = document.querySelector('.doc-failure')!;
+        expect(row).toHaveTextContent("The document search model isn't downloaded.");
+        expect(row).toHaveTextContent('Settings › Models › Model provider');
+        expect(row).not.toHaveTextContent(/raw backend error|stopped|busy|Waiting/);
+        expect(document.querySelector('.doc-stats')).toHaveTextContent('1 to retry');
+        expect(screen.getByRole('button', { name: /Retry.*report.pdf/ })).toBeEnabled();
+        expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+    });
+
+    it('keeps the download advice on an early retry and clears it after installation', async () => {
+        const listing = { documents: [missing], total: 1, total_size_bytes: 1024, total_chunks: 0 };
+        mockedApi.listDocuments.mockResolvedValue(listing);
+        mockedApi.reindexDocument.mockRejectedValueOnce(Object.assign(new Error('raw backend error'), { reason: 'embedder_missing' }));
+        render(<DocumentLibrary />);
+        fireEvent.click(await screen.findByRole('button', { name: /Retry.*report.pdf/ }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Settings › Models › Model provider');
+        expect(screen.queryByText(/raw backend error/)).toBeNull();
+        const ready = { ...missing, indexing_status: 'complete', chunk_count: 1, error_kind: null, last_error: null } as const;
+        mockedApi.reindexDocument.mockResolvedValueOnce(ready);
+        mockedApi.listDocuments.mockResolvedValue({ ...listing, documents: [ready], total_chunks: 1 });
+        fireEvent.click(await screen.findByRole('button', { name: /Retry.*report.pdf/ }));
+        await waitFor(() => expect(document.querySelector('.doc-failure')).toBeNull());
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+});
+
+describe('a file the model server failed on while reading it', () => {
+    // #11031: an embedder 500 after a GPU reset showed the server's raw JSON.
+    const RAW = 'The embedding model user.embeddinggemma-300m-GGUF failed: Error generating embeddings: '
+        + 'Request failed with status 500: {"error":{"code":500,"message":"decode() failed: vk::Queue::submit: ErrorDeviceLost"}}';
+    const FAILED: Document = {
+        ...BROKEN,
+        id: 'doc-orders',
+        filename: 'orders_big.csv',
+        filepath: '/tmp/orders_big.csv',
+        error_kind: 'model_server_failed',
+        last_error: `RAG indexing failed for orders_big.csv: ${RAW}`,
+    };
+
+    it('says so on its row in one plain sentence, without the server JSON', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [FAILED], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('orders_big.csv');
+        const row = document.querySelector('.doc-failure')!;
+        expect(row).toHaveTextContent("GAIA's model server stopped while reading this file. Retry in a moment.");
+        expect(row.textContent).not.toMatch(/status 500|"error"|ErrorDeviceLost/);
+        expect(document.querySelector('.doc-failure .doc-status-badge')).toHaveClass('doc-status-failed');
+    });
+
+    it('is counted as a file to retry, not as one GAIA could not read', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [FAILED], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('orders_big.csv');
+        const stats = stripIsolates(document.querySelector('.doc-stats')!.textContent ?? '');
+        expect(stats).toContain('1 to retry');
+        expect(stats).not.toContain("couldn't be read");
+    });
+
+    it('names the model server in the folder summary, not its JSON', async () => {
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 0, failed: 1, skipped: 0,
+            errors: [`orders_big.csv: RAG indexing failed for orders_big.csv: ${RAW}`],
+            failures: [{ file: 'orders_big.csv', kind: 'model_server_failed' }],
+            documents: [],
+        });
+        render(<DocumentLibrary />);
+
+        addByPath('/tmp/orders');
+
+        const text = stripIsolates((await screen.findByRole('status')).textContent ?? '');
+        expect(text).toContain('GAIA\'s model server stopped while reading "orders_big.csv". Try adding it again.');
+        expect(text).not.toMatch(/status 500|"error"|ErrorDeviceLost/);
     });
 });
 

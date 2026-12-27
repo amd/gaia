@@ -674,23 +674,28 @@ def extract_text(self, soup: BeautifulSoup, max_length: int = 5000) -> str:
     """Extract readable text, preserving structure.
 
     Strategy:
-    1. Remove script, style, nav, footer, aside tags
-    2. Preserve heading hierarchy (h1-h6 → underlined text)
-    3. Preserve list structure (ul/ol → bulleted/numbered)
-    4. Preserve paragraph breaks
-    5. Collapse whitespace
+    1. Remove scripts, navigation and form controls (a form's text stays)
+    2. Mark headings (h1-h2 underlined, h3-h6 as ###)
+    3. Bullet list items; put each paragraph and <br> on its own line
+    4. Read table rows as "cell | cell"; a layout table is read as a page
+    5. Keep <pre> as written; collapse whitespace elsewhere
     6. Truncate to max_length with word boundary
     """
 ```
+
+Inline tags such as `<a>` and `<b>` never add or remove a space, and nested
+blocks are read once. The same rules, in `gaia.utils.html_text`, read link text,
+table cells and search titles and snippets.
 
 ### 12.2 Tags Removed Before Extraction
 
 ```python
 REMOVE_TAGS = [
     "script", "style", "nav", "footer", "aside", "header",
-    "noscript", "iframe", "svg", "form", "button", "input",
-    "select", "textarea", "meta", "link",
+    "noscript", "iframe", "svg", "button", "input", "select",
+    "datalist", "textarea", "meta", "link",
 ]
+REMOVE_ROLES = ["navigation", "search"]
 ```
 
 ### 12.3 Table Extraction

@@ -87,7 +87,7 @@ def test_a_scheduled_prompt_fires_and_a_real_model_answers_into_its_sink(tmp_pat
         "--at",
         "+1m",
         "--prompt",
-        f"Reply with only this code word in capital letters: {word}",
+        f"Reply with only this code word: {word}",
         "--sink",
         f"file:{sink}",
     )
@@ -120,8 +120,9 @@ def test_a_scheduled_prompt_fires_and_a_real_model_answers_into_its_sink(tmp_pat
         log.close()
     output = (tmp_path / "daemon.log").read_text("utf-8", errors="replace")
     answer = sink.read_text("utf-8") if sink.exists() else "<no sink file>"
-    assert state == ONE_SHOT_COMPLETED and word.upper() in answer, (
-        f"the scheduled run never wrote {word.upper()} to its sink "
+    # The case is up to the model; what is under test is that its answer arrives.
+    assert state == ONE_SHOT_COMPLETED and word in answer.lower(), (
+        f"the scheduled run never wrote {word} to its sink "
         f"(state {state}, daemon exit {daemon.returncode})\n--- sink\n{answer[-2000:]}\n"
         f"--- daemon\n{output[-4000:]}"
     )

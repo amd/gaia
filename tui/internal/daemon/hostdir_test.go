@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -64,5 +66,50 @@ func TestHostDirExpandsTildeAndEnvVar(t *testing.T) {
 	wantTildeVar := filepath.Join("~", "inner", "host")
 	if got, err := HostDir(); err != nil || got != wantTildeVar {
 		t.Fatalf("HostDir($VAR->~) = %q, %v; want %q", got, err, wantTildeVar)
+	}
+}
+
+// The shared table, so the TUI looks for the daemon where Python and the desktop app do.
+func TestDaemonHomeExpandsAsTheSharedTable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "fixtures", "gaia_home_expand_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		PosixHome   string            `json:"posix_home"`
+		WindowsHome string            `json:"windows_home"`
+		Env         map[string]string `json:"env"`
+		Cases       []struct{ Name, Raw, Posix, Windows string }
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", fx.PosixHome)
+	t.Setenv("USERPROFILE", fx.WindowsHome)
+	t.Setenv("GAIA_HOME", "")
+	for name, value := range fx.Env {
+		t.Setenv(name, value)
+	}
+	for _, tc := range fx.Cases {
+		if tc.Raw == "" {
+			continue
+		}
+		want := tc.Posix
+		if runtime.GOOS == "windows" {
+			want = tc.Windows
+		}
+		t.Setenv(EnvHome, tc.Raw)
+		if got, err := HostDir(); err != nil || filepath.Clean(got) != filepath.Clean(want) {
+			t.Errorf("%s: HostDir() = %q, %v; want %q", tc.Name, got, err, want)
+		}
+	}
+}
+
+func TestBlankDaemonHomeIsUnset(t *testing.T) {
+	gaiaHome := t.TempDir()
+	t.Setenv("GAIA_HOME", gaiaHome)
+	t.Setenv(EnvHome, "   ")
+	if got, err := HostDir(); err != nil || got != filepath.Join(gaiaHome, "host") {
+		t.Fatalf("HostDir() = %q, %v; want %q", got, err, filepath.Join(gaiaHome, "host"))
 	}
 }

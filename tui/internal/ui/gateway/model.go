@@ -470,10 +470,18 @@ func (m GatewayModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(m.models) == 0 {
 				return m, nil
 			}
-			m.state = m.state.Toggle(m.models[m.cursor].ID)
+			id := m.models[m.cursor].ID
+			wasActive := m.state.ActiveModel == id
+			m.state = m.state.Toggle(id)
 			if err := m.state.Save(); err != nil {
 				m.errMsg = err.Error()
 				return m, nil
+			}
+			if wasActive && m.state.ActiveModel != id {
+				if err := replaceDefaultModel(id, m.state.ActiveModel); err != nil {
+					m.errMsg = err.Error()
+					return m, nil
+				}
 			}
 			m.notice = ""
 			return m, nil

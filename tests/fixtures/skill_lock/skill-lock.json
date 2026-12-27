@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-01-01T00:00:00+00:00",
+  "skills": {
+    "lock-demo": {
+      "name": "lock-demo",
+      "version": "1.0.0",
+      "requested": "*",
+      "source": "hub",
+      "hub_url": "https://hub.test",
+      "artifact_sha256": "87cb17195b05448651de94bd6abdfbe23ad1c5ba7bd4525e3753d8bb15155cf5",
+      "artifact_filename": "lock-demo-1.0.0.zip",
+      "content_digest": "sha256:29ef48436e87a751761e659d9aeaaf76c1a46d6539e9ef642136f43747a8837f",
+      "claimed_tier": "community",
+      "attested_tier": "community",
+      "installed_tier": "community",
+      "signature": {
+        "signed": true,
+        "key_id": "51f413486be3f2fb300a705d4e2a1052",
+        "publisher": "Test Publisher",
+        "role": "publisher"
+      },
+      "permissions": [
+        "network:read:example.com"
+      ],
+      "installed_at": "2026-01-01T00:00:00+00:00",
+      "path": "/home/gaia/.gaia/skills/lock-demo",
+      "origin": "",
+      "captured": false,
+      "code_trusted": true,
+      "code_digest": "",
+      "digest_engine": "gaia-skill-audit/0.2.0"
+    }
+  }
+}

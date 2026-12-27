@@ -17,6 +17,55 @@ const PANE_SCHEMES = new Set(["http:", "https:"]);
 /** Permissions a pane page gets; everything else (camera, mic, location, notifications, ...) is denied. */
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
 
+const OAUTH_EXACT_HOSTS = new Set([
+  "accounts.google.com",
+  "appleid.apple.com",
+  "login.microsoftonline.com",
+  "login.live.com",
+]);
+const OAUTH_PATH_RE = /(oauth2?|authorize|sso|saml|auth\/google|auth\/github)/i;
+
+/** Strip Electron and GAIA product tokens so sites see a standard Chrome user-agent. */
+function chromeUserAgent(rawUa) {
+  return String(rawUa || "")
+    .replace(/\bElectron\/\S+/gi, "")
+    .replace(/\bgaia[-a-z0-9]*\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** True for https identity-provider hosts where GAIA detaches CDP while the user signs in. */
+function isAuthHostUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (OAUTH_EXACT_HOSTS.has(host)) return true;
+  if (host.endsWith(".auth0.com") || host.endsWith(".okta.com") || host.endsWith(".clerk.accounts.dev")) return true;
+  return host.startsWith("accounts.");
+}
+
+/** True for https SSO/OAuth popup URLs that need window.opener to complete sign-in. */
+function isOAuthPopupUrl(rawUrl) {
+  if (isAuthHostUrl(rawUrl)) return true;
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const pathname = url.pathname;
+  if (host === "github.com" && (pathname === "/login/oauth" || pathname.startsWith("/login/oauth/"))) return true;
+  if (host === "gitlab.com" && (pathname === "/oauth" || pathname.startsWith("/oauth/"))) return true;
+  return OAUTH_PATH_RE.test(pathname);
+}
+
 /** The 8 groups of a bracketed IPv6 host as URL spells it ("[::ffff:7f00:1]"), or null. */
 function ipv6Groups(host) {
   const m = /^\[([0-9a-f:]+)\]$/.exec(host);
@@ -78,6 +127,10 @@ function isAppServiceUrl(url, blockedPorts) {
   return isLoopbackHost(url.hostname) && blockedPorts.includes(portOf(url));
 }
 
+function appServiceMessage(url) {
+  return `The browser pane can't open GAIA's own service on port ${portOf(url)}. Use another port.`;
+}
+
 /** True for an IP address on this computer: 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms. */
 function isLoopbackAddress(address) {
   const ip = String(address).toLowerCase();
@@ -134,7 +187,7 @@ function classifyNavigation(rawUrl, { blockedPorts }) {
     };
   }
   if (isAppServiceUrl(url, blockedPorts)) {
-    return { allowed: false, message: "The browser pane can't open GAIA's own service." };
+    return { allowed: false, message: appServiceMessage(url) };
   }
   return { allowed: true };
 }
@@ -155,6 +208,9 @@ function isPermissionAllowed(permission) {
  * }} deps
  */
 function installSessionPolicy(ses, { blockedPorts, onPermissionDenied, savePathFor }) {
+  if (typeof ses.getUserAgent === "function" && typeof ses.setUserAgent === "function") {
+    ses.setUserAgent(chromeUserAgent(ses.getUserAgent()));
+  }
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const allowed = isPermissionAllowed(permission);
     if (!allowed) {
@@ -214,24 +270,47 @@ function originOf(rawUrl) {
  * @param {{
  *   blockedPorts: () => number[],
  *   openTab: (url: string) => void,
- *   onBlocked: (url: string, message: string) => void,
+ *   onBlocked: (url: string, message: string, source?: "navigation") => void,
  *   stopsAgent?: (url: string) => boolean,
  *   allowPopup?: () => boolean,
  * }} deps
  */
-function attachTabPolicy(webContents, { blockedPorts, openTab, onBlocked, stopsAgent = () => false, allowPopup = () => false }) {
+function attachTabPolicy(
+  webContents,
+  {
+    blockedPorts,
+    openTab,
+    onBlocked,
+    stopsAgent = () => false,
+    allowPopup = () => false,
+    allowAuthPopup = () => false,
+    authPopupOptions = null,
+  }
+) {
   webContents.setWindowOpenHandler(({ url }) => {
     const verdict = classifyNavigation(url, { blockedPorts: blockedPorts() });
-    if (!verdict.allowed) onBlocked(url, verdict.message);
-    else if (allowPopup()) openTab(url);
-    else onBlocked(url, POPUP_BLOCKED);
+    if (!verdict.allowed) {
+      onBlocked(url, verdict.message);
+      return { action: "deny" };
+    }
+    if (allowPopup()) {
+      if (isOAuthPopupUrl(url) && allowAuthPopup()) {
+        return {
+          action: "allow",
+          ...(authPopupOptions ? { overrideBrowserWindowOptions: authPopupOptions } : {}),
+        };
+      }
+      openTab(url);
+      return { action: "deny" };
+    }
+    onBlocked(url, POPUP_BLOCKED);
     return { action: "deny" };
   });
   const guard = (event, url) => {
     const verdict = classifyNavigation(url, { blockedPorts: blockedPorts() });
     if (!verdict.allowed) {
       event.preventDefault();
-      onBlocked(url, verdict.message);
+      onBlocked(url, verdict.message, "navigation");
     } else if (stopsAgent(url)) {
       event.preventDefault();
     }
@@ -242,10 +321,14 @@ function attachTabPolicy(webContents, { blockedPorts, openTab, onBlocked, stopsA
 
 module.exports = {
   ALLOWED_PERMISSIONS,
+  appServiceMessage,
   attachTabPolicy,
+  chromeUserAgent,
   classifyNavigation,
   installSessionPolicy,
+  isAuthHostUrl,
   isLocalPageHost,
+  isOAuthPopupUrl,
   isAppServiceUrl,
   isLoopbackAddress,
   portOf,

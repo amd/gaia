@@ -168,11 +168,12 @@ describe('UpdatesSection', () => {
         expect(bridge.setUpdateMode).not.toHaveBeenCalled();
     });
 
-    it('tells a release-candidate build it is offered newer candidates anyway', async () => {
+    it('shows a release-candidate build that it gets newer candidates anyway, without a sentence', async () => {
         state = { ...state, currentVersion: '0.25.2-rc.3' };
         render(<UpdatesSection />);
-        expect(await screen.findByText(/this is a release candidate/i)).toBeInTheDocument();
-        expect(rcSwitch()).not.toBeChecked();
+        await waitFor(() => expect(rcSwitch()).toBeChecked());
+        expect(rcSwitch()).toBeDisabled();
+        expect(screen.queryByText(/this is a release candidate/i)).toBeNull();
     });
 
     it('says plainly when no release publishes an update for this platform', async () => {

@@ -133,7 +133,11 @@ def test_a_posted_body_is_fixed_on_github_not_in_the_draft(skill):
 
 def test_doubt_about_gh_is_checked_not_refused(skill):
     assert "Never refuse a GitHub request up front" in skill
-    assert 'run `check_cli_setup("gh")` and act on its `state`' in skill
+    assert '`check_cli_setup` tool with `{"binary":"gh"}`' in skill
+    assert "act on its `state`" in skill
+    assert "Never put their names in a shell command" in skill
+    assert "`bash_execute`" in skill
+    assert "check_cli_setup(" not in skill
 
 
 def test_a_wide_question_clones_before_listing_or_searching(skill):
@@ -180,13 +184,14 @@ def test_the_clone_lands_in_scratch_not_the_working_folder(skill):
     assert "unless the user names another folder" in skill
 
 
-def test_no_read_is_promised_to_run_unasked_on_every_agent(skill):
-    """gaiacpp ignores the gh grant: there even `gh pr list` waits for Full access
-    or an approval, so the skill must not promise reads never ask."""
+def test_the_grant_note_matches_both_agents(skill):
+    """gaiacpp applies the gh grant too (#10804), refusing API writes outright, and
+    a piped or chained command still asks, so reads are not promised to never ask."""
     assert "Reads never wait on approval" not in skill
-    assert "Never promise the user that a read runs without asking" in skill
-    assert "The native agent (gaiacpp) does not read this grant" in skill
-    assert "runs only with Full access or the user's approval" in skill
+    assert "does not read this grant" not in skill
+    assert "Both GAIA agents apply them" in skill
+    assert "is refused outright rather than" in skill
+    assert "asks like any other shell command" in skill
 
 
 def test_a_code_question_matches_the_catalogue_description(skill):

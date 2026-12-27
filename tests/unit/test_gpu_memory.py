@@ -271,6 +271,20 @@ class TestLinuxSplit:
         assert result["show_in_setup"] is True
         assert result["recommended_setting_gb"] == 48
 
+    @pytest.mark.parametrize("gtt", [31.5, 46])
+    def test_qwen4_on_loom_never_earns_a_gpu_raise(self, box, gtt):
+        """Experimental: never listed, never the reason to restart. Where Qwen4
+        on llama.cpp fits already, GAIA asks for no change."""
+        box.info = linux_igpu(128, gtt)
+        result = gm.describe(box.info, LOCAL)
+        ids = [m["id"] for m in result["models"]]
+        assert lc.LOOM_DEFAULT_MODEL_NAME not in ids
+        for preset in result["presets"]:
+            assert lc.LOOM_DEFAULT_MODEL_NAME not in preset["unlocks"]
+        if model(result, QWEN)["fits_now"]:
+            assert result["recommended_setting_gb"] is None
+            assert result["show_in_setup"] is False
+
     def test_a_48gb_pc_cannot_give_qwen4_enough(self, box):
         box.info = linux_igpu(48, 23.75)
         result = gm.describe(box.info, LOCAL)

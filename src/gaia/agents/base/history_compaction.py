@@ -54,8 +54,8 @@ COMPACTION_MODES = ("on", "off")
 #: ``~/.gaia/config.json`` key; ``GAIA_HISTORY_COMPACTION`` overrides it.
 CONFIG_KEY = "history_compaction"
 
-#: Below this history budget (a window under about 8K) the summary and one or two
-#: turns already fill it, so a fold would recur every turn.
+#: Below this history budget the summary and one or two turns already fill it,
+#: so a fold would recur every turn.
 MIN_BUDGET = 4096
 #: A fold leaves the history at most this share of its budget.
 TARGET_FRACTION = 0.5
@@ -68,10 +68,14 @@ SUMMARY_MIN_TOKENS = 512
 SUMMARY_MAX_TOKENS = 2048
 #: Share of the summary cap the quoted requests may take.
 REQUESTS_SHARE = 0.4
+#: Words asked for per token of notes, so most notes fit their cap unshortened.
+NOTES_WORDS_SHARE = 0.4
 #: Characters of one user request quoted in the summary.
 REQUEST_CHARS = 300
 #: A request quoted when the list runs short of room; a fact the user states fits.
 CLIPPED_REQUEST_CHARS = 100
+#: A note line shortened to fit keeps at least this, about 100 characters.
+MIN_NOTE_LINE_TOKENS = 34
 #: Characters of one message a summary call reads, head and tail.
 MESSAGE_EXCERPT_CHARS = 2000
 MIN_EXCERPT_CHARS = 300
@@ -252,7 +256,7 @@ def with_summary(
         if isinstance(content, str):
             framed: Any = block + content
         else:
-            framed = [{"type": "text", "text": block.rstrip("\n")}, *content]
+            framed = [{"type": "text", "text": block}, *content]
         copy = list(turn)
         copy[index] = {**turn[index], "content": framed}
         return [*turns[:at], copy, *turns[at + 1 :]]
@@ -751,7 +755,7 @@ def _write_notes(
         transcript = _transcript(chunk, excerpt)
         if count_tokens(transcript) > room:
             transcript = _clip_middle(transcript, room * 3)
-        prompt = _summary_prompt(notes, transcript, int(notes_cap * 0.7))
+        prompt = _summary_prompt(notes, transcript, int(notes_cap * NOTES_WORDS_SHARE))
         try:
             # The chat's own slot: the fold re-reads the whole prompt anyway.
             response = chat.send_messages(
@@ -774,19 +778,54 @@ def _write_notes(
     return notes
 
 
-_NOTES_CUT = "\n- (notes cut to fit)"
+_NOTES_CUT = "- (notes cut to fit)"
+
+
+def _clip_to_tokens(text: str, tokens: int) -> str:
+    cost = count_tokens(text)
+    if cost <= tokens:
+        return text
+    keep = len(text) * tokens // cost
+    while keep > 0 and count_tokens(text[:keep].rstrip() + "…") > tokens:
+        keep = keep * 9 // 10
+    return text[:keep].rstrip() + "…"
 
 
 def _fit_notes(notes: str, cap: int) -> str:
+    """*notes* within *cap* tokens: long lines give way and the newest stay.
+
+    New facts are written last, so a cut by position would lose those first.
+    """
     if count_tokens(notes) <= cap:
         return notes
-    room = cap - count_tokens(_NOTES_CUT)
-    kept: List[str] = []
-    for line in notes.splitlines():
-        if count_tokens("\n".join([*kept, line])) > room:
+    room = max(cap - count_tokens(_NOTES_CUT) - 1, 1)
+    lines = [line.rstrip() for line in notes.splitlines()]
+    lines = [line for line in lines if line and line != _NOTES_CUT]
+    costs = [count_tokens(line) + 1 for line in lines]
+    total = sum(costs)
+    share = room // max(len(lines), 1) - 1
+    limit = min(max(share, MIN_NOTE_LINE_TOKENS), room - 1)
+
+    def longest_first(count: int) -> List[int]:
+        return sorted(range(count), key=lambda i: (-costs[i], i))
+
+    for index in longest_first(len(lines)):
+        if total <= room:
             break
-        kept.append(line)
-    return "\n".join(kept) + _NOTES_CUT
+        lines[index] = _clip_to_tokens(lines[index], limit)
+        total -= costs[index]
+        costs[index] = count_tokens(lines[index]) + 1
+        total += costs[index]
+    newest, kept = len(lines), 0
+    while newest > 0 and (kept == 0 or kept + costs[newest - 1] <= room // 3):
+        newest -= 1
+        kept += costs[newest]
+    for index in longest_first(newest):
+        if total <= room:
+            break
+        total -= costs[index]
+        lines[index] = ""
+    return "\n".join([*(line for line in lines if line), _NOTES_CUT])
 
 
 # ---------------------------------------------------------------- reporting
@@ -865,7 +904,7 @@ def _warn_below_floor(agent: Any, budget: int) -> None:
         "_compaction_floor_warned",
         "Chat summaries are on, but this model's history budget (%d tokens) is "
         "under the %d a summary needs, so older turns are dropped instead. "
-        "Raise the context window (Settings > Agent & model) to summarize them.",
+        "Raise the context window (Settings > Models) to summarize them.",
         budget,
         MIN_BUDGET,
     )
@@ -930,6 +969,56 @@ def _keep_from(turns: List[List[Dict[str, Any]]], start: int, goal: float) -> in
     return keep
 
 
+def _resize_source(turn: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep removable document results out of persistent resize summaries.
+
+    Native replay can revoke a read when a file leaves the chat. Once a
+    passage has become free-form notes, it cannot be removed individually.
+    Preserve the actual conversation, including the user's questions and
+    GAIA's replies, and leave the original transcript and its hashes alone.
+    """
+    from gaia.agents.base.history import _RECORDED_RESULT_PREFIX, DOCUMENT_TOOLS
+
+    protected = DOCUMENT_TOOLS | {"read_tool_output"}
+    reads = {
+        call["id"]
+        for msg in turn
+        for call in msg.get("tool_calls") or []
+        if call.get("id") and (call.get("function") or {}).get("name") in protected
+    }
+    source = []
+    for msg in turn:
+        if msg.get("role") == "tool" and (
+            msg.get("name") in protected or msg.get("tool_call_id") in reads
+        ):
+            continue
+        text = msg.get("content")
+        if msg.get("role") == "user" and isinstance(text, str):
+            if any(
+                text.startswith(prefix)
+                and text[len(prefix) :].partition("]")[0] in protected
+                for prefix in (_RECORDED_RESULT_PREFIX, "[Result from ")
+            ):
+                continue
+        source.append(msg)
+    return source
+
+
+def _resize_keys(turns: List[List[Dict[str, Any]]]) -> List[str]:
+    """A legacy fold may quote removable results, even after a detach.
+
+    Version only prefixes covering such results. A fresh, filtered resize
+    hashes all the original bytes, including omitted values. An edit still
+    invalidates the fold, and refitting retains the versioned key.
+    """
+    keys = chain_keys(turns)
+    for i, turn in enumerate(turns):
+        if len(_resize_source(turn)) != len(turn):
+            keys[i:] = ["resize-v1:" + key for key in keys[i:]]
+            break
+    return keys
+
+
 def _fold(
     agent: Any,
     turns: List[List[Dict[str, Any]]],
@@ -938,6 +1027,8 @@ def _fold(
     budget: int,
     store: SummaryStore,
     cancel: Optional[threading.Event] = None,
+    *,
+    resizing: bool = False,
 ) -> Optional[SummaryRecord]:
     """Fold the turns past *record* that leave the view over half the budget."""
     cap = summary_cap(budget)
@@ -946,7 +1037,8 @@ def _fold(
     if keep <= start:
         return None
     folded = turns[start:keep]
-    requests, notes = _summarize(agent, record, folded, cap, cancel)
+    source = [_resize_source(t) for t in folded] if resizing else folded
+    requests, notes = _summarize(agent, record, source, cap, cancel)
     model = getattr(getattr(agent, "chat", None), "effective_model", None) or ""
     new = SummaryRecord(
         boundary=keep,
@@ -1180,16 +1272,27 @@ def summary_cost(record: SummaryRecord) -> int:
     return _block_cost(record)
 
 
-def replayed_cost(scope: str, turns: List[List[Dict[str, Any]]]) -> int:
-    """Tokens of history the next turn replays; a stored summary counts for what it covers.
+def saved_resize_summary(
+    scope: str,
+    turns: List[List[Dict[str, Any]]],
+    *,
+    native: bool = True,
+) -> Optional[SummaryRecord]:
+    """Read a matching summary without folding or starting a model."""
+    if not turns or not compaction_enabled():
+        return None
+    records = SummaryStore(scope).records()
+    if not records:
+        return None
+    return matching(records, _resize_keys(turns) if native else chain_keys(turns))
 
-    *turns* is the chat's whole transcript. With summaries off, every turn counts.
-    """
+
+def replayed_cost(
+    scope: str, turns: List[List[Dict[str, Any]]], *, native: bool = False
+) -> int:
+    """Cost of the original transcript after any matching saved prefix."""
     turns = [strip_summary(t) for t in turns]
-    if not compaction_enabled():
-        return _cost(turns)
-    record = matching(SummaryStore(scope).records(), chain_keys(turns))
-    return _view_cost(turns, record)
+    return _view_cost(turns, saved_resize_summary(scope, turns, native=native))
 
 
 @dataclass(frozen=True)
@@ -1208,6 +1311,8 @@ def compact_now(
     turns: List[List[Dict[str, Any]]],
     budget: int,
     cancel: Optional[threading.Event] = None,
+    *,
+    native: bool = False,
 ) -> Compacted:
     """Fold *agent*'s chat now so its history fits *budget*, as its next turn would.
 
@@ -1231,14 +1336,16 @@ def compact_now(
     turns = [strip_summary(t) for t in turns]
     with _holding(scope, cancel):
         store = SummaryStore(scope)
-        chain = chain_keys(turns)
+        chain = _resize_keys(turns) if native else chain_keys(turns)
         record = matching(store.records(), chain)
         if record is not None and _block_cost(record) > budget // 4:
             record = _refit(record, budget, store)
         before = _view_cost(turns, record)
         folded = 0
         if before > budget * FOLD_FRACTION:
-            new = _fold(agent, turns, chain, record, budget, store, cancel)
+            new = _fold(
+                agent, turns, chain, record, budget, store, cancel, resizing=native
+            )
             if new is not None:
                 folded = new.boundary - (record.boundary if record else 0)
                 record = new

@@ -38,23 +38,30 @@ except ImportError:
 
 from gaia import config as gaia_config
 from gaia.chat.sdk import AgentConfig, AgentSDK
+from gaia.credential_shapes import redact_config_secrets
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
     EMBEDDER_LLAMACPP_ARGS,
+    EMBEDDER_MODELS,
     EMBEDDER_UBATCH_TOKENS,
     RERANK_QUERY_MAX_CHARS,
     RERANKER_LLAMACPP_ARGS,
+    model_load_id,
     resident_vision_model,
     resolve_default_vision_model,
+    resolve_lemonade_base_url,
     resolve_local_chat_model,
     vision_off_reason,
 )
+from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
+from gaia.rag import cache_json
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
+from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -67,6 +74,10 @@ from gaia.rag.text_units import (
 )
 from gaia.security import PathValidator
 from gaia.utils.document_formats import (
+    CODE_EXTENSIONS,
+    FOLDER_INDEX_EXTENSIONS,
+    SETTINGS_EXTENSIONS,
+    TEXT_DOCUMENT_EXTENSIONS,
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
@@ -81,8 +92,15 @@ from gaia.utils.file_lock import (
 )
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
+from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
+
+#: Raise when settings files hide more: indexes built with less are rebuilt.
+_SETTINGS_MASK = 2
+
+#: Bump when Word extraction changes. Older cached text may omit notes silently.
+_DOCX_READER = 1
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -91,83 +109,6 @@ _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
-
-
-#: Plain-text documents, read as text.
-TEXT_DOCUMENT_EXTENSIONS = frozenset(
-    {".txt", ".md", ".mdx", ".markdown", ".rst", ".log"}
-)
-
-#: Source, markup and config files, read as text for Q&A.
-CODE_EXTENSIONS = frozenset(
-    {
-        ".py",
-        ".pyw",
-        ".java",
-        ".cpp",
-        ".cc",
-        ".cxx",
-        ".hpp",
-        ".h",
-        ".c",
-        ".cs",
-        ".go",
-        ".rs",
-        ".rb",
-        ".php",
-        ".swift",
-        ".kt",
-        ".kts",
-        ".scala",
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".mjs",
-        ".cjs",
-        ".vue",
-        ".svelte",
-        ".astro",
-        ".css",
-        ".scss",
-        ".sass",
-        ".less",
-        ".styl",
-        ".stylus",
-        ".html",
-        ".htm",
-        ".svg",
-        ".sh",
-        ".bash",
-        ".ps1",
-        ".r",
-        ".sql",
-        ".yaml",
-        ".yml",
-        ".xml",
-        ".toml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        ".env",
-        ".properties",
-        ".gradle",
-        ".cmake",
-        ".mk",
-        ".make",
-    }
-)
-
-#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
-STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
-)
-
-#: What a folder walk indexes. Images need the vision model, and *.env files
-#: hold secrets, so both are indexed only when picked one at a time.
-FOLDER_INDEX_EXTENSIONS = (
-    STRUCTURED_DOCUMENT_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS | CODE_EXTENSIONS
-) - {".env"}
 
 
 def folder_index_skip_reason(file_path) -> Optional[str]:
@@ -320,6 +261,9 @@ class SpreadsheetReadError(ValueError):
     def __init__(self, message: str, status: str):
         super().__init__(message)
         self.status = status
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.status))
 
 
 class PresentationReadError(ValueError):
@@ -566,6 +510,38 @@ _EMBEDDER_SWAP = _EmbedderSwapLock()
 EMBEDDER_RELEASE_DELAY_S = 20.0
 
 
+CLI_EMBEDDER_DOWNLOAD_HINT = (
+    f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+)
+
+
+class _MissingEmbedderError(RuntimeError):
+    """The server answered but didn't list the requested model as downloaded."""
+
+
+def _require_downloaded_embedder(client: Any, model: str) -> None:
+    """Check the same server that will embed the document, before any model swap."""
+    catalog = client.list_models(show_all=True)
+    # /unload and /embeddings use the configured id, but /load may add
+    # user. for a registered model. Check both before disturbing either.
+    targets = dict.fromkeys((model, model_load_id(model)))
+    if not all(downloaded_on_this_pc(name, catalog=catalog) for name in targets):
+        # Setup knows how to register the default embedder, but an SDK
+        # caller's base_url can point at a different server than setup uses.
+        hint = "Download it in that server's Model Manager."
+        if model in EMBEDDER_MODELS and client.base_url == resolve_lemonade_base_url():
+            hint = CLI_EMBEDDER_DOWNLOAD_HINT
+        raise _MissingEmbedderError(
+            f"The embedding model {model} isn't downloaded on this Lemonade server. "
+            f"{hint}"
+        )
+    if not all(runs_on_this_pc(name, catalog=catalog) for name in targets):
+        raise RuntimeError(
+            "Lemonade can't confirm it runs locally. Choose a downloaded local "
+            "embedding model for document search."
+        )
+
+
 class _EmbedderRelease:
     """Reloads the embedder once indexing has gone quiet, freeing what it grew.
 
@@ -598,6 +574,7 @@ class _EmbedderRelease:
         from gaia.daemon.broker_client import model_lease
 
         try:
+            _require_downloaded_embedder(client, model)
             with model_lease(model, priority="background"), _EMBEDDER_SWAP.swap():
                 client.unload_model(model, ignore_if_not_loaded=True)
                 client.load_model(model, llamacpp_args=EMBEDDER_LLAMACPP_ARGS)
@@ -621,13 +598,18 @@ class EmbeddingUnavailableError(RuntimeError):
     ``unreachable`` is True when Lemonade Server itself could not be reached,
     as opposed to the server answering with an error. ``busy`` is True when
     the server was reached but did not answer in time — the hardware it runs
-    on is shared with other work.
+    on is shared with other work. ``missing`` means the model must be
+    downloaded on the server before a retry can work.
     """
 
     def __init__(self, model: str, cause: BaseException):
         self.model = model
+        self.missing = isinstance(cause, _MissingEmbedderError)
         self.unreachable = _is_connection_failure(cause)
         self.busy = not self.unreachable and _is_read_timeout(cause)
+        if self.missing:
+            super().__init__(str(cause))
+            return
         if self.unreachable:
             what = (
                 f"Lemonade Server is not reachable, so the embedding model "
@@ -839,7 +821,7 @@ def forget_cached_document(
         for entry in entries:
             if entry.suffix != ".json" or entry.is_symlink():
                 continue
-            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            chunks = cache_json.load(entry.read_bytes()).get("chunks", [])
             for model in embedding_models:
                 vectors.add(folder / _vectors_file_name(model, chunks))
         for path in [*entries, *sorted(vectors)]:
@@ -879,6 +861,40 @@ class JsonLoaderConfig:
 _JSON_RECORD_MARKER = re.compile(r"^=== JSON record \d+ ===\n", re.MULTILINE)
 # Any content line that is exactly a marker, the last line included.
 _JSON_MARKER_LINE = re.compile(r"^(?==== JSON record \d+ ===$)", re.MULTILINE)
+
+_CSV_HEADER_PREFIX = "Columns: "
+#: Longest text the sentence splitter runs over in one call.
+_SENTENCE_SCAN_MAX_CHARS = 200_000
+
+
+def _one_line(text: str) -> str:
+    """``text`` with line breaks as spaces, so a quoted multi-line cell keeps its row on one line."""
+    if "\n" in text or "\r" in text:
+        return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return text
+
+
+def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
+    """``text`` cut into stripped parts of at most ``max_chars``, at a space where one is near.
+
+    Walks offsets instead of re-slicing the remainder, so a multi-megabyte
+    line costs one pass.
+    """
+    parts = []
+    start, end_of_text = 0, len(text)
+    while end_of_text - start > max_chars:
+        end = start + max_chars
+        cut = text.rfind(" ", start + max_chars // 2, end + 1)
+        if cut == -1:
+            cut = end
+        part = text[start:cut].strip()
+        if part:
+            parts.append(part)
+        start = cut
+    part = text[start:].strip()
+    if part:
+        parts.append(part)
+    return parts
 
 
 def _json_to_text_lines(obj, indent: int = 0) -> List[str]:
@@ -1101,6 +1117,9 @@ class RAGSDK:
         self.embedder = None
         self.llm_client = None
         self.use_lemonade_embeddings = False
+        # Set by a host to read and chunk documents elsewhere (see
+        # gaia.rag.extraction_worker); None reads them on this thread.
+        self.extraction_runner: Optional[Callable[..., tuple]] = None
         self._embedding_cache = None  # content-keyed query-embed cache (lazy)
         self._reranking_model: Optional[str] = None
         self._reranking_checked = False
@@ -1383,7 +1402,7 @@ class RAGSDK:
             cache_path: Path to the cache file (should end in .json)
             cache_data: Dictionary with 'chunks', 'full_text', and 'metadata' keys
         """
-        json_bytes = json.dumps(cache_data, ensure_ascii=False).encode("utf-8")
+        json_bytes = b"".join(cache_json.dump_pieces(cache_data))
         key = self._get_hmac_key()
         signature = hmac.new(key, json_bytes, hashlib.sha256).hexdigest()
 
@@ -1433,7 +1452,7 @@ class RAGSDK:
                 "Cache integrity check failed — file may have been tampered with"
             )
 
-        return json.loads(json_bytes)
+        return cache_json.load(json_bytes)
 
     def _chunking_fingerprint(self) -> str:
         """Short hash of the settings that shape the chunks a cache entry holds.
@@ -1613,37 +1632,17 @@ class RAGSDK:
                 raise EmbeddingUnavailableError(self.config.embedding_model, e) from e
 
     def _start_embedder(self):
-        """Register, download and load the embedder; ``_load_embedder`` wraps it."""
+        """Load a downloaded local embedder. Setup owns registration and downloads."""
         self.log.info(
             f"Loading embedding model via Lemonade: {self.config.embedding_model}"
         )
 
-        from gaia.llm.lemonade_client import MODELS, LemonadeClient
+        from gaia.llm.lemonade_client import LemonadeClient
 
         if not hasattr(self, "llm_client") or self.llm_client is None:
             self.llm_client = LemonadeClient(base_url=self.config.base_url)
 
-        # Register + download the embedder before loading. Custom
-        # (``user.``) embedders aren't Lemonade built-ins — they need
-        # checkpoint + recipe + the embedding label on first pull. Fail
-        # loudly if registration fails (no silent fall-back to another model).
-        mr = next(
-            (m for m in MODELS.values() if m.model_id == self.config.embedding_model),
-            None,
-        )
-        if mr and self.config.embedding_model.startswith("user."):
-            if not self.llm_client.ensure_model_downloaded(
-                self.config.embedding_model,
-                checkpoint=mr.checkpoint,
-                recipe=mr.recipe,
-                embedding=mr.embedding,
-            ):
-                raise RuntimeError(
-                    f"Failed to register/download embedding model "
-                    f"{self.config.embedding_model!r}. Ensure Lemonade Server "
-                    f"is running and reachable, then retry "
-                    f"(or run `gaia init --profile rag`)."
-                )
+        _require_downloaded_embedder(self.llm_client, self.config.embedding_model)
 
         # Serialize the whole unload→load swap through the broker (#2248).
         # Not an eviction guard — per #1544 the embedder is co-resident in
@@ -2052,16 +2051,7 @@ class RAGSDK:
         # extracts as empty text (#451). Owner-password-only PDFs (permission
         # restrictions, common in SEC filings) open with the empty password.
         if getattr(reader, "is_encrypted", False) and not reader.decrypt(""):
-            msg = (
-                f"PDF is password-protected: {file_name}\n"
-                "GAIA cannot index PDFs that need a password to open.\n"
-                "Suggestions:\n"
-                "  1. Remove the password with qpdf:\n"
-                "     qpdf --decrypt --password=YOUR_PASSWORD input.pdf output.pdf\n"
-                "  2. Or with pdftk:\n"
-                "     pdftk input.pdf input_pw YOUR_PASSWORD output output.pdf\n"
-                "  3. Then re-index the decrypted file"
-            )
+            msg = password_protected_message(file_name)
             self.log.error(f"Encrypted PDF rejected: {pdf_path}")
             raise EncryptedPDFError(msg)
 
@@ -2951,18 +2941,18 @@ These positions indicate where to split the text."""
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
-            rows = list(reader)
-
-            if not rows:
+            # Let csv handle record boundaries, including CR and quoted newlines.
+            reader = csv.reader(StringIO(decoded, newline=""), delimiter=delimiter)
+            header = next((row for row in reader if any(c.strip() for c in row)), None)
+            if header is None:
                 raise ValueError(f"{fmt} file is empty")
 
-            # Include header as context
-            header = rows[0]
-            text_parts.append(f"Columns: {', '.join(header)}\n")
+            text_parts.append(
+                _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
+            )
 
             # Convert rows to readable text
-            for row in rows[1:]:
+            for row in reader:
                 # Create a readable row format
                 row_text = []
                 for i, cell in enumerate(row):
@@ -2970,17 +2960,20 @@ These positions indicate where to split the text."""
                         row_text.append(f"{header[i]}: {cell}")
                     else:
                         row_text.append(cell)
-                text_parts.append(" | ".join(row_text))
+                text_parts.append(_one_line(" | ".join(row_text)))
 
             text = "\n".join(text_parts)
 
+            row_count = len(text_parts)  # Header plus one entry per data record.
             if self.config.show_stats:
-                print(f"  ✅ Loaded CSV file ({len(rows)} rows, {len(header)} columns)")
+                print(
+                    f"  ✅ Loaded {fmt} file ({row_count} rows, {len(header)} columns)"
+                )
 
-            self.log.info(f"📊 Extracted {len(rows)} rows from CSV")
+            self.log.info(f"📊 Extracted {row_count} rows from {fmt}")
             return text
         except Exception as e:
-            self._log_read_failure(e, csv_path, f"Error reading CSV {csv_path}: {e}")
+            self._log_read_failure(e, csv_path, f"Error reading {fmt} {csv_path}: {e}")
             raise
 
     def _extract_text_from_json(self, json_path: str) -> str:
@@ -3065,6 +3058,73 @@ These positions indicate where to split the text."""
             for chunk in self._split_text_into_chunks(body):
                 for piece in split_for_embedding(chunk, room):
                     chunks.append(f"{header}\n{piece}" if header else piece)
+        return chunks
+
+    def _chunk_csv_rows(self, text: str, source: str) -> List[str]:
+        """Chunk :meth:`_extract_text_from_csv` text by whole rows, header first.
+
+        Each chunk is the ``Columns: ...`` line and then consecutive rows up to
+        ``chunk_size`` tokens. A header wider than a quarter of a chunk is left
+        off: every row line already names its columns, and repeating it would
+        crowd the rows out.
+        """
+        header, _, body = text.partition("\n")
+        header = header.strip()
+        if not header.startswith(_CSV_HEADER_PREFIX):
+            raise ValueError(
+                f"{source}: expected the extracted table to start with a "
+                f"'{_CSV_HEADER_PREFIX}' line, got {header[:80]!r}. "
+                "This is a bug in GAIA's CSV reader; please report it at "
+                "https://github.com/amd/gaia/issues"
+            )
+        chunk_tokens = self.config.chunk_size
+        header_tokens = estimate_tokens(header)
+        if header_tokens * 4 > chunk_tokens or len(header) * 4 > EMBED_MAX_CHARS:
+            self.log.info(
+                f"{source}: its {len(header)}-char column list is too wide to "
+                "repeat in every chunk; each row already names its columns"
+            )
+            prefix = ""
+        else:
+            prefix = header + "\n"
+        row_tokens = chunk_tokens - (header_tokens if prefix else 0)
+        row_chars = EMBED_MAX_CHARS - len(prefix)
+
+        chunks: List[str] = []
+
+        def emit(rows: List[str]) -> None:
+            for piece in split_for_embedding("\n".join(rows), row_chars):
+                chunks.append(prefix + piece)
+
+        rows: List[str] = []
+        tokens = chars = 0
+        for line in body.split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            line_tokens = estimate_tokens(line)
+            if rows and (
+                tokens + line_tokens > row_tokens or chars + len(line) + 1 > row_chars
+            ):
+                emit(rows)
+                rows, tokens, chars = [], 0, 0
+            if line_tokens > row_tokens or len(line) > row_chars:
+                # One row longer than a chunk: cut it, header on every piece.
+                max_chars = row_chars
+                if line_tokens > row_tokens:
+                    max_chars = min(max_chars, row_tokens * len(line) // line_tokens)
+                for piece in _cut_at_whitespace(line, max(1, max_chars)):
+                    emit([piece])
+                continue
+            rows.append(line)
+            tokens += line_tokens
+            chars += len(line) + 1
+        if rows:
+            emit(rows)
+        if not chunks:
+            # Header-only file: its column names are all there is to search.
+            chunks = split_for_embedding(header)
+        self.log.info(f"📦 Created {len(chunks)} row chunks from {source}")
         return chunks
 
     def _extract_text_from_xlsx(self, xlsx_path: str) -> str:
@@ -3420,6 +3480,32 @@ These positions indicate where to split the text."""
         )
         return text
 
+    def _extract_and_chunk(self, file_path: str, file_type: str) -> tuple:
+        """Read *file_path* and cut it into chunks: ``(text, metadata, chunks)``.
+
+        Runs through ``self.extraction_runner`` when the host set one and the
+        format allows it (``runner(config, file_path, heartbeat)``), so a big
+        spreadsheet is read in another process; else here. ``chunks`` is
+        empty when the text is blank.
+        """
+        runner = self.extraction_runner
+        if runner is not None and file_type in OFFLOADABLE_EXTENSIONS:
+            return runner(self.config, file_path, _beat)
+        return self._extract_and_chunk_here(file_path, file_type)
+
+    def _extract_and_chunk_here(self, file_path: str, file_type: str) -> tuple:
+        """:meth:`_extract_and_chunk` in this process."""
+        text, file_metadata = self._extract_text_from_file(file_path)
+        if not text.strip():
+            return text, file_metadata, []
+        if file_type == ".json" and self.config.json_loader is not None:
+            new_chunks = self._chunk_json_records(text)
+        elif file_type in (".csv", ".tsv"):
+            new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
+        else:
+            new_chunks = self._split_text_into_chunks(text)
+        return text, file_metadata, new_chunks
+
     def _extract_text_from_file(self, file_path: str) -> tuple:
         """
         Extract text from file based on type.
@@ -3484,6 +3570,7 @@ These positions indicate where to split the text."""
 
         # Word files
         elif file_type == ".docx":
+            metadata["docx_reader"] = _DOCX_READER
             return self._extract_text_from_docx(file_path), metadata
 
         # E-books
@@ -3498,6 +3585,11 @@ These positions indicate where to split the text."""
         elif file_type in HTML_EXTENSIONS:
             metadata["html_text"] = True
             return self._extract_text_from_html(file_path), metadata
+
+        elif file_type in SETTINGS_EXTENSIONS:
+            metadata["secrets_masked"] = _SETTINGS_MASK
+            text = self._extract_text_from_text_file(file_path)
+            return redact_config_secrets(text), metadata
 
         # Code files (treat as text for Q&A purposes)
         elif file_type in CODE_EXTENSIONS:
@@ -3675,8 +3767,7 @@ These positions indicate where to split the text."""
 
             # If single paragraph exceeds chunk size AND it's not VLM content, split by sentences
             if para_tokens > chunk_size_tokens and not is_vlm_content:
-                # Split into sentences
-                sentences = self._split_into_sentences(para)
+                sentences = self._split_long_paragraph(para)
 
                 for sentence in sentences:
                     sentence_tokens = estimate_tokens(sentence)
@@ -3786,12 +3877,72 @@ These positions indicate where to split the text."""
             )
         return fitted
 
+    def _split_long_paragraph(self, para: str) -> List[str]:
+        """Pieces of a paragraph longer than a chunk: sentences, or line groups.
+
+        A paragraph with no sentence break, or too long to scan whole, is cut
+        into groups of lines first, so the sentence splitter only ever sees a
+        bounded slice.
+        """
+        if len(para) <= _SENTENCE_SCAN_MAX_CHARS and SENTENCE_BREAK.search(para):
+            return self._split_into_sentences(para)
+
+        budget = max(1, self.config.chunk_size - self.config.chunk_overlap)
+        pieces: List[str] = []
+        group: List[str] = []
+        group_tokens = 0
+        for line in para.split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            line_tokens = estimate_tokens(line)
+            if group and group_tokens + line_tokens > budget:
+                pieces.append("\n".join(group))
+                group, group_tokens = [], 0
+            if line_tokens > budget:
+                pieces.extend(self._split_long_line(line, budget))
+                continue
+            group.append(line)
+            group_tokens += line_tokens
+        if group:
+            pieces.append("\n".join(group))
+        return pieces
+
+    def _split_long_line(self, line: str, budget: int) -> List[str]:
+        """A line longer than ``budget`` tokens cut into sentences or word-boundary parts."""
+        pieces: List[str] = []
+        for part in _cut_at_whitespace(line, _SENTENCE_SCAN_MAX_CHARS):
+            units = (
+                self._split_into_sentences(part)
+                if SENTENCE_BREAK.search(part)
+                else [part]
+            )
+            for unit in units:
+                unit_tokens = estimate_tokens(unit)
+                if unit_tokens > budget:
+                    # Scale by the unit's own chars per token: CJK runs ~1, Latin ~4.
+                    max_chars = max(1, budget * len(unit) // unit_tokens)
+                    pieces.extend(_cut_at_whitespace(unit, max_chars))
+                else:
+                    pieces.append(unit)
+        return pieces
+
     def _split_into_sentences(self, text: str) -> List[str]:
         """
         Split text into sentences using simple heuristics.
 
         Better than word splitting, doesn't require NLTK dependency.
+
+        Raises:
+            ValueError: ``text`` is longer than ``_SENTENCE_SCAN_MAX_CHARS``;
+                callers cut it first (:meth:`_split_long_paragraph`).
         """
+        if len(text) > _SENTENCE_SCAN_MAX_CHARS:
+            raise ValueError(
+                f"_split_into_sentences got {len(text):,} chars, over the "
+                f"{_SENTENCE_SCAN_MAX_CHARS:,}-char limit; cut the text with "
+                "_split_long_paragraph first"
+            )
         # Handle common abbreviations that shouldn't split
         text = text.replace("Dr.", "Dr<DOT>")
         text = text.replace("Mr.", "Mr<DOT>")
@@ -4623,10 +4774,20 @@ These positions indicate where to split the text."""
 
                 if self._images_readable_now(cached_metadata):
                     raise _ImagesReadableNow()
+                if (
+                    file_type == ".docx"
+                    and cached_metadata.get("docx_reader") != _DOCX_READER
+                ):
+                    raise ValueError("cached Word text predates the current reader")
                 if file_type in HTML_EXTENSIONS and not cached_metadata.get(
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
+                if (
+                    file_type in SETTINGS_EXTENSIONS
+                    and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
+                ):
+                    raise ValueError("cached settings file may hold secret values")
 
                 # Check if cache might be missing VLM content
                 # If metadata doesn't have VLM info, it's an old cache
@@ -4805,9 +4966,11 @@ These positions indicate where to split the text."""
         self.log.info(f"📄 Indexing document: {file_path} ({file_type})")
 
         try:
-            # Extract text based on file type
+            # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata = self._extract_text_from_file(file_path)
+                text, file_metadata, new_chunks = self._extract_and_chunk(
+                    file_path, file_type
+                )
             except Exception as e:
                 stop = _stop_behind(e)
                 if stop is not None:
@@ -4843,12 +5006,6 @@ These positions indicate where to split the text."""
                 )
                 stats["error"] = "No text content found"
                 raise ValueError(error_msg)
-
-            # Split into chunks
-            if file_type == ".json" and self.config.json_loader is not None:
-                new_chunks = self._chunk_json_records(text)
-            else:
-                new_chunks = self._split_text_into_chunks(text)
 
             new_index, _, file_embeddings = self._create_vector_index(
                 list(new_chunks),
@@ -5142,6 +5299,7 @@ These positions indicate where to split the text."""
         stats["error_type"] = "embedding_unavailable"
         stats["lemonade_unreachable"] = error.unreachable
         stats["embedder_busy"] = error.busy
+        stats["embedder_missing"] = error.missing
         return stats
 
     def _retrieve_chunks_from_file(self, query: str, file_path: str) -> tuple:

@@ -59,7 +59,8 @@ GAIA_API std::string withoutSummary(const std::string& content);
 /// The summary `content` opens with, read back; nullopt when it has none.
 GAIA_API std::optional<SummaryParts> readSummary(const std::string& content);
 
-/// The user's own words in a message: no summary, hidden-turns note or memory context.
+/// The user's own words in a message: no summary, hidden-turns note, memory context
+/// or Agent UI folder note.
 GAIA_API std::string userWords(const std::string& content);
 
 /// One request as quoted in a summary: on one line, at most 300 characters.
@@ -73,8 +74,11 @@ GAIA_API std::string composeSummary(const std::vector<std::string>& requests, co
 /// `summary` framed as the block that opens a message.
 GAIA_API std::string renderBlock(const std::string& summary);
 
-/// `notes` cut at a line so they cost at most `capTokens`.
+/// `notes` in at most `capTokens`: the longest lines are shortened, then left out, and the newest kept.
 GAIA_API std::string fitNotes(const std::string& notes, int capTokens);
+
+/// A rendered `block` cut to at most `maxBytes`; empty when no summary fits in that.
+GAIA_API std::string shrinkBlock(const std::string& block, size_t maxBytes);
 
 /// `text` cut to at most `chars` characters, keeping its head and tail.
 GAIA_API std::string clipMiddle(const std::string& text, size_t chars);

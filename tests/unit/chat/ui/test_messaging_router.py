@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings → Messaging: the Discord routes are local-PC only, reads included."""
+"""Settings → Connectors → Messaging: the Discord routes are local-PC only, reads included."""
 
 from __future__ import annotations
 

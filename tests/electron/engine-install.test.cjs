@@ -520,3 +520,21 @@ describe("preload bridge", () => {
     expect(preload).toContain(call);
   });
 });
+
+test("a damaged settings file reaches the screen by name, and waits there for the repair", async () => {
+  const damagedFile = { kind: "settings", path: "/mock/home/.gaia/config.json", reason: "it is not valid JSON" };
+  const ensureBackend = jest.fn()
+    .mockRejectedValueOnce(installError("damaged", { stage: "agent-refresh", code: 65, stderr: `GAIA_DAMAGED_FILE ${JSON.stringify(damagedFile)}\n` }))
+    .mockResolvedValueOnce("/mock/gaia");
+  const { engine, send, invoke } = setup({ ensureBackend });
+  expect(engine.damagedFile()).toBeNull();
+  const run = engine.run();
+  await tick();
+
+  expect(sent(send).pop()).toMatchObject({ phase: "failed", error: { stage: "agent-refresh", damagedFile } });
+  expect(engine.damagedFile()).toEqual(damagedFile);
+
+  expect(invoke(IPC_RETRY_REQUEST)).toBe(true);
+  await expect(run).resolves.toBe(true);
+  expect(engine.damagedFile()).toBeNull();
+});

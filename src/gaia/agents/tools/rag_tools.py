@@ -30,6 +30,7 @@ from typing import (
 from gaia.agents.base.errors import require_host_attr
 from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.planted_instructions import find_planted_instructions
+from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.install_hints import missing_extra_hint
 from gaia.agents.tools.path_access import (
     missing_file_error,
@@ -44,6 +45,7 @@ from gaia.rag.keyword_search import _MIN_SCORE as _KEYWORD_MIN_SCORE
 from gaia.rag.keyword_search import keyword_index
 from gaia.rag.normalize import search_form
 from gaia.rag.sdk import (
+    CLI_EMBEDDER_DOWNLOAD_HINT,
     EmbeddingUnavailableError,
     folder_index_skip_reason,
     text_scripts,
@@ -51,6 +53,7 @@ from gaia.rag.sdk import (
 from gaia.rag.text_units import count_units, split_by_units
 from gaia.tool_cancellation import ToolCancelled, raise_if_cancelled
 from gaia.upload_names import display_file_name
+from gaia.utils.thread_switching import fast_thread_switching
 
 logger = get_logger(__name__)
 
@@ -319,7 +322,7 @@ def _index_within_budget(
 
                 try:
                     # Outlives the turn that started it: not its Stop, not its stream.
-                    with detached_from_turn():
+                    with detached_from_turn(), fast_thread_switching():
                         job.result = rag.index_document(
                             path,
                             progress_callback=job.progress,
@@ -587,17 +590,19 @@ def _bring_current(host: Any, rag: Any, paths) -> Dict[str, Dict[str, Any]]:
                 job,
             )
         elif not result.get("success"):
-            left_out[path] = _reindex_failure(path, result)
+            left_out[path] = _reindex_failure(path, result, host)
         elif isinstance(getattr(host, "indexed_files", None), set):
             _forget_evicted(host.indexed_files, result.get("evicted", []))
     return left_out
 
 
-def _reindex_failure(path: str, result: Dict[str, Any]) -> Dict[str, Any]:
+def _reindex_failure(
+    path: str, result: Dict[str, Any], host: Any = None
+) -> Dict[str, Any]:
     """Left-out entry for a failed re-index, keeping the index tool's advice."""
     error_type = result.get("error_type")
     if error_type == "embedding_unavailable":
-        advice = _index_embedding_error(result)
+        advice = _index_embedding_error(result, host)
     elif error_type in _CACHE_LOCK_HINTS:
         advice = _index_cache_error(result, path)
     else:
@@ -606,7 +611,7 @@ def _reindex_failure(path: str, result: Dict[str, Any]) -> Dict[str, Any]:
         path,
         "reindex_failed",
         f"{Path(path).name} changed since it was indexed, and re-indexing it "
-        f"failed: {result.get('error', 'unknown error')}",
+        f"failed: {_embedding_detail(result.get('error', 'unknown error'), host)}",
     )
     if error_type:
         entry["error_type"] = error_type
@@ -916,16 +921,45 @@ def _rag_unavailable_message(host: Any) -> str:
     """
     error = getattr(host, "_rag_init_error", None)
     if error is None or isinstance(error, ImportError):
+        if in_app(host):
+            return (
+                "GAIA couldn't load document search. Paste the relevant text "
+                "in this chat to ask about it."
+            )
         return _rag_not_available()
     return f"RAG failed to start: {type(error).__name__}: {error}"
 
 
-def _embedding_next_step(unreachable: bool, retry: str, busy: bool = False) -> str:
+def _embedding_setup_hint(host: Any) -> str:
+    from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT, TUI_SETUP_HINT
+
+    return AGENT_UI_SETUP_HINT if agent_surface(host) == "agent_ui" else TUI_SETUP_HINT
+
+
+def _embedding_detail(error: Any, host: Any) -> str:
+    """Replace only the SDK's setup command. A different server keeps its own advice."""
+    detail = str(error)
+    if in_app(host):
+        return detail.replace(CLI_EMBEDDER_DOWNLOAD_HINT, _embedding_setup_hint(host))
+    return detail
+
+
+def _embedding_next_step(
+    unreachable: bool,
+    retry: str,
+    busy: bool = False,
+    missing: bool = False,
+    host: Any = None,
+) -> str:
+    if missing:
+        return f"Once the embedding model is downloaded on that server, {retry}."
     if busy:
         return (
             "The embedding model's GPU or CPU is busy with another model or app. "
             f"Wait for that work to finish, then {retry}."
         )
+    if in_app(host):
+        return _embedding_setup_hint(host)
     if unreachable:
         from gaia.llm.lemonade_launcher import describe_start_hint
 
@@ -937,14 +971,20 @@ def _embedding_next_step(unreachable: bool, retry: str, busy: bool = False) -> s
     )
 
 
-def _embedding_error(error: EmbeddingUnavailableError) -> Dict[str, Any]:
+def _embedding_error(
+    error: EmbeddingUnavailableError, host: Any = None
+) -> Dict[str, Any]:
     """The result for a search the embedder could not run — never "no results"."""
     return {
         "status": "error",
         "error_type": "embedding_unavailable",
-        "error": f"Document search did not run. {error}",
+        "error": f"Document search did not run. {_embedding_detail(error, host)}",
         "next_step": _embedding_next_step(
-            error.unreachable, "retry the search", busy=error.busy
+            error.unreachable,
+            "retry the search",
+            busy=error.busy,
+            missing=error.missing,
+            host=host,
         ),
         "instruction": (
             "Tell the user document search is unavailable, why, and the next "
@@ -954,16 +994,18 @@ def _embedding_error(error: EmbeddingUnavailableError) -> Dict[str, Any]:
     }
 
 
-def _index_embedding_error(stats: Dict[str, Any]) -> Dict[str, Any]:
+def _index_embedding_error(stats: Dict[str, Any], host: Any = None) -> Dict[str, Any]:
     """The result for a document the embedder could not index."""
     return {
         "status": "error",
         "error_type": "embedding_unavailable",
-        "error": f"Indexing failed: {stats.get('error')}",
+        "error": f"Indexing failed: {_embedding_detail(stats.get('error'), host)}",
         "next_step": _embedding_next_step(
             bool(stats.get("lemonade_unreachable")),
             "index it again",
             busy=bool(stats.get("embedder_busy")),
+            missing=bool(stats.get("embedder_missing")),
+            host=host,
         ),
     }
 
@@ -1280,8 +1322,13 @@ def extract_page_from_chunk(
     return _page_before(chunk_index, all_chunks, chunk_to_file)
 
 
-# Markers the extractor writes inside a page, not at its start.
-_IN_PAGE_SECTION = re.compile(r"\s*(?:\*\*Content Extracted|### |\*\*Speaker Notes)")
+# Markers the extractor writes inside a page, not at its start. Only its exact
+# labels: a page whose own text opens with a "### " heading still starts there.
+_IN_PAGE_SECTION = re.compile(
+    r"\s*(?:\*\*Content Extracted from Images:\*\*"
+    r"|### \U0001F5BC\uFE0F? IMAGE \d"
+    r"|\*\*Speaker Notes:\*\*)"
+)
 
 
 # Text one default-size chunk (~500 tokens) costs the prompt.
@@ -1373,6 +1420,32 @@ class RAGToolsMixin:
     are provided by FileSearchToolsMixin from gaia.agents.tools.file_tools
     """
 
+    def _generate_search_keys(self, query: str) -> List[str]:
+        """Keep the Python retrieval benchmark comparable to the original ChatAgent."""
+        stop_words = set(
+            "what how when where who why is are was were the a an and or but "
+            "in on at to for of with by from about can could would should do "
+            "does did tell me you".split()
+        )
+        keys = [query]
+        words = query.lower().split()
+        keywords = [
+            word.strip("?,.:;!")
+            for word in words
+            if word not in stop_words and len(word) > 2
+        ]
+        keyword_query = " ".join(keywords)
+        if keywords and keyword_query != query:
+            keys.append(keyword_query)
+        if query.lower().startswith("what is"):
+            topic = query[8:].strip("?").strip()
+            keys.extend([f"{topic} definition", f"{topic} explanation"])
+        elif query.lower().startswith("how to"):
+            topic = query[7:].strip("?").strip()
+            keys.extend([f"{topic} steps", f"{topic} guide"])
+        logger.debug("Generated search keys: %s", keys)
+        return keys
+
     def _no_documents_message(self) -> str:
         """What an empty index means, as the tools report it to the model.
 
@@ -1414,9 +1487,33 @@ class RAGToolsMixin:
             self.rebuild_system_prompt()
         return save_warning
 
+    def _report_background_indexes(self) -> None:
+        """Send each finished index once, over the next live chat stream."""
+        pending = getattr(self, "_pending_index_reports", None)
+        if not pending:
+            return
+        report = getattr(self.console, "report_indexed_document", None)
+        if report is None:
+            return
+        for path, job in list(pending.items()):
+            if not job.done.is_set():
+                continue
+            # The user may have removed or replaced the file between turns.
+            if (
+                job.failure() is None
+                and path in self.indexed_files
+                and self.rag
+                and self.rag.is_current(path)
+            ):
+                report(path, job.result.get("num_chunks", 0))
+            del pending[path]
+
     def register_rag_tools(self) -> None:
         """Register RAG-related tools."""
         from gaia.agents.base.tools import tool
+
+        if not hasattr(self, "_pending_index_reports"):
+            self._pending_index_reports: Dict[str, _IndexJob] = {}
 
         @tool(
             atomic=True,
@@ -1568,7 +1665,7 @@ class RAGToolsMixin:
                 # Keyword hits alone would pass a half-run search off as a result.
                 if search_keys and len(key_failures) == len(search_keys):
                     if embedding_errors:
-                        return _embedding_error(embedding_errors[-1])
+                        return _embedding_error(embedding_errors[-1], self)
                     raise key_failures[-1]
 
                 # Several documents: each one's best passage, for those the
@@ -1831,7 +1928,7 @@ class RAGToolsMixin:
 
                 return result
             except EmbeddingUnavailableError as e:
-                return _embedding_error(e)
+                return _embedding_error(e, self)
             except Exception as e:
                 logger.error(f"Error in query_documents: {e}")
                 return {
@@ -1957,7 +2054,7 @@ class RAGToolsMixin:
                             elif (
                                 idx_result.get("error_type") == "embedding_unavailable"
                             ):
-                                return _index_embedding_error(idx_result)
+                                return _index_embedding_error(idx_result, self)
                             elif idx_result.get("error_type") in _CACHE_LOCK_HINTS:
                                 return _index_cache_error(idx_result, file_path)
                             else:
@@ -2092,7 +2189,7 @@ class RAGToolsMixin:
 
                 if search_keys and len(key_failures) == len(search_keys):
                     if embedding_errors:
-                        return _embedding_error(embedding_errors[-1])
+                        return _embedding_error(embedding_errors[-1], self)
                     raise key_failures[-1]
 
                 # HYBRID SEARCH: the chunks that best match the query's words.
@@ -2293,7 +2390,7 @@ class RAGToolsMixin:
                 return result
 
             except EmbeddingUnavailableError as e:
-                return _embedding_error(e)
+                return _embedding_error(e, self)
             except Exception as e:
                 logger.error(f"Error in query_specific_file: {e}")
                 return {
@@ -2573,6 +2670,8 @@ class RAGToolsMixin:
 
                 # Resolve to real path for consistent validation
                 real_file_path = os.path.realpath(file_path)
+                # A retry supplies its own result, even if it joins the same job.
+                self._pending_index_reports.pop(real_file_path, None)
                 # Before the guard: a background index can finish right after it.
                 asked_at = time.perf_counter()
 
@@ -2615,6 +2714,10 @@ class RAGToolsMixin:
                     since=asked_at,
                 )
                 if result is None:
+                    if hasattr(
+                        getattr(self, "console", None), "report_indexed_document"
+                    ):
+                        self._pending_index_reports[real_file_path] = job
                     return _indexing_in_progress(job)
 
                 if result.get("success"):
@@ -2666,7 +2769,7 @@ class RAGToolsMixin:
                 else:
                     if result.get("error_type") == "embedding_unavailable":
                         return {
-                            **_index_embedding_error(result),
+                            **_index_embedding_error(result, self),
                             "file_name": result.get("file_name", Path(file_path).name),
                         }
                     if result.get("error_type") in _CACHE_LOCK_HINTS:
@@ -3399,18 +3502,21 @@ references from the section summaries.
                     if skip_reason is None:
                         try:
                             # Use the RAG SDK to index the file
-                            result = self.rag.index_document(str(file_path))
+                            with fast_thread_switching():
+                                result = self.rag.index_document(str(file_path))
                             if result.get("success"):
                                 indexed_files.append(str(file_path))
                                 logger.info(f"Indexed: {file_path.name}")
                             else:
                                 failed_files.append(str(file_path))
-                                failure_reasons[file_path.name] = str(
-                                    result.get("error", "unknown error")
+                                failure_reasons[file_path.name] = _embedding_detail(
+                                    result.get("error", "unknown error"), self
                                 )
                                 if result.get("error_type") == "embedding_unavailable":
                                     # Every remaining file would fail the same way.
-                                    embedding_failure = _index_embedding_error(result)
+                                    embedding_failure = _index_embedding_error(
+                                        result, self
+                                    )
                                     break
                         except Exception as e:
                             logger.warning(f"Failed to index {file_path}: {e}")

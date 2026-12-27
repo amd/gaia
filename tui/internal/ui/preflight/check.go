@@ -276,7 +276,7 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 						row.Disposition = status.DispositionHalt
 						return row.commit(rep)
 					}
-					d := l.Error("restart the "+cfg.AgentName+" agent on "+daemon.PythonProgram, err)
+					d := l.Error("restart the "+cfg.AgentName+" agent on "+daemon.FlagshipProgram, err)
 					row.State, row.Line, row.Detail, row.Remedy, row.Raw =
 						StateFailed, "running "+other+", could not switch", d.Cause, d.AsRemedy(), err.Error()
 					row.Disposition = status.DispositionHalt
@@ -298,7 +298,7 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 			row.State = StateOK
 			row.Line = describeSidecar(a.AgentVersion, a.PID)
 			if other != "" {
-				row.Line = "restarted on " + daemon.PythonProgram + " (was " + other + ")"
+				row.Line = "restarted on " + daemon.FlagshipProgram + " (was " + other + ")"
 			}
 			return row.commit(rep)
 		}
@@ -324,10 +324,10 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 	return row.commit(rep)
 }
 
-// otherProgram is the program the flagship runs when it is not the Python
+// otherProgram is the program the flagship runs when it is not the native
 // agent this session talks to through the daemon, else "".
 func otherProgram(cfg Config, running *string) string {
-	if cfg.AgentID != "gaia" || running == nil || *running == "" || *running == daemon.PythonProgram {
+	if cfg.AgentID != "gaia" || running == nil || *running == "" || *running == daemon.FlagshipProgram {
 		return ""
 	}
 	return *running
@@ -766,10 +766,10 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// loads, so ask whether the cloud model can answer. A cloud default_model
 	// arrives as the sidecar's model, not cfg.Model.
 	chat := cfg.Model
-	if chat == "" && gaiaLemonade.IsCloudID(body.Model.ID) {
+	if chat == "" && isCloudChatID(body.Model.ID) {
 		chat = body.Model.ID
 	}
-	if gaiaLemonade.IsCloudID(chat) {
+	if isCloudChatID(chat) {
 		row, listed := checkCloudModel(ctx, chat, model)
 		if listed {
 			row.State = StateOK
@@ -782,7 +782,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// A cloud default_model arrives as the sidecar's model; a launch on a picked
 	// local model never uses it, so check the picked one instead. No window check:
 	// the sidecar's ctx describes the default, not the pick.
-	if cfg.Model != "" && gaiaLemonade.IsCloudID(body.Model.ID) {
+	if cfg.Model != "" && isCloudChatID(body.Model.ID) {
 		row := checkLocalModelDownloaded(ctx, body.Lemonade.BaseURL, cfg.Model, model)
 		setRow(rep, row)
 		return row.State, false
@@ -1014,7 +1014,7 @@ func firstSentence(s string) string {
 }
 
 // clip truncates to at most limit RUNES. Byte-slicing splits the multibyte
-// characters these messages are full of — `Settings → Connections`, em dashes —
+// characters these messages are full of — `Settings → Connectors`, em dashes —
 // into mojibake that no amount of trimming repairs.
 func clip(s string, limit int) string {
 	r := []rune(s)

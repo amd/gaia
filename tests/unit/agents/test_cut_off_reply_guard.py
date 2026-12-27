@@ -721,3 +721,207 @@ def test_sdk_carries_finish_reason_on_the_stream_terminator():
 
     assert responses[-1].is_complete
     assert responses[-1].finish_reason == "length"
+
+
+# --- Issue #10937: a local model that thinks a short message to the limit ---
+
+
+def _stub_kwargs_chat(agent, *replies):
+    """Like ``_stub_thinking_chat``, recording each call's request kwargs."""
+    replies = list(replies)
+    kwargs_sent = []
+
+    def _send(messages, *_, **kwargs):
+        kwargs_sent.append(kwargs)
+        text, finish_reason, reasoning, stats = replies.pop(0)
+        resp = MagicMock()
+        resp.text = text
+        resp.stats = stats
+        resp.reasoning = reasoning
+        resp.finish_reason = finish_reason
+        return resp
+
+    agent.chat = MagicMock()
+    agent.chat.send_messages = MagicMock(side_effect=_send)
+    return kwargs_sent
+
+
+_UNREADABLE = "\u200d\u200f\u200d\u200f\u200d\u200f"
+_SHORT_ANSWER = ("I can't read that; what did you mean?", "stop", None, {})
+
+
+def _template(kwargs):
+    return kwargs.get("chat_template_kwargs")
+
+
+def test_a_local_model_is_asked_once_more_with_thinking_off(agent):
+    """Gemma reasoned a 40-character message to the 4,096-token cap, twice over.
+
+    The same request thought through the same way ends the same way; with
+    thinking off it answers in seconds. Gemma's template has no switch GAIA
+    knows of, so the retry sends the switch anyway: a template ignores one it
+    lacks.
+    """
+    agent.model_id = "Gemma-4-E4B-it-GGUF"
+    agent.console.print_info = MagicMock()
+    sent = _stub_kwargs_chat(agent, _ALL_THINKING, _SHORT_ANSWER)
+
+    result = agent.process_query(_UNREADABLE, max_steps=10)
+
+    assert _final(result) == "I can't read that; what did you mean?"
+    assert _template(sent[0]) is None
+    assert _template(sent[1]) == {"enable_thinking": False}
+    agent.console.print_info.assert_any_call("Trying again without extended reasoning")
+
+
+def test_the_thinking_switch_is_off_only_for_the_request_after_the_cut_off(agent):
+    agent.model_id = "Qwen4-35B-A3B-GGUF"
+    _register_lookup(agent)
+    sent = _stub_kwargs_chat(agent, _ALL_THINKING, _lookup("gfx90a"), _DONE)
+
+    agent.process_query("What about gfx90a?", max_steps=10)
+
+    assert [_template(k) for k in sent] == [None, {"enable_thinking": False}, None]
+
+
+def test_a_short_request_that_only_draws_thinking_is_one_to_rephrase(agent):
+    agent.model_id = "Gemma-4-E4B-it-GGUF"
+    sent = _stub_kwargs_chat(
+        agent, *([_ALL_THINKING] * (_MAX_CUT_OFF_CONTINUATIONS + 2))
+    )
+
+    result = agent.process_query(_UNREADABLE, max_steps=10)
+
+    assert len(sent) == _MAX_CUT_OFF_CONTINUATIONS + 1
+    answer = _final(result)
+    assert answer.startswith("I couldn't make sense of that message")
+    assert "Try rephrasing it." in answer
+    assert "smaller parts" not in answer, "a one-line request has no parts to split"
+
+
+def test_a_long_request_that_only_draws_thinking_keeps_the_smaller_parts_advice(
+    agent,
+):
+    agent.model_id = "Gemma-4-E4B-it-GGUF"
+    _stub_kwargs_chat(agent, *([_ALL_THINKING] * (_MAX_CUT_OFF_CONTINUATIONS + 2)))
+    request = "Then compare the quarterly figures and explain each change. " * 60
+
+    result = agent.process_query(request, max_steps=10)
+
+    answer = _final(result)
+    assert answer.startswith(_CUT_OFF_FAILURE_ANSWER)
+    assert "smaller parts" in answer
+    assert "make sense" not in answer
+
+
+def test_a_short_request_the_model_acted_on_was_read(agent):
+    """A tool that ran means the model understood the message: the old advice stands."""
+    agent.model_id = "Gemma-4-E4B-it-GGUF"
+    _register_lookup(agent)
+    _stub_kwargs_chat(
+        agent, _lookup("gfx90a"), *([_ALL_THINKING] * (_MAX_CUT_OFF_CONTINUATIONS + 2))
+    )
+
+    result = agent.process_query("What about gfx90a?", max_steps=10)
+
+    answer = _final(result)
+    assert answer.startswith(_CUT_OFF_FAILURE_ANSWER)
+    assert "lookup: 1x" in answer
+    assert "make sense" not in answer
+
+
+def test_a_cut_off_mid_text_on_a_short_request_is_not_called_unreadable(agent):
+    """The model answered, at length: that is a long reply, not an unread request."""
+    agent.model_id = "Gemma-4-E4B-it-GGUF"
+    _stub_kwargs_chat(
+        agent,
+        *([(TR8319_CB_REPLY, "length", None, {})] * (_MAX_CUT_OFF_CONTINUATIONS + 2)),
+    )
+
+    result = agent.process_query("Fix gfx90a", max_steps=10)
+
+    assert _final(result).startswith(_CUT_OFF_FAILURE_ANSWER)
+
+
+def test_the_retry_without_thinking_happens_once_a_turn(agent):
+    """Two all-thinking cut-offs in a turn: only the first gets the retry.
+
+    Every later request in the turn runs with the model's own thinking setting,
+    and the status line is shown once.
+    """
+    agent.model_id = "Qwen4-35B-A3B-GGUF"
+    agent.console.print_info = MagicMock()
+    _register_lookup(agent)
+    sent = _stub_kwargs_chat(
+        agent, _ALL_THINKING, _lookup("gfx90a"), _ALL_THINKING, _lookup("gfx90a"), _DONE
+    )
+
+    agent.process_query("What about gfx90a?", max_steps=10)
+
+    assert [_template(k) for k in sent] == [
+        None,
+        {"enable_thinking": False},
+        None,
+        None,
+        None,
+    ]
+    retries = [
+        c
+        for c in agent.console.print_info.call_args_list
+        if c.args == ("Trying again without extended reasoning",)
+    ]
+    assert len(retries) == 1
+
+
+def test_the_retry_without_thinking_is_capped_and_the_cap_restored(agent):
+    agent.model_id = "Qwen4-35B-A3B-GGUF"
+    agent.max_output_tokens = 32768
+    _register_lookup(agent)
+    sent = _stub_kwargs_chat(agent, _ALL_THINKING, _lookup("gfx90a"), _DONE)
+
+    agent.process_query("What about gfx90a?", max_steps=10)
+
+    assert [k.get("max_tokens") for k in sent] == [32768, 4096, 32768]
+
+
+def test_a_model_run_with_thinking_off_is_not_asked_again_without_it(agent):
+    """The 4B already runs with thinking off: nothing to turn down, no status line."""
+    agent.model_id = "Qwen3.5-4B-GGUF"
+    agent.console.print_info = MagicMock()
+    sent = _stub_kwargs_chat(
+        agent, *([_ALL_THINKING] * (_MAX_CUT_OFF_CONTINUATIONS + 2))
+    )
+
+    result = agent.process_query(_UNREADABLE, max_steps=10)
+
+    assert all(_template(k) is None for k in sent)
+    assert ("Trying again without extended reasoning",) not in [
+        c.args for c in agent.console.print_info.call_args_list
+    ]
+    assert _final(result).startswith("I couldn't make sense of that message")
+
+
+def test_a_cloud_model_is_not_sent_the_thinking_switch(agent):
+    agent.model_id = "fireworks.deepseek-v4p1-flash"
+    agent.console.print_info = MagicMock()
+    sent = _stub_kwargs_chat(agent, _ALL_THINKING, _SHORT_ANSWER)
+
+    agent.process_query(_UNREADABLE, max_steps=10)
+
+    assert all(_template(k) is None for k in sent)
+    assert ("Trying again without extended reasoning",) not in [
+        c.args for c in agent.console.print_info.call_args_list
+    ]
+
+
+def test_a_reply_cut_off_mid_text_shows_no_retry_status(agent):
+    agent.model_id = "Qwen4-35B-A3B-GGUF"
+    agent.console.print_info = MagicMock()
+    sent = _stub_kwargs_chat(agent, (TR8319_CB_REPLY, "length", None, {}), _DONE)
+
+    agent.process_query("Fix gfx90a", max_steps=10)
+
+    assert all(_template(k) is None for k in sent)
+    assert ("Trying again without extended reasoning",) not in [
+        c.args for c in agent.console.print_info.call_args_list
+    ]

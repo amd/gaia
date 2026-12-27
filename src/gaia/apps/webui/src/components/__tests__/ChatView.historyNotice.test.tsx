@@ -82,6 +82,8 @@ describe('ChatView history notice', () => {
         expect(notes()).toEqual([NOTICE]);
         expect(useChatStore.getState().agentSteps).toEqual([]);
 
+        // The refetch 300 ms after a turn would empty the chat on a slow machine; the last step stands in for it.
+        mockedApi.getMessages.mockReturnValue(new Promise(() => {}));
         await act(async () => {
             callbacks!.onDone({ type: 'done', content: 'answer', message_id: 7 } as StreamEvent);
         });

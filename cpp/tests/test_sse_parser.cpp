@@ -35,6 +35,25 @@ TEST(SseParserTest, SingleEvent) {
     EXPECT_TRUE(parser.hasTokens());
 }
 
+TEST(SseParserTest, OnlyAFinishReasonOrDoneMeansTheReplyIsFinished) {
+    const std::string text = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n";
+    const std::pair<const char*, bool> cases[] = {
+        {"", false},
+        {"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"\"}]}\n\n", false},
+        {"data: {\"choices\":[],\"usage\":{\"completion_tokens\":1}}\n\n", false},
+        {"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n", true},
+        {"data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\n", true},
+        {"data: [DONE]\n\n", true},
+        {"data: [DONE]", true}};
+    for (const auto& [end, finished] : cases) {
+        SseParser parser([](const std::string&) {});
+        feedString(parser, text + end);
+        parser.finish();
+        EXPECT_EQ(parser.finished(), finished) << end;
+        EXPECT_FALSE(parser.hasReasoning()) << end;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. Multiple events in one chunk
 // ---------------------------------------------------------------------------

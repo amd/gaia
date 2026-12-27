@@ -135,7 +135,7 @@ def test_an_rc_cannot_be_approved_or_released_without_its_flagship():
     flagship = jobs["rc-flagship"]
     assert flagship["uses"] == "./.github/workflows/build_gaiapy.yml"
     assert "is_rc == 'true'" in flagship["if"]
-    for name in ("approve-publish", "github-release"):
+    for name in ("approve-publish-rc", "github-release-rc", "github-release"):
         assert "rc-flagship" in jobs[name]["needs"]
         assert "needs.rc-flagship.result == 'success'" in jobs[name]["if"]
 
@@ -154,6 +154,27 @@ def test_the_rc_release_attaches_the_flagship():
         s for s in steps if s.get("name", "").startswith("Attach the flagship")
     )
     assert "gaiapy_rc_assets.py release" in attach["run"]
+
+
+def test_frozen_core_checks_its_own_native_build_before_publication():
+    jobs = _jobs("build_core.yml")
+    name = "${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}"
+    freeze = jobs["freeze"]["steps"]
+    real = jobs["real-engine"]["steps"]
+    build = next(s["run"] for s in freeze if "--target gaiacpp" in s.get("run", ""))
+    # Rocky's compiler has a shared C++ runtime. The static archive is separate.
+    assert "GAIA_STATIC_CXX_RUNTIME=ON" not in build
+    for steps, action in ((freeze, "upload"), (real, "download")):
+        assert any(
+            step.get("uses", "").startswith(f"actions/{action}-artifact@")
+            and step["with"]["name"] == name
+            for step in steps
+        )
+    check = next(s for s in real if "real_engine_check.sh" in s.get("run", ""))
+    assert "export GAIA_GAIACPP_PATH=" in check["run"]
+    script = (REPO_ROOT / "installer/core/real_engine_check.sh").read_text()
+    assert "flagship_agent gaiacpp" in script
+    assert "chat --list-tools" in script
 
 
 def test_the_rc_real_engine_check_installs_this_runs_flagship():

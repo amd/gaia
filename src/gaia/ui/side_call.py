@@ -13,6 +13,16 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any, Dict, Optional
 
+#: Engines whose chat templates take ``enable_thinking``, read off the loaded
+#: model, so a model GAIA doesn't know by name (a Loom build) still gets it.
+_THINKING_SWITCH_RECIPES = frozenset({"llamacpp", "loom"})
+
+
+def _template_has_switch(model_id: str, loaded_entry: Dict[str, Any]) -> bool:
+    """Whether a side call to the loaded *model_id* may send ``enable_thinking``."""
+    recipe = str(loaded_entry.get("recipe") or "").lower()
+    return recipe in _THINKING_SWITCH_RECIPES or model_id.upper().endswith("GGUF")
+
 
 def ask_resident_model(
     model_id: str,
@@ -54,10 +64,6 @@ def ask_resident_model(
     client.retry_policy = RetryPolicy(max_attempts=1)
     # A thinking model would spend a short budget reasoning and answer nothing.
     kwargs: Dict[str, Any] = dict(no_thinking_kwargs(model_id))
-    if local and not kwargs and model_id.upper().endswith("GGUF"):
-        # Gemma 4 registers no switch, yet reasons on a short prompt; llama.cpp
-        # ignores the field in a template that has no such switch.
-        kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
     budget = max_tokens + reasoning_headroom(model_id) if local else cloud_max_tokens
     # One lease over the residency check and the call, so the model can't be
     # swapped out between them; the call's own lease folds into it.
@@ -65,8 +71,16 @@ def ask_resident_model(
     with lease_wait_limit(timeout), lease:
         if local:
             loaded = client.health_check().get("all_models_loaded", [])
-            if not any(_model_ids_match(m.get("model_name"), model_id) for m in loaded):
+            entry = next(
+                (m for m in loaded if _model_ids_match(m.get("model_name"), model_id)),
+                None,
+            )
+            if entry is None:
                 return None
+            if not kwargs and _template_has_switch(model_id, entry):
+                # Gemma 4 registers no switch, yet reasons on a short prompt;
+                # these engines ignore the field in a template without one.
+                kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
             if client.slot_count(model_id) > SIDE_SLOT:
                 kwargs["id_slot"] = SIDE_SLOT
         return client.chat_completions(

@@ -1070,7 +1070,10 @@ async def _commit_grants_for_provider(
                 len(effective_scopes),
             )
         try:
-            grant_agent(provider_id, agent_id, effective_scopes)
+            # Off the loop: the save can wait on a program that has the file open.
+            await asyncio.to_thread(
+                grant_agent, provider_id, agent_id, effective_scopes
+            )
         except Exception as e:
             raise GrantAfterConnectError(
                 provider_id,

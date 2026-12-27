@@ -48,14 +48,16 @@ describe('pollSettled', () => {
         await jest.advanceTimersByTimeAsync(10_000);
         expect(check).toHaveBeenCalledTimes(1);
 
-        // Stopped while a check is out: its answer starts no other.
+        // Stopped while a check is out: its answer is ignored and starts no other.
         const late = slowCheck();
-        const stopLate = pollSettled(late.check, 2000, () => true, () => true);
+        const answered = jest.fn(() => true);
+        const stopLate = pollSettled(late.check, 2000, answered, () => true);
         await jest.advanceTimersByTimeAsync(2000);
         stopLate();
         late.answer('pending');
         await jest.advanceTimersByTimeAsync(10_000);
         expect(late.check).toHaveBeenCalledTimes(1);
+        expect(answered).not.toHaveBeenCalled();
     });
 });
 

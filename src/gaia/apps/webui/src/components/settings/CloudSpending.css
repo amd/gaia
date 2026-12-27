@@ -39,7 +39,7 @@
 .cloud-prices-legend {
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .cloud-prices-list.is-pickable {
@@ -72,11 +72,7 @@
 
 .cloud-prices-default {
     color: var(--accent);
-    font-weight: 500;
-}
-
-.model-row-meta.is-unknown-price {
-    color: var(--accent-yellow);
+    font-weight: var(--fw-text);
 }
 
 .spending-total {

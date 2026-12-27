@@ -17,7 +17,7 @@ import (
 const FlagshipAgentKey = "flagship_agent"
 
 const (
-	// FlagshipAgentPython is the Python agent, gaia-agent.
+	// FlagshipAgentPython is the legacy settings alias for gaiacpp.
 	FlagshipAgentPython = "gaiapy"
 	// FlagshipAgentNative is the native C++ agent, gaiacpp.
 	FlagshipAgentNative = "gaiacpp"
@@ -30,38 +30,21 @@ type FlagshipAgent struct {
 	Path   string
 }
 
-// Effective is the choice that runs: the saved one, else the default
-// (catalog.DefaultFlagshipChoice: gaiacpp on a PC a release builds it for).
+// Effective resolves an unset or legacy setting to the native default.
 func (f FlagshipAgent) Effective() string {
-	if f.Choice == "" {
+	if f.Choice == "" || f.Choice == FlagshipAgentPython {
 		return catalog.DefaultFlagshipChoice()
 	}
 	return f.Choice
 }
 
-// Program is the program name the effective choice runs, or "" when nothing
-// was chosen and the default is gaiapy: the catalog's own entry then runs, so a
-// missing gaia-agent reaches the readiness screen instead of failing the launch.
-func (f FlagshipAgent) Program() string {
-	return f.programWith(catalog.DefaultFlagshipChoice())
-}
-
-func (f FlagshipAgent) programWith(defaultChoice string) string {
-	if f.Choice == "" && defaultChoice != FlagshipAgentNative {
-		return ""
-	}
-	if f.Choice == "" {
-		return FlagshipAgentProgram(defaultChoice)
-	}
-	return FlagshipAgentProgram(f.Choice)
-}
+// Program maps both current and legacy settings to gaiacpp.
+func (f FlagshipAgent) Program() string { return FlagshipAgentProgram(f.Effective()) }
 
 // FlagshipAgentProgram maps a saved choice to the program catalog selects by.
 func FlagshipAgentProgram(choice string) string {
 	switch choice {
-	case FlagshipAgentPython:
-		return catalog.PythonAgentBinary
-	case FlagshipAgentNative:
+	case FlagshipAgentPython, FlagshipAgentNative:
 		return catalog.NativeAgentBinary
 	}
 	return ""

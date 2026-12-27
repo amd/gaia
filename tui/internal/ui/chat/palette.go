@@ -56,13 +56,13 @@ var paletteCommands = []paletteCommand{
 	{"/copy all", "Copy the whole conversation as markdown"},
 	{"/read-aloud", "Read the last reply aloud; again (or /read-aloud stop) stops it"},
 	{"/voice", "Pick the read-aloud voice and speed, or read every reply"},
-	{agentCommand, "See or switch the agent program: gaiacpp, or gaiapy"},
+	{agentCommand, "Show the GAIA engine"},
 	{featuresCommand, "Choose which parts of the agent run to save memory: Light, Balanced or Full"},
 	{retentionCommand, "Delete chats older than a number of days: /retention 30, /retention off"},
 	{"/agents", "List installed agents and switch this session to one"},
 	{developerCommand, "Developer settings: turn developer mode on or off, and see this launch's diagnostics"},
 	{"/image", "Choose the image model, size and steps; /image open shows the last image"},
-	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.25.1), or set auto-update"},
+	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.28.0), or set auto-update"},
 	{"/sessions", "Reopen a past session — ones waiting on you come first"},
 	{"/sessions all", "Every session, eval and scheduled runs included"},
 	{quitCommand, "Quit GAIA; /exit and Ctrl+C do the same"},
@@ -127,9 +127,8 @@ const agentPalettePrefix = agentCommand + " "
 // agentPaletteCommands is the agent-program picker's rows.
 func agentPaletteCommands() []paletteCommand {
 	return []paletteCommand{
-		{agentCommand, "Show both programs and which one is running"},
-		{agentPalettePrefix + "gaiacpp", catalog.HarnessLabel(catalog.NativeAgentBinary) + ": starts quickly, fewer tools"},
-		{agentPalettePrefix + "gaiapy", catalog.HarnessLabel(catalog.PythonAgentChoice) + ": every tool and feature, heavier"},
+		{agentCommand, "Show the GAIA engine"},
+		{agentPalettePrefix + "gaiacpp", catalog.HarnessLabel(catalog.NativeAgentBinary) + ": native engine"},
 	}
 }
 

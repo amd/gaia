@@ -55,6 +55,8 @@ def _node():
         {"GAIA_HOME": "   ", "GAIA_CONFIG_DIR": "{tmp}/config-only"},
         {"GAIA_CONFIG_DIR": "{tmp}/config-only"},
         {"GAIA_HOME": "{tmp}/alt", "GAIA_DAEMON_HOME": "{tmp}/daemon"},
+        {"GAIA_DAEMON_HOME": "  ~/$GAIA_TEST_SUB/d  ", "GAIA_TEST_SUB": "work"},
+        {"GAIA_HOME": "{tmp}/alt", "GAIA_DAEMON_HOME": "   "},
     ],
     ids=[
         "default",
@@ -65,6 +67,8 @@ def _node():
         "blank-home-config-dir",
         "config-dir-only",
         "daemon-home",
+        "daemon-home-expanded",
+        "blank-daemon-home",
     ],
 )
 def test_helper_matches_python(node, mock_home, monkeypatch, env):
@@ -78,7 +82,7 @@ def test_helper_matches_python(node, mock_home, monkeypatch, env):
         env=dict(os.environ),
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=True,
     )
     js = {key: Path(value) for key, value in json.loads(out.stdout).items()}

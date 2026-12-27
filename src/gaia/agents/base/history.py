@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from gaia.agents.base.turn_metrics import count_tokens
+from gaia.folder_note import without_folder_note
 from gaia.llm.context_choice import cloud_context_window
 from gaia.logger import get_logger
 
@@ -357,9 +358,13 @@ def clip_turn(turn: list[dict], budget: int) -> tuple[list[dict], list[tuple]]:
     return turn, clips
 
 
-def _left_out_stub(name: str, arguments: str, text: str) -> str:
+def _left_out_stub(
+    name: str, arguments: str, text: str, *, compact: bool = False
+) -> str:
     from gaia.agents.base.context_eviction import _arg_summary, _outcome_line
 
+    if compact:
+        return f"{_LEFT_OUT_PREFIX}{name}, {len(text)} chars.]"
     summary = _arg_summary(arguments)
     call = f"{name} {summary}" if summary else name
     return (
@@ -368,7 +373,9 @@ def _left_out_stub(name: str, arguments: str, text: str) -> str:
     )
 
 
-def _stub_tool_results(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _stub_tool_results(
+    turn: list[dict[str, Any]], *, compact: bool = False
+) -> list[dict[str, Any]]:
     """The turn with each long tool result replaced by a one-line stub.
 
     Call ids, the question, every assistant message, refusals and worker
@@ -386,7 +393,10 @@ def _stub_tool_results(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if isinstance(content, str) and len(content) > _STUB_MIN_CHARS:
             if message.get("role") == "tool" and not is_protected_result(message):
                 stub = _left_out_stub(
-                    message.get("name") or "tool", arguments.get(index, ""), content
+                    message.get("name") or "tool",
+                    arguments.get(index, ""),
+                    content,
+                    compact=compact,
                 )
                 message = {**message, "content": stub}
             elif message.get("role") == "user" and content.startswith(
@@ -395,7 +405,7 @@ def _stub_tool_results(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # A tool result as text_tool_history renders it.
                 name, _, text = content[len(_RECORDED_RESULT_PREFIX) :].partition("] ")
                 if not is_protected_result({"name": name, "content": text}):
-                    stub = _left_out_stub(name, "", text)
+                    stub = _left_out_stub(name, "", text, compact=compact)
                     message = {
                         **message,
                         "content": f"{_RECORDED_RESULT_PREFIX}{name}] {stub}",
@@ -409,6 +419,12 @@ def _shorten_turn(turn: list[dict[str, Any]], target: int) -> list[dict[str, Any
     stubbed = _stub_tool_results(turn)
     if _turn_cost(stubbed) <= target:
         return stubbed
+    # A clip marker alone can be longer than a short omission notice.
+    # Preserve the tool name and original size on very small windows.
+    if any(before is not after for before, after in zip(turn, stubbed)):
+        brief = _stub_tool_results(turn, compact=True)
+        if _turn_cost(brief) <= target:
+            return brief
     return clip_turn(stubbed, target)[0]
 
 
@@ -773,6 +789,7 @@ DOCUMENT_TOOLS = frozenset(
         "summarize_document",
         "dump_document",
         "read_file",
+        "file_read",
     }
 )
 
@@ -904,13 +921,13 @@ def user_text_of(content: str) -> str:
     """The user's own words in a message GAIA framed.
 
     Drops the note GAIA puts before a huge message, then the per-turn memory
-    block ``frame_user_message`` adds.
+    block ``frame_user_message`` adds, then the Agent UI's folder note.
     """
     if content.startswith(LONG_MESSAGE_NOTE_HEAD) and _LONG_MESSAGE_BREAK in content:
         content = content.partition(_LONG_MESSAGE_BREAK)[2]
     if content.startswith(MEMORY_CONTEXT_HEADER) and _FOOTER_BREAK in content:
-        return content.partition(_FOOTER_BREAK)[2]
-    return content
+        content = content.partition(_FOOTER_BREAK)[2]
+    return without_folder_note(content)
 
 
 def _turn_preview(turn: list[dict[str, Any]], limit: int = 60) -> str:

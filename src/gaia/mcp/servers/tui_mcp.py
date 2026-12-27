@@ -25,7 +25,6 @@ Usage:
 import argparse
 import json
 import logging
-import os
 import re
 import sys
 from pathlib import Path
@@ -34,8 +33,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 import requests
 
 from gaia.daemon.instance import pid_alive
+from gaia.home import tui_home
 from gaia.logger import get_logger
 from gaia.mcp.ports import TUI_MCP_PORT
+from gaia.this_pc import DIRECT
 
 if TYPE_CHECKING:  # import only for type checking; runtime import is lazy (#1750)
     from mcp.server import MCPServer
@@ -90,10 +91,6 @@ RESTART_HINT = f"Restart it with: {_START_CMD}"
 #: bearer token must never be sent anywhere else.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
-#: requests honours HTTP_PROXY/ALL_PROXY by default. Loopback must never be
-#: proxied — it would hand the bearer token and the screen text to the proxy.
-NO_PROXY: Dict[str, Any] = {"http": None, "https": None}
-
 MCP_DEFAULT_PORT = TUI_MCP_PORT  # 8765 is the MCP bridge, 8766 is agent_ui_mcp (cli.py)
 MCP_DEFAULT_HOST = "localhost"
 
@@ -111,11 +108,8 @@ class ControlHomeError(RuntimeError):
 
 def control_dir() -> Path:
     """Directory that contains ``control.json`` (``GAIA_TUI_HOME`` overrides)."""
-    override = os.environ.get(ENV_TUI_HOME)
-    if override:
-        return Path(override)
     try:
-        return Path.home() / ".gaia" / "tui"
+        return tui_home()
     except RuntimeError as e:
         raise ControlHomeError(
             f"Cannot locate your home directory ({e}), so the GAIA TUI control "
@@ -196,7 +190,7 @@ def _probe(info: Dict[str, Any], timeout: float) -> Tuple[Optional[dict], str]:
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {info['token']}"},
             timeout=timeout,
-            proxies=NO_PROXY,
+            proxies=DIRECT,
         )
     except requests.exceptions.RequestException:
         return None, "unreachable"
@@ -372,7 +366,7 @@ def _raw_request(
         url,
         headers={"Authorization": f"{AUTH_SCHEME} {info['token']}"},
         timeout=timeout,
-        proxies=NO_PROXY,
+        proxies=DIRECT,
         **kwargs,
     )
 

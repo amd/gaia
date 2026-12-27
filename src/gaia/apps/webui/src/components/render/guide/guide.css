@@ -18,7 +18,7 @@
 .render-guide__title {
     margin: 0;
     font-size: var(--fs-title);
-    font-weight: 500;
+    font-weight: var(--fw-title);
     line-height: 1.3;
 }
 
@@ -52,7 +52,7 @@
 .render-guide__servings-count {
     min-width: 82px;
     text-align: center;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     font-variant-numeric: tabular-nums;
 }
 
@@ -73,7 +73,7 @@
     border-radius: var(--radius-full);
     color: var(--text-secondary);
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     transition: background var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
 }
 
@@ -101,7 +101,7 @@
     background: var(--action-fill);
     color: var(--action-fill-text);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     box-shadow: var(--shadow-sm);
     transition: background var(--duration-fast) var(--ease), transform var(--duration-fast) var(--ease);
 }
@@ -133,7 +133,7 @@
 .render-guide__label {
     margin: 0 0 8px;
     font-size: var(--fs-body);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-guide__items {
@@ -165,7 +165,7 @@
 .render-guide__item:has(.render-guide__check)::before { content: none; }
 
 .render-guide__qty {
-    font-weight: 500;
+    font-weight: var(--fw-title);
     font-variant-numeric: tabular-nums;
 }
 
@@ -209,7 +209,7 @@
     background: var(--bg-tertiary);
     color: var(--text-secondary);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -258,7 +258,7 @@
 
 .render-guide__step-title {
     display: block;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-guide__notes {
@@ -272,28 +272,6 @@
     margin: 0;
     color: var(--text-secondary);
     white-space: pre-line;
-}
-
-.render-guide__tip {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 12px;
-    padding: 8px 8px 8px 12px;
-    border: 1px solid var(--accent-ring);
-    border-radius: var(--radius-md);
-    background: var(--accent-dim);
-    color: var(--text-primary);
-    font-size: var(--fs-label);
-}
-
-.render-guide__tip > svg {
-    flex: none;
-    color: var(--accent-solid);
-}
-
-.render-guide__tip > span {
-    flex: 1;
 }
 
 /* ── timer chip ──────────────────────────────────────────────────────── */
@@ -310,7 +288,7 @@
     background: var(--accent-fill);
     color: var(--accent-fill-text);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 1;
     transition: background var(--duration-fast) var(--ease);
 }
@@ -362,7 +340,7 @@
 .render-guided__guide-title {
     color: var(--text-code-dim);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-guided__items summary {
@@ -401,7 +379,7 @@
 .render-guided__step-title {
     margin: 0;
     font-size: 26px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     line-height: 1.25;
 }
 
@@ -467,7 +445,7 @@
     border: 1px solid var(--border-code);
     color: var(--text-code);
     font-size: var(--fs-body);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     transition: border-color var(--duration-fast) var(--ease);
 }
 

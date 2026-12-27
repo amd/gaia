@@ -3,10 +3,12 @@
 
 /** The live status line under a question reads in the chosen language. */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason, splitToolAction } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -14,9 +16,14 @@ const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'),
 describe('localizeContextReason', () => {
     const NATIVE = "Not available yet: gaiacpp doesn't report what fills its context.";
 
-    it('translates gaiacpp\u2019s reason into the agent\u2019s name, in English and Arabic', () => {
-        expect(localizeContextReason(tEn, NATIVE)).toBe("Not available yet: Fast and light doesn't report what fills its context.");
-        expect(stripIsolates(localizeContextReason(translator('ar'), NATIVE))).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.');
+    it('shows the legacy native reason as a per-turn measurement gap in English and Arabic', () => {
+        expect(localizeContextReason(tEn, NATIVE)).toBe("No context usage measurement was available for this turn.");
+        expect(stripIsolates(localizeContextReason(translator('ar'), NATIVE))).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
+    });
+
+    it('translates the per-turn reason from the current native sidecar', () => {
+        const reason = 'No context usage measurement was available for this turn.';
+        expect(stripIsolates(localizeContextReason(translator('ar'), reason))).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
     });
 
     it('shows a reason it does not know as the backend sent it', () => {
@@ -25,11 +32,14 @@ describe('localizeContextReason', () => {
     });
 });
 
-describe('gaiacpp\u2019s undo line', () => {
-    it('reads in the chosen language and names the agent that can undo', () => {
-        const sent = "Undo may not work for this turn: gaiacpp doesn't record file changes yet.";
-        expect(localizeLiveStatus(tEn, sent)).toBe("Undo isn't available on Fast and light: it doesn't record file changes yet. Full-featured does.");
-        expect(stripIsolates(localizeLiveStatus(translator('ar'), sent))).toContain('التراجع غير متاح مع «سريع وخفيف»');
+describe('localizeSpeedReason', () => {
+    it('translates why a turn has no speed, and shows any other reason as sent', () => {
+        const short = 'The reply was too short to time how fast it was written.';
+        expect(localizeSpeedReason(tEn, short)).toBe('The answer was too short to time how fast it was written.');
+        expect(stripIsolates(localizeSpeedReason(translator('ar'), short)!)).toContain('كانت الإجابة أقصر من أن تُقاس سرعة كتابتها.');
+        expect(localizeSpeedReason(tEn, 'Too few new tokens to give a reading speed; the rest came from the cache.')).toBe(tEn('ctx.tooFewTitle'));
+        expect(localizeSpeedReason(tEn, 'Something else.')).toBe('Something else.');
+        expect(localizeSpeedReason(tEn, undefined)).toBeUndefined();
     });
 });
 
@@ -37,18 +47,21 @@ describe('localizeLiveStatus', () => {
     it('leaves every known line unchanged in English', () => {
         for (const label of [
             'Reading your request',
-            'Reading the tool results',
-            'Reasoning',
-            'Reasoning — 1,234 words so far',
-            'Reasoning — 1 word so far',
+            'Going over what it found',
+            'Thinking it through',
+            'Thinking it through — 1,234 words so far',
+            'Thinking it through — 1 word so far',
             'Loading Gemma-4-E4B-it-GGUF into memory',
             'Downloading Gemma-4-E4B-it-GGUF',
             'Reconnecting to the model server…',
             'Connection lost. Reconnecting (attempt 2 of 3)…',
             'Waiting for GAIA to start this answer…',
             'The model server stopped. GAIA is restarting it…',
+            'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.',
             'Starting the model server…',
             'Reading page 4 of 12…',
+            'DuckDuckGo is limiting searches. Trying again in 45 s.',
+            'DuckDuckGo refuses quick searches. Searching in 12 s.',
             'Waiting for the GPU — 3rd in line',
             'Waiting for the GPU — 11th in line',
         ]) {
@@ -58,6 +71,19 @@ describe('localizeLiveStatus', () => {
 
     it('translates the reading line for Arabic', () => {
         expect(ar('Reading your request')).toBe('جارٍ قراءة طلبك (Reading your request)');
+    });
+
+    it('translates a wait for web search, in the words gaiacpp uses', () => {
+        const source = readFileSync(resolve(process.cwd(), '../../../../cpp/src/web_tools.cpp'), 'utf8');
+        expect(source).toContain('why + " in " + std::to_string(left) + " s."');
+        for (const why of ['DuckDuckGo is limiting searches. Trying again', 'DuckDuckGo refuses quick searches. Searching']) {
+            expect(source).toContain(`"${why}"`);
+            for (const lang of ['ar', 'de', 'es-419', 'pt-BR'] as const) {
+                const said = stripIsolates(localizeLiveStatus(translator(lang), `${why} in 45 s.`));
+                expect(said).toContain('45');
+                expect(said.startsWith(why)).toBe(false);
+            }
+        }
     });
 
     it('translates the model-server restart line for Arabic', () => {
@@ -72,8 +98,8 @@ describe('localizeLiveStatus', () => {
     });
 
     it('keeps counts, attempts and model names in the Arabic line', () => {
-        expect(ar('Reasoning — 1,234 words so far')).toContain('الكلمات حتى الآن: 1,234');
-        expect(ar('Reasoning — 1 word so far')).toContain('كلمة واحدة');
+        expect(ar('Thinking it through — 1,234 words so far')).toContain('الكلمات حتى الآن: 1,234');
+        expect(ar('Thinking it through — 1 word so far')).toContain('كلمة واحدة');
         expect(ar('Connection lost. Reconnecting (attempt 2 of 3)…')).toContain('المحاولة 2 من 3');
         expect(ar('Loading Gemma-4-E4B-it-GGUF into memory')).toContain('جارٍ تحميل Gemma-4-E4B-it-GGUF');
     });
@@ -176,5 +202,27 @@ describe('localizeLiveStatus', () => {
 
     it('recognises the lines the UI itself writes', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
+    });
+
+    it.each(['ar', 'de', 'es-419', 'pt-BR'])('translates document searches without a tool ID in %s', (locale) => {
+        const t = translator(locale);
+        expect(localizeNarration(t, 'Searching your documents')).toBe(t('tool.query_documents.active'));
+        const custom = 'Searching your documents for last week’s meeting';
+        expect(localizeNarration(t, custom)).toBe(custom);
+    });
+
+    it.each(['active', 'done'] as const)('splits the Arabic exact-text search label (%s) from its detail', (tense) => {
+        const t = translator('ar');
+        const label = t(`tool.search_indexed_chunks.${tense}`);
+        const detail = 'quarterly budget and forecast for the next fiscal year';
+        expect(splitToolAction(t, `${label}: ${detail}`)).toEqual([label, detail]);
+    });
+
+    it('localizes browser_wait_for_login narration with detail in Arabic', () => {
+        const line = 'Waiting for sign-in in browser: Sign in to GitHub';
+        expect(localizeNarration(tEn, line)).toBe(line);
+        const arabic = stripIsolates(localizeNarration(translator('ar'), line));
+        expect(arabic).toContain('بانتظار تسجيل الدخول في المتصفح');
+        expect(arabic).toContain('Sign in to GitHub');
     });
 });

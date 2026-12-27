@@ -350,7 +350,8 @@ def test_cpp_local_recipes_match_python():
     )
 
 
-def test_cpp_search_pacing_matches_python():
+def test_cpp_search_pacing_is_no_faster_than_python():
+    """DuckDuckGo limits gaiacpp's searches harder, so its pace is slower."""
     import re
     from pathlib import Path
 
@@ -358,24 +359,11 @@ def test_cpp_search_pacing_matches_python():
 
     rel = Path(__file__).resolve().parents[2] / "cpp/src/web_tools.cpp"
     text = rel.read_text(encoding="utf-8")
-    patterns = {
-        "interval_ms": r"std::chrono::milliseconds kSearchInterval\{(\d+)\};",
-        "burst": r"size_t kSearchBurst = (\d+);",
-        "window_s": r"std::chrono::seconds kSearchBurstWindow\{(\d+)\};",
-    }
-    cpp = {}
-    for name, pattern in patterns.items():
-        found = re.findall(pattern, text)
-        assert len(found) == 1, f"{rel}: {name} moved; update this pattern"
-        cpp[name] = int(found[0])
-    assert cpp == {
-        "interval_ms": round(_SEARCH_GATE.min_interval * 1000),
-        "burst": _SEARCH_GATE.burst,
-        "window_s": round(_SEARCH_GATE.window),
-    }, (
-        "cpp/src/web_tools.cpp search pacing differs from "
-        "gaia.web.client._SEARCH_GATE; change both together."
-    )
+    found = re.findall(r"std::chrono::milliseconds kSearchInterval\{(\d+)\};", text)
+    assert len(found) == 1, f"{rel}: the interval moved; update this pattern"
+    interval = int(found[0]) / 1000
+    assert interval >= _SEARCH_GATE.min_interval
+    assert interval >= _SEARCH_GATE.window / _SEARCH_GATE.burst
 
 
 def test_local_only_allows_loom_and_gufo():
@@ -467,3 +455,74 @@ def test_init_with_nothing_saved_chooses_vulkan(monkeypatch, config_file):
     assert cmd._ensure_llamacpp_backend() is True
     assert installed == ["llamacpp:vulkan"]
     assert config_mod.GaiaConfig.load().llamacpp_backend == "vulkan"
+
+
+# ── an experimental model: offered, tagged, never picked ───────────────────
+
+QWEN4_GGUF = lemonade_client.LARGE_DEFAULT_MODEL_NAME
+QWEN4_LOOM = lemonade_client.LOOM_DEFAULT_MODEL_NAME
+
+
+@pytest.fixture
+def with_qwen4(monkeypatch, lemonade):
+    """The fake Lemonade also lists both Qwen4 builds, downloaded."""
+    extra = [
+        {"id": QWEN4_GGUF, "recipe": "llamacpp", "labels": ["chat", "vision"]},
+        {"id": QWEN4_LOOM, "recipe": "loom", "labels": ["chat", "vision"]},
+    ]
+    for entry in extra:
+        entry.update(downloaded=True, size=38.0)
+    monkeypatch.setitem(globals(), "MODELS", MODELS + extra)
+    return lemonade
+
+
+def test_only_qwen4_on_loom_is_experimental():
+    from gaia.llm.backend_support import model_experimental
+
+    assert model_experimental(QWEN4_LOOM)
+    for model_id in (QWEN4_GGUF, DEFAULT_MODEL_NAME, LOOM, None, ""):
+        assert not model_experimental(model_id), model_id
+
+
+def test_setup_and_settings_tag_qwen4_on_loom_experimental(with_qwen4):
+    setup, settings = _setup_rows(), _settings_rows()
+    for rows in (setup, settings):
+        assert rows[QWEN4_LOOM]["experimental"] is True
+        # GAIA's evals cover it, so it is no untested-engine model.
+        assert rows[QWEN4_LOOM]["backend_untested"] is False
+        assert rows[QWEN4_GGUF]["experimental"] is False
+        assert rows[DEFAULT_MODEL_NAME]["experimental"] is False
+    assert setup[QWEN4_LOOM]["chat_choice"] is True
+    # Listed after every default that isn't experimental.
+    order = list(settings)
+    assert order.index(QWEN4_LOOM) > order.index(QWEN4_GGUF)
+    assert order.index(QWEN4_LOOM) > order.index(DEFAULT_MODEL_NAME)
+
+
+def test_the_model_server_panel_flags_a_loaded_experimental_model():
+    from gaia.llm.model_server_info import describe_loaded_model
+
+    loaded = describe_loaded_model({"model_name": QWEN4_LOOM, "recipe": "loom"}, {})
+    assert loaded["experimental"] is True
+    other = describe_loaded_model({"model_name": LOOM, "recipe": "loom"}, {})
+    assert other["experimental"] is False
+
+
+def test_tui_experimental_tag_matches_the_agent_ui():
+    import re
+    from pathlib import Path
+
+    en = (
+        Path(__file__).resolve().parents[2]
+        / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    ).read_text(encoding="utf-8")
+    go = (
+        Path(__file__).resolve().parents[2] / "tui/internal/lemonade/backends.go"
+    ).read_text(encoding="utf-8")
+    for key, const in (
+        ("setup.label.experimental", "ExperimentalTag"),
+        ("setup.label.experimentalWarning", "ExperimentalWarning"),
+    ):
+        ui_text = re.search(rf"'{re.escape(key)}': '([^']+)'", en).group(1)
+        go_text = re.search(rf'{const}\s*=\s*"([^"]+)"', go).group(1)
+        assert ui_text == go_text, key

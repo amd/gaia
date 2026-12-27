@@ -32,7 +32,10 @@ from gaia.llm.lemonade_client import (
     runs_on_npu,
 )
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
+from gaia.llm.model_origin import model_place
 from gaia.llm.model_server_info import entry_ctx_size
+from gaia.this_pc import direct_mounts
+from gaia.tls import client_ssl_context
 
 from .. import security, warmup
 from ..agent_loop import resolve_agent_mode
@@ -104,7 +107,9 @@ async def _pull_body(model_name: str) -> Dict[str, Any]:
     base_url = resolve_lemonade_base_url()
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0, verify=await client_ssl_context(), mounts=direct_mounts()
+        ) as client:
             resp = await client.get(
                 f"{base_url}/models", params={"show_all": "true"}, headers=headers
             )
@@ -348,7 +353,11 @@ async def _stream_lemonade_pull(
                 {**starting, "message": "Getting the NPU backend ready…"},
             )
             await asyncio.to_thread(_install_npu_backend, model_name)
-        async with httpx.AsyncClient(timeout=client_timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=client_timeout,
+            verify=await client_ssl_context(),
+            mounts=direct_mounts(),
+        ) as client:
             async with client.stream(
                 "POST", f"{base_url}/pull", json=payload, headers=headers
             ) as resp:
@@ -754,6 +763,8 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # bounds them all together.
     import httpx
 
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
     async def _probe_lemonade() -> None:
         # Failures of the supplementary probes below: transport, bad JSON, or
         # an unexpected payload shape.
@@ -763,7 +774,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             _restart_gaia_lemonade()
             raise httpx.ConnectError("GAIA's own model server is not running")
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0, verify=await client_ssl_context(), mounts=direct_mounts()
+        ) as client:
             base_url = resolve_lemonade_base_url()
             _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
 
@@ -901,8 +914,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                                         _target, m.get("size")
                                     )
                                     break
-                            # Model not found in catalog → treat as not downloaded
-                            if status.model_downloaded is None:
+                            # Not in the catalog → not downloaded, unless it may
+                            # be a cloud model whose provider is gone.
+                            if status.model_downloaded is None and model_place(_target):
                                 status.model_downloaded = False
                             _probe_ok("catalog")
                     except probe_errors as exc:
@@ -957,34 +971,27 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                         status, "stats", f"Could not read inference stats: {exc}"
                     )
 
-                # Fetch GPU/NPU/device info (short timeout — supplementary info)
+                # GPU/NPU/device info. Shared with chat turns: this poll must not
+                # queue requests of its own on a Lemonade slow to answer them.
                 try:
-                    sysinfo_resp = await client.get(
-                        f"{base_url}/system-info", timeout=3.0, headers=_auth
+                    hardware = await asyncio.to_thread(
+                        LemonadeClient(verbose=False).get_hardware_info, first_wait=3.0
                     )
-                    if sysinfo_resp.status_code == 200:
-                        devices = sysinfo_resp.json().get("devices", {})
-                        # Build detected_devices list for multi-device support
-                        # (#1220). CPU and GPU are always available — llamacpp
-                        # works on both via cpu/vulkan backends. NPU requires
-                        # explicit hardware detection.
-                        detected = ["cpu", "gpu"]
-                        status.gpu_name, status.gpu_vram_gb = gpu_display_info(devices)
-                        status.gpu_names = gpu_names(devices)
-                        for key, dev in devices.items():
-                            if "npu" in key.lower() and isinstance(dev, dict):
-                                if dev.get("available"):
-                                    detected.append("npu")
-                        status.detected_devices = detected
-                        _probe_ok("devices")
-                    else:
-                        _probe_failed(
-                            status,
-                            "devices",
-                            "Could not read device info: Lemonade returned "
-                            f"HTTP {sysinfo_resp.status_code}.",
-                        )
-                except probe_errors as exc:
+                    devices = hardware.get("devices", {})
+                    # Build detected_devices list for multi-device support
+                    # (#1220). CPU and GPU are always available — llamacpp
+                    # works on both via cpu/vulkan backends. NPU requires
+                    # explicit hardware detection.
+                    detected = ["cpu", "gpu"]
+                    status.gpu_name, status.gpu_vram_gb = gpu_display_info(devices)
+                    status.gpu_names = gpu_names(devices)
+                    for key, dev in devices.items():
+                        if "npu" in key.lower() and isinstance(dev, dict):
+                            if dev.get("available"):
+                                detected.append("npu")
+                    status.detected_devices = detected
+                    _probe_ok("devices")
+                except (*probe_errors, LemonadeClientError) as exc:
                     _probe_failed(
                         status, "devices", f"Could not read device info: {exc}"
                     )
@@ -1157,7 +1164,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
 
 @router.post("/api/system/warm-up", response_model=WarmUpStatus)
 async def request_warm_up(fresh: bool = False):
-    """Prime the prompt a new chat's first turn sends; returns the warm-up state.
+    """Load a new chat's local model and return the warm-up state.
 
     The UI calls it only with ``?fresh=true``. Debounced and single-flight, so
     a repeat call while one runs, or just after one finished, changes nothing.
@@ -1191,7 +1198,9 @@ async def _check_model_status(model_name: str) -> ModelStatus:
     try:
         base_url = resolve_lemonade_base_url()
         _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(
+            timeout=5.0, verify=await client_ssl_context(), mounts=direct_mounts()
+        ) as client:
             # Check catalog: is model known and downloaded?
             models_resp = await client.get(
                 f"{base_url}/models",
@@ -1294,11 +1303,12 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import ProgramBusyError, SidecarError
-    from gaia.harnesses import default_harness
+    from gaia.harnesses import canonical_harness, default_harness
     from gaia.ui.routers.agent_programs import running_program
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
+    choice = canonical_harness(choice)
     saved = GaiaConfig.load().flagship_agent
     # A terminal session may have moved the agent onto the other program.
     other_runs = running_program() not in (None, choice)
@@ -1674,6 +1684,94 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
     }
 
 
+def _apply_network_policy(db: ChatDatabase, policy: str) -> Dict[str, Any]:
+    """Keep the policy, its cleanup and the resulting pick together in one worker."""
+    from gaia.llm import local_only
+
+    from .providers import model_choice_lock
+
+    with model_choice_lock:
+        try:
+            result = local_only.apply_policy(policy)
+        except (ValueError, OSError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
+            notice = _pick_local_under_local_only(db)
+            if notice:
+                result["notices"].append(notice)
+                result["warnings"].append(notice["reason"])
+        return result
+
+
+def _set_custom_model(db: ChatDatabase, model: str, expected: Optional[str]) -> None:
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    from ..database import resolved_default_model
+    from .providers import (
+        PICKED_MODEL_SETTING,
+        ProviderError,
+        _active_view,
+        _save_pick,
+        clear_restore_notice,
+        custom_model_override,
+        model_after_clearing_custom,
+        model_choice_lock,
+        refuse_blocked_cloud_model,
+    )
+
+    with model_choice_lock:
+        if expected is not None and custom_model_override(db) != expected:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "status": "custom_model_changed",
+                    "message": "The custom model ID has changed. Nothing was cleared.",
+                },
+            )
+        value = model.strip() or None
+        clearing = value is None
+        if value:
+            refuse_blocked_cloud_model(value)
+            logger.info("Custom model override set: %s", value)
+        else:
+            # Back to the model chosen under Model, as the field says.
+            value = model_after_clearing_custom(db)
+        # last_model is what the flagship sidecar warms and the next start restores;
+        # a model saved here also moves the run mode, as a pick under Model does.
+        try:
+            # A manual clear can keep a cloud-only user's current model. A
+            # failed turn must not keep that ID through a pick or the default.
+            if expected is not None and (value or resolved_default_model()) == expected:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "status": "custom_model_needs_pick",
+                        "message": "Choose another model first. Clearing this ID would keep the same model.",
+                    },
+                )
+            if value:
+                _save_pick(value, _active_view(db)["model"])
+            else:
+                GaiaConfig.save_keys({"last_model": None, "last_provider": None})
+        except (GaiaConfigError, ProviderError) as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"The custom model was not saved: {e} Then save it again.",
+            ) from e
+        previous = (db.get_setting("custom_model") or "").strip() or None
+        changed = (value is None) != (previous is None) or (
+            value is not None and not _model_ids_match(value, previous)
+        )
+        if clearing and value:
+            db.set_setting(PICKED_MODEL_SETTING, value)
+        db.set_setting("custom_model", value)
+        if clearing:
+            logger.info("Custom model override cleared; running %s", value or "default")
+        clear_restore_notice()
+        if changed:
+            _load_newly_selected_model(db)
+
+
 @router.put("/api/settings", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
@@ -1689,6 +1787,8 @@ async def update_settings(
     Pydantic *can* distinguish an explicit ``null`` from an unset field
     via ``model_fields_set``; we don't lean on that distinction here so
     clients have a single, simple rule (omit to keep, ``""`` to clear).
+    A clear with ``expected_custom_model`` must be the only change. It returns
+    409 if the override changed or clearing it would keep the same failed ID.
 
     Setting ``agent_mode`` controls background behaviour:
     'manual' | 'goal_driven' (default). 'autonomous' is rejected until its
@@ -1696,48 +1796,9 @@ async def update_settings(
     'goal_driven'.
     """
     if request.custom_model is not None:
-        value = request.custom_model.strip() if request.custom_model else None
-        from gaia.config import GaiaConfig, GaiaConfigError
-
-        from .providers import (
-            PICKED_MODEL_SETTING,
-            ProviderError,
-            _active_view,
-            _save_pick,
-            clear_restore_notice,
-            model_after_clearing_custom,
-            refuse_blocked_cloud_model,
+        await run_in_threadpool(
+            _set_custom_model, db, request.custom_model, request.expected_custom_model
         )
-
-        if value:
-            refuse_blocked_cloud_model(value)
-            logger.info("Custom model override set: %s", value)
-        else:
-            # Back to the model chosen under Model, as the field says.
-            value = model_after_clearing_custom(db)
-            logger.info("Custom model override cleared; running %s", value or "default")
-            if value:
-                db.set_setting(PICKED_MODEL_SETTING, value)
-        # last_model is what the flagship sidecar warms and the next start restores;
-        # a model saved here also moves the run mode, as a pick under Model does.
-        try:
-            if value:
-                _save_pick(value, _active_view(db)["model"])
-            else:
-                GaiaConfig.save_keys({"last_model": None, "last_provider": None})
-        except (GaiaConfigError, ProviderError) as e:
-            raise HTTPException(
-                status_code=500,
-                detail=f"The custom model was not saved: {e} Then save it again.",
-            ) from e
-        previous = (db.get_setting("custom_model") or "").strip() or None
-        changed = (value is None) != (previous is None) or (
-            value is not None and not _model_ids_match(value, previous)
-        )
-        db.set_setting("custom_model", value)
-        clear_restore_notice()
-        if changed:
-            _load_newly_selected_model(db)
 
     if "agent_mode" in request.model_fields_set and request.agent_mode is not None:
         mode = request.agent_mode.strip()
@@ -1827,19 +1888,11 @@ async def update_settings(
         and request.network_policy is not None
     ):
         security.require_local_pc(http_request)
-        from gaia.llm import local_only
-
-        try:
-            result = local_only.apply_policy(request.network_policy)
-        except (ValueError, OSError) as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+        result = await run_in_threadpool(
+            _apply_network_policy, db, request.network_policy
+        )
         policy_warnings = result["warnings"]
         policy_notices = result["notices"]
-        if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
-            notice = _pick_local_under_local_only(db)
-            if notice:
-                policy_notices.append(notice)
-                policy_warnings.append(notice["reason"])
         logger.info("Network policy set: %s", result["policy"].value)
 
     from .providers import custom_model_override
@@ -2199,6 +2252,14 @@ async def work_in_progress(request: Request, db: ChatDatabase = Depends(get_db))
                 document_id=doc_id, filename=doc["filename"] if doc else None
             )
         )
+    # A folder still being added: quitting leaves the rest marked interrupted.
+    for job in request.app.state.index_jobs.running():
+        indexing.append(
+            RunningIndexJob(
+                document_id=f"folder-job:{job.id}",
+                filename=Path(job.folder).name or job.folder,
+            )
+        )
     return WorkInProgress(
         answers=answers,
         indexing=indexing,
@@ -2221,7 +2282,7 @@ async def unload_model_endpoint(body: UnloadModelRequest, request: Request):
 
     Only the named model: the embedder and any other loaded model stay. The
     next message loads it again. Refused with ``409`` while an answer is
-    running or a document is indexing in this app.
+    running or a document or folder is indexing in this app.
     """
     if run_manager.active_sessions():
         raise HTTPException(
@@ -2229,7 +2290,7 @@ async def unload_model_endpoint(body: UnloadModelRequest, request: Request):
             detail="An answer is still being written. Stop it or wait for it "
             "to finish, then free memory.",
         )
-    if _running_index_ids(request):
+    if _running_index_ids(request) or request.app.state.index_jobs.running():
         raise HTTPException(
             status_code=409,
             detail="A document is still being indexed. Wait for it to finish, "

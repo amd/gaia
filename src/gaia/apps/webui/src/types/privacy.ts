@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Privacy: how long chats are kept. */
+/** Settings › Safety and privacy: how long chats are kept. */
 
 /** `GET /api/settings/chat-retention`: chats older than `days` are deleted; 0 keeps everything. */
 export interface ChatRetention {

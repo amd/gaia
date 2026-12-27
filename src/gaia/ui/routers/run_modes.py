@@ -1,7 +1,10 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Run modes for the Agent UI: Local or Cloud, and each mode's chat model.
+"""Run modes for the Agent UI: Local, AMD LLM Gateway or Cloud, and each one's chat model.
+
+The gateway and Cloud (third-party providers) are both the ``cloud`` run mode
+on disk; the view splits them by the chat model's provider.
 
 The rules live in :mod:`gaia.run_modes`. Switching a mode goes through
 :func:`gaia.ui.routers.providers.select_model`, so the availability check, the
@@ -31,7 +34,11 @@ logger = get_logger(__name__)
 
 router = APIRouter(tags=["run-modes"])
 
-_NAMES = {run_modes.LOCAL: "Local", run_modes.CLOUD: "Cloud"}
+_NAMES = {
+    run_modes.LOCAL: "Local",
+    run_modes.GATEWAY: "AMD LLM Gateway",
+    run_modes.CLOUD: "Cloud",
+}
 
 
 def _config() -> GaiaConfig:
@@ -74,16 +81,28 @@ def _view(db: ChatDatabase) -> Dict[str, Any]:
     if active["config_error"]:
         raise HTTPException(status_code=500, detail=active["config_error"])
     config = _config()
-    mode = run_modes.mode_for(active["remote"])
+    doc = {
+        "run_profiles": config.run_profiles,
+        "remote_profiles": config.remote_profiles,
+    }
+    # A model GAIA can't place is in no mode, so none is shown as in use.
+    mode = (
+        run_modes.view_mode_for(active["model"], active["remote"])
+        if active["place"]
+        else None
+    )
     modes = []
     try:
-        for candidate in run_modes.MODES:
-            default = run_modes.default_chat(candidate)
+        for candidate in run_modes.VIEW_MODES:
+            default = run_modes.default_view_chat(candidate)
             chat = (
                 active["model"]
                 if candidate == mode
-                else run_modes.chat_for(config.run_profiles, candidate)
+                else run_modes.view_chat_for(doc, candidate)
             )
+            if candidate == run_modes.LOCAL and not providers.is_local_model(chat):
+                # Saved here by a version that took a lost cloud model for a local one.
+                chat = default
             modes.append(
                 {
                     "id": candidate,
@@ -114,21 +133,14 @@ def _view(db: ChatDatabase) -> Dict[str, Any]:
 
 def _mode(mode: str) -> str:
     try:
-        return run_modes.check_mode(mode)
+        return run_modes.check_view_mode(mode)
     except run_modes.RunModeError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 
 
 def _save_profile(mode: str, model: Optional[str]) -> None:
-    def _apply(doc: dict) -> None:
-        profiles = run_modes.with_chat(doc.get("run_profiles") or {}, mode, model)
-        if profiles:
-            doc["run_profiles"] = profiles
-        else:
-            doc.pop("run_profiles", None)
-
     try:
-        GaiaConfig.edit_doc(_apply)
+        GaiaConfig.edit_doc(lambda doc: run_modes.save_view_chat(doc, mode, model))
     except (GaiaConfigError, HybridConfigError) as e:
         raise HTTPException(
             status_code=500, detail=f"The {_NAMES[mode]} mode was not saved: {e}"
@@ -137,7 +149,7 @@ def _save_profile(mode: str, model: Optional[str]) -> None:
 
 @router.get("/api/run-modes")
 def get_run_modes(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
-    """Both modes, which one is in use, and what serves each capability."""
+    """Every mode, which one is in use, and what serves each capability."""
     return _view(db)
 
 
@@ -148,10 +160,16 @@ class SelectModeRequest(BaseModel):
 
 
 def _require_kind(mode: str, model: str) -> None:
-    """Refuse *model* as *mode*'s chat model when it runs in the other place."""
+    """Refuse *model* as *mode*'s chat model when it runs in another place."""
     cloud = _is_cloud(model)
-    if cloud != (mode == run_modes.CLOUD):
-        place, other = ("in the cloud", "Cloud") if cloud else ("on this PC", "Local")
+    belongs = run_modes.view_mode_for(model, cloud)
+    if belongs != mode:
+        place = {
+            run_modes.LOCAL: "on this PC",
+            run_modes.GATEWAY: "on the AMD LLM Gateway",
+            run_modes.CLOUD: "in the cloud",
+        }[belongs]
+        other = _NAMES[belongs]
         raise HTTPException(
             status_code=422,
             detail=f"{providers.display_name(model)} runs {place}, so it can't be "
@@ -172,10 +190,10 @@ def select_run_mode(
     if chat:
         _require_kind(target, chat)
     view = _view(db)
-    leaving = next(m for m in view["modes"] if m["active"])
+    leaving = next((m for m in view["modes"] if m["active"]), None)
     arriving = next(m for m in view["modes"] if m["id"] == target)
     model = _listed_id(chat or arriving["chat"]["model"])
-    if run_modes.same_model(leaving["chat"]["model"], model):
+    if leaving and run_modes.same_model(leaving["chat"]["model"], model):
         return view
     providers.select_model(providers.SelectModelRequest(model=model), db)
     return _view(db)

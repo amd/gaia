@@ -3,6 +3,7 @@
 
 #include "gaia/file_tools.h"
 
+#include "file_metadata.h"
 #include "path_utils.h"
 #include "settings.h"
 #include "sha256.h"
@@ -21,16 +22,23 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "gaia/secure_random.h"
+#include "gaia/utf8.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "utf8_encode.h"
 
 namespace fs = std::filesystem;
@@ -187,10 +195,12 @@ std::string maskedSecretReason(const std::string& path, const std::string& curre
            "and the new text, or ask the user to change them.";
 }
 
-/// Replace the file at `path` with `content` through a temporary file beside
-/// it, so a write that fails leaves the original intact. "" on success, else
-/// what went wrong.
 std::string writeInPlace(const fs::path& target, const std::string& path, const std::string& content) {
+    // The recorder rolls back failed proposals. Opening a file with truncation
+    // can destroy the original even when writing the replacement later fails.
+    if (FileChangeScope::current()) {
+        return "Cannot replace " + path + " atomically while recording undo. The file is unchanged.";
+    }
     std::ofstream out(target, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return "Cannot open file for writing: " + path;
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
@@ -273,6 +283,39 @@ std::string collapseWhitespace(const std::string& s) {
         out.push_back(c);
     }
     return out;
+}
+
+/// Diagnose changed runs of blank lines only. Never use this comparison to
+/// choose a replacement site. Require a unique starting line and otherwise
+/// identical text, including indentation, before suggesting line counts.
+std::string blankLineHint(const std::string& text, const std::string& needle) {
+    const size_t first = needle.find('\n');
+    if (!first || first == std::string::npos || needle.back() == '\n' || needle.size() > 4096 ||
+        text.size() > 1024 * 1024) return {};
+    const auto anchor = needle.substr(0, first + 1);
+    const auto start = text.find(anchor);
+    if (start == std::string::npos || text.find(anchor, start + 1) != std::string::npos) return {};
+
+    std::string hint;
+    size_t i = first, j = start + first, line = 1;
+    while (i < needle.size()) {
+        if (j == text.size() || needle[i] != text[j]) return {};
+        if (needle[i] != '\n') {
+            ++i;
+            ++j;
+            continue;
+        }
+        const auto a = i, b = j;
+        while (i < needle.size() && needle[i] == '\n') ++i;
+        while (j < text.size() && text[j] == '\n') ++j;
+        line += i - a;
+        if (i - a != j - b) {
+            if (hint.size() > 320) return {};
+            hint += " Before line " + std::to_string(line) + " of old_string use " +
+                    std::to_string(j - b) + (j - b == 1 ? " line break." : " consecutive line breaks.");
+        }
+    }
+    return hint;
 }
 
 /// A file in the same folder whose name is within two edits of the missing one, or "".
@@ -430,17 +473,21 @@ FileStateTracker::Divergence FileStateTracker::check(
     Divergence result;
 
     Impl& storage = impl();
-    std::lock_guard<std::mutex> lock(storage.mutex);
+    std::unique_lock<std::mutex> lock(storage.mutex);
     auto it = storage.records.find(trackerKey(path));
     if (it == storage.records.end()) return result;
+    const auto recordedHash = it->second.hash;
+    result.sizeAtRead = it->second.size;
+    lock.unlock();
 
     const std::string hashNow = hashContent(currentContents);
-    result.hashAtRead = shortHash(it->second.hash);
+    result.hashAtRead = shortHash(recordedHash);
     result.hashNow = shortHash(hashNow);
-    result.sizeAtRead = it->second.size;
     result.sizeNow = static_cast<std::uint64_t>(currentContents.size());
 
-    if (hashNow == it->second.hash) return result;
+    if (hashNow == recordedHash) return result;
+    auto* turn = FileChangeScope::current();
+    if (turn && turn->shellRewrote(path, recordedHash, hashNow)) return result;
 
     result.diverged = true;
     result.reason = "content hash at read " + result.hashAtRead +
@@ -486,6 +533,8 @@ FileStateTracker::Divergence FileStateTracker::checkFile(
     result.hashNow = shortHash(hashNow);
 
     if (hashNow == recordedHash) return result;
+    auto* turn = FileChangeScope::current();
+    if (turn && turn->shellRewrote(path, recordedHash, hashNow)) return result;
 
     result.diverged = true;
     result.reason = "content hash at read " + result.hashAtRead +
@@ -614,6 +663,66 @@ json excerptAround(const std::string& content, int centerLine) {
 
 } // namespace
 
+namespace {
+thread_local std::function<void()>* t_folderRelease = nullptr;
+}  // namespace
+
+static void saveNewFile(const std::string& path, const std::string& bytes, const std::string& tool) {
+    const bool download = tool == "download_file";
+    std::string leftover;
+    const auto error = recordedWrite(path, tool, bytes, [&]() -> std::string {
+        const auto target = fs::u8path(path);
+        if (target.has_parent_path()) fs::create_directories(target.parent_path());
+        const auto temp = target.parent_path() / ((download ? ".gaia-download-" : ".gaia-write-") + secureRandomHex(32));
+#ifdef _WIN32
+        auto* out = _wfopen(temp.c_str(), L"wbx");
+#else
+        auto* out = std::fopen(temp.c_str(), "wbx");
+#endif
+        if (!out) return (download ? "Cannot create a temporary download beside " : "Cannot create a temporary file beside ") + path;
+        const auto n = std::fwrite(bytes.data(), 1, bytes.size(), out);
+        const auto closed = std::fclose(out);
+        std::error_code ec;
+        if (n != bytes.size() || closed != 0) {
+            fs::remove(temp, ec);
+            return download ? "Cannot finish writing the download" : "Cannot finish writing " + path;
+        }
+        // A destination created while the transfer was running wins, including a dangling symlink.
+        fs::create_hard_link(temp, target, ec);
+        std::error_code cleanup;
+        fs::remove(temp, cleanup);
+        if (ec) return "Cannot publish " + path + ": " + ec.message();
+        if (cleanup) {
+            // The target exists now. Its undo record must survive a cleanup error.
+            leftover = temp.u8string();
+        }
+        return {};
+    });
+    if (!error.empty()) throw std::runtime_error(error);
+    if (!leftover.empty()) {
+        throw std::runtime_error(std::string(download ? "Download" : "File") +
+                                 " written but cannot remove temporary file: " + leftover);
+    }
+}
+
+void saveDownload(const std::string& path, const std::string& bytes) {
+    saveNewFile(path, bytes, "download_file");
+}
+
+WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
+    : release_(std::move(release)), previous_(t_folderRelease) {
+    t_folderRelease = &release_;
+}
+
+WorkingFolderHandoff::~WorkingFolderHandoff() { t_folderRelease = previous_; }
+
+void WorkingFolderHandoff::release() {
+    if (!t_folderRelease || !*t_folderRelease) return;
+    const std::function<void()> once = std::move(*t_folderRelease);
+    *t_folderRelease = nullptr;
+    once();
+}
+
 // ---------------------------------------------------------------------------
 // registerAll
 // ---------------------------------------------------------------------------
@@ -645,6 +754,8 @@ ToolInfo FileIOTools::fileRead() {
          "First line to read (1-based, inclusive). Omit to start from the beginning."},
         {"end_line", ToolParamType::INTEGER, /*required=*/false,
          "Last line to read (1-based, inclusive). Omit to read to the end."},
+        {"metadata", ToolParamType::BOOLEAN, false,
+         "Instead of a full read, return size, timestamps, type, text preview and available table, log, image or PDF details."},
     };
     info.callback = doFileRead;
     return info;
@@ -738,8 +849,7 @@ std::string decodeLegacyText(const std::string& raw) {
     return raw;
 }
 
-/// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
-static size_t repairLegacyBytes(std::string& text) {
+size_t repairLegacyBytes(std::string& text) {
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
@@ -936,7 +1046,12 @@ static std::string tableSummary(const std::vector<std::string>& names,
             add(line);
         }
     }
-    return out.size() == headerBytes ? "" : out;
+    if (out.size() == headerBytes) return "";
+    if (std::any_of(groups.begin(), groups.end(), [&](size_t g) { return cols[g].kind == Kind::Month; })) {
+        add("Dates above are grouped by month. For weekly results use the original dates and verify the "
+            "start weekday in code. Pandas periods name the last day: W-SUN starts Monday, W-MON starts Tuesday.");
+    }
+    return out;
 }
 
 json FileIOTools::doFileRead(const json& args) {
@@ -944,7 +1059,7 @@ json FileIOTools::doFileRead(const json& args) {
     static constexpr size_t kChunkBytes = 64 * 1024;
 
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -968,6 +1083,11 @@ json FileIOTools::doFileRead(const json& args) {
             return json{{"error", "Cannot open file: " + path + "." + whatTheFolderHolds(path)}};
         }
 
+        if (args.value("metadata", false)) {
+            if (args.contains("start_line") || args.contains("end_line"))
+                return json{{"error", "Use metadata without a line range"}};
+            return metadata::inspect(path, file);
+        }
         const int startLine = args.value("start_line", 0);
         const int endLine = args.value("end_line", 0);
 
@@ -983,6 +1103,18 @@ json FileIOTools::doFileRead(const json& args) {
         bool shownEndsWithCrlfBreak = false;
         LineBreaks breaks;
         std::uint64_t totalBytes = 0;
+        // A lone \r (old Mac files) ends a line too. A full read keeps it as the file's own byte, so
+        // file_edit matches what was shown; a line range shows its lines joined by '\n' like any other.
+        const bool ranged = startLine > 0 || endLine > 0;
+        bool crShown = false;      // the last byte added to content is a \r that may end a line
+        bool crIsSeparator = false;  // a full read's lone \r already separates the next line
+        auto endLoneCrLine = [&]() {
+            if (ranged && crShown) content.pop_back();
+            if (!ranged && crShown) crIsSeparator = true;
+            crShown = false;
+            lineOpen = false;
+            ++lineNumber;
+        };
 
         while (file.good()) {
             file.read(buffer.data(), static_cast<std::streamsize>(kChunkBytes));
@@ -996,6 +1128,7 @@ json FileIOTools::doFileRead(const json& args) {
             for (std::streamsize i = 0; i < got; ++i) {
                 const char c = buffer[static_cast<size_t>(i)];
                 const bool afterCr = breaks.previous == '\r';
+                if (afterCr && c != '\n') endLoneCrLine();
                 breaks.add(c);
                 lastByteWasNewline = (c == '\n');
 
@@ -1003,10 +1136,11 @@ json FileIOTools::doFileRead(const json& args) {
                     (startLine <= 0 || lineNumber >= startLine) &&
                     (endLine <= 0 || lineNumber <= endLine);
 
+                bool shownCr = false;
                 if (inRange && !truncated) {
                     if (!lineOpen) {
                         // Included lines are joined by '\n', no trailing one.
-                        if (emittedLines > 0) content.push_back('\n');
+                        if (emittedLines > 0 && !crIsSeparator) content.push_back('\n');
                         ++emittedLines;
                         lineOpen = true;
                         shownEndsWithCrlfBreak = false;
@@ -1015,11 +1149,14 @@ json FileIOTools::doFileRead(const json& args) {
                     if (c != '\n') {
                         if (content.size() < kMaxReadBytes) {
                             content.push_back(c);
+                            shownCr = c == '\r';
                         } else {
                             truncated = true;
                         }
                     }
                 }
+                crShown = shownCr;
+                crIsSeparator = false;
 
                 if (c == '\n') {
                     lineOpen = false;
@@ -1032,6 +1169,10 @@ json FileIOTools::doFileRead(const json& args) {
             return json{{"error", "Read failed part way through: " + path}};
         }
 
+        if (breaks.previous == '\r') {
+            endLoneCrLine();
+            lastByteWasNewline = true;
+        }
         // Trailing '\n' handling: "a\nb\n" is 2 lines, "a\nb" is also 2.
         int totalLines = lineNumber - 1;
         if (totalBytes > 0 && !lastByteWasNewline) ++totalLines;
@@ -1095,6 +1236,7 @@ json FileIOTools::doFileRead(const json& args) {
                                       "user it can't be read as text."},
                         {"path", path}};
         }
+        if (auto* turn = FileChangeScope::current()) turn->noteRead(path, hash);
         if (totalBytes == 0) {
             return json{{"content", ""},
                         {"lines", 0},
@@ -1168,14 +1310,47 @@ json FileIOTools::doFileRead(const json& args) {
         // Rows that are not data, and labels that differ only by case or spacing, are what a
         // small model's script totals wrongly.
         if ((ext == ".csv" || ext == ".tsv") && !truncated && startLine <= 0 && endLine <= 0) {
+            // Rows end at \r\n, \n or a lone \r (old Mac files); a line end inside a quoted cell stays in it.
             std::vector<std::string> rows;
-            {
-                std::istringstream in(content);
-                for (std::string line; std::getline(in, line);) {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    rows.push_back(line);
+            std::vector<size_t> rowLine;
+            auto splitRows = [&](bool honourQuotes) {
+                rows.clear();
+                rowLine.clear();
+                std::string row;
+                size_t line = 1, start = 1;
+                bool quoted = false;
+                for (size_t i = 0; i < content.size(); ++i) {
+                    const char c = content[i];
+                    if (honourQuotes && c == '"') {
+                        const bool cellStart = row.empty() || row.back() == ',' || row.back() == ';' || row.back() == '\t';
+                        if (!quoted && cellStart) quoted = true;
+                        else if (quoted && i + 1 < content.size() && content[i + 1] == '"') row.push_back(content[i++]);
+                        else if (quoted) quoted = false;
+                    }
+                    if (c != '\r' && c != '\n') {
+                        row.push_back(c);
+                        continue;
+                    }
+                    const size_t width = c == '\r' && i + 1 < content.size() && content[i + 1] == '\n' ? 2 : 1;
+                    ++line;
+                    if (quoted) {
+                        row.append(content, i, width);
+                    } else {
+                        rows.push_back(std::move(row));
+                        rowLine.push_back(start);
+                        row.clear();
+                        start = line;
+                    }
+                    i += width - 1;
                 }
-            }
+                if (!row.empty()) {
+                    rows.push_back(std::move(row));
+                    rowLine.push_back(start);
+                }
+                return !quoted;
+            };
+            // An unclosed quote would swallow every later row, so split as plain lines then.
+            if (!splitRows(true)) splitRows(false);
             auto blank = [](const std::string& r) {
                 return std::all_of(r.begin(), r.end(), [](unsigned char c) { return std::isspace(c) || c == ',' || c == ';'; });
             };
@@ -1213,7 +1388,7 @@ json FileIOTools::doFileRead(const json& args) {
                         if (i + 1 < rows.size()) ++blanks;
                         continue;
                     }
-                    const std::string line = std::to_string(i + 1);
+                    const std::string line = std::to_string(rowLine[i]);
                     if (rows[i] == header) {
                         found.push_back("line " + line + " repeats the header");
                         continue;
@@ -1271,8 +1446,8 @@ json FileIOTools::doFileRead(const json& args) {
                     note += std::string(note.empty() ? "" : " ") +
                             "The summary field was computed from every data row, with header repeats, blank lines "
                             "and totals rows left out and labels matched ignoring case and spacing. Take totals, "
-                            "counts, averages and shares from it. A label or month it doesn't list is not in the file: "
-                            "say it is absent instead of reporting 0 for it.";
+                            "counts, averages and shares from it. Some groupings may be omitted. Check the original "
+                            "rows before calling a label or month absent, and distinguish missing data from zero.";
                 }
                 if (!note.empty()) out["note"] = out.contains("note") ? out["note"].get<std::string>() + " " + note : note;
             }
@@ -1400,12 +1575,31 @@ std::string pathKey(const fs::path& p) {
     return key;
 }
 
+std::vector<std::string> searchPathFolders(const std::string& pathList) {
+    std::vector<std::string> folders;
+#ifdef _WIN32
+    for (std::string entry : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+        entry.erase(std::remove(entry.begin(), entry.end(), '"'), entry.end());
+        if (!entry.empty()) folders.push_back(entry);
+    }
+#else
+    for (size_t from = 0; from <= pathList.size();) {
+        const size_t end = (std::min)(pathList.find(kPathListSep, from), pathList.size());
+        folders.push_back(pathList.substr(from, end - from));
+        from = end + 1;
+    }
+#endif
+    return folders;
+}
+
+std::string programExtensions() { return getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"); }
+
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
     const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
     const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
     const std::string stem = target.stem().u8string();
-    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+    for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;
             if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
@@ -1500,7 +1694,11 @@ std::vector<std::string> lowerParts(const fs::path& p) {
     for (const auto& part : p) {
         const std::string s = part.u8string();
         if (s.empty() || s == "/" || s == "\\") continue;
+#ifdef _WIN32
+        parts.push_back(gaia::detail::lowerAscii(detail::windowsOpenedName(s)));
+#else
         parts.push_back(gaia::detail::lowerAscii(s));
+#endif
     }
     return parts;
 }
@@ -1533,7 +1731,18 @@ std::string guardedFolder(const fs::path& p) {
 }
 
 std::string writeBlockOf(const fs::path& p) {
+#ifdef _WIN32
+    // Judged by the file Windows would open, which a name can spell in more than one way.
+    for (const auto& part : p.relative_path()) {
+        const std::string s = part.u8string();
+        if (s.find(':') != std::string::npos && !(s.size() == 2 && s[1] == ':')) {
+            return "'" + s + "' names a stream inside a file, not a file";
+        }
+    }
+    const std::string name = gaia::detail::lowerAscii(detail::windowsOpenedName(p.filename().u8string()));
+#else
     const std::string name = gaia::detail::lowerAscii(p.filename().u8string());
+#endif
     if (startupFileNames().count(name)) {
         return "'" + p.filename().u8string() + "' runs on its own when a shell, a login or a git command starts";
     }
@@ -1594,11 +1803,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
     }
     const std::string pathList = getEnvVar("PATH");
     const std::string parent = pathKey(resolved.parent_path());
-    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
+    for (const auto& dir : searchPathFolders(pathList)) {
+        if (pathKey(fs::u8path(dir.empty() ? "." : dir)) == parent) return true;
     }
 #ifdef _WIN32
-    if (shadowsAProgram(resolved, pathList, getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"))) return true;
+    if (shadowsAProgram(resolved, pathList, programExtensions())) return true;
 #endif
     return false;
 }
@@ -1613,8 +1822,16 @@ fs::path homeFolder() {
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
+// GAIA's documents folder is where chats save by default, and sits in the hidden ~/.gaia: judged from there down.
 bool hiddenPart(const fs::path& p) {
-    for (const auto& part : p) {
+    fs::path judged = p;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome()}) {
+        bool same = false;
+        const std::string below =
+            home.empty() ? "" : partBelow(foldedKey(p), foldedKey(fs::u8path(home) / "documents"), same);
+        if (!below.empty()) judged = fs::u8path(below);
+    }
+    for (const auto& part : judged) {
         const std::string name = part.u8string();
         if (name.size() > 1 && name[0] == '.' && name != "..") return true;
     }
@@ -1628,12 +1845,43 @@ bool programFile(const fs::path& target) {
     return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
 }
 #endif
+
+// Whether the file itself needs its own question, whatever folder it is in.
+bool asksAlone(const fs::path& p) {
+#ifdef _WIN32
+    if (programFile(p)) return true;
+#endif
+    return hiddenPart(p) || landsWhereCodeRuns(p);
+}
 }  // namespace
+
+bool FileIOTools::sharesCard(const std::string& path) {
+    if (path.empty() || !protectedWriteReason(path).empty() || !credentialFileReason(path).empty()) return false;
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec || !target.has_filename() || fs::is_symlink(fs::symlink_status(target, ec))) return false;
+    const fs::path real = fs::weakly_canonical(target, ec);
+    return !ec && !asksAlone(target) && !asksAlone(real);
+}
+
+std::string FileIOTools::offerableFolder(const std::string& path) {
+    const std::string scope = changeScope(path);
+    if (scope.empty()) return "";
+    std::error_code ec;
+    const fs::path folder = fs::weakly_canonical(fs::u8path(scope.substr(0, scope.size() - 2)), ec);
+    if (ec) return "";
+    const std::string named = folder.u8string();
+    if (detail::isBroadFolder(folder) || !protectedFolderOf(named).empty() || !credentialFolderOf(named).empty() ||
+        !credentialFileReason(path).empty()) {
+        return "";
+    }
+    return folder.generic_u8string() + "/*";
+}
 
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path target = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
     if (ec || !target.has_filename()) return "";
     const fs::path parent = target.parent_path();
     if (parent.empty() || parent == parent.root_path()) return "";
@@ -1649,10 +1897,7 @@ std::string FileIOTools::changeScope(const std::string& path) {
         if (!home.empty() && pathKey(folder) == pathKey(home)) return "";
     }
     for (const fs::path& p : {target, realTarget}) {
-        if (hiddenPart(p) || landsWhereCodeRuns(p)) return "";
-#ifdef _WIN32
-        if (programFile(p)) return "";
-#endif
+        if (asksAlone(p)) return "";
     }
     // Writes go into the file in place, so another name for it would change too.
     std::error_code linkEc;
@@ -1713,34 +1958,122 @@ static std::string repeatedWorkingFolderReason(const std::string& path) {
     return "";
 }
 
+namespace {
+
+// Give the model feedback on the actual saved Python text, without starting
+// an interpreter or executing the file. Flag a module only if every bare
+// occurrence is an attribute lookup. Any possible binding (an import, an
+// alias, a parameter or an assignment) suppresses the hint. This deliberately
+// trades missed cases for fewer false alarms. It never changes the edit.
+void notePythonImports(json& result, const std::string& path, const std::string& text) {
+    if (text.size() > 256 * 1024 || path.size() < 3 || path.compare(path.size() - 3, 3, ".py") != 0) return;
+    static const std::set<std::string> modules{
+        "argparse", "collections", "csv", "datetime", "functools", "hashlib", "io", "itertools",
+        "json", "logging", "math", "os", "pathlib", "random", "re", "shutil", "subprocess", "sys",
+        "tempfile", "time", "typing", "unittest", "urllib", "uuid", "warnings", "zipfile"};
+    std::map<std::string, bool> lookups;
+    const auto identifier = [](unsigned char c) { return std::isalnum(c) || c == '_' || c >= 128; };
+    bool importLine = false;
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == '#') {
+            i = text.find('\n', i);
+        } else if (text[i] == '"' || text[i] == '\'') {
+            const char quote = text[i];
+            const size_t width = i + 2 < text.size() && text[i + 1] == quote && text[i + 2] == quote ? 3 : 1;
+            const std::string delimiter(width, quote);
+            i += width;
+            while (i < text.size() && text.compare(i, width, delimiter) != 0) i += text[i] == '\\' ? 2 : 1;
+            i += width;
+        } else if (identifier(text[i])) {
+            const size_t begin = i++;
+            while (i < text.size() && identifier(text[i])) ++i;
+            if (i - begin > 12 || (begin && text[begin - 1] == '.')) continue;
+            const auto name = text.substr(begin, i - begin);
+            if (name == "from" || name == "import") importLine = true;
+            if (!modules.count(name)) continue;
+            auto& onlyLookups = lookups.emplace(name, true).first->second;
+            if (importLine || i == text.size() || text[i] != '.') onlyLookups = false;
+        } else {
+            if (text[i] == '\n' || text[i] == ';') importLine = false;
+            ++i;
+        }
+    }
+    std::string missing;
+    for (const auto& [name, unbound] : lookups) {
+        if (unbound) missing += (missing.empty() ? "" : ", ") + name;
+    }
+    if (!missing.empty()) {
+        result["check_imports"] = missing;
+        result["note"] = "The saved file uses " + missing + " without an apparent import or definition. "
+                         "Check for a NameError now. Add missing imports with file_edit and test the changed path.";
+    }
+}
+
+} // namespace
+
 ToolInfo FileIOTools::fileWrite() {
+    return fileWrite({});
+}
+
+ToolInfo FileIOTools::fileWrite(std::function<bool()> createOnly) {
     ToolInfo info;
     info.name = "file_write";
     info.description =
-        "Write content to a file. Creates parent directories if they do not "
-        "exist. Overwrites the file if it already exists. Rejected if the file "
-        "changed on disk after the last file_read — re-read it first.";
+        "Write content to a file, creating parent directories. Replaces the file "
+        "unless append is true, which adds to its end so a long file can go in "
+        "parts. Rejected if the file changed since the last file_read: re-read it first.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
-        {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to write"},
-        {"content", ToolParamType::STRING, /*required=*/true,
-         "The text content to write to the file"},
+        {"path", ToolParamType::STRING, /*required=*/true, "Path of the file to write"},
+        {"content", ToolParamType::STRING, /*required=*/true, "The text to write"},
+        {"append", ToolParamType::BOOLEAN, /*required=*/false,
+         "Add to the end instead of replacing (default false)"},
+        {"new_line", ToolParamType::BOOLEAN, /*required=*/false,
+         "With append, to add a line: start it on a new line. Not for parts of one file"},
     };
-    info.callback = doFileWrite;
+    info.callback = [createOnly = std::move(createOnly)](const json& args) {
+        return doFileWrite(args, createOnly && createOnly());
+    };
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
     info.draftTarget = [](const json& written) {
-        const std::string path = written.value("path", "");
+        const std::string path = paths::expandUser(written.value("path", ""));
         return path.empty() ? path : absoluteResultPath(path);
     };
     return info;
 }
 
-json FileIOTools::doFileWrite(const json& args) {
+std::string FileIOTools::breakBeforeAppend(const std::string& existing, const std::string& content) {
+    if (existing.empty() || content.empty()) return "";
+    const char last = existing.back();
+    if (last == '\n' || last == '\r' || content.front() == '\n' || content.front() == '\r') return "";
+    return lineBreaksOf(existing).crlfFile() ? "\r\n" : "\n";
+}
+
+FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, const std::string& content,
+                                                      bool newLine) {
+    AppendLanding landing;
+    const std::string expanded = paths::expandUser(path);
+    std::error_code ec;
+    if (expanded.empty() || !fs::is_regular_file(fs::u8path(expanded), ec) || ec) return landing;
+    std::string existing;
+    if (!readWholeFile(expanded, existing) || existing.empty()) return landing;
+    landing.fileHasText = true;
+    std::string body = existing;
+    if (!body.empty() && body.back() == '\n') body.pop_back();
+    if (!body.empty() && body.back() == '\r') body.pop_back();
+    const size_t cut = body.find_last_of('\n');
+    landing.lastLine = cut == std::string::npos ? body : body.substr(cut + 1);
+    const bool endsInBreak = existing.back() == '\n' || existing.back() == '\r';
+    const bool startsWithBreak = !content.empty() && (content.front() == '\n' || content.front() == '\r');
+    landing.newLine = endsInBreak || startsWithBreak || (newLine && !breakBeforeAppend(existing, content).empty());
+    return landing;
+}
+
+json FileIOTools::doFileWrite(const json& args, bool createOnly) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1749,6 +2082,7 @@ json FileIOTools::doFileWrite(const json& args) {
             return json{{"error", "content is required and must be a string"}};
         }
         const std::string& given = args["content"].get_ref<const std::string&>();
+        const bool append = args.value("append", false);
 
         const std::string notAFile = notAFileReason(path);
         if (!notAFile.empty()) return json{{"error", notAFile}};
@@ -1765,11 +2099,12 @@ json FileIOTools::doFileWrite(const json& args) {
         bool keepCrlf = false;
         std::error_code existsEc;
         if (fs::exists(fs::u8path(path), existsEc) && !existsEc) {
+            if (createOnly) return json{{"error", "Not written. The file already exists: " + path}};
             const auto divergence = tracker.checkFile(path);
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
             }
-            if (given.find("[redacted]") != std::string::npos) {
+            if (!append && given.find("[redacted]") != std::string::npos) {
                 std::string current;
                 if (!readWholeFile(path, current)) {
                     return json{{"error", "Cannot read " + path +
@@ -1787,41 +2122,56 @@ json FileIOTools::doFileWrite(const json& args) {
                 }
                 keepCrlf = existing.crlfFile();
             }
-        } else if (tracker.hasRecord(path)) {
-            // Read, then deleted, now written again. There is no content to
-            // clobber so this is allowed — but someone removed that file on
-            // purpose, so say the write brought it back rather than let it
-            // look like an ordinary create.
-            recreated = true;
-            tracker.forget(path);
-        }
-
-        // Create parent directories if needed
-        const fs::path filePath = fs::u8path(path);
-        if (filePath.has_parent_path()) {
-            std::error_code ec;
-            fs::create_directories(filePath.parent_path(), ec);
-            if (ec) {
-                return json{{"error", "Failed to create parent directories: " + ec.message()}};
+        } else if (!existsEc) {
+            // A prior shell write may have an Undo entry but no file-tool record.
+            if (auto* turn = FileChangeScope::current()) turn->noteRead(path, "");
+            if (tracker.hasRecord(path)) {
+                // Report that the write brought back a file the user removed.
+                recreated = true;
+                tracker.forget(path);
             }
         }
 
+        const fs::path filePath = fs::u8path(path);
         const std::string converted = keepCrlf ? lfToCrlf(given) : std::string();
         const std::string& content = keepCrlf ? converted : given;
 
-        const std::string writeError = replaceFileContents(path, content);
-        if (!writeError.empty()) return json{{"error", writeError}};
+        std::string whole;
+        std::error_code readEc;
+        if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
+            return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
+        }
+        const bool newLine = append && args.value("new_line", false);
+        const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
+        whole += lineBreak;
+        whole += content;
+        if (createOnly) {
+            saveNewFile(path, whole, "file_write");
+        } else {
+            const auto writeError = recordedWrite(path, "file_write", whole, [&] {
+                if (filePath.has_parent_path()) {
+                    std::error_code ec;
+                    fs::create_directories(filePath.parent_path(), ec);
+                    if (ec) return "Failed to create parent directories: " + ec.message();
+                }
+                return replaceFileContents(path, whole);
+            });
+            if (!writeError.empty()) return json{{"error", writeError}};
+        }
 
-        tracker.recordWrite(path, content);
+        tracker.recordWrite(path, whole);
 
         json result{
             {"success", true},
             {"path", absoluteResultPath(path)},
-            {"bytes_written", static_cast<int>(content.size())},
-            {"content_hash", shortHash(FileStateTracker::hashContent(content))},
+            {"bytes_written", static_cast<int>(lineBreak.size() + content.size())},
+            {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };
+        if (append) result["file_bytes"] = static_cast<int>(whole.size());
+        if (!lineBreak.empty()) result["line_break_added"] = true;
         if (keepCrlf) result["line_endings"] = "crlf";
         if (recreated) result["recreated"] = true;
+        notePythonImports(result, path, whole);
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_write failed: ") + e.what()}};
@@ -1858,7 +2208,7 @@ ToolInfo FileIOTools::fileEdit() {
 
 json FileIOTools::doFileEdit(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1935,9 +2285,24 @@ json FileIOTools::doFileEdit(const json& args) {
             std::string hint;
             if (collapseWhitespace(content).find(collapseWhitespace(oldLf)) !=
                 std::string::npos) {
-                hint = " A whitespace-insensitive match does exist, so the "
-                       "indentation, tabs-vs-spaces, or line endings in "
-                       "old_string differ from the file.";
+                const auto blanks = blankLineHint(shown, oldLf);
+                hint = " A whitespace-insensitive match does exist.";
+                if (!blanks.empty()) {
+                    hint += " Only the blank line counts differ." + blanks;
+                } else {
+                    hint += " Check indentation, tabs, spaces and line endings in old_string.";
+                }
+                hint += " Use a smaller unique edit instead of replacing the whole file.";
+            }
+            // A second layer of JSON escaping can turn a whole source
+            // file into one line. Diagnose it, but never unescape edits:
+            // literal backslashes may be significant in either argument.
+            if (oldLf.find("\\n") != std::string::npos && oldLf.find('\n') == std::string::npos) {
+                const auto decoded = json::parse("\"" + oldLf + "\"", nullptr, false);
+                if (decoded.is_string() && shown.find(decoded.get_ref<const std::string&>()) != std::string::npos) {
+                    hint = " old_string is double-escaped. Use actual line breaks and quotes in both strings. "
+                           "Retry with just the smallest unique lines that need changing.";
+                }
             }
             json result = json{
                 {"error", "old_string not found in file: " + path +
@@ -1990,7 +2355,8 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
-        const std::string writeError = replaceFileContents(path, content);
+        const auto writeError =
+            recordedWrite(path, "file_edit", content, [&] { return replaceFileContents(path, content); });
         if (!writeError.empty()) return json{{"error", writeError}};
 
         tracker.recordWrite(path, content);
@@ -2002,6 +2368,7 @@ json FileIOTools::doFileEdit(const json& args) {
             {"content_hash", shortHash(FileStateTracker::hashContent(content))},
         };
         if (crlfFile) result["line_endings"] = "crlf";
+        notePythonImports(result, path, content);
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_edit failed: ") + e.what()}};
@@ -2012,7 +2379,7 @@ json FileIOTools::doFileEdit(const json& args) {
 // fileSearch
 // ---------------------------------------------------------------------------
 
-ToolInfo FileIOTools::fileSearch() {
+ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
@@ -2020,25 +2387,75 @@ ToolInfo FileIOTools::fileSearch() {
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore, "
-        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents).";
+        ".git/info/exclude, and the .git directory are skipped. Use recent_days for the latest files "
+        "or content_pattern for a literal substring. The search ignores case only if it finds no exact match.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
          "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h')"},
+         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
+         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
         {"path", ToolParamType::STRING, /*required=*/false,
          "Root directory to search in (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
          "Substring to search for within matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
+        {"recent_days", ToolParamType::INTEGER, false,
+         "Return files modified in the last 1-36500 days, newest first, with size and age. "
+         "Use pattern '*' for all files. Cannot combine with content_pattern. Limit 200 results."},
     };
-    info.callback = doFileSearch;
+    info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
 }
 
-json FileIOTools::doFileSearch(const json& args) {
+FileSearchScope fileSearchScope(const std::string& path, std::string pattern) {
+    FileSearchScope scope;
+#ifdef _WIN32
+    // On Windows `\` separates folders; the glob escape it would be elsewhere has no use here.
+    std::replace(pattern.begin(), pattern.end(), '\\', '/');
+#endif
+    scope.absolutePattern = !pattern.empty() && fs::u8path(pattern).is_absolute();
+    if (!scope.absolutePattern) {
+        scope.target = paths::expandUser(path);
+        scope.pattern = pattern;
+        return scope;
+    }
+    // The folders before the first wildcard are the root; the rest is matched under it.
+    std::string dir;
+    std::string rest;
+    bool wild = false;
+    for (const fs::path& part : fs::u8path(pattern)) {
+        const std::string piece = part.generic_u8string();
+        if (piece.empty()) continue;
+        if (piece == "/") {
+            if (dir.empty() || dir.back() != '/') dir += '/';
+            continue;
+        }
+        wild = wild || piece.find_first_of("*?[") != std::string::npos;
+        std::string& side = wild ? rest : dir;
+        if (!side.empty() && side.back() != '/') side += '/';
+        side += piece;
+    }
+    if (!wild) {
+        std::error_code dirEc;
+        if (fs::is_directory(fs::u8path(dir), dirEc)) {
+            scope.target = dir;
+            scope.error = "pattern " + pattern +
+                          " names a folder. Pass it as path and a pattern such as * to list what is in it.";
+            return scope;
+        }
+        scope.target = dir;
+        scope.singleFile = true;
+        return scope;
+    }
+    scope.target = dir;
+    scope.pattern = rest;
+    return scope;
+}
+
+json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeLimit) {
+    const auto deadline = std::chrono::steady_clock::now() + timeLimit;
     try {
         static constexpr size_t kMaxPatternBytes = 512;
 
@@ -2057,10 +2474,180 @@ json FileIOTools::doFileSearch(const json& args) {
                              "pass content_pattern for a substring search."}};
         }
 
-        std::string searchPath = args.value("path", ".");
+        const FileSearchScope scope = fileSearchScope(args.value("path", "."), pattern);
+        if (!scope.error.empty()) return json{{"error", scope.error}};
+        if (isUndoStore(scope.target)) {
+            return json{{"error", scope.target + " holds GAIA's own copies for undo, which are never searched."}};
+        }
+        const bool absolutePattern = scope.absolutePattern;
+        const std::string searchPath = scope.singleFile ? std::string() : scope.target;
+        pattern = scope.pattern;
         std::string contentPattern = args.value("content_pattern", "");
+        const bool recent = args.contains("recent_days");
+        if (recent) {
+            const auto& days = args.at("recent_days");
+            if (!days.is_number_integer() || days < 1 || days > 36500)
+                return json{{"error", "recent_days must be an integer between 1 and 36500."}};
+            if (!contentPattern.empty())
+                return json{{"error", "Choose recent_days or content_pattern. One counts files, the other counts lines."}};
+            if (args.contains("max_results")) {
+                const auto& count = args.at("max_results");
+                if (!count.is_number_integer() || count < 1 || count > 200)
+                    return json{{"error", "Recent searches require max_results between 1 and 200."}};
+            }
+        }
+        // Keep only the newest N throughout the walk. Equal timestamps sort by path.
+        const auto now = fs::file_time_type::clock::now();
+        const auto cutoff = now - std::chrono::hours(24 * args.value("recent_days", 0));
+        using RecentKey = std::pair<fs::file_time_type, std::string>;
+        const auto newest = [](const RecentKey& a, const RecentKey& b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        };
+        std::map<RecentKey, std::uintmax_t, decltype(newest)> latest(newest);
+        int statSkipped = 0;
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
+
+        json matches = json::array();
+        int total = 0;
+        // Lines that differ from content_pattern only in upper and lower case: the answer when none is exact.
+        json otherCase = json::array();
+        int otherCaseTotal = 0;
+        const std::string foldedPattern = utf8CaseFold(contentPattern);
+        int ignoredSkipped = 0;
+        int unreadableFolders = 0;
+        int unreadableFiles = 0;
+        int credentialSkipped = 0;
+        int tooLargeSkipped = 0;
+        bool stopped = false;
+        bool outOfTime = false;
+        const auto ended = [&] {
+            if (!stopped && !outOfTime) {
+                stopped = CommandCancelScope::requested();
+                outOfTime = !stopped && std::chrono::steady_clock::now() >= deadline;
+            }
+            return stopped || outOfTime;
+        };
+        // getline reads a file with no line breaks into one string.
+        constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
+
+        // Whether file_read refuses `file`. A walk visits a folder's files together, so its folder is checked once.
+        fs::path checkedFolder;
+        bool folderHoldsCredentials = false;
+        const auto holdsCredentials = [&](const fs::path& file, const std::string& filename) {
+            if (isCredentialFileName(filename)) return true;
+            std::error_code linkEc;
+            if (fs::is_symlink(file, linkEc) || linkEc) return !credentialFileReason(file.u8string()).empty();
+            if (file.parent_path() != checkedFolder) {
+                checkedFolder = file.parent_path();
+                folderHoldsCredentials = !credentialFolderOf(checkedFolder.u8string()).empty();
+            }
+            return folderHoldsCredentials;
+        };
+
+        // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
+        const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
+            if (recent) {
+                std::error_code ec;
+                const auto modified = fs::last_write_time(file, ec);
+                if (ec) { ++statSkipped; return; }
+                if (modified < cutoff || modified > now) return;
+                const auto bytes = fs::file_size(file, ec);
+                if (ec) { ++statSkipped; return; }
+                ++total;
+                latest.emplace(RecentKey{modified, shown}, bytes);
+                if (latest.size() > static_cast<size_t>(maxResults)) latest.erase(std::prev(latest.end()));
+                return;
+            }
+            if (contentPattern.empty()) {
+                ++total;
+                if (static_cast<int>(matches.size()) < maxResults) matches.push_back(json{{"path", shown}});
+                return;
+            }
+            // A match line would hand over what file_read refuses to show.
+            if (holdsCredentials(file, filename)) {
+                ++credentialSkipped;
+                return;
+            }
+            std::error_code sizeEc;
+            const auto bytes = fs::file_size(file, sizeEc);
+            if (sizeEc) { ++statSkipped; return; }
+            if (bytes > kMaxSearchedFileBytes) {
+                ++tooLargeSkipped;
+                return;
+            }
+            std::ifstream in(file);
+            if (!in.is_open()) { ++unreadableFiles; return; }
+            std::string line;
+            int lineNum = 0;
+            while (std::getline(in, line)) {
+                ++lineNum;
+                if (lineNum % 4096 == 0 && ended()) break;
+                const bool exact = line.find(contentPattern) != std::string::npos;
+                if (!exact && (total > 0 || utf8CaseFold(line).find(foldedPattern) == std::string::npos)) continue;
+                json& found = exact ? matches : otherCase;
+                ++(exact ? total : otherCaseTotal);
+                if (static_cast<int>(found.size()) < maxResults) {
+                    const std::string context = line.size() > 200 ? utf8Clip(line, 200) + "..." : line;
+                    found.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
+                }
+            }
+            if (in.bad() || (in.fail() && !in.eof())) ++unreadableFiles;
+        };
+        const auto finish = [&](const fs::path& searched) {
+            for (const auto& [key, bytes] : latest) {
+                using Seconds = std::chrono::seconds;
+                const auto age = std::chrono::duration_cast<Seconds>(now.time_since_epoch()) -
+                                 std::chrono::duration_cast<Seconds>(key.first.time_since_epoch());
+                matches.push_back({{"path", key.second}, {"size_bytes", bytes}, {"age_seconds", age.count()}});
+            }
+            const bool looser = total == 0 && otherCaseTotal > 0;
+            json result{
+                {"matches", looser ? otherCase : matches},
+                {"searched", searched.generic_u8string()},
+                {"total", looser ? otherCaseTotal : total},
+                {"ignored_skipped", ignoredSkipped},
+            };
+            if (looser) result["other_case"] = "No exact match in the lines searched. These matches differ only in case.";
+            if (statSkipped > 0) result["metadata_unavailable"] = statSkipped;
+            if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
+            if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+            if (unreadableFolders > 0) result["unreadable_folders"] = unreadableFolders;
+            if (unreadableFiles > 0) result["unreadable_files"] = unreadableFiles;
+            if (unreadableFolders > 0 || unreadableFiles > 0 || statSkipped > 0) {
+                result["incomplete"] = true;
+                result["note"] = "Some files or folders could not be checked. There may be more matches.";
+            }
+            if (stopped) {
+                result["incomplete"] = true;
+                result["note"] = "The search was stopped before it finished, so there may be more matches.";
+            } else if (outOfTime) {
+                result["incomplete"] = true;
+                result["note"] =
+                    "The search reached its " +
+                    std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeLimit).count()) +
+                    "-second time limit before every folder was read, so there may be more matches. "
+                    "Search a smaller folder with path.";
+            }
+            return result;
+        };
+
+        // A full path to one file is that file: no walk of the folder it sits in.
+        if (scope.singleFile) {
+            const fs::path file = fs::u8path(scope.target);
+            std::error_code fileEc;
+            if (fs::is_regular_file(file, fileEc)) {
+                consider(file, file.filename().u8string(), file.generic_u8string());
+            } else if (fileEc && fileEc != std::errc::no_such_file_or_directory &&
+                       fileEc != std::errc::not_a_directory) {
+                return json{{"error", "Cannot check " + scope.target + ": " + fileEc.message()}};
+            }
+            json result = finish(file);
+            if (total == 0 && contentPattern.empty() && !result.contains("incomplete")) {
+                result["note"] = (recent ? "No recent match at " : "No file at ") + scope.target + ".";
+            }
+            return result;
+        }
 
         const fs::path searchDir = fs::u8path(searchPath);
         if (!fs::exists(searchDir)) {
@@ -2071,13 +2658,25 @@ json FileIOTools::doFileSearch(const json& args) {
             return json{{"error", "Search path is not a directory: " + searchPath}};
         }
 
+        // The walk never reads the working folder, so another chat may move it once it starts.
+        std::error_code absEc;
+        const fs::path walkDir = fs::absolute(searchDir, absEc);
+        if (absEc) {
+            return json{{"error", "Cannot resolve search path " + searchPath + ": " + absEc.message()}};
+        }
+        // Matches are shown as the path was written: "src/a.cpp" for a search of "src".
+        const auto shownPath = [&](const fs::path& entry) {
+            if (searchDir.is_absolute()) return entry.generic_u8string();
+            return (searchDir / entry.lexically_relative(walkDir)).generic_u8string();
+        };
+
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
-        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(searchPath);
+        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
-        const fs::path root = fs::canonical(searchDir, rootEc);
+        const fs::path root = fs::canonical(walkDir, rootEc);
         if (rootEc) {
             return json{{"error", "Cannot resolve search path " + searchPath + ": " + rootEc.message()}};
         }
@@ -2090,72 +2689,112 @@ json FileIOTools::doFileSearch(const json& args) {
             return !fromRoot.empty() && *fromRoot.begin() != fs::path("..");
         };
 
-        // A pattern with a separator addresses a path; otherwise a file name.
-        const bool pathPattern = pattern.find('/') != std::string::npos;
+        // A pattern with a separator, or one that began as a full path, addresses a path; otherwise a file name.
+        const bool pathPattern = absolutePattern || pattern.find('/') != std::string::npos;
         const GlobOptions globOpts{/*pathMode=*/pathPattern,
                                    /*caseInsensitive=*/false};
 
-        json matches = json::array();
-        int total = 0;
-        int ignoredSkipped = 0;
-        int credentialSkipped = 0;
-        int tooLargeSkipped = 0;
-        // getline reads a file with no line breaks into one string.
-        constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
-
+        WorkingFolderHandoff::release();
+        struct Folder {
+            fs::directory_iterator entries;
+            fs::path visited;
+        };
         std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
-             it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (ec) {
-                ec.clear();
-                continue;
-            }
-
-            const fs::path& entryPath = it->path();
-            const std::string filename = entryPath.filename().u8string();
-
-            if (it->is_directory(ec) && !ec) {
-                // A folder link is never walked, even one that stays inside: it can loop back on itself.
-                const fs::file_status linkStatus = it->symlink_status(ec);
-                bool folderLink = ec || fs::is_symlink(linkStatus);
+        fs::directory_iterator first(walkDir, ec), end;
+        if (ec) return json{{"error", "Cannot list " + walkDir.generic_u8string() + ": " + ec.message()}};
+        std::vector<Folder> folders{{first, {}}};
+        const auto enterFolder = [&](const fs::directory_entry& dir) {
+            // Junctions, like symlinks, can loop back even when their target stays inside.
+            std::error_code statusEc;
+            const auto status = dir.symlink_status(statusEc);
+            if (fs::is_symlink(status)) return false;
 #ifdef _MSC_VER
-                folderLink = folderLink || linkStatus.type() == fs::file_type::junction;
+            if (status.type() == fs::file_type::junction) return false;
 #endif
-                ec.clear();
-                if (folderLink || !resolvesInsideRoot(entryPath)) {
-                    it.disable_recursion_pending();
-                    continue;
-                }
-                // .git is never interesting and is huge; it is pruned always
-                // and is not counted as an ignore-rule skip, or the counter
-                // would be non-zero on every repository and say nothing.
-                if (filename == ".git") {
-                    it.disable_recursion_pending();
-                    continue;
-                }
-                if (ignore.isIgnored(entryPath.u8string(), /*isDirectory=*/true)) {
-                    it.disable_recursion_pending();
-                    ++ignoredSkipped;
-                    continue;
-                }
-                ignore.addFile((entryPath / ".gitignore").u8string());
+            const fs::path& path = dir.path();
+            if (statusEc || !resolvesInsideRoot(path)) {
+                ++unreadableFolders;
+                return false;
+            }
+            if (path.filename() == ".git" || (path.filename() == "snapshots" && isUndoStore(path.u8string())))
+                return false;
+            if (ignore.isIgnored(path.u8string(), /*isDirectory=*/true)) {
+                ++ignoredSkipped;
+                return false;
+            }
+            fs::directory_iterator entries(path, statusEc);
+            if (statusEc) {
+                ++unreadableFolders;
+                return false;
+            }
+            ignore.addFile((path / ".gitignore").u8string());
+            folders.push_back({entries, {}});
+            return true;
+        };
+
+        // Start down the branch to home only through entries the ordinary walk can enter.
+        // Compare spellings without probing home or changing the paths used for access checks.
+        const auto orderPath = [](const fs::path& path) {
+#ifdef _WIN32
+            return fs::u8path(detail::lowerAscii(path.u8string()));
+#else
+            return path;
+#endif
+        };
+        const auto home = orderPath(homeFolder().lexically_normal());
+        const auto route = home.lexically_relative(orderPath(walkDir.lexically_normal()));
+        if (home.is_absolute() && !route.empty() && *route.begin() != ".." && route != ".") {
+            fs::path parent = walkDir;
+            for (const auto& part : route) {
+                fs::directory_iterator child(parent, ec);
+                while (!ec && child != end && orderPath(child->path().filename()) != part && !ended())
+                    child.increment(ec);
+                if (ec || child == end || ended() || !child->is_directory(ec)) break;
+                parent = child->path();
+                folders.back().visited = parent;
+                if (!enterFolder(*child)) break;
+            }
+        }
+
+        while (!folders.empty()) {
+            auto& folder = folders.back();
+            if (folder.entries == end) {
+                folders.pop_back();
                 continue;
             }
-            ec.clear();
-
-            if (!it->is_regular_file(ec)) continue;
-            if (ec) { ec.clear(); continue; }
+            if (ended()) break;
+            const auto entry = *folder.entries;
+            folder.entries.increment(ec);
+            if (ec) ++unreadableFolders;
+            const fs::path& entryPath = entry.path();
+            if (entryPath == folder.visited) continue;
+            const bool directory = entry.is_directory(ec);
+            if (ec) {
+                // A dangling link has no file to search.
+                std::error_code linkEc;
+                if (ec != std::errc::no_such_file_or_directory || !entry.is_symlink(linkEc)) ++statSkipped;
+                continue;
+            }
+            if (directory) {
+                enterFolder(entry);
+                continue;
+            }
+            if (!entry.is_regular_file(ec)) {
+                if (ec) ++statSkipped;
+                continue;
+            }
 
             // A file's own folder was checked on the way in, so only a link can lead out.
-            const bool fileLink = it->is_symlink(ec) || ec;
-            ec.clear();
-            if (fileLink && !resolvesInsideRoot(entryPath)) continue;
+            const bool fileLink = entry.is_symlink(ec);
+            if (ec) { ++statSkipped; continue; }
+            if (fileLink && (!resolvesInsideRoot(entryPath) || isUndoStore(entryPath.u8string()))) continue;
 
             if (ignore.isIgnored(entryPath.u8string(), /*isDirectory=*/false)) {
                 ++ignoredSkipped;
                 continue;
             }
 
+            const std::string filename = entryPath.filename().u8string();
             bool nameMatches;
             if (pathPattern) {
                 std::error_code relEc;
@@ -2168,60 +2807,10 @@ json FileIOTools::doFileSearch(const json& args) {
             }
             if (!nameMatches) continue;
 
-            // If content_pattern is specified, search within file
-            if (!contentPattern.empty()) {
-                // A match line would hand over what file_read refuses to show.
-                if (isCredentialFileName(filename)) {
-                    ++credentialSkipped;
-                    continue;
-                }
-                std::error_code sizeEc;
-                if (fs::file_size(entryPath, sizeEc) > kMaxSearchedFileBytes && !sizeEc) {
-                    ++tooLargeSkipped;
-                    continue;
-                }
-                std::ifstream file(entryPath);
-                if (!file.is_open()) continue;
-
-                std::string line;
-                int lineNum = 0;
-                while (std::getline(file, line)) {
-                    ++lineNum;
-                    if (line.find(contentPattern) != std::string::npos) {
-                        ++total;
-                        if (static_cast<int>(matches.size()) < maxResults) {
-                            json match;
-                            match["path"] = entryPath.generic_u8string();
-                            match["line"] = lineNum;
-                            // Trim context to reasonable length
-                            std::string context = line;
-                            if (context.size() > 200) {
-                                context = context.substr(0, 200) + "...";
-                            }
-                            match["context"] = context;
-                            matches.push_back(std::move(match));
-                        }
-                    }
-                }
-            } else {
-                // Name match only
-                ++total;
-                if (static_cast<int>(matches.size()) < maxResults) {
-                    json match;
-                    match["path"] = entryPath.generic_u8string();
-                    matches.push_back(std::move(match));
-                }
-            }
+            consider(entryPath, filename, shownPath(entryPath));
         }
 
-        json result{
-            {"matches", matches},
-            {"total", total},
-            {"ignored_skipped", ignoredSkipped},
-        };
-        if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
-        if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
-        return result;
+        return finish(walkDir);
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};
     }

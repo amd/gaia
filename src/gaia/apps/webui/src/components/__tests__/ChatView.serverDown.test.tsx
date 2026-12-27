@@ -112,7 +112,7 @@ describe('ChatView model server down', () => {
             callbacks!.onDone({ type: 'done', content: 'Rate limited.', message_id: 8, failed: true } as StreamEvent);
         });
         await waitFor(() => expect(useChatStore.getState().isStreaming).toBe(false));
+        expect(await screen.findAllByText('Something went wrong')).toHaveLength(1);
         expect(document.querySelector('.server-down-notice')).toBeNull();
-        expect(screen.getAllByText('Something went wrong')).toHaveLength(1);
     });
 });

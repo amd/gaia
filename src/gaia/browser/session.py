@@ -13,8 +13,8 @@ Windows.
 So the split is **key in the keyring, ciphertext on disk**:
 
     keyring:  gaia.connections / browser-session-key   (32-byte AES key)
-    disk:     ~/.gaia/browser/sessions/<sha256(origin)>.enc   0600, AES-GCM
-              ~/.gaia/browser/sessions/<sha256(origin)>.json  0600, metadata
+    disk:     <gaia_home>/browser/sessions/<sha256(origin)>.enc   0600, AES-GCM
+              <gaia_home>/browser/sessions/<sha256(origin)>.json  0600, metadata
 
 The metadata file holds no secrets, so what is stored can be listed without
 decrypting anything (:func:`listing`).
@@ -33,7 +33,9 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from gaia.browser.errors import SessionStoreError
+from gaia.home import carried_over, gaia_home, older_copy
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 logger = get_logger(__name__)
 
@@ -52,12 +54,12 @@ _HOSTNAME_RE = re.compile(
 
 
 def _sessions_path() -> Path:
-    """``~/.gaia/browser/sessions``, without creating it."""
-    return Path.home() / ".gaia" / "browser" / "sessions"
+    """``<gaia_home>/browser/sessions``, without creating it."""
+    return gaia_home() / "browser" / "sessions"
 
 
 def sessions_dir() -> Path:
-    """``~/.gaia/browser/sessions``, created 0700 on first use."""
+    """``<gaia_home>/browser/sessions``, created 0700 on first use."""
     d = _sessions_path()
     d.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
@@ -164,7 +166,7 @@ def _write_private(path: Path, data: bytes) -> None:
             fh.write(data)
         if os.name != "nt":
             os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -204,7 +206,7 @@ def save(url: str, storage_state: Dict[str, Any]) -> str:
 def load(url: str) -> Optional[Dict[str, Any]]:
     """Return the stored session for ``url``'s origin, or ``None``."""
     origin = origin_of(url)
-    path = sessions_dir() / f"{_slug(origin)}.enc"
+    path = carried_over(sessions_dir() / f"{_slug(origin)}.enc")
     if not path.exists():
         return None
 
@@ -229,10 +231,39 @@ def load(url: str) -> Optional[Dict[str, Any]]:
     return json.loads(plaintext.decode("utf-8"))
 
 
+def merge_states(
+    live: Dict[str, Any], saved: Dict[str, Any], url: str
+) -> Dict[str, Any]:
+    """``live``, the open browser's state, with ``url``'s ``saved`` sign-in added.
+
+    Where both hold the same cookie or storage, the saved one wins on ``url``'s
+    own site and the live one everywhere else, so no other site is signed out.
+    """
+    host = urlparse(origin_of(url)).hostname or ""
+
+    def own(domain: str) -> bool:
+        domain = domain.lstrip(".").lower()
+        return host == domain or host.endswith("." + domain)
+
+    cookies = {_cookie_key(c): c for c in saved.get("cookies") or []}
+    origins = {o["origin"]: o for o in saved.get("origins") or []}
+    for c in live.get("cookies") or []:
+        if _cookie_key(c) not in cookies or not own(c["domain"]):
+            cookies[_cookie_key(c)] = c
+    for o in live.get("origins") or []:
+        if o["origin"] not in origins or not own(urlparse(o["origin"]).hostname or ""):
+            origins[o["origin"]] = o
+    return {"cookies": list(cookies.values()), "origins": list(origins.values())}
+
+
+def _cookie_key(cookie: Dict[str, Any]) -> tuple:
+    return tuple(cookie.get(k) for k in ("name", "domain", "path", "partitionKey"))
+
+
 def has_saved(url: str) -> bool:
     """Whether a sign-in is saved for ``url``'s origin. Decrypts and creates nothing."""
     origin = origin_of(url)
-    return (_sessions_path() / f"{_slug(origin)}.enc").is_file()
+    return carried_over(_sessions_path() / f"{_slug(origin)}.enc").is_file()
 
 
 def forget(url: str) -> bool:
@@ -242,10 +273,11 @@ def forget(url: str) -> bool:
     d = sessions_dir()
     removed = False
     for suffix in (".enc", ".json"):
-        p = d / f"{slug}{suffix}"
-        if p.exists():
-            p.unlink()
-            removed = True
+        # The older copy goes too, or the site would be signed in again.
+        for p in {d / f"{slug}{suffix}", older_copy(d / f"{slug}{suffix}")}:
+            if p.exists():
+                p.unlink()
+                removed = True
     if removed:
         logger.info("Removed browser session for %s", origin)
     return removed
@@ -254,7 +286,10 @@ def forget(url: str) -> bool:
 def listing() -> List[Dict[str, Any]]:
     """Metadata for every stored session. Decrypts nothing."""
     out: List[Dict[str, Any]] = []
-    for meta_path in sorted(sessions_dir().glob("*.json")):
+    d = sessions_dir()
+    names = {p.name for folder in (d, older_copy(d)) for p in folder.glob("*.json")}
+    for name in sorted(names):
+        meta_path = carried_over(d / name)
         try:
             out.append(json.loads(meta_path.read_text(encoding="utf-8")))
         except (OSError, ValueError) as e:

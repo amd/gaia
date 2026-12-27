@@ -20,12 +20,14 @@ import {
     placeDevices,
     rateScale,
     rateUnit,
+    activeModelKinds,
 } from '../ResourceMonitor';
 import { RETRY_MS } from '../../hooks/useResourceUsage';
 import { tEn } from '../../i18n/useT';
 import { tileVisible, useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import { LIVE_FRESH_MS, liveRate, useLiveSpeedStore } from '../../stores/liveSpeedStore';
 import type { ChatPerformance, Message, ResourceUsage, TurnPerformance } from '../../types';
+import STRIP_CSS from '../ResourceMonitor.css?raw';
 
 const GIB = 1024 ** 3;
 
@@ -207,6 +209,21 @@ describe('ResourceMonitor', () => {
             expect(el.tagName).toBe('BDI');
             expect(el).toHaveAttribute('dir', 'ltr');
         }
+    });
+
+    it('sets every reading in even-width digits inside a fixed-width column, so tiles never shift', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await stripReady();
+        for (const el of document.querySelectorAll('.resource-value, .resource-detail')) {
+            expect(el.parentElement).toHaveClass('resource-reading');
+            expect(el.closest('.resource-text')).not.toBeNull();
+            expect(el.closest('li')!.className).toMatch(/\bkind-\w+/);
+        }
+        const rule = (selector: string) => STRIP_CSS.match(new RegExp(`(^|\\n)${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`))?.[2] ?? '';
+        expect(rule('.resource-reading')).toMatch(/font-variant-numeric:\s*tabular-nums/);
+        // "↑ 99.9 ↓ 99.9 Mbps" needs ~9.9em; the visual suite measures the real fit.
+        const networkMin = Number(rule('.kind-network .resource-text').match(/min-width:\s*([\d.]+)em/)?.[1]);
+        expect(networkMin).toBeGreaterThanOrEqual(10.5);
     });
 
     it('numbers several GPUs from 0, like Task Manager', async () => {
@@ -409,7 +426,7 @@ describe('closing and choosing stats', () => {
         expect(reading(tile('Temp'))).toBe('Temp 147 °F');
     });
 
-    it('shows hardware that becomes busy, and the one-time explanation with it', async () => {
+    it('shows hardware that becomes busy, with no banner explaining it', async () => {
         window.localStorage.clear();
         useResourceMonitorStore.getState().reload();
         useResourceMonitorStore.setState({ visible: true, chosen: true });
@@ -419,11 +436,7 @@ describe('closing and choosing stats', () => {
         await waitFor(() => expect(document.querySelector('.kind-gpu')).not.toBeNull());
         expect(document.querySelector('.kind-cpu')).toBeNull();
         expect(document.querySelector('.kind-npu')).toBeNull();
-        const hint = screen.getByRole('status');
-        expect(hint).toHaveTextContent("Live stats appear here when there's activity.");
-        fireEvent.click(within(hint).getByRole('button', { name: 'Got it' }));
-        expect(screen.queryByText(/Live stats appear here/)).toBeNull();
-        expect(useResourceMonitorStore.getState().hintSeen).toBe(true);
+        expect(document.querySelector('.resource-hidden-note')).toBeNull();
     });
 });
 
@@ -486,6 +499,32 @@ describe('model stats', () => {
         // The model's name as the app shows it elsewhere; with no model list loaded, its short id.
         expect(tiles[0].tip[0]).toBe('How fast Qwen3.6-35B-A3B-GGUF writes. The graph is this chat\'s last answers.');
         expect(tiles[2].tip).toContain('75% of the last prompt was reused from cache, so only the rest was read.');
+    });
+
+    it('keeps the last measured speeds when an answer was too short to time', () => {
+        const short = perf({
+            generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null,
+            unknown: {
+                generation_tokens_per_second: 'The reply was too short to time how fast it was written.',
+                prefill_tokens_per_second: 'Too few new tokens to give a reading speed; the rest came from the cache.',
+            },
+        });
+        const stats = modelStats([turn(1, perf()), turn(2, short), turn(3, short)]);
+        const tiles = buildModelTiles(tEn, stats);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed 48.6 tok/s', 'First word 1.4 s', 'Reading 812 tok/s']);
+        const why = 'This is the speed of an earlier answer.';
+        expect(tiles[0].tip).toEqual(expect.arrayContaining(['The answer was too short to time how fast it was written.', why]));
+        expect(tiles[2].tip).toEqual(expect.arrayContaining([tEn('ctx.tooFewTitle'), why]));
+        expect(buildModelTiles(tEn, modelStats([turn(1, perf())])).flatMap((t) => t.tip)).not.toContain(why);
+    });
+
+    it('shows a dash, never another model\'s speed, when no answer could be timed', () => {
+        const short = perf({ model: 'Gemma', generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null });
+        const stats = modelStats([turn(1, perf()), turn(2, short)]);
+        const tiles = buildModelTiles(tEn, stats);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed – tok/s', 'First word 1.4 s', 'Reading – tok/s']);
+        expect(tiles[0].tip).toContain('The last answer couldn\'t be timed.');
+        expect(activeModelKinds(stats)).toEqual(['speed', 'first', 'reading']);
     });
 
     it('marks a reading speed measured from GAIA’s first-word time as approximate', () => {

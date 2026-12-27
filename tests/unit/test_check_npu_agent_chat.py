@@ -166,6 +166,57 @@ def test_unsupported_backend_names_lemonades_reason():
     assert "Ryzen AI NPU" in problem and "No NPU detected" in problem
 
 
+# ── The untested NPU models GAIA offers ─────────────────────────────────
+
+QWEN4_NPU = "qwen4-35b-a3b-FLM"
+
+
+def catalog(**changes):
+    entry = {
+        "id": QWEN4_NPU,
+        "recipe": "flm",
+        "labels": ["vision", "reasoning", "tool-calling", "chat"],
+        **changes,
+    }
+    return {"data": [{"id": "gemma4-it-e4b-FLM", "recipe": "flm"}, entry]}
+
+
+def test_the_check_covers_qwen4_on_the_npu():
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS
+
+    assert QWEN4_NPU in NPU_OPTIONAL_CHAT_MODELS
+
+
+def test_a_lemonade_that_lists_the_optional_npu_model_passes():
+    assert npu.optional_npu_catalog_problems(catalog()) == []
+
+
+def test_a_lemonade_that_dropped_the_optional_npu_model_fails():
+    problem = npu.optional_npu_catalog_problems(catalog(id="qwen4-renamed-FLM"))[0]
+    assert QWEN4_NPU in problem and "NPU_OPTIONAL_CHAT_MODELS" in problem
+
+
+def test_the_optional_npu_model_on_another_engine_fails():
+    problems = npu.optional_npu_catalog_problems(catalog(recipe="llamacpp"))
+    assert "not 'flm'" in problems[0]
+
+
+def test_the_optional_npu_model_without_tool_calling_fails():
+    problems = npu.optional_npu_catalog_problems(catalog(labels=["chat", "vision"]))
+    assert "tool-calling" in problems[0]
+
+
+@pytest.mark.parametrize("support,bad", [("untested", False), ("verified", True)])
+def test_the_agent_ui_must_show_the_optional_npu_model_as_untested(support, bad):
+    rows = {"models": [{"id": QWEN4_NPU, "support": support}]}
+    assert bool(npu.optional_npu_offer_problems(rows)) is bad
+
+
+def test_a_pc_the_agent_ui_offers_no_optional_npu_model_passes():
+    rows = {"models": [{"id": "gemma4-it-e4b-FLM", "support": "verified"}]}
+    assert npu.optional_npu_offer_problems(rows) == []
+
+
 # ── The Linux driver ────────────────────────────────────────────────────
 
 
@@ -534,6 +585,7 @@ def _a_good_turn_over_fake_services(monkeypatch, home, logs):
     )
     monkeypatch.setattr(npu, "_get_json", lambda url, headers=None: {"owner": "gaia"})
     monkeypatch.setattr(npu, "npu_load_problems", lambda health, model: [])
+    monkeypatch.setattr(npu, "optional_npu_catalog_problems", lambda models: [])
     monkeypatch.setattr(npu, "sidecar_logs", lambda gaia_home: [gaia_home / "gaia.log"])
     monkeypatch.setattr(npu.subprocess, "Popen", lambda *args, **kwargs: object())
     monkeypatch.setattr(npu, "_stop", lambda proc: [])

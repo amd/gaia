@@ -12,13 +12,17 @@ In order, it
    ``/dev/accel`` node, naming what the machine needs;
 2. runs ``gaia init --profile npu`` from that empty home, which installs
    GAIA's own Lemonade, its NPU backend, the model and the GAIA agent binary;
-3. fails unless that Lemonade says its NPU backend is installed;
+3. fails unless that Lemonade says its NPU backend is installed, and lists
+   each untested NPU model GAIA offers (``NPU_OPTIONAL_CHAT_MODELS``) as an
+   FLM chat model with vision and tool calling. Nothing is downloaded: this
+   catches a Lemonade bump that renames or drops one;
 4. starts the Agent UI backend, makes a chat as the Agent UI does, and sends
    one message. The backend hands the turn to the agent sidecar the daemon
    starts, so the turn crosses the same processes as a user's (#6632);
 5. fails unless the answer is non-empty, no step said the model could not
    be reached, a sidecar log was written, and Lemonade shows *--model*
-   loaded with the ``flm`` recipe;
+   loaded with the ``flm`` recipe, and the Agent UI's model list shows no
+   untested NPU model as anything but Untested;
 6. with ``--also-llm-model``, sends that model one direct ``gaia llm`` prompt;
 7. stops what it started and copies every ``*.log`` under ``GAIA_HOME`` and
    the backend's output into ``--logs``;
@@ -214,6 +218,59 @@ class TurnResult:
     errors: List[str] = field(default_factory=list)
     statuses: List[str] = field(default_factory=list)
     done: bool = False
+
+
+#: What GAIA's model table promises of an optional NPU model.
+OPTIONAL_NPU_LABELS = ("chat", "vision", "tool-calling")
+
+
+def optional_npu_catalog_problems(models: Dict[str, Any]) -> List[str]:
+    """Why Lemonade's ``/models?show_all=true`` cannot serve an optional NPU model."""
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS, _model_ids_match
+
+    listed = models.get("data") or []
+    problems = []
+    for model_id in NPU_OPTIONAL_CHAT_MODELS:
+        entry = next(
+            (m for m in listed if _model_ids_match(str(m.get("id") or ""), model_id)),
+            None,
+        )
+        if entry is None:
+            problems.append(
+                f"Lemonade does not list {model_id}, which GAIA offers on the NPU. "
+                "This Lemonade renamed or dropped it: update NPU_OPTIONAL_CHAT_MODELS "
+                "in src/gaia/llm/lemonade_client.py and the TUI's recommended_models.json"
+            )
+            continue
+        if entry.get("recipe") != "flm":
+            problems.append(
+                f"{model_id} is listed with recipe {entry.get('recipe')!r}, not 'flm'"
+            )
+        labels = {str(label).lower() for label in entry.get("labels") or []}
+        missing = [label for label in OPTIONAL_NPU_LABELS if label not in labels]
+        if missing:
+            problems.append(
+                f"{model_id} is listed without the {', '.join(missing)} label(s)"
+            )
+    return problems
+
+
+def optional_npu_offer_problems(ui_models: Dict[str, Any]) -> List[str]:
+    """Why the Agent UI's model list shows an optional NPU model as proven."""
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS, _model_ids_match
+
+    problems = []
+    for row in ui_models.get("models") or []:
+        optional = any(
+            _model_ids_match(str(row.get("id") or ""), m)
+            for m in NPU_OPTIONAL_CHAT_MODELS
+        )
+        if optional and row.get("support") != "untested":
+            problems.append(
+                f"the Agent UI lists {row.get('id')} as {row.get('support')!r}, "
+                "not 'untested', though no agent eval has run on it"
+            )
+    return problems
 
 
 def read_turn(lines: Iterable[str]) -> TurnResult:
@@ -662,6 +719,11 @@ def run(args: argparse.Namespace) -> None:
         problem = flm_backend_problem(_get_json(f"{lemonade}/system-info", auth))
         if problem:
             raise CheckFailed(problem)
+        catalog = optional_npu_catalog_problems(
+            _get_json(f"{lemonade}/models?show_all=true", auth)
+        )
+        if catalog:
+            raise CheckFailed("; ".join(catalog))
 
         url = f"http://127.0.0.1:{args.port}"
         backend_log = open(logs / "backend.log", "wb")  # noqa: SIM115
@@ -686,6 +748,9 @@ def run(args: argparse.Namespace) -> None:
             )
         health = _get_json(f"{lemonade}/health", auth)
         problems += npu_load_problems(health, args.model)
+        problems += optional_npu_offer_problems(
+            _get_json(f"{url}/api/providers/local/models", _ui_headers())
+        )
         if not sidecar_logs(gaia_home):
             problems.append(
                 "no agent sidecar log under GAIA_HOME/agents, so the turn did "

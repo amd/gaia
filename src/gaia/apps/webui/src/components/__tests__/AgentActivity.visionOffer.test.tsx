@@ -42,7 +42,7 @@ describe('an image step with no vision model', () => {
         const indexed: AgentStep = { id: 2, type: 'tool', label: 'Using tool', tool: 'index_document', active: false, success: true, result: 'Indexed', timestamp: 1 };
         const { container } = render(<AgentActivity steps={[indexed, imageStep({ needsModel: 'vision' })]} isActive={false} />);
 
-        expect(container.querySelector('.flow-steps.folded')).not.toBeNull();
+        expect(container.querySelector('.agent-activity.folded')).not.toBeNull();
         expect(screen.getAllByRole('button', { name: 'Get the vision model' })).toHaveLength(1);
         // Opened, the row carries it instead.
         fireEvent.click(container.querySelector('.flow-steps-summary')!);
@@ -57,7 +57,7 @@ describe('an image step with no vision model', () => {
         }]);
         const { container } = render(<AgentActivity steps={reloaded.agentSteps!} isActive={false} />);
 
-        expect(container.querySelector('.flow-steps.folded')).not.toBeNull();
+        expect(container.querySelector('.agent-activity.folded')).not.toBeNull();
         expect(screen.getAllByRole('button', { name: 'Get the vision model' })).toHaveLength(1);
     });
 

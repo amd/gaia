@@ -26,11 +26,17 @@ import (
 // Lemonade on loopback would otherwise be taken for GAIA's server and its
 // requests followed to the real one.
 func TestMain(m *testing.M) {
+	if os.Getenv("GAIA_TEST_SKILL_LINK_CLI") == "1" {
+		os.Exit(skillLinkCLI(os.Args[1:]))
+	}
 	home, err := os.MkdirTemp("", "gaia-chat-test-")
 	if err != nil {
 		panic(err)
 	}
 	os.Setenv("GAIA_HOME", home)
+	// Pasting an image deletes old pastes under the home folder, wherever GAIA_HOME points.
+	os.Setenv("HOME", home)        // os.UserHomeDir on POSIX
+	os.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	// Automatic features follow this PC's RAM; pin it so a test that saves no
 	// mode runs Full on every machine.
 	os.Setenv("GAIA_HARNESS_RAM_GB", "64")

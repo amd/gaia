@@ -22,7 +22,7 @@ import { log } from '../utils/logger';
 import type { ConnectorListEntry } from '../types';
 import { useT } from '../i18n/useT';
 import { useConnectorPoll } from '../hooks/useConnectorPoll';
-import { connectedProviderLabel, referencedProviderConnected } from '../utils/connectorRetry.core';
+import { connectedProviderLabel, detectProvider, referencedProviderConnected } from '../utils/connectorRetry.core';
 import './ConnectorRetryBanner.css';
 
 export { connectedProviderLabel, referencedProviderConnected };
@@ -58,17 +58,19 @@ export function ConnectorRetryBanner({
             .catch((err) => log.ui.warn('ConnectorRetryBanner: connector fetch failed', err));
     }, []);
 
+    const canRetry = providers.length > 0 || detectProvider(content) !== 'microsoft_work';
     const connected = before !== null && referencedProviderConnected(content, connectors, providers, before, accounts);
 
     // Re-check on mount, on window focus (returning from OAuth), and poll until connected.
     useEffect(() => {
+        if (!canRetry) return undefined;
         refresh();
         const onFocus = () => refresh();
         window.addEventListener('focus', onFocus);
         return () => window.removeEventListener('focus', onFocus);
-    }, [refresh]);
+    }, [canRetry, refresh]);
 
-    useConnectorPoll(!connected, refresh);
+    useConnectorPoll(canRetry && !connected, refresh);
 
     if (!connected || dismissed) return null;
 

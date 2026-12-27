@@ -100,7 +100,7 @@ def test_text_to_speech_refuses_an_output_outside(tree, chat):
 
 
 def test_rag_reads_through_the_agents_validator(tree):
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     allowed, _, _ = tree
     agent = ChatAgent.__new__(ChatAgent)
@@ -108,7 +108,7 @@ def test_rag_reads_through_the_agents_validator(tree):
     agent.path_validator = PathValidator(allowed_paths=[str(allowed)])
     agent._rag_config = MagicMock()
 
-    with patch("gaiapy.chat_agent.RAGSDK") as rag_cls:
+    with patch("gaia_reference.chat_agent.RAGSDK") as rag_cls:
         rag = agent._build_rag()
 
     assert rag is rag_cls.return_value
@@ -116,7 +116,7 @@ def test_rag_reads_through_the_agents_validator(tree):
 
 
 def test_is_path_allowed_refuses_a_secret_inside_the_scope(tree):
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     allowed, _, _ = tree
     (allowed / ".env").write_text("TOKEN=x", encoding="utf-8")

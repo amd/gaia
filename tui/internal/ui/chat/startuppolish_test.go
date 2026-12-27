@@ -32,6 +32,82 @@ func TestHeaderNamesTheRestoringModelNotTheGateDefault(t *testing.T) {
 	}
 }
 
+// A pending cloud restore must name the saved cloud model from the first
+// frame, not the gate's local default: the gate name is only the fallback
+// recorded for a refusal. Issue #5030 defect 3.
+func TestHeaderNamesTheRestoringCloudModelNotTheGateDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     StartupModelKind
+		provider string
+		model    string
+	}{
+		{"restored cloud", StartupRestore, "fireworks", flashID},
+		{"restored claude", StartupRestore, "claude", "claude-sonnet-5"},
+		{"picked cloud", StartupPicked, "amd", "amd.gpt-4.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := startupChat(t, tc.kind, tc.provider, tc.model)
+			m = m.WithExpectedModel("Gemma-4-E4B-it-GGUF")
+			if m.modelDisplay != tc.model {
+				t.Fatalf("display = %q, want the pending model %q", m.modelDisplay, tc.model)
+			}
+			if m.modelBackend != tc.provider {
+				t.Fatalf("backend = %q, want provider %q", m.modelBackend, tc.provider)
+			}
+			if m.startup.gateModel != "Gemma-4-E4B-it-GGUF" {
+				t.Fatalf("gateModel = %q, want the gate default retained for refusal", m.startup.gateModel)
+			}
+			if m.modelID != "" {
+				t.Fatalf("modelID = %q, want empty on this display-only path", m.modelID)
+			}
+			if header := ansi.Strip(m.renderHeader()); strings.Contains(header, "Gemma") {
+				t.Fatalf("header must not flash the gate default: %q", header)
+			}
+		})
+	}
+}
+
+// The launch argv can seed the header with the default the agent was started
+// on (see applyLaunchClaude) before the pending turn is armed. A pending
+// restore still names its target, and a refusal with no ping hands the
+// header back to that seeded gate model.
+func TestPendingRestoreOverridesALaunchSeededGateName(t *testing.T) {
+	m, c, _ := startupChat(t, StartupRestore, "local", restoredID)
+	m.modelID = "Gemma-4-E4B-it-GGUF"
+	m.modelDisplay = "Gemma-4-E4B-it-GGUF"
+	m.modelBackend = "lemonade"
+	m = m.WithExpectedModel("Gemma-4-E4B-it-GGUF")
+	if m.modelDisplay != restoredID {
+		t.Fatalf("pending restore must override the launch-seeded gate name, display = %q", m.modelDisplay)
+	}
+	m = openChat(t, m, c)
+	m = deliver(t, m, event.CanonicalErrorEvent{Type: "error", Detail: "Unknown Lemonade model: " + restoredID})
+	if m.modelDisplay != "Gemma-4-E4B-it-GGUF" || m.modelBackend != "lemonade" {
+		t.Fatalf("refusal must restore the gate name, display=%q backend=%q", m.modelDisplay, m.modelBackend)
+	}
+}
+
+// A refused cloud restore hands the header back to the gate model as a
+// local model, not as a cloud model under the gate's name.
+func TestRefusedCloudRestoreHandsTheHeaderBackToTheGateModel(t *testing.T) {
+	m, c, _ := startupChat(t, StartupRestore, "fireworks", flashID)
+	m = m.WithExpectedModel("Gemma-4-E4B-it-GGUF")
+	if m.modelDisplay != flashID || m.modelBackend != "fireworks" {
+		t.Fatalf("pending cloud restore: display=%q backend=%q, want %q/fireworks", m.modelDisplay, m.modelBackend, flashID)
+	}
+	m = openChat(t, m, c)
+	m = deliver(t, m, event.CanonicalErrorEvent{Type: "error", Detail: "Unknown Lemonade model: " + flashID})
+	if m.modelDisplay != "Gemma-4-E4B-it-GGUF" || m.modelBackend != "lemonade" || m.modelRemote {
+		t.Fatalf("refusal must restore the local gate model, display=%q backend=%q remote=%t",
+			m.modelDisplay, m.modelBackend, m.modelRemote)
+	}
+	header := ansi.Strip(m.renderHeader())
+	if !strings.Contains(header, "Local · Gemma-4-E4B-it-GGUF") {
+		t.Fatalf("header after refusal = %q", header)
+	}
+}
+
 func TestRefusedRestoreHandsTheHeaderBackToTheGateModel(t *testing.T) {
 	m, c, _ := startupChat(t, StartupRestore, "local", restoredID)
 	m = m.WithExpectedModel("Gemma-4-E4B-it-GGUF")

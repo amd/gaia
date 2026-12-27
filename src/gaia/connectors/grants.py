@@ -20,9 +20,9 @@ custom agents under ``~/.gaia/agents/`` (per plan amendment A9).
 Atomicity guarantees:
 
 - Writes go to a unique tempfile via ``tempfile.mkstemp(dir=parent)``,
-  then ``os.replace(tmp, final)`` — POSIX atomic, Windows best-effort
-  via ``MoveFileEx(MOVEFILE_REPLACE_EXISTING)``. ``os.rename`` would
-  raise on Windows when the destination exists.
+  then an atomic rename over the ledger. Windows refuses that rename while
+  another program has the ledger open, so it is retried for a bounded time
+  (``file_lock.replace_retrying``); a read that lands mid-rename waits too.
 - The tempfile is opened with ``0o600`` from the start (``O_EXCL`` mode
   on the file descriptor) so there is no window where the file briefly
   has a default mode.
@@ -48,6 +48,11 @@ from gaia.connectors.errors import (
     ConnectorsError,
     ScopeNotAllowedError,
     UnknownConnectorError,
+)
+from gaia.utils.file_lock import (
+    READ_RENAME_SECONDS,
+    read_bytes_retrying,
+    replace_retrying,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,8 +96,8 @@ def load_grants() -> Dict[str, Dict[str, List[str]]]:
     if not path.exists():
         return {}
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        text = read_bytes_retrying(path, wait=READ_RENAME_SECONDS).decode("utf-8")
+        data = json.loads(text)
     except json.JSONDecodeError as e:
         raise ConnectorsError(
             f"Grants ledger at {path} is corrupted ({e.msg} at line "
@@ -135,10 +140,8 @@ def _save_grants_locked(data: Dict[str, Dict[str, List[str]]]) -> None:
             # mkstemp sets 0600 on POSIX, but be defensive in case the
             # kernel returned a different mode (e.g. on tmpfs).
             os.chmod(tmp_path, 0o600)
-        # os.replace is atomic on POSIX and best-effort atomic on Windows
-        # (MoveFileEx with MOVEFILE_REPLACE_EXISTING).
-        os.replace(tmp_path, path)
-        # os.replace inherits the destination's prior mode (or umask for new
+        replace_retrying(tmp_path, path)
+        # The rename inherits the destination's prior mode (or umask for new
         # files); enforce 0600 on the destination explicitly so prior runs
         # with a permissive umask don't leave the grants file world-readable.
         if sys.platform != "win32":

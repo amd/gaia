@@ -83,6 +83,7 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
         ("test_electron.yml", {}, True),
         ("test_electron.yml", {"test-webui-vitest": "cancelled"}, False),
         ("test_electron.yml", {"test-sigterm-quit": "failure"}, False),
+        ("test_electron.yml", {"test-covered-window": "failure"}, False),
         (
             "test_electron.yml",
             {
@@ -90,6 +91,7 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
                 "test-webui-vitest": "skipped",
                 "test-apps-integration": "skipped",
                 "test-sigterm-quit": "skipped",
+                "test-covered-window": "skipped",
             },
             True,
         ),
@@ -123,6 +125,9 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
             },
             True,
         ),
+        # Compilation no longer depends on the availability of lab hardware.
+        ("build_cpp.yml", {"integration-build": "failure"}, False),
+        ("build_cpp.yml", {"integration-build": "cancelled"}, False),
         # The STX integration lane stays warn-only, as before.
         ("build_cpp.yml", {"integration-test": "failure"}, True),
     ],
@@ -188,6 +193,14 @@ def test_the_stx_job_reports_the_kind_of_failure_and_keeps_the_server_log():
     assert "Tee-Object -FilePath cpp-integration-ctest.log" in run_tests
     # 2>&1 on a native command under ErrorAction Stop aborts the step mid-log.
     assert "2>&1 |" not in run_tests
+    # A blocked compiler or test program is named from the logs these two steps keep.
+    for step in (
+        "Ensure C++ build tools are available",
+        "Configure and build integration tests",
+    ):
+        assert "Tee-Object -FilePath cpp-integration-build.log" in steps[step]["run"]
+    assert "cpp-integration-build.log" in classify["run"]
+    assert "CppFailureKind.ps1" in classify["run"]
     uploaded = steps["Upload server logs"]["with"]["path"]
     assert "lemonade-server.log" in uploaded and "cpp-integration-ctest.log" in uploaded
     summary = _job("build_cpp.yml")["steps"][0]["env"]

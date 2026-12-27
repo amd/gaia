@@ -68,6 +68,13 @@ public:
     /// Exit code once the child has exited, else -1.
     int exitCode() const { return exitCode_; }
 
+    /// Its process id, while it has not been killed or waited for.
+#ifdef _WIN32
+    long long pid() const { return static_cast<long long>(GetProcessId(process_)); }
+#else
+    long long pid() const { return static_cast<long long>(pid_); }
+#endif
+
 #ifndef _WIN32
     /// Ask the child to stop, as a supervisor does (SIGTERM). False when it is already gone.
     bool terminate() { return !exited_ && pid_ > 0 && ::kill(pid_, SIGTERM) == 0; }

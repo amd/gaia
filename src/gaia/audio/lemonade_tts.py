@@ -12,13 +12,26 @@ from __future__ import annotations
 import re
 import wave
 from pathlib import Path
-from typing import BinaryIO, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    BinaryIO,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
-import numpy as np
 import requests
 
 from gaia.audio.lemonade_service import LemonadeAudioService
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
+
+# Settings reads this module's constants; numpy takes over half a second to load.
+if TYPE_CHECKING:
+    import numpy as np
 
 log = get_logger(__name__)
 
@@ -373,6 +386,7 @@ class LemonadeTTSClient(LemonadeAudioService):
                 json=body,
                 headers=self._headers(),
                 timeout=self.timeout,
+                proxies=proxies_for(self.speech_url),
             )
         except requests.ConnectionError as e:
             raise self._unreachable(e) from e
@@ -498,6 +512,8 @@ class LemonadeTTSClient(LemonadeAudioService):
                 in a format other than 16-bit PCM, or returned far too little
                 speech for *text*.
         """
+        import numpy as np
+
         response = self._speech_response(text, voice, speed, "pcm")
         content_type = response.headers.get("Content-Type", "")
         rate_match = _RATE_RE.search(content_type)
@@ -538,6 +554,8 @@ class LemonadeTTSClient(LemonadeAudioService):
 
 
 def _pcm16(samples: np.ndarray) -> bytes:
+    import numpy as np
+
     pcm = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
     return (pcm * 32767.0).astype("<i2").tobytes()
 

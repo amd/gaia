@@ -179,7 +179,13 @@ std::string htmlToText(const std::string& html) {
             if (low.compare(i, open.size(), open) == 0) {
                 const char next = i + open.size() < low.size() ? low[i + open.size()] : '>';
                 if (next != '>' && !std::isspace(static_cast<unsigned char>(next))) continue;
-                const size_t close = low.find(std::string("</") + tag, i);
+                const std::string closing = std::string("</") + tag;
+                size_t close = low.find(closing, i);
+                while (close != std::string::npos && close + closing.size() < low.size() &&
+                       std::string("> \t\n\v\f\r/").find(low[close + closing.size()]) == std::string::npos) {
+                    close = low.find(closing, close + 1);
+                }
+                if (close == std::string::npos && std::string(tag) == "head") break;
                 const size_t end = close == std::string::npos ? std::string::npos : low.find('>', close);
                 i = end == std::string::npos ? html.size() : end + 1;
                 skipped = true;
@@ -224,6 +230,16 @@ std::string htmlToText(const std::string& html) {
 } // namespace reference
 
 } // namespace
+
+TEST(WebText, APageWithoutAClosingHeadTagKeepsItsText) {
+    const std::string open = "<html><head><title>T</title><style>p{}</style><body><header>Top</header><p>Body text</p>";
+    const std::string text = WebTools::htmlToText(open);
+    EXPECT_NE(text.find("Body text"), std::string::npos) << text;
+    EXPECT_NE(text.find("Top"), std::string::npos) << text;
+    EXPECT_EQ(text.find("p{}"), std::string::npos) << text;
+    EXPECT_EQ(WebTools::htmlToText("<head><title>T</title></head ><body><header>Top</header>Body"), "TopBody");
+    EXPECT_EQ(WebTools::htmlToText("<svg><svgx></svgx>shape</svg>after"), "after");
+}
 
 TEST(WebText, DecodesTheLongestNumericEntities) {
     const std::string top = "\xF4\x8F\xBF\xBF";  // U+10FFFF
@@ -350,7 +366,7 @@ TEST(WebText, RandomMarkupReducesTheSameAsThePlainReduction) {
         "&hellip",  "&amp",     "&bogus;",   "<p>",        "</p>",     "<div class=\"a b\">", "</div>",     "<br>",
         "<br/>",    "<li>",     "<td>",      "<th>",       "<tr>",     "<h1>",     "<TABLE>",   "<a href='x'>",
         "</a>",     "<b>",      "<script>",  "</script>",  "<SCRIPT ", "</script", "<style>",   "</style>",
-        "<head>",   "</head>",  "<noscript>", "</noscript>", "<svg>",  "</svg>",   "<scripts>", "<!--",     "-->",
+        "<head>",   "</head>",  "<noscript>", "</noscript>", "<svg>",  "</svg>",   "<scripts>", "<header>", "</header>", "<!--",     "-->",
         "<!DOCTYPE html>", "<p class=\"", "word", "Two words", "\xC3\xA9", "\xE2\x82\xAC"};
     std::mt19937 rng(20251203);
     std::uniform_int_distribution<size_t> pick(0, pieces.size() - 1);

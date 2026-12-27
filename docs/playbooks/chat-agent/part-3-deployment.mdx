@@ -5,7 +5,7 @@ icon: "graduation-cap"
 ---
 
 <Info>
-  **Source Code:** [`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
+  **Source Code:** [`src/gaia/gaiacpp_client/`](https://github.com/amd/gaia/tree/main/src/gaia/gaiacpp_client) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
 </Info>
 
 <Badge text="development" color="orange" />
@@ -236,22 +236,18 @@ def _generate_search_keys(self, query: str) -> List[str]:
 
 <Tabs>
   <Tab title="Server">
-    The OpenAI-compatible API server exposes a **static** `AGENT_MODELS`
-    dict; there is no runtime `registry.register()` API. `AGENT_MODELS` is
-    empty by default — the server starts and serves an empty `/v1/models`
-    list until you add an entry. To add your agent, append an entry to
+    The OpenAI-compatible API server already serves the finished GAIA agent as
+    the model `gaia`. To serve an agent you built on `Agent` too, add an entry to
     `src/gaia/api/agent_registry.py` and restart the server:
 
     ```python title="src/gaia/api/agent_registry.py (excerpt)"
     AGENT_MODELS = {
-        # 👇 Your new agent
+        # ... the "gaia" entry stays
         "doc-qa": {
-            "class_name": "gaiapy.chat_agent.ChatAgent",
+            "class_name": "my_package.doc_agent.DocAgent",
             "init_params": {
                 "silent_mode": True,
-                # Only kwargs recognised by ChatAgentConfig will be applied;
-                # see ChatAgentConfig in hub/agents/gaia/python/gaiapy/chat_agent.py.
-                "rag_documents": ["./company_docs"],
+                "documents": ["./company_docs/handbook.pdf"],
             },
             "description": "Document Q&A agent backed by RAG",
         },
@@ -317,7 +313,8 @@ def _generate_search_keys(self, query: str) -> List[str]:
     ```python title="cli.py"
     #!/usr/bin/env python3
     import sys
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+
+    from gaiapy import GaiaAgent
 
     def main():
         if len(sys.argv) < 2:
@@ -325,25 +322,16 @@ def _generate_search_keys(self, query: str) -> List[str]:
             print("       doc-qa --interactive")
             sys.exit(1)
 
-        config = ChatAgentConfig(
-            watch_directories=["./documents"],
-            silent_mode=False
-        )
-        agent = ChatAgent(config)
-
-        if sys.argv[1] == "--interactive":
-            # Interactive mode
-            while True:
-                question = input("You: ")
-                if question.lower() in ['quit', 'exit']:
-                    break
-                result = agent.process_query(question)
-                print(f"Agent: {result.get('answer')}\n")
-        else:
-            # One-shot query
-            question = " ".join(sys.argv[1:])
-            result = agent.process_query(question)
-            print(result.get('answer'))
+        with GaiaAgent(watch_directories=["./documents"]) as agent:
+            if sys.argv[1] == "--interactive":
+                while True:
+                    question = input("You: ")
+                    if question.lower() in ("quit", "exit"):
+                        break
+                    print(f"Agent: {agent.process_query(question)['result']}\n")
+            else:
+                question = " ".join(sys.argv[1:])
+                print(agent.process_query(question)["result"])
 
     if __name__ == "__main__":
         main()
@@ -355,7 +343,7 @@ def _generate_search_keys(self, query: str) -> List[str]:
     [project]
     name = "doc-qa-agent"
     version = "1.0.0"
-    # ChatAgent ships in the flagship package, installed from source while
+    # gaiapy ships in the flagship package, installed from source while
     # PyPI publishing is paused. Pin it to the tag of the amd-gaia release
     # you depend on (replace <version>).
     dependencies = [
@@ -368,7 +356,7 @@ def _generate_search_keys(self, query: str) -> List[str]:
     ```
 
     Install with: `uv pip install -e .` (requires Git). The direct source dependency
-    supplies `ChatAgent`; the core `rag` extra supplies document-processing dependencies.
+    supplies `gaiapy`; the core `rag` extra supplies document-processing dependencies.
   </Tab>
 
   <Tab title="Usage">
@@ -394,7 +382,7 @@ def _generate_search_keys(self, query: str) -> List[str]:
   <Accordion title="No documents indexed" icon="circle-xmark">
     **Symptom:** Agent responds with "No documents indexed"
 
-    **Debugging:**
+    **Debugging an agent you built on `Agent`:**
     ```bash
     uv pip install "amd-gaia[rag]"
     ```
@@ -420,14 +408,11 @@ def _generate_search_keys(self, query: str) -> List[str]:
 
     **Tuning options:**
     ```python
-    # Retrieve more chunks
-    config = ChatAgentConfig(max_chunks=10)
+    # Finished agent: retrieve more chunks, and print engine details
+    config = GaiaAgentConfig(max_chunks=10, debug=True)
 
-    # Use semantic chunking (slower, more accurate)
-    config = ChatAgentConfig(use_llm_chunking=True)
-
-    # Debug what's being retrieved
-    config = ChatAgentConfig(debug=True)
+    # Your own agent: semantic chunking too (slower, more accurate)
+    rag_config = RAGConfig(max_chunks=10, use_llm_chunking=True)
     ```
 
     **Check retrieval scores:**
@@ -465,11 +450,8 @@ def _generate_search_keys(self, query: str) -> List[str]:
 
     **Optimizations:**
     ```python
-    # Smaller chunks = faster indexing
-    config = ChatAgentConfig(chunk_size=300)
-
-    # Disable LLM chunking (use fast heuristic)
-    config = ChatAgentConfig(use_llm_chunking=False)
+    # Your own agent: leave LLM chunking off (use the fast heuristic)
+    rag_config = RAGConfig(use_llm_chunking=False)
 
     # Index incrementally, not all at once
     # Let file watching handle gradual indexing
@@ -504,8 +486,8 @@ def _generate_search_keys(self, query: str) -> List[str]:
     Technical docs need larger chunks (600-800 tokens). FAQs work well with smaller chunks (300-400 tokens).
   </Card>
 
-  <Card title="Use Sessions" icon="floppy-disk">
-    Session persistence avoids re-indexing on every restart. Critical for large document sets.
+  <Card title="Keep the History" icon="floppy-disk">
+    Pass `history_file` to continue a conversation after a restart.
   </Card>
 
   <Card title="Monitor Selectively" icon="eye">
@@ -537,21 +519,21 @@ def _generate_search_keys(self, query: str) -> List[str]:
 
     ```python
     # Development (fast)
-    config = ChatAgentConfig(
+    config = RAGConfig(
         chunk_size=300,
         max_chunks=3,
         use_llm_chunking=False
     )
 
     # Production (balanced)
-    config = ChatAgentConfig(
+    config = RAGConfig(
         chunk_size=500,
         max_chunks=5,
         use_llm_chunking=False
     )
 
     # Research (accurate)
-    config = ChatAgentConfig(
+    config = RAGConfig(
         chunk_size=500,
         max_chunks=7,
         use_llm_chunking=True
@@ -562,7 +544,7 @@ def _generate_search_keys(self, query: str) -> List[str]:
   <Tab title="Memory Management">
     ```python
     # Index/file-size caps live on RAGConfig (used by the RAG SDK), not on
-    # ChatAgentConfig. Build a RAGSDK directly to tune them:
+    # GaiaAgentConfig. Build a RAGSDK directly to tune them:
     from gaia.rag.sdk import RAGSDK, RAGConfig
 
     rag = RAGSDK(RAGConfig(
@@ -570,7 +552,7 @@ def _generate_search_keys(self, query: str) -> List[str]:
         max_file_size_mb=50      # Skip files > 50MB
     ))
 
-    # Manual cleanup on a running ChatAgent
+    # Manual cleanup on an agent you built (Step 4)
     agent.rag.clear_cache()      # Clear cached embeddings/index
     agent.stop_watching()        # Stop file observers
     ```
@@ -588,23 +570,12 @@ def _generate_search_keys(self, query: str) -> List[str]:
   <Tab title="Query Optimization">
     ```python
     # Reduce max_steps for faster responses
-    config = ChatAgentConfig(max_steps=5)
+    config = GaiaAgentConfig(max_steps=5)
 
-    # Disable stats for production
-    config = ChatAgentConfig(
-        show_stats=False,
-        debug=False
-    )
-
-    # Use smaller model for speed (efficient on NPU)
-    config = ChatAgentConfig(
-        model_id="Qwen3-0.6B-GGUF"
-    )
+    # Use a smaller model for speed
+    config = GaiaAgentConfig(model_id="Qwen3.5-2B-GGUF")
     ```
 
-    <Tip>
-    **AMD Ryzen AI Optimization:** Smaller models like Qwen3-0.6B are optimized for NPU execution, providing fast inference with minimal power consumption on AI PCs.
-    </Tip>
   </Tab>
 </Tabs>
 
@@ -681,8 +652,8 @@ def _generate_search_keys(self, query: str) -> List[str]:
 ## Source Code Reference
 
 <CardGroup cols={2}>
-  <Card title="ChatAgent" icon="code" href="https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py">
-    Main agent implementation with session management and file monitoring
+  <Card title="GaiaAgent" icon="code" href="https://github.com/amd/gaia/tree/main/src/gaia/gaiacpp_client">
+    Python client for the finished native agent
   </Card>
 
   <Card title="RAGToolsMixin" icon="database" href="https://github.com/amd/gaia/blob/main/src/gaia/agents/tools/rag_tools.py">

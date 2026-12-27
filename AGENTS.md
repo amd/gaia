@@ -1,6 +1,6 @@
 # AGENTS.md — Rules for coding agents working on GAIA
 
-This file establishes how coding agents (Claude Code, Cursor, Copilot, custom orchestrators) coordinate when contributing to GAIA. It complements `CLAUDE.md` (which covers project conventions) by adding **multi-agent coordination rules**.
+This file establishes how coding agents (Codex, Claude Code, Cursor, Copilot, custom orchestrators) coordinate when contributing to GAIA. It complements `CLAUDE.md` (which covers project conventions) by adding **multi-agent coordination rules**.
 
 If you are a human contributor, you don't need to follow these rules — but you should read them to understand how parallel agent work is being managed.
 
@@ -18,6 +18,46 @@ User instructions override everything. Then:
 4. **Default agent / model behavior**
 
 If something here conflicts with `CLAUDE.md`, `CLAUDE.md` wins.
+
+---
+
+## Working in Codex
+
+Read [CLAUDE.md](CLAUDE.md) before editing.
+Use [REVIEW.md](REVIEW.md) for review criteria and [CONTRIBUTING.md](CONTRIBUTING.md)
+for the issue and PR workflow. Start from the repository root.
+
+- Check `git status -sb`, `git worktree list` and `git remote -v`. When starting
+  from main, fetch main from the remote for `amd/gaia` and verify the base with
+  `git rev-parse HEAD FETCH_HEAD`. Work on a topic branch in your own checkout.
+  Leave other worktrees, the shared stash and the user's changes alone.
+- Follow [Setup](CLAUDE.md#setup) in a worktree-local environment. Check
+  `python -c "import gaia; print(gaia.__file__)"` before running CLI examples.
+  For `gaiapy`, also run
+  `uv pip install -e hub/agents/gaia/python`.
+- Use the [repository skills](.claude/skills) for the task. Codex discovers
+  them under [.agents/skills](.agents/skills). Invoke a skill by name, for
+  example `$gaia-testing`. If discovery is unavailable, open the matching
+  `.claude/skills/<name>/SKILL.md` directly. Resolve its supporting files from
+  that source directory. The [hub skills](hub/skills) run inside GAIA.
+- Treat [agent definitions](.claude/agents) as role instructions and
+  [finalize](.claude/commands/finalize.md) as a checklist. Use available
+  equivalents for reading, searching, editing, running commands and reviewing.
+  Named models, plugins, slash commands and orchestration tools depend on the
+  host. Report missing checks and keep required reviews pending until performed.
+- Run focused tests and lint before committing. For example, for the cache CLI,
+  run `python -m pytest tests/unit/test_cache_status_cli.py` and
+  `python util/lint.py --black --isort --files src/gaia/cache_cli.py tests/unit/test_cache_status_cli.py`.
+  Follow the [testing guidance](CLAUDE.md#testing-philosophy) for surface evidence
+  and model evaluations. Review the staged diff and run `git diff --cached --check`.
+
+### Keeping skills portable
+
+Edit the source under `.claude/skills`. Run `python util/sync_codex_skills.py`
+after adding a skill or changing its name or description. Commit the generated
+entry points alongside the source. Remove the corresponding entry when retiring
+a skill. Run `python -m pytest tests/unit/test_codex_skills.py` to check parity.
+No symlink privileges or user profile changes are needed.
 
 ---
 

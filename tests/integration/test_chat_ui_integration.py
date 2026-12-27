@@ -13,9 +13,8 @@ Tests full end-to-end workflows through the HTTP API layer:
 - CLI --ui flag integration
 - Database persistence and thread safety
 
-These tests use FastAPI TestClient with in-memory database.
-LLM/RAG calls are mocked -- these validate integration of
-server + database + models layers.
+These tests use FastAPI TestClient with an in-memory database. The custom
+agent calls a private HTTP model fixture. Other tests mock chat or retrieval.
 """
 
 import asyncio
@@ -31,11 +30,24 @@ from fastapi.testclient import TestClient
 
 from gaia.ui.database import ChatDatabase
 from gaia.ui.server import create_app
+from tests.fixtures.fake_lemonade import ANSWER, FakeLemonade
 
 logger = logging.getLogger(__name__)
 
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module", autouse=True)
+def model_server():
+    """Keep readiness probes and custom agent turns off the user's server."""
+    with (
+        FakeLemonade(downloaded=("Qwen3.5-4B-GGUF",)) as server,
+        pytest.MonkeyPatch.context() as env,
+    ):
+        env.setenv("LEMONADE_BASE_URL", server.base_url)
+        yield server
+        assert server.downloads == []
 
 
 @pytest.fixture
@@ -2166,7 +2178,7 @@ class TestCustomAgentModelChoice:
     path: HTTP POST → session → _get_chat_response → registry.create_agent.
     """
 
-    def test_custom_agent_model_id_honored_through_api(self, tmp_path):
+    def test_custom_agent_model_id_honored_through_api(self, tmp_path, model_server):
         import textwrap
 
         agents_dir = tmp_path / ".gaia" / "agents" / "smallbot"
@@ -2189,8 +2201,8 @@ class TestCustomAgentModelChoice:
                     pass
         """))
 
-        # HOME patch must wrap the full lifespan: discover() fires on __enter__.
-        with patch("gaia.agents.registry.Path.home", return_value=tmp_path):
+        # Discovery reads GAIA_HOME on startup, including on a relocated install.
+        with patch.dict(os.environ, GAIA_HOME=str(tmp_path / ".gaia")):
             app = create_app(db_path=":memory:")
 
             with TestClient(app) as client:
@@ -2216,24 +2228,17 @@ class TestCustomAgentModelChoice:
                 assert sess_resp.status_code == 200, sess_resp.text
                 sid = sess_resp.json()["id"]
 
-                # Send a chat message, bypassing Lemonade and LLM.
-                with (
-                    patch("gaia.ui._chat_helpers._maybe_load_expected_model"),
-                    patch(
-                        "gaia.ui._chat_helpers._agent_registry",
-                        app.state.agent_registry,
-                    ),
-                ):
-                    chat_resp = client.post(
-                        "/api/chat/send",
-                        json={
-                            "session_id": sid,
-                            "message": "hi",
-                            "stream": False,
-                        },
-                    )
+                # A model failure can also arrive as HTTP 200. Require the
+                # agent's chosen model to receive the request and answer.
+                previous = len(model_server.chats)
+                chat_resp = client.post(
+                    "/api/chat/send",
+                    json={"session_id": sid, "message": "hi", "stream": False},
+                )
 
                 assert chat_resp.status_code == 200, chat_resp.text
+                assert chat_resp.json()["content"] == ANSWER
+                assert model_server.chats[previous:] == ["Qwen3.5-4B-GGUF"]
 
         assert captured, "create_agent spy was never called for smallbot"
         assert captured["model_id_kwarg"] == "<omitted>", (

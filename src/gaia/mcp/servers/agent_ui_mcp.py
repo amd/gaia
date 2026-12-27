@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import webbrowser
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
@@ -40,6 +41,7 @@ from gaia.mcp.servers.agent_ui_control import (
     remote_token,
 )
 from gaia.ports import AGENT_UI_PORT
+from gaia.this_pc import DIRECT, proxies_for
 from gaia.ui.api_token import UITokenError, auth_headers
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
@@ -93,6 +95,20 @@ MCP_DEFAULT_PORT = AGENT_UI_MCP_PORT
 MCP_DEFAULT_HOST = "localhost"
 
 
+def _detail_text(detail: Any) -> str:
+    """FastAPI's ``detail`` as text: a 422 sends a list, some routes an object."""
+    if isinstance(detail, list):
+        return "; ".join(_detail_text(item) for item in detail)
+    if isinstance(detail, dict):
+        text = detail.get("msg") or detail.get("message")
+        if not text:
+            return json.dumps(detail, default=str)
+        # loc starts with where the value was sent, like "body".
+        field = ".".join(str(part) for part in (detail.get("loc") or [])[1:])
+        return f"{field}: {text}" if field else str(text)
+    return str(detail or "")
+
+
 def _normalize_error(
     e: Exception, base_url: str, status_code: Optional[int] = None
 ) -> Dict[str, Any]:
@@ -116,7 +132,9 @@ def _normalize_error(
         if resp is not None:
             try:
                 body = resp.json()
-                detail = body.get("detail", "") if isinstance(body, dict) else ""
+                detail = _detail_text(
+                    body.get("detail") if isinstance(body, dict) else ""
+                )
             except (ValueError, KeyError):
                 detail = resp.text[:200] if resp.text else ""
         if not detail:
@@ -158,47 +176,16 @@ def _api(
 #: Indexing a large PDF takes minutes; a shorter wait made the driver retry,
 #: and every retry re-embedded the document from scratch.
 INDEX_DOCUMENT_TIMEOUT_S = 900
-
-
-# Keep in sync with gaia.ui._chat_helpers (not imported here: gaia.ui pulls the
-# optional [ui] FastAPI stack, and this bridge must stay importable without it).
-_EVAL_PROVIDER_ENV = "GAIA_EVAL_AGENT_PROVIDER"
-
-
-def _model_pin() -> Dict[str, Any]:
-    """The ``model`` entry for /api/chat/send, provider-aware.
-
-    Default (env unset): pin GAIA's canonical chat LLM so the UI backend can't
-    fall back to its installer-time ``default_model_name`` (currently
-    ``Qwen3.5-4B-GGUF``) and force Lemonade to swap models on every call.
-    Without this, an eval scenario that defaults the session ends up thrashing
-    Lemonade between Qwen↔Gemma for each turn, which routinely blew the
-    per-scenario 930s budget (rag_quality ``negation_handling`` was the
-    canary). Pin is harmless for users who haven't customised their default —
-    the agent layer was already going to dispatch to Gemma anyway.
-
-    ``GAIA_EVAL_AGENT_PROVIDER=claude``: NO Lemonade pin — the backend's
-    provider opt-in (``use_claude=True``) is authoritative, and pinning Gemma
-    here would force Lemonade model resolution on a run that must never touch
-    Lemonade. Any other value raises, mirroring the backend — never a silent
-    Lemonade fallback.
-    """
-    provider = os.environ.get(_EVAL_PROVIDER_ENV, "").strip().lower()
-    if provider and provider != "claude":
-        raise ValueError(
-            f"{_EVAL_PROVIDER_ENV}={provider!r} is not a supported eval agent "
-            "provider. Valid values: claude (or unset the variable for the "
-            "default Lemonade backend). Refusing to guess a backend."
-        )
-    if provider == "claude":
-        return {}
-    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
-
-    return {"model": DEFAULT_MODEL_NAME}
+INDEX_DOCUMENT_POLL_S = 1.0
 
 
 #: Longest card text a transcript carries; a full 100-item list fits.
 CARD_TEXT_MAX_CHARS = 8000
+
+#: A folder of large documents indexes for a long while; the tool waits this
+#: long for the job before handing back its state so far.
+INDEX_FOLDER_TIMEOUT_S = 4 * 3600.0
+INDEX_FOLDER_POLL_S = 1.0
 
 _GUIDE_SECTIONS = {
     "recipe": ("Ingredients", "Steps"),
@@ -258,12 +245,16 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
         "session_id": session_id,
         "message": message,
         "stream": True,
-        **_model_pin(),
     }
 
     try:
         r = requests.post(
-            url, json=payload, stream=True, timeout=180, headers=auth_headers()
+            url,
+            json=payload,
+            stream=True,
+            timeout=180,
+            headers=auth_headers(),
+            proxies=proxies_for(url),
         )
         r.raise_for_status()
     except requests.exceptions.ConnectionError as e:
@@ -374,8 +365,8 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
                 f"{json.dumps(event.get('args') or {}, default=str)[:200]}"
             )
 
-        elif etype == "user_input_request":
-            event_log.append(f"[question to user] {event.get('message', '')[:500]}")
+        elif etype == "needs_input":
+            event_log.append(f"[question to user] {event.get('question', '')[:500]}")
 
         elif etype == "done":
             stats = event.get("stats")
@@ -483,9 +474,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         url = f"{backend_url}/api/sessions/{_seg(session_id)}"
         try:
             r = requests.delete(
-                url,
-                timeout=30,
-                headers=auth_headers(),
+                url, timeout=30, headers=auth_headers(), proxies=proxies_for(url)
             )
             r.raise_for_status()
             return {"deleted": True, "session_id": session_id}
@@ -602,7 +591,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         offered) and expires_in_s. Also current_step, elapsed_s and outcome
         ("completed", "cancelled", "error", "disconnected") once idle.
 
-        A turn started in the browser is attached to and reported too.
+        A turn started in the browser is attached to and reported too. An
+        unknown session_id is an error.
         """
         return turns.status(session_id)
 
@@ -729,7 +719,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     def set_model_server(
         mode: str, base_url: str = "", api_key: str = ""
     ) -> Dict[str, Any]:
-        """Switch which Lemonade Server GAIA uses (Settings > Model server).
+        """Switch which Lemonade Server GAIA uses (Settings > Advanced > Model server).
 
         Args:
             mode: "gaia" for GAIA's own server, or "external" for yours.
@@ -768,6 +758,30 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             timeout=INDEX_DOCUMENT_TIMEOUT_S,
             json={"filepath": filepath},
         )
+        # The server answers early for a file that takes a while; callers ask
+        # about it next, so wait for the outcome.
+        deadline = time.monotonic() + INDEX_DOCUMENT_TIMEOUT_S
+        while result.get("indexing_status") in ("pending", "indexing"):
+            if time.monotonic() > deadline:
+                result["error"] = (
+                    f"{filepath} was still being read after "
+                    f"{INDEX_DOCUMENT_TIMEOUT_S} s. It carries on in the "
+                    "background; list_documents shows when it is complete."
+                )
+                break
+            time.sleep(INDEX_DOCUMENT_POLL_S)
+            listed = _api(backend_url, "get", "/documents")
+            if listed.get("status") == "error":
+                return listed
+            row = next(
+                (d for d in listed["documents"] if d["id"] == result["id"]), None
+            )
+            if row is None:
+                return {
+                    "status": "error",
+                    "detail": f"{filepath} was removed while it was being read.",
+                }
+            result = row
         # If a session was specified, link the newly-indexed document to it so
         # the agent sees it as a session document (not just a library document).
         # Use POST /sessions/{id}/documents (attach_document endpoint) which
@@ -794,13 +808,34 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
     @mcp.tool()
     def index_folder(folder_path: str, recursive: bool = True) -> Dict[str, Any]:
-        """Index all supported documents in a folder for RAG."""
-        return _api(
+        """Index all supported documents in a folder for RAG.
+
+        The server adds the files one at a time as a background job; this
+        waits for it to end and returns its report, with each file's state.
+        """
+        job = _api(
             backend_url,
             "post",
             "/documents/index-folder",
             json={"folder_path": folder_path, "recursive": recursive},
         )
+        job_id = job.get("job_id")
+        if not job_id:
+            return job
+        deadline = time.monotonic() + INDEX_FOLDER_TIMEOUT_S
+        while job.get("state") == "running":
+            if time.monotonic() > deadline:
+                job["error"] = (
+                    f"Folder job {job_id} was still running after "
+                    f"{INDEX_FOLDER_TIMEOUT_S:g} s; it goes on in the Agent UI, "
+                    "whose Documents dialog shows its progress."
+                )
+                return job
+            time.sleep(INDEX_FOLDER_POLL_S)
+            job = _api(backend_url, "get", f"/documents/index-jobs/{job_id}")
+            if job.get("status") == "error":
+                return job
+        return job
 
     # ── File Browsing ──────────────────────────────────────────────
 
@@ -1165,7 +1200,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         base = None
         for port in dev_ports:
             try:
-                r = requests.get(f"http://localhost:{port}/", timeout=2)
+                r = requests.get(f"http://localhost:{port}/", timeout=2, proxies=DIRECT)
                 if r.status_code == 200:
                     base = f"http://localhost:{port}"
                     break

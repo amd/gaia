@@ -117,7 +117,7 @@ describe('deleting a chat says what happens to Memory', () => {
         expect(screen.getByText(/حُذفت المحادثة/)).toBeInTheDocument();
     });
 
-    it('says it in the Settings > Privacy delete-all warning, in both languages', () => {
+    it('says it in the Settings > Safety and privacy delete-all warning, in both languages', () => {
         const { unmount } = render(<PrivacySettings />);
         expect(plain(document.querySelector('.danger-warning')?.textContent)).toBe(EN_ALL);
         unmount();

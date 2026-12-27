@@ -1,23 +1,26 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { AlertCircle, Check, ChevronRight, Copy, FolderOpen } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { AlertCircle, ChevronRight, Cpu, FolderOpen, HardDrive, Layers, Tag } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { useT } from '../../i18n/useT';
 import * as api from '../../services/api';
 import type { PreflightReport, SetupPlan } from '../../types';
 import { deviceText, facts, installed, JOB_KEYS, specText } from './detected';
 import { formatMemorySize, formatSize } from './format';
 import { onDiskKey } from './ModelChecklist';
+import { CopyButton } from './CopyButton';
+import { SupportTag } from '../SupportTag';
 
 export { specText };
 
 /** A technical value: names, versions and paths read the same in every language. */
 const Tech = ({ children }: { children: ReactNode }) => <bdi dir="ltr">{children}</bdi>;
 
-function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
+function Row({ label, icon, children }: { label: ReactNode; icon?: ReactNode; children: ReactNode }) {
     return (
         <div className="found-row">
+            {icon}
             <dt>{label}</dt>
             <dd>{children}</dd>
         </div>
@@ -33,7 +36,6 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
     const t = useT();
     const f = facts(plan, hardware);
     const [open, setOpen] = useState(false);
-    const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
     const [openError, setOpenError] = useState<string | null>(null);
     // The folder itself, in the PC's file browser; the full path is in the link's tooltip and the copy.
     const openFolder = async (path: string) => {
@@ -44,57 +46,47 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
             setOpenError(t('setup.found.openFailed', { error: err instanceof Error ? err.message : String(err) }));
         }
     };
-    const unknown = <span className="found-muted">{t('setup.found.unknown')}</span>;
+    // A value GAIA couldn't read leaves its row out, rather than a filler.
+    const memoryKnown = plan.capacity_gb != null || !!f.totalMemory;
+    const runtimeTitle = f.runtimes.length > 0;
     // Before a model server runs, the NPU can't be asked about yet, so that warning would be noise.
     const warnings = [...(hardware?.blockers ?? []), ...(hardware?.warnings ?? []).filter((w) => hardware?.lemonade_running || !/\bNPU\b/.test(w))];
 
-    // The note shows for 2 s from when the copy finished; a new click starts it again.
-    const fade = useRef<ReturnType<typeof setTimeout> | null>(null);
-    useEffect(() => () => { if (fade.current) clearTimeout(fade.current); }, []);
-    const settle = (outcome: 'done' | 'failed') => {
-        setCopied(outcome);
-        if (fade.current) clearTimeout(fade.current);
-        fade.current = setTimeout(() => setCopied(null), 2000);
-    };
-    const copy = () => {
-        navigator.clipboard.writeText(specText(plan, hardware)).then(
-            () => settle('done'),
-            (err) => {
-                console.warn('[DetectedSummary] could not copy the details', err);
-                settle('failed');
-            },
-        );
-    };
 
     return (
         <section className="setup-card found" aria-label={t('setup.found.title')}>
             <div className="found-head">
                 <h3 className="mc-job-title">{t('setup.found.title')}</h3>
-                <button type="button" className="found-copy" onClick={copy} aria-label={t('setup.found.copy')} title={t('setup.found.copy')}>
-                    {copied === 'done' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                </button>
-                {copied && <span className="found-copied" role="status">{t(copied === 'done' ? 'setup.found.copied' : 'setup.found.copyFailed')}</span>}
+                <CopyButton text={() => specText(plan, hardware)} label={t('setup.found.copy')} />
             </div>
 
             <dl className="found-glance">
-                <Row label={t('setup.found.runsOn')}>
-                    {f.runsOn ? <Tech>{f.runsOn}</Tech> : unknown}
-                    {f.npu && <span className="found-chip"><Tech>NPU</Tech></span>}
-                </Row>
-                <Row label={t('setup.found.memory')}>
-                    {plan.capacity_gb != null && f.totalMemory
-                        ? t('setup.found.memoryOf', { size: formatMemorySize(plan.capacity_gb), total: f.totalMemory })
-                        : plan.capacity_gb != null ? <Tech>{formatMemorySize(plan.capacity_gb)}</Tech>
-                            : f.totalMemory ? <Tech>{f.totalMemory}</Tech> : unknown}
-                    {onChangeMemory && <button type="button" className="link-btn found-link" onClick={onChangeMemory}>{t('setup.found.changeMemory')}</button>}
-                </Row>
-                <Row label={t('setup.found.space')}>
-                    {f.freeGb != null ? <Tech>{formatSize(f.freeGb)}</Tech> : unknown}
-                </Row>
-                <Row label={t('setup.found.software')}>
-                    {f.software.length ? <Tech>{f.software.join(' · ')}</Tech> : unknown}
-                    {f.build && f.build !== 'release' && <span className="found-chip">{t(`setup.found.build.${f.build}`)}</span>}
-                </Row>
+                {(f.runsOn || f.npu) && (
+                    <Row label={t('setup.found.runsOn')} icon={<Cpu size={20} className="duo" data-hue="teal" aria-hidden="true" />}>
+                        {f.runsOn && <Tech>{f.runsOn}</Tech>}
+                        {f.npu && <span className="found-chip"><Tech>NPU</Tech></span>}
+                    </Row>
+                )}
+                {(memoryKnown || onChangeMemory) && (
+                    <Row label={t('setup.found.memory')} icon={<Layers size={20} className="duo" data-hue="violet" aria-hidden="true" />}>
+                        {plan.capacity_gb != null && f.totalMemory
+                            ? t('setup.found.memoryOf', { size: formatMemorySize(plan.capacity_gb), total: f.totalMemory })
+                            : plan.capacity_gb != null ? <Tech>{formatMemorySize(plan.capacity_gb)}</Tech>
+                                : f.totalMemory ? <Tech>{f.totalMemory}</Tech> : null}
+                        {onChangeMemory && <button type="button" className="link-btn found-link" onClick={onChangeMemory}>{t('setup.found.changeMemory')}</button>}
+                    </Row>
+                )}
+                {f.freeGb != null && (
+                    <Row label={t('setup.found.space')} icon={<HardDrive size={20} className="duo" data-hue="coral" aria-hidden="true" />}>
+                        <Tech>{formatSize(f.freeGb)}</Tech>
+                    </Row>
+                )}
+                {f.gaia && (
+                    <Row label={t('setup.found.software')} icon={<Tag size={20} className="duo" data-hue="moss" aria-hidden="true" />}>
+                        <Tech>GAIA {f.gaia}</Tech>
+                        {f.build && f.build !== 'release' && <span className="found-chip">{t(`setup.found.build.${f.build}`)}</span>}
+                    </Row>
+                )}
             </dl>
 
             <div className="found-paths">
@@ -125,10 +117,12 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                 <div className="found-details">
                     <h4 className="found-group">{t('setup.found.software')}</h4>
                     <dl className="found-list">
-                        <Row label={<Tech>GAIA</Tech>}>
-                            {f.gaia ? <Tech>{f.gaia}</Tech> : unknown}
-                            {f.build && f.build !== 'release' && <span className="found-chip">{t(`setup.found.build.${f.build}`)}</span>}
-                        </Row>
+                        {f.gaia && (
+                            <Row label={<Tech>GAIA</Tech>}>
+                                <Tech>{f.gaia}</Tech>
+                                {f.build && f.build !== 'release' && <span className="found-chip">{t(`setup.found.build.${f.build}`)}</span>}
+                            </Row>
+                        )}
                         <Row label={t('setup.found.agent')}>
                             {f.sys?.agent_version ? <Tech>{f.sys.agent_version}</Tech> : <span className="found-muted">{t('setup.found.agentLater')}</span>}
                         </Row>
@@ -139,7 +133,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                         </Row>
                     </dl>
 
-                    <h4 className="found-group">{t('setup.found.runtime')}</h4>
+                    {runtimeTitle && <h4 className="found-group">{t('setup.found.runtime')}</h4>}
                     {f.runtimes.length ? (
                         <div className="found-table-wrap"><table className="found-table">
                             <thead className="visually-hidden">
@@ -163,9 +157,9 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                 ))}
                             </tbody>
                         </table></div>
-                    ) : <p className="found-muted">{t('setup.found.unknown')}</p>}
+                    ) : null}
 
-                    <h4 className="found-group">{t('setup.found.models')}</h4>
+                    {(plan.catalog ?? []).length > 0 && <h4 className="found-group">{t('setup.found.models')}</h4>}
                     {(plan.catalog ?? []).length ? (
                         <div className="found-table-wrap"><table className="found-table">
                             <thead className="visually-hidden">
@@ -184,8 +178,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                         <td>{e.roles.map((r) => t(JOB_KEYS[r])).join(' · ')}</td>
                                         {/* The same label Customize gives it; an optional extra has none. */}
                                         <td>
-                                            {e.support === 'verified' && <span className="mc-chip is-verified">{t('setup.label.verified')}</span>}
-                                            {e.support === 'untested' && <span className="mc-chip is-untested">{t('setup.label.untested')}</span>}
+                                            <SupportTag support={e.support} experimental={!!e.experimental} />
                                         </td>
                                         <td><Tech>{e.full_size_gb ?? e.size_gb ? formatSize((e.full_size_gb ?? e.size_gb) as number) : ''}</Tech></td>
                                         <td className={e.downloaded ? 'is-installed' : undefined}>
@@ -195,15 +188,17 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                 ))}
                             </tbody>
                         </table></div>
-                    ) : <p className="found-muted">{t('setup.found.unknown')}</p>}
+                    ) : null}
 
                     <h4 className="found-group">{t('setup.found.hardware')}</h4>
                     <dl className="found-list">
-                        <Row label={t('setup.found.os')}>{f.sys?.os ?? hardware?.os ? <Tech>{f.sys?.os ?? hardware?.os}</Tech> : unknown}</Row>
-                        <Row label={t('setup.found.cpu')}>
-                            {f.cpu || f.sys?.processor ? <Tech>{f.cpu?.name ?? f.sys?.processor}</Tech> : unknown}
-                            {f.cpu?.cores ? <span className="found-sub">{t('setup.found.cores', { cores: String(f.cpu.cores), threads: String(f.cpu.threads ?? f.cpu.cores) })}</span> : null}
-                        </Row>
+                        {(f.sys?.os ?? hardware?.os) && <Row label={t('setup.found.os')}><Tech>{f.sys?.os ?? hardware?.os}</Tech></Row>}
+                        {(f.cpu || f.sys?.processor) && (
+                            <Row label={t('setup.found.cpu')}>
+                                <Tech>{f.cpu?.name ?? f.sys?.processor}</Tech>
+                                {f.cpu?.cores ? <span className="found-sub">{t('setup.found.cores', { cores: String(f.cpu.cores), threads: String(f.cpu.threads ?? f.cpu.cores) })}</span> : null}
+                            </Row>
+                        )}
                         <Row label={t('setup.found.gpu')}>
                             {f.graphics ? <Tech>{f.graphics}</Tech> : <span className="found-muted">{t('setup.found.none')}</span>}
                         </Row>

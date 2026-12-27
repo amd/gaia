@@ -11,8 +11,8 @@ import { contentDir, Divider, HScroll, Icon, Notice, Row, Stack, Surface, Text }
 import { Check, Square } from '@/ui/icons';
 
 import { CodeBlock } from './CodeBlock';
-import { Caret, plainText, renderInline, type InlineContext } from './inline';
-import { parseAnswer, parseFormatting } from './parse';
+import { Caret, renderInline, type InlineContext } from './inline';
+import { footnoteLabel, linkTargets, parseAnswer, parseFormatting, plainText } from './parse';
 import { useThrottledText } from './useStreamingText';
 
 const STREAM_PARSE_MS = 80;
@@ -134,9 +134,29 @@ function renderBlock(node: RootContent, ctx: RenderContext, key: string, caret =
             return <CodeBlock key={key} lang={node.lang ?? ''} code={node.value} streaming={ctx.streaming} />;
         case 'table':
             return renderTable(node, ctx, key);
-        default:
-            // Raw HTML, definitions and footnotes: nothing a phone should run or show.
+        case 'footnoteDefinition':
+            return (
+                <Row key={key} gap="sm" align="start" dir={contentDir(plainText(node), ctx.uiDir)}>
+                    <Text role="prose" tone="muted">
+                        {isolate(footnoteLabel(node), 'ltr')}
+                    </Text>
+                    <Stack flex={1} gap="xs">
+                        {renderBlocks(node.children, ctx, key)}
+                    </Stack>
+                </Row>
+            );
+        case 'definition':
+            // Its reference links carry the address.
             return null;
+        default: {
+            // HTML, and anything this renderer doesn't know, shows as the text it was written as.
+            const text = plainText(node);
+            return (
+                <Text key={key} role="prose" selectable dir={contentDir(text, ctx.uiDir)}>
+                    {text}
+                </Text>
+            );
+        }
     }
 }
 
@@ -160,8 +180,9 @@ export function Markdown({ text, variant = 'answer', streaming: streamingProp = 
     const uiDir = useDirection();
     const shown = useThrottledText(text, streaming, STREAM_PARSE_MS);
     const tree = useMemo(() => (formatting ? parseFormatting(shown) : parseAnswer(shown, streaming)), [shown, streaming, formatting]);
+    const targets = useMemo(() => linkTargets(tree), [tree]);
     const index = useMemo(() => buildCitationIndex(formatting ? NO_DOCS : documents), [documents, formatting]);
-    const ctx: RenderContext = { index, t, onOpenCitation: formatting ? undefined : onOpenCitation, uiDir, streaming };
+    const ctx: RenderContext = { index, targets, t, onOpenCitation: formatting ? undefined : onOpenCitation, uiDir, streaming };
     const caretInline = streaming && endsInline(tree);
 
     return (

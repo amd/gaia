@@ -42,6 +42,7 @@ try:
         SCAN_PATHS,
         build_bare_pin_pattern,
         build_lemonade_patterns,
+        should_exclude,
     )
 finally:
     sys.stdout = _stdout
@@ -86,6 +87,24 @@ def test_bare_pattern_catches_a_stale_pin(line):
 )
 def test_bare_pattern_leaves_floors_and_non_pins_alone(line):
     assert _bare().search(line) is None, f"wrongly matched: {line!r}"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "(a Strix Halo or a Radeon gfx120X GPU, Lemonade 2026.50.10 or later) and",
+        "| A GPU Lemonade runs Loom on; needs Lemonade 2026.50.10+ |",
+        "Loom needs Lemonade **2026.50.10** or newer.",
+    ],
+)
+def test_bare_pattern_reads_a_two_digit_patch_floor_whole(line):
+    """A floor must not be cut to "2026.50.1" and then read as a stale pin."""
+    assert _bare().search(line) is None, f"wrongly matched: {line!r}"
+
+
+def test_bare_pattern_reads_a_two_digit_patch_pin_whole():
+    match = _bare().search("Embedded Lemonade 2026.50.10 running on http://localhost")
+    assert match is not None and match.group("version") == "2026.50.10"
 
 
 def test_bare_pattern_defers_v_prefixed_versions_to_the_v_pattern():
@@ -145,6 +164,11 @@ def test_the_files_that_hid_stale_pins_are_reachable(path):
     assert (REPO_ROOT / path).resolve() in _scanned_files(), f"{path} is not scanned"
 
 
+def test_native_install_builds_do_not_reintroduce_historical_release_pins():
+    assert should_exclude(REPO_ROOT / "cpp/build/clean/tree/docs/releases/v0.15.3.mdx")
+    assert not should_exclude(REPO_ROOT / "cpp/README.md")
+
+
 def test_source_comments_are_left_out_on_purpose():
     """src/ holds history and floors, not pins — scanning it only finds those."""
     assert not any(
@@ -193,6 +217,13 @@ def test_a_v_prefixed_floor_is_left_alone():
     """
     line = "- **Software:** [Lemonade Server](https://lemonade-server.ai) v10.2.0+"
     assert _v_pattern().search(line) is None
+
+
+def test_a_v_prefixed_two_digit_patch_floor_is_left_alone():
+    """A "v2026.50.10+" floor must not be cut to "v2026.50.1" and read as a pin."""
+    assert _v_pattern().search("Loom needs Lemonade Server v2026.50.10+") is None
+    match = _v_pattern().search("Install Lemonade Server v2026.50.10:")
+    assert match is not None and match.group("version") == "2026.50.10"
 
 
 def test_a_v_prefixed_pin_is_still_caught():

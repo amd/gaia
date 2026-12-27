@@ -1,20 +1,26 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, Check, ChevronRight, Pause, RotateCw } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupComponent, SetupModelProgress, SetupModelState, SetupRunStatus } from '../../types';
 import { ConfirmSheet } from './ConfirmSheet';
 import { FollowLog } from './FollowLog';
-import { SetupFooter } from './SetupFooter';
+import { StatusRing, type RingStatus } from '../StatusRing';
+import { SetupFooter, useInSetup } from './SetupFooter';
 import { DownloadMeter, STALL_NOTICE_S, STALL_STUCK_S, formatBytes, formatEta, formatSpeed, ltrIn, spokenEta, type Estimate } from './format';
 import {
     CONFIRM_CANCEL_BYTES, STATE_KEY, downloadsActive, failureText, logAddsDetail, retryingSeconds, rowDetail, sortedModels, stalledSeconds,
 } from './downloadModel';
 import { usePageVisible } from './motion';
+import { CopyPre } from './CopyPre';
 
 export { downloadsActive, logAddsDetail, sortedModels };
+
+const RING: Record<SetupModelState, RingStatus> = {
+    queued: 'idle', downloading: 'working', verifying: 'working', ready: 'ready', unchecked: 'ready', skipped: 'ready', failed: 'failed', cancelled: 'stopped',
+};
 
 interface RowProps {
     model: SetupModelProgress;
@@ -39,6 +45,7 @@ interface RowProps {
 
 function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume, onSkip, onRestart, busy, retryLater, checking, checkingFor, askKey }: RowProps) {
     const t = useT();
+    const inSetup = useInSetup();
     const errId = useId();
     const logId = useId();
     const [showLog, setShowLog] = useState(false);
@@ -66,10 +73,10 @@ function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume,
     return (
         <li className={`dl-row is-${m.state}${live ? ' is-live' : ''}${stalled >= STALL_NOTICE_S ? ' is-stalled' : ''}`}>
             <div className="dl-row-head">
-                <span className="dl-icon" aria-hidden="true">
+                {inSetup ? <StatusRing status={RING[m.state]} size={18} /> : <span className="dl-icon" aria-hidden="true">
                     {m.state === 'ready' || m.state === 'unchecked' ? <Check size={14} /> : m.state === 'failed' ? <AlertCircle size={14} />
                         : m.state === 'cancelled' ? <Pause size={13} /> : <span className="dl-dot" />}
-                </span>
+                </span>}
                 <span className="dl-name"><bdi title={m.id}>{name}</bdi></span>
                 <span className="dl-state">{state}</span>
                 {m.state === 'downloading' && <bdi className="dl-pct">{Math.floor(pct)}%</bdi>}
@@ -107,7 +114,7 @@ function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume,
                     {(lines.length > 0 || m.error) && (
                         <details className="dl-details">
                             <summary>{t('setup.progress.details')}</summary>
-                            <pre dir="ltr">{lines.length > 0 ? lines.join('\n') : m.error}</pre>
+                            <CopyPre text={lines.length > 0 ? lines.join('\n') : m.error} />
                         </details>
                     )}
                     {retryLater ? <p className="dl-detail">{t('setup.progress.retryLater')}</p> : (
@@ -179,6 +186,8 @@ export interface DownloadProgressProps {
     labelledBy?: string;
     /** The user's own server: a row its key refused asks for the admin key. */
     askKey?: boolean;
+    /** Setup's other parts, listed between the overall bar and the models. Setup says above what leaving does. */
+    parts?: ReactNode;
 }
 
 /**
@@ -187,7 +196,7 @@ export interface DownloadProgressProps {
  * word; colour and motion only repeat it. The live region speaks milestones,
  * never the per-second percent.
  */
-export function DownloadProgress({ status, names, freeGb = null, onCancel, onRetry, onResume, onResumeAll, onFinishWithout, onSkip, onRestart, busy = false, retryLater = false, labelledBy, askKey = false }: DownloadProgressProps) {
+export function DownloadProgress({ status, names, freeGb = null, onCancel, onRetry, onResume, onResumeAll, onFinishWithout, onSkip, onRestart, busy = false, retryLater = false, labelledBy, askKey = false, parts }: DownloadProgressProps) {
     const t = useT();
     const visible = usePageVisible();
     const models = useMemo(() => sortedModels(status.models ?? []), [status.models]);
@@ -323,6 +332,7 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
                     <span className="dl-fill" style={{ inlineSize: `${pct}%` }} />
                 </div>
             </div>
+            {parts}
             <ul className="dl-list">
                 {models.map((m) => (
                     <ProgressRow
@@ -344,7 +354,7 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
                     />
                 ))}
             </ul>
-            {active && <p className="setup-hint dl-controls">{t('setup.progress.keepsGoing')}</p>}
+            {active && !parts && <p className="setup-hint dl-controls">{t('setup.progress.keepsGoing')}</p>}
             {/* In setup, the screen's actions sit in its bottom bar like every other step's. */}
             {((active && onCancel) || (!active && ((cancelled.length > 0 && onResumeAll) || onFinishWithout))) && (
                 <SetupFooter>

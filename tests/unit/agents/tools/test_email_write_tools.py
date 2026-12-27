@@ -15,6 +15,7 @@ import email.policy
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -27,7 +28,7 @@ from gaia.agents.base.model_features import COMPACT, FULL, withheld_tools
 from gaia.agents.base.offline import ONLINE_SERVICE_TOOLS
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools._email import fixture
+from gaia.agents.tools._email import fixture, outgoing
 from gaia.agents.tools._email.gmail import GMAIL_API_BASE, GmailWriteBackend
 from gaia.agents.tools._email.graph import GRAPH_API_BASE, OutlookWriteBackend
 from gaia.agents.tools._email.outgoing import (
@@ -56,8 +57,12 @@ MBOX = REPO_ROOT / "tests" / "fixtures" / "gaia" / "email" / "eval_inbox.mbox"
 SKILL_DIR = REPO_ROOT / "hub" / "skills" / "send-email"
 
 SEND_TOOLS = {"send_draft", "send_now", "reply_to_message", "forward_message"}
-EMAIL_CONFIRMATION_TOOLS = SEND_TOOLS | {"discard_draft", "update_draft"}
-SKILL_TOOLS = EMAIL_CONFIRMATION_TOOLS | {"create_draft", "list_drafts"}
+EMAIL_CONFIRMATION_TOOLS = SEND_TOOLS | {
+    "create_draft",
+    "discard_draft",
+    "update_draft",
+}
+SKILL_TOOLS = EMAIL_CONFIRMATION_TOOLS | {"list_drafts"}
 
 
 def _ns(tool):
@@ -406,8 +411,7 @@ def test_an_agent_without_a_gate_list_still_asks(mailbox, agent_for):
     assert not EMAIL_CONFIRMATION_TOOLS & agent.confirmation_required_tools()
     for name in EMAIL_CONFIRMATION_TOOLS:
         assert agent._tool_requires_confirmation(_ns(name), {})
-    for name in ("create_draft", "list_drafts"):
-        assert not agent._tool_requires_confirmation(_ns(name), {})
+    assert not agent._tool_requires_confirmation(_ns("list_drafts"), {})
 
 
 @pytest.mark.parametrize(
@@ -790,11 +794,12 @@ def test_gmail_draft_lifecycle(mailbox, agent_for):
     assert gmail.calls[-1][:2] == ("DELETE", "/users/me/drafts/d1")
 
 
-def test_creating_a_draft_never_asks(mailbox, agent_for):
-    console = _Asked(answer=False)
-    agent = agent_for(console, _Gmail())
-    assert json.loads(agent._execute_tool("create_draft", SEND_NOW))["success"]
-    assert console.shown == []
+def test_a_declined_draft_is_not_saved(mailbox, agent_for):
+    console, gmail = _Asked(answer=False), _Gmail()
+    agent = agent_for(console, gmail)
+    agent._execute_tool("create_draft", SEND_NOW)
+    assert len(console.shown) == 1
+    assert gmail.writes("/users/me/drafts") == []
 
 
 def test_draft_changed_after_approval_is_not_sent(mailbox, agent_for):
@@ -929,6 +934,21 @@ def test_graph_forward_turns_html_into_the_text_shown(outlook, agent_for):
     assert console.shown[0][1][EXACT_TEXT_ARG].endswith(content)
 
 
+@pytest.mark.parametrize(
+    "html, expected",
+    [
+        ("<div>Hi</div>Bye", "Hi\nBye"),
+        ("<div>Hi</div> <b>Bye</b>", "Hi\nBye"),
+        ("<tr><td>Total</td><td>$<b>5</b></td></tr>", "Total $5"),
+        ("<div>One</div><div>Two</div>", "One\nTwo"),
+        ("<p>One</p>\n<p>Two</p>", "One\n\nTwo"),
+    ],
+)
+def test_forwarded_html_keeps_blocks_and_cells_apart(html, expected):
+    source = SimpleNamespace(body=html, body_type="html")
+    assert outgoing._plain_text(source) == expected
+
+
 def test_graph_refuses_to_discard_a_message_that_is_not_a_draft(outlook, agent_for):
     graph = _Graph(is_draft=False)
     console = _Asked()
@@ -972,9 +992,9 @@ def test_nothing_connected_names_the_remedy_before_any_prompt(mailbox, agent_for
     agent = agent_for(console, gmail)
     result = agent._execute_tool("send_now", SEND_NOW)
     assert "gaia connectors connect google" in result["error"]
+    drafted = agent._execute_tool("create_draft", SEND_NOW)
+    assert "gaia connectors connect google" in drafted["error"]
     assert console.shown == [] and gmail.calls == []
-    drafted = json.loads(agent._execute_tool("create_draft", SEND_NOW))
-    assert drafted["success"] is False
 
 
 def test_in_the_agent_ui_a_send_with_nothing_connected_asks_to_send(mailbox, agent_for):
@@ -1008,9 +1028,9 @@ def test_read_only_connection_still_reads_but_write_says_reconnect(mailbox, agen
     assert f"{SCOPE_GMAIL_COMPOSE} {SCOPE_GMAIL_READONLY}`" in result["error"]
     assert SCOPE_GMAIL_MODIFY not in result["error"]
     assert SCOPE_GMAIL_FULL_MAILBOX not in result["error"]
-    assert console.shown == [] and gmail.calls == []
-    drafted = json.loads(agent._execute_tool("create_draft", SEND_NOW))
+    drafted = agent._execute_tool("create_draft", SEND_NOW)
     assert "Reconnect Google" in drafted["error"]
+    assert console.shown == [] and gmail.calls == []
 
     provider, scope, _, _ = agent._resolve_mailbox()
     assert (provider, scope) == ("google", SCOPE_GMAIL_READONLY)
@@ -1234,10 +1254,9 @@ def test_disguised_headers_are_refused_before_asking(
     agent = agent_for(console, transport, backend)
     result = agent._execute_tool("send_now", {**SEND_NOW, **change})
     assert f"`{field}`" in str(result)
+    drafted = agent._execute_tool("create_draft", {**SEND_NOW, **change})
+    assert drafted["status"] == "error" and f"`{field}`" in drafted["error"]
     assert console.shown == []
-    assert transport.calls == []
-    drafted = json.loads(agent._execute_tool("create_draft", {**SEND_NOW, **change}))
-    assert drafted["success"] is False and f"`{field}`" in drafted["error"]
     assert transport.calls == []
 
 

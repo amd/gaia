@@ -195,7 +195,7 @@ test("health probes accept only HTTP 200 and report request failures", async () 
     setTimeout,
     clearTimeout,
   });
-  await expect(check()).rejects.toThrow(/did not answer within 2 s/);
+  await expect(check()).rejects.toMatchObject({ timedOut: true, message: "Health endpoint did not answer within 0.001 s." });
   expect(req.destroy).toHaveBeenCalledTimes(1);
 });
 
@@ -254,7 +254,7 @@ test("a 200 response that never ends times out and destroys the request", async 
     clearTimeout,
   });
 
-  await expect(check()).rejects.toThrow(/did not answer within 2 s/);
+  await expect(check()).rejects.toThrow(/did not answer within 0\.01 s/);
   expect(response.resume).toHaveBeenCalledTimes(1);
   expect(req.destroy).toHaveBeenCalledTimes(1);
 });
@@ -312,7 +312,7 @@ test("health monitoring starts after readiness or startup grace and feeds superv
   expect(main).toMatch(/backendSupervisor\.healthFailed\(reason\);/);
   expect(main).toMatch(/backendHealthMonitoringEnabled && state\.status === "running"\) backendHealthMonitor\.start\(\)/);
 
-  const from = main.indexOf("backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());");
+  const from = main.indexOf("backendReady = await waitForBackend(");
   const startup = main.slice(from, main.indexOf("if (showingInstallScreen)", from));
   expect(from).toBeGreaterThan(-1);
   expect(startup).toMatch(/if \(backendReady\) \{[\s\S]*enableBackendHealthMonitoring\(\);/);
@@ -346,6 +346,7 @@ function restartHarness({ quitWhileSpawning }) {
     backendAnswering: false,
     windowVisibility: { backendStarted: jest.fn() },
     RESTART_TIMEOUT: 90000,
+    RESTART_TABLE_TIMEOUT: 60000,
   };
   const updaterHook = main.match(/electronAutoUpdater\.on\("before-quit-for-update", \(\) => \{[\s\S]*?\n\}\);/);
   expect(updaterHook).not.toBeNull();
@@ -372,7 +373,7 @@ test.each([
   // The quit's own cleanup waits on the same spawn.
   expect(h.context.backendStarting).toBeInstanceOf(Promise);
   await expect(h.context.backendStarting).resolves.toBe(h.child);
-  expect(h.portManager.killBackend).toHaveBeenCalledWith(h.child);
+  expect(h.portManager.killBackend).toHaveBeenCalledWith(h.child, undefined);
   expect(h.context.isIntentionalKill).toBe(true);
   expect(h.context.backendProcess).toBeNull();
   expect(h.context.waitForBackend).not.toHaveBeenCalled();
@@ -394,6 +395,7 @@ test("a restart that finds no backend program fails as one no retry can fix", as
 ${topLevelFunction("async function restartBackend(")}
 restartBackend`,
     {
+      RESTART_TABLE_TIMEOUT: 60000,
       backendInstaller: { BUNDLED_GAIA_BIN: "/opt/gaia/core/gaia", GAIA_BIN: "/home/you/.gaia/venv/bin/gaia" },
       backendStarting: null,
       backendProcess: null,
@@ -454,6 +456,7 @@ function restartHealthHarness() {
       backendAnswering: false,
       windowVisibility: { backendStarted: jest.fn() },
       RESTART_TIMEOUT: 90000,
+      RESTART_TABLE_TIMEOUT: 60000,
     }
   );
   const supervisorRef = createBackendSupervisor({
@@ -519,7 +522,7 @@ test("a restart stops the live backend first, so a hung one is not left running 
   const hung = { pid: 9999, exitCode: null, signalCode: null };
   h.context.backendProcess = hung;
   await expect(h.restartBackend()).resolves.toEqual({ port: 4300 });
-  expect(h.portManager.killBackend).toHaveBeenCalledWith(hung);
+  expect(h.portManager.killBackend).toHaveBeenCalledWith(hung, { tableTimeoutMs: 60000 });
   expect(h.portManager.killBackend).toHaveBeenCalledTimes(1);
   expect(h.context.backendProcess).toBe(h.child);
 });
@@ -569,14 +572,14 @@ test.each([
   expect(h.context.backendCleanupPending).toBe(launcher);
   await expect(h.restartBackend()).rejects.toThrow(expectedError);
 
-  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(1, launcher);
-  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(2, launcher);
+  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(1, launcher, { tableTimeoutMs: 60000 });
+  expect(h.portManager.killBackend).toHaveBeenNthCalledWith(2, launcher, { tableTimeoutMs: 60000 });
   expect(h.context.startBackend).not.toHaveBeenCalled();
   expect(h.context.backendCleanupPending).toBe(launcher);
 });
 
 test("a slow first launch keeps its grace period and enables monitoring after readiness", () => {
-  const from = main.indexOf("backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());");
+  const from = main.indexOf("backendReady = await waitForBackend(");
   const startup = main.slice(from, main.indexOf("if (showingInstallScreen)", from));
   expect(from).toBeGreaterThan(-1);
   // A slow but healthy backend keeps its grace period and is monitored once ready.
@@ -607,8 +610,8 @@ test("a crashed window is offered a reload; GAIA keeps running", () => {
 test("a missing backend program reaches the window as a stopped backend that names the fix", () => {
   // Launch: no process means no backend, and the supervisor tells the window.
   const launch = main.slice(main.indexOf("backendProcess = await backendStarting;"));
-  expect(launch.slice(0, 300)).toMatch(
-    /if \(backendProcess\) backendSupervisor\.running\(backendPort\);\s*else backendSupervisor\.failedToStart\(missingBackendMessage\(\)\);/
+  expect(launch.slice(0, 500)).toMatch(
+    /if \(backendProcess\) backendSupervisor\.running\(backendPort\);\s*else backendSupervisor\.failedToStart\(startFailure \|\| missingBackendMessage\(\)\);/
   );
 
   const states = [];
@@ -626,4 +629,112 @@ test("a missing backend program reaches the window as a stopped backend that nam
   expect(sent.lastError).toContain("/Users/you/.gaia/venv/bin/gaia");
   // The window shows it; the backend-crash dialog is for a backend that ran and then stopped.
   expect(onStopped).not.toHaveBeenCalled();
+});
+
+describe("a backend program the OS will not run", () => {
+  const source =
+    `${topLevelFunction("function blockedBackendError(")}\n` +
+    `${topLevelFunction("async function startBackend()")}\nstartBackend`;
+
+  function start(spawn, recordBackend = jest.fn()) {
+    const { value, context } = runInMain(source, {
+      devQa: null,
+      backendInstaller: { findGaiaBin: () => "C:/GAIA/gaia.exe" },
+      portManager: { findFreePort: async () => 4321 },
+      cleanupOrphanedBackend: async () => {},
+      once: require("events").once,
+      spawn,
+      recordBackend,
+      os: require("os"),
+      path,
+      process,
+      app: { isPackaged: false },
+      PANE_DISCOVERY_ENV: "GAIA_BROWSER_PANE_DISCOVERY",
+      paneDiscoveryFile: () => "pane.json",
+      _MAIN_LOG_PATH: "app.log",
+      _GAIA_DIR: "gaia",
+      backendPort: 0,
+      healthCheckUrl: "",
+      spawnedBackendPort: null,
+      backendStderrTail: [],
+      isIntentionalKill: false,
+    });
+    return { result: value(), context, recordBackend };
+  }
+
+  const blocked = {
+    terminal: true,
+    message: expect.stringMatching(/could not be started \(spawn .*\)[\s\S]*allow C:\/GAIA\/gaia\.exe, then choose Restart GAIA[\s\S]*app\.log/),
+  };
+
+  test("an error event with no process fails the start at once and records nothing", async () => {
+    // A child Node could not start, e.g. EMFILE, can have no pipes at all.
+    const child = new EventEmitter();
+    const { result, context, recordBackend } = start(() => {
+      process.nextTick(() => child.emit("error", new Error("spawn EACCES")));
+      return child;
+    });
+    await expect(result).rejects.toMatchObject(blocked);
+    expect(recordBackend).not.toHaveBeenCalled();
+    expect(context.spawnedBackendPort).toBeNull();
+  });
+
+  test("a spawn that throws, as a Windows policy block does, fails the same way", async () => {
+    const { result, context } = start(() => {
+      throw new Error("spawn UNKNOWN");
+    });
+    await expect(result).rejects.toMatchObject(blocked);
+    expect(context.spawnedBackendPort).toBeNull();
+  });
+
+  test("a real missing program is reported, not waited for", async () => {
+    const { spawn } = require("child_process");
+    const { result } = start((_cmd, args, options) => spawn(path.join(__dirname, "no-such-gaia"), args, options));
+    await expect(result).rejects.toMatchObject({ terminal: true });
+  });
+
+  test("the first start hands the reason to the window", () => {
+    expect(main).toMatch(/if \(!err\.terminal\) throw err;[\s\S]{0,120}startFailure = err\.message;/);
+    expect(main).toContain("backendSupervisor.failedToStart(startFailure || missingBackendMessage());");
+  });
+});
+
+test("an exit over a damaged file is named, not retried as a crash", async () => {
+  const { DAMAGED_EXIT, DAMAGED_MARKER, damagedFileOf } = require("../../src/gaia/apps/webui/services/damaged-file.cjs");
+  const branch = main.match(/if \(crashed && code === DAMAGED_EXIT\) \{[\s\S]*?\} else if \(crashed\) backendSupervisor\.crashed\(\{ code, signal \}\);/);
+  expect(branch).not.toBeNull();
+  const file = { kind: "chats", path: "/home/u/.gaia/chat/gaia_chat.db", reason: "malformed" };
+  const run = async (code, stderrText) => {
+    const child = new EventEmitter();
+    const backendSupervisor = { damaged: jest.fn(), crashed: jest.fn(), bringWindowUp: jest.fn() };
+    runInMain(`let backendDamage = null; ${branch[0]}`, {
+      crashed: true, code, signal: null, child, stderrText, isQuitting: false, DAMAGED_EXIT, damagedFileOf, backendSupervisor,
+      bringWindowUp: backendSupervisor.bringWindowUp,
+    });
+    child.emit("close", code);
+    await new Promise((r) => setImmediate(r));
+    return backendSupervisor;
+  };
+
+  const damaged = await run(DAMAGED_EXIT, `${DAMAGED_MARKER}${JSON.stringify(file)}\n`);
+  expect(damaged.damaged).toHaveBeenCalledWith(file);
+  expect(damaged.crashed).not.toHaveBeenCalled();
+  // GAIA may have started hidden in the tray.
+  expect(damaged.bringWindowUp).toHaveBeenCalledTimes(1);
+  // Without a name to show, and for every other exit, it stays a crash.
+  expect((await run(DAMAGED_EXIT, "")).crashed).toHaveBeenCalledTimes(1);
+  const locked = await run(1, "sqlite3.OperationalError: database is locked");
+  expect(locked.crashed).toHaveBeenCalledWith({ code: 1, signal: null });
+  expect(locked.damaged).not.toHaveBeenCalled();
+  expect(locked.bringWindowUp).not.toHaveBeenCalled();
+});
+
+test("a damaged file skips the start wait and the offer to go back a version", () => {
+  expect(main).toMatch(/\(\) => !quitStarted\(\) && !backendSupervisor\.getState\(\)\.damagedFile/);
+  expect(main).toMatch(/if \(!backendReady && !backendSupervisor\.getState\(\)\.damagedFile\) \{\s+autoUpdater\.reportStartFailure\(\);/);
+});
+
+test("the page asks for the repair but never says which file", () => {
+  expect(main).toContain('ipcMain.handle("backend:repair-damaged", () => {');
+  expect(preload).toContain('repairDamaged: () => ipcRenderer.invoke("backend:repair-damaged"),');
 });

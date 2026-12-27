@@ -22,7 +22,8 @@ export function failedWithoutData(query: Pick<Query, 'state'>): boolean {
  */
 export function useQueryFailure(query: UseQueryResult<unknown>): { failed: boolean; error: unknown } {
     const [lastError, setLastError] = useState<unknown>(null);
-    const next = query.data !== undefined ? null : (query.error ?? lastError);
+    // A query that never failed is another PC's, started fresh when the phone moved to it.
+    const next = query.data !== undefined || query.errorUpdateCount === 0 ? null : (query.error ?? lastError);
     if (next !== lastError) setLastError(next);
     const failed = query.data === undefined && (query.isError || query.errorUpdateCount > 0);
     return { failed, error: next };
@@ -40,9 +41,12 @@ export function requireClient(client: GaiaClient | null): GaiaClient {
     return client;
 }
 
+// Empty replies in a row while chats are shown, per app cache.
+const emptyReplies = new WeakMap<QueryClient, number>();
+
 /**
- * Reads the chat list, but never swaps a populated list for an empty reply: the PC can answer
- * empty while it restarts. The rule of webui's chat-list poll in App.tsx.
+ * Reads the chat list. One empty reply doesn't clear the chats shown, because the PC can answer
+ * empty while it restarts; a second in a row does, because the last chat was deleted.
  */
 export async function fetchSessions(
     client: GaiaClient | null,
@@ -51,8 +55,9 @@ export async function fetchSessions(
 ): Promise<SessionList> {
     const list = await requireClient(client).listSessions({ signal });
     const shown = queryClient.getQueryData<SessionList>(queryKeys.sessions);
-    if (list.sessions.length === 0 && shown && shown.sessions.length > 0) return shown;
-    return list;
+    const empties = list.sessions.length === 0 && shown?.sessions.length ? (emptyReplies.get(queryClient) ?? 0) + 1 : 0;
+    emptyReplies.set(queryClient, empties);
+    return shown && empties === 1 ? shown : list;
 }
 
 export function useSessions() {

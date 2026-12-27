@@ -9,8 +9,10 @@ import type { SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../typ
 import { formatBytes, formatFitGb, formatSize } from './format';
 import { useDebounced, useTweened } from './motion';
 import { Reveal } from './Reveal';
+import { ExperimentalTag, ExperimentalWarning } from '../ExperimentalTag';
+import { UntestedBackendTag } from '../UntestedBackendTag';
 import {
-    catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows,
+    catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows, withModelBudget,
     roundTotal, shortfall, totals, type Selection,
 } from './selection';
 
@@ -44,7 +46,8 @@ export const onDiskKey = (remote?: boolean) => (remote ? 'setup.models.status.on
 /** "On this PC", "On this PC, checked during setup", "Download 5.1 GB", "Partly downloaded, 1.2 GB left". */
 export function statusText(e: SetupCatalogEntry, t: Translate, remote = false): string {
     if (e.downloaded) return t(onDiskKey(remote));
-    if (e.size_gb == null) return t('setup.models.status.sizeUnknown');
+    // No size to show: just say it isn't here yet.
+    if (e.size_gb == null) return t('setup.found.notDownloaded');
     if (e.size_gb === 0) return t('setup.models.status.found');
     if (e.partial) return t('setup.models.status.partial', { size: formatSize(e.size_gb) });
     return t('setup.models.status.download', { size: formatSize(e.size_gb) });
@@ -52,7 +55,7 @@ export function statusText(e: SetupCatalogEntry, t: Translate, remote = false): 
 
 /** The memory note, with the backend's numbers and nothing invented. */
 function fitLine(e: SetupCatalogEntry, t: Say): string | null {
-    if (e.fits !== true || e.need_gb == null || e.capacity_gb == null) return null;
+    if (e.fits !== true || e.tight || e.need_gb == null || e.capacity_gb == null) return null;
     return t('setup.models.fit.ok', { need: formatFitGb(e.need_gb), have: formatFitGb(e.capacity_gb) });
 }
 
@@ -126,7 +129,7 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
                         </span>
                         <span className="mc-status" id={`${id}-status`}>
                             {downloading ? t('setup.models.status.downloading', { done: formatBytes(progress.bytes_done), total: formatBytes(progress.bytes_total) }) : statusText(e, t)}
-                            {e.recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
+                            {e.recommended && !tight && !big && <span className="mc-pill">{t('setup.models.recommended')}</span>}
                             {e.fits === null && (
                                 <span className="mc-chip is-unknown"><HelpCircle size={11} aria-hidden="true" /> {t('setup.models.fitUnknown')}</span>
                             )}
@@ -168,7 +171,7 @@ export function SelectionSummary({ plan, selection, agentGb = 0 }: SummaryProps)
     const drive = driveName(plan.disk?.path ?? null);
     const fill = downloadGb != null && freeGb ? Math.min(1, downloadGb / freeGb) : 0;
     const spoken = downloadGb == null
-        ? t('setup.summary.spokenUnknown')
+        ? ''
         : afterGb != null
             ? t('setup.summary.spoken', { download: formatSize(downloadGb), after: formatSize(Math.max(0, afterGb)) })
             : t('setup.summary.spokenNoDisk', { download: formatSize(downloadGb) });
@@ -176,14 +179,18 @@ export function SelectionSummary({ plan, selection, agentGb = 0 }: SummaryProps)
     return (
         <div className={`mc-summary${short ? ' is-warn' : ''}`} role="group" aria-label={t('setup.summary.label')}>
             <div className="mc-summary-stats">
-                <span className="mc-stat">
-                    <span className="mc-stat-label">{t('setup.summary.download')}</span>
-                    <bdi className="mc-stat-value">{downloadGb == null ? t('setup.summary.sizeUnknown') : formatSize(roundTotal(shownDownload))}</bdi>
-                </span>
-                <span className="mc-stat">
-                    <span className="mc-stat-label"><HardDrive size={12} aria-hidden="true" /> {drive ? <>{t('setup.summary.freeOn')} <bdi dir="ltr" className="mc-stat-path">{drive}</bdi></> : t('setup.summary.free')}</span>
-                    <bdi className="mc-stat-value">{freeGb == null ? t('setup.summary.freeUnknown') : formatSize(freeGb)}</bdi>
-                </span>
+                {downloadGb != null && (
+                    <span className="mc-stat">
+                        <span className="mc-stat-label">{t('setup.summary.download')}</span>
+                        <bdi className="mc-stat-value">{formatSize(roundTotal(shownDownload))}</bdi>
+                    </span>
+                )}
+                {freeGb != null && (
+                    <span className="mc-stat">
+                        <span className="mc-stat-label"><HardDrive size={12} aria-hidden="true" /> {drive ? <>{t('setup.summary.freeOn')} <bdi dir="ltr" className="mc-stat-path">{drive}</bdi></> : t('setup.summary.free')}</span>
+                        <bdi className="mc-stat-value">{formatSize(freeGb)}</bdi>
+                    </span>
+                )}
                 {afterGb != null && !short && (
                     <span className="mc-stat">
                         <span className="mc-stat-label">{t('setup.summary.after')}</span>
@@ -263,7 +270,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
     const row = (e: SetupCatalogEntry) => (
         <ModelRow
             key={e.id}
-            entry={e}
+            entry={withModelBudget(e, plan)}
             ticked={selection.ticked.has(e.id)}
             onToggle={(on) => onToggle(e.id, on)}
             disabled={disabled}
@@ -319,9 +326,12 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
                                             <span className="mc-chips">
                                                 <span className="mc-chip">{t('setup.models.purpose.chat')}</span>
                                                 {isNpu(e) && <span className="mc-chip is-npu">{t('setup.models.npu')}</span>}
+                                                <UntestedBackendTag show={!!e.backend_untested} />
+                                                <ExperimentalTag show={!!e.experimental} />
                                             </span>
                                         </span>
                                         <span className="mc-status">{t('setup.models.status.onPc')} · {t('setup.models.useAsDefault')}</span>
+                                        <ExperimentalWarning show={!!e.experimental} />
                                     </span>
                                 </label>
                             </li>
@@ -343,7 +353,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
                         {candidates.length === 0 && <option value="">{t.bare('setup.models.noChat')}</option>}
                         {candidates.map((e) => (
                             <option key={e.id} value={e.id}>
-                                {e.name}{isNpu(e) ? ` (${t('setup.models.npu')})` : ''}
+                                {e.name}{isNpu(e) ? ` (${t('setup.models.npu')})` : ''}{e.backend_untested ? ` (${t('setup.label.untestedBackend')})` : ''}{e.experimental ? ` (${t('setup.label.experimental')})` : ''}
                             </option>
                         ))}
                     </select>

@@ -124,6 +124,8 @@ def test_lists_the_skills_the_chat_has_loaded_and_how(client):
     skills = [
         {"name": "gaia-voice", "how": "always"},
         {"name": "analyze-recording", "how": "auto"},
+        {"name": "summarize", "how": "user"},
+        {"name": "coding", "how": "model"},
     ]
     _cache(sid, agent_type, _REGISTRY, skills)
 
@@ -379,7 +381,10 @@ def test_extra_sidecar_fields_are_not_passed_through(client, sidecar):
     assert r.json()["skills"] is None
 
 
-@pytest.mark.parametrize("chosen, program", [(None, "gaiapy"), ("gaiacpp", "gaiacpp")])
+@pytest.mark.parametrize(
+    "chosen, program",
+    [(None, "gaiacpp"), ("gaiapy", "gaiacpp"), ("gaiacpp", "gaiacpp")],
+)
 def test_a_relayed_flagship_says_which_program_runs_it(
     client, sidecar, chosen, program
 ):
@@ -411,7 +416,7 @@ def test_proxy_asks_the_sessions_tools_route():
     class _Session:
         headers = {}
 
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, proxies=None):
             calls.append(url)
             return _Resp()
 
