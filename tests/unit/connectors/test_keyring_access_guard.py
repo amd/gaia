@@ -32,7 +32,12 @@ READ_FOR_DELETE_ALLOWED = frozenset(
 
 
 def _scanned_files():
-    yield from (REPO / "src" / "gaia").rglob("*.py")
+    # An npm package's own scripts (node-pty ships Python 2 ones) are not GAIA's code.
+    yield from (
+        path
+        for path in (REPO / "src" / "gaia").rglob("*.py")
+        if "node_modules" not in path.parts
+    )
     yield from (REPO / "hub" / "agents").glob("*/python/**/*.py")
 
 

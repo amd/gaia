@@ -481,7 +481,7 @@ def ruled_repo(repo, monkeypatch):
         "amd.DeepSeek-V4.1-Flash",
         "fireworks.deepseek-v4p1-flash",
         "Gemma-4-E4B-it-GGUF",
-        "Qwen3.6-35B-A3B-GGUF",
+        "Qwen4-35B-A3B-GGUF",
         "some-unknown-model",
         # Local models named after Claude are still local models.
         "user.Claude-3.7-Sonnet-Reasoning-Gemma3-12B-GGUF",

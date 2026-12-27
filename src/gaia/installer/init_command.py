@@ -10,16 +10,18 @@ Main entry point for `gaia init` command that:
 2. Downloads required models for the selected profile
 3. Verifies setup is working
 
-The server starts without a context size; the verify step loads each model at
-the profile's min_context_size, which is where that requirement is enforced.
+Verification sizes each chat model for this PC. A model already running on
+the user's own server keeps its window.
 """
 
 import base64
+import functools
 import importlib.util
 import json
 import math
 import os
 import queue
+import re
 import shutil
 import struct
 import subprocess
@@ -29,6 +31,7 @@ import threading
 import time
 import wave
 import zlib
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
@@ -51,6 +54,7 @@ from gaia.agents.install_hints import (
     gaia_extra_requirements,
     resolve_pip_frontend,
 )
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.frozen import is_frozen
 from gaia.installer import model_choice
 from gaia.installer._stdin import stdin_is_tty
@@ -148,13 +152,9 @@ def hub_unreachable_message(
     )
 
 
-# Hub agent ids `gaia init` installs for its profile. Everything else
-# (sd/vlm/...) owns its own install lifecycle; a generic "install the
-# profile's agent" would hard-fail on agents the hub index doesn't carry.
-#
-# `chat` is NOT here: it is not a catalog agent, so there is nothing for the
-# Hub to install. Its wheel is source-install only (#2240).
-HUB_INSTALL_AGENTS = frozenset({"gaia"})
+# Only the flagship profiles install a chat engine. Profiles for other tools
+# manage their own dependencies.
+NATIVE_INSTALL_AGENTS = frozenset({"gaia"})
 
 # The agent the Agent UI and gaia-cli talk to. Profiles that don't install it
 # say so in their completion message and name `gaia init`, which installs it.
@@ -180,10 +180,7 @@ DEFAULT_INIT_PROFILE = "gaia"
 INIT_PROFILES = {
     "gaia": {
         "description": "The flagship GAIA agent — chat, documents, data, web, memory",
-        # Installs the flagship from the Agent Hub, which publishes it as a
-        # native binary (`gaia-agent`), not a wheel -- so nothing it installs is
-        # importable. `gaia chat` still needs the `gaia-agent-gaia` wheel
-        # separately; the completion message says so.
+        # The CLI, desktop, terminal and Python SDK share gaiacpp.
         "agent": "gaia",
         "models": ["Gemma-4-E4B-it-GGUF", "user.embeddinggemma-300m-GGUF"],
         "approx_size": "~6 GB",
@@ -237,8 +234,7 @@ INIT_PROFILES = {
     },
     "npu": {
         "description": "Ryzen AI NPU acceleration via FLM backend (requires XDNA2 NPU)",
-        # The flagship, from the Agent Hub like the `gaia` profile -- the Agent
-        # UI lists no agent without it (#2972). Only the models differ.
+        # Same native agent as the default profile, with a different model.
         "agent": "gaia",
         # FLM chat model, pulled by name only (no recipe — #1655), and the
         # GPU embedder: the FLM one's search isn't proven. Lemonade holds one
@@ -301,7 +297,7 @@ class SetupStatus:
     #: True but worth saying, e.g. no GAIA agent build exists for this PC; never
     #: a step setup could take.
     warnings: list = field(default_factory=list)
-    #: The hub has no GAIA agent build for this PC, so chat can't run here.
+    #: There is no native GAIA build for this PC, so chat can't run here.
     no_agent_build: bool = False
     #: The server answers but its model list could not be read, so nothing is
     #: known about which models are on disk.
@@ -352,6 +348,8 @@ class ChatModelChoice:
     #: The smaller default this PC would get now, when an install that already
     #: had Gemma downloaded keeps it instead.
     kept_over: Optional[str] = None
+    #: The retired large default this pick replaces as ``default_model``.
+    replaces: Optional[str] = None
 
     @property
     def forced_by_free_memory(self) -> bool:
@@ -404,6 +402,9 @@ def resolve_init_chat_model(
         and (runs_on_npu(configured) or not on_npu)
     )
     if is_local:
+        upgrade = _retired_default_upgrade(client, configured)
+        if upgrade is not None:
+            return upgrade
         if enforce_fit:
             _refuse_if_it_does_not_fit(client, configured)
         return ChatModelChoice(model_id=configured, user_set=True, skipped=[])
@@ -441,6 +442,40 @@ def resolve_init_chat_model(
     )
 
 
+def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
+    """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
+    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
+
+    GAIA records nothing about who set ``default_model``, and `gaia init` saved
+    Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
+    pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
+    either Qwen4 build is downloaded the move has happened, so a Qwen3.6 picked
+    after it stays.
+    """
+    from gaia.llm.lemonade_client import (
+        LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        recommend_default_chat_model,
+    )
+
+    if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
+        return None
+    qwen4 = (LARGE_DEFAULT_MODEL_NAME, LOOM_DEFAULT_MODEL_NAME)
+    if any(client.check_model_available(m) for m in qwen4):
+        return None
+    model_id, skipped, capacity = recommend_default_chat_model(client)
+    if model_id not in qwen4:
+        return None
+    return ChatModelChoice(
+        model_id=model_id,
+        user_set=False,
+        skipped=skipped,
+        capacity=capacity,
+        replaces=configured,
+    )
+
+
 def _gemma_downloaded(client) -> bool:
     """Whether this PC's Lemonade already has Gemma, the pre-ladder default."""
     from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
@@ -472,7 +507,11 @@ def _floor_without_room(client, choice: "ChatModelChoice") -> bool:
     if choice.model_id != DEFAULT_MODEL_LADDER[-1] or choice.capacity is None:
         return False
     fits, _ = ladder_verdict(
-        client, choice.model_id, choice.capacity, judge_free_memory=False
+        client,
+        choice.model_id,
+        choice.capacity,
+        judge_free_memory=False,
+        embedder_available=model_choice.embedder_available(client),
     )
     return fits is False
 
@@ -502,9 +541,11 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
     disk.
     """
     from gaia.llm.lemonade_client import (
+        TINY_DEFAULT_MODEL_NAME,
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
+        listed_download_gb,
         runs_on_npu,
     )
     from gaia.llm.model_fit import (
@@ -523,7 +564,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             size = entry.get("size")
             break
     mr = find_model_requirement(model_id)
-    size = size or (mr.size_gb if mr else None)
+    size = listed_download_gb(model_id, size) or (mr.size_gb if mr else None)
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -542,7 +583,19 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
                     "a GPU model with `gaia config set default_model <id>`."
                 )
         verdict = check_fit(
-            float(size), capacity, kv_cache_for(mr, capacity) if mr else 0.0
+            float(size),
+            capacity,
+            (
+                kv_cache_for(
+                    mr,
+                    capacity,
+                    size_gb=float(size),
+                    embedder_available=mr.model_id != TINY_DEFAULT_MODEL_NAME
+                    or model_choice.embedder_available(client),
+                )
+                if mr
+                else 0.0
+            ),
         )
         if not verdict.fits:
             raise ModelFitError(
@@ -557,7 +610,11 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
     when neither Lemonade's catalog nor GAIA's registry knows its size.
 
     *full* gives a downloaded model's size instead of 0.0."""
-    from gaia.llm.lemonade_client import _model_ids_match, find_model_requirement
+    from gaia.llm.lemonade_client import (
+        _model_ids_match,
+        find_model_requirement,
+        listed_download_gb,
+    )
 
     catalog = client.list_models(show_all=True).get("data", [])
     sizes = {}
@@ -568,7 +625,7 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
         if entry and entry.get("downloaded") and not full:
             sizes[model_id] = 0.0
             continue
-        size = entry.get("size") if entry else None
+        size = listed_download_gb(model_id, entry.get("size") if entry else None)
         if not isinstance(size, (int, float)):
             mr = find_model_requirement(model_id)
             size = mr.size_gb if mr else None
@@ -587,12 +644,29 @@ def _model_checkpoint(entry: Optional[dict], model_id: str) -> Optional[str]:
     return checkpoint if isinstance(checkpoint, str) and checkpoint else None
 
 
-def _snapshot_bytes(snapshot: Path) -> Optional[int]:
+def _snapshot_bytes(snapshot: Path, variant: str = "") -> Optional[int]:
     """Bytes in one snapshot: the files its download manifest lists, finished
-    or ``.partial``. None when the manifest cannot be read."""
+    or ``.partial``. None when the manifest cannot be read.
+
+    With no manifest (a file copied in, or fetched by another tool), a whole
+    ``.gguf`` named for the checkpoint's *variant* counts too: Lemonade uses it
+    as it is.
+    """
     manifest = snapshot / ".download_manifest.json"
     if not manifest.is_file():
-        return sum(p.stat().st_size for p in snapshot.rglob("*.partial"))
+        partial = sum(p.stat().st_size for p in snapshot.rglob("*.partial"))
+        # The whole tag: Q4_0 must not count a Q4_0_4_4 file.
+        tag = re.compile(rf"(?:^|[-.]){re.escape(variant.lower())}(?=[-.])")
+        whole = (
+            sum(
+                p.stat().st_size
+                for p in snapshot.iterdir()
+                if p.is_file() and p.suffix == ".gguf" and tag.search(p.name.lower())
+            )
+            if variant
+            else 0
+        )
+        return partial + whole
     try:
         files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
         names = [f["name"] for f in files]
@@ -607,6 +681,66 @@ def _snapshot_bytes(snapshot: Path) -> Optional[int]:
     return total
 
 
+def _require_home_dir() -> Path:
+    """GAIA's home folder, created if missing.
+
+    Raises:
+        GaiaConfigError: The path is a file, a symlink loop, or can't be made.
+    """
+    from gaia.config import GaiaConfigError, gaia_home
+
+    home = gaia_home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        is_dir = home.is_dir()
+    except FileExistsError:
+        is_dir = False
+    except OSError as e:
+        raise GaiaConfigError(
+            f"GAIA keeps its settings in {home}, but can't use that folder ({e}). "
+            "Fix or remove it, or set GAIA_HOME to another folder, then run "
+            "`gaia init` again."
+        ) from e
+    if not is_dir:
+        what = (
+            "a link that doesn't lead to a folder"
+            if home.is_symlink()
+            else "a file, not a folder"
+        )
+        raise GaiaConfigError(
+            f"GAIA keeps its settings in {home}, but that is {what}. Rename or "
+            "remove it, or set GAIA_HOME to another folder, then run `gaia init` "
+            "again."
+        )
+    return home
+
+
+def _unparsable_config():
+    """Why ``config.json`` isn't a JSON object, or None when it is or is absent.
+
+    A file that can't be read at all still raises :class:`GaiaConfigError`.
+    """
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    path = GaiaConfig.config_path()
+    text = GaiaConfig._read_text(path)
+    if text is None:
+        return None
+    try:
+        GaiaConfig._parse_doc(text, path)
+    except GaiaConfigError as e:
+        return e
+    return None
+
+
+def _is_loopback(base_url: Optional[str]) -> bool:
+    from gaia.llm.lemonade_client import _LOOPBACK_HOSTS
+
+    if not isinstance(base_url, str) or not base_url:
+        return False
+    return urlparse(base_url).hostname in _LOOPBACK_HOSTS
+
+
 def bytes_already_on_disk(client, model_ids, store_path: Optional[str]) -> dict:
     """Bytes of each model Lemonade's store already holds: finished files and
     the ``.partial`` ones an interrupted pull left. None for a model GAIA
@@ -617,9 +751,18 @@ def bytes_already_on_disk(client, model_ids, store_path: Optional[str]) -> dict:
     store = Path(store_path) if store_path else None
     try:
         readable = store is not None and store.is_dir()
+        # A local Lemonade creates its store on the first download.
+        fresh = (
+            store is not None
+            and not readable
+            and not store.exists()
+            and _is_loopback(getattr(client, "base_url", None))
+        )
     except OSError as e:
         log.warning("Cannot read Lemonade's model store %s: %s", store, e)
-        readable = False
+        readable = fresh = False
+    if fresh:
+        return {m: 0 for m in model_ids}
     if not readable:
         return {m: None for m in model_ids}
     catalog = client.list_models(show_all=True).get("data", [])
@@ -632,11 +775,11 @@ def bytes_already_on_disk(client, model_ids, store_path: Optional[str]) -> dict:
         if not checkpoint:
             found[model_id] = None
             continue
-        repo = checkpoint.split(":", 1)[0]
+        repo, _, variant = checkpoint.partition(":")
         snapshots = store / ("models--" + repo.replace("/", "--")) / "snapshots"
         try:
             counted = (
-                [_snapshot_bytes(s) for s in snapshots.iterdir() if s.is_dir()]
+                [_snapshot_bytes(s, variant) for s in snapshots.iterdir() if s.is_dir()]
                 if snapshots.is_dir()
                 else []
             )
@@ -738,9 +881,8 @@ def check_setup_status(
 ) -> SetupStatus:
     """Check whether `gaia init --profile <profile>` still has work to do.
 
-    Never installs, prompts, or downloads anything; with the profile's GAIA
-    agent missing it reads the hub's agent manifest, to tell "install it" from
-    "no build for this PC", which `gaia init` skips. A stopped GAIA Lemonade
+    Checks the local engine and supported platforms without downloading
+    anything or contacting the Hub. A stopped GAIA Lemonade
     Server is started through the daemon, which every entry point does anyway,
     so a reboot does not read as "needs setup". Checks the SAME real state
     `run()` itself acts on (GAIA's Lemonade Server installed + running,
@@ -772,6 +914,7 @@ def check_setup_status(
         raise ValueError(f"Invalid profile '{profile}'. Valid profiles: {valid}")
 
     from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
         LemonadeClient,
         LemonadeClientError,
         ModelListShapeError,
@@ -843,9 +986,17 @@ def check_setup_status(
     try:
         health = client.health_check()
     except LemonadeClientError as e:
+        refused = isinstance(e, LemonadeAuthError) or e.http_status in (401, 403)
+        problem = (
+            "refused GAIA's key (set LEMONADE_API_KEY to its key)"
+            if refused
+            else "is not reachable"
+        )
         return SetupStatus(
             ready=False,
-            reasons=[f"Lemonade Server at {base_url} is not reachable: {e}"],
+            reasons=[
+                f"Lemonade Server at {redact_url_userinfo(base_url)} {problem}: {e}"
+            ],
             stage="server",
         )
     if configured:
@@ -859,7 +1010,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Could not read the model list from {base_url}: {e}"],
+            reasons=[
+                "Could not read the model list from "
+                f"{redact_url_userinfo(base_url)}: {e}"
+            ],
             stage="server",
             model_list_unread=isinstance(e, ModelListShapeError),
         )
@@ -925,28 +1079,30 @@ def check_setup_status(
     no_agent_build = False
     warnings: list = []
     agent_id = profile_config.get("agent")
-    if agent_id in HUB_INSTALL_AGENTS and not _agent_ready_for_check(agent_id):
+    if agent_id in NATIVE_INSTALL_AGENTS and not _agent_ready_for_check(agent_id):
         # Models on the server do not imply the agent.
         command = (
             "gaia init"
             if profile == DEFAULT_INIT_PROFILE
             else f"gaia init --profile {profile}"
         )
-        no_build, unknown = _agent_build_missing(agent_id)
-        if no_build:
-            from gaia.hub.compatibility import current_platform_key
+        from gaia.daemon.sidecars import gaiacpp_fetch
+        from gaia.daemon.sidecars.errors import PlatformError
 
+        try:
+            gaiacpp_fetch.asset_name()
+        except PlatformError as exc:
+            # Other features remain usable on a PC with no published build.
             no_agent_build = True
-            # init finishes without it here, so setup has nothing left to do.
+            from gaia.daemon.sidecars import platform as plat
+
             warnings.append(
-                f"No GAIA agent build for this PC ({current_platform_key()}) yet, "
-                f"so chat isn't available here. Run `{command}` again once one "
-                f"is published. ({no_build})"
+                f"No GAIA agent build for this PC ({plat.current_platform_key()}), "
+                f"so chat isn't available here. {exc}"
             )
         else:
             agent_missing = True
-            reason = f"The GAIA agent is not installed -- run: {command}"
-            reasons.append(f"{reason}. {unknown}" if unknown else reason)
+            reasons.append(f"The GAIA agent is not installed -- run: {command}")
 
     if reasons:
         # Sizes let a caller say what the download will cost before it starts;
@@ -988,58 +1144,17 @@ def check_setup_status(
     )
 
 
+def _native_agent_ready() -> bool:
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    return gaiacpp_fetch.ready_version() is not None
+
+
 def _agent_ready_for_check(agent_id: str) -> bool:
-    """Whether the readiness check counts *agent_id* as installed.
-
-    The hub sentinel `gaia init` writes, or for the flagship an installer's
-    copy that verifies against its install record -- the lookup the daemon
-    starts it from. Never touches the network.
-    """
-    if InitCommand._is_hub_agent_available(agent_id):
-        return True
+    """A Python launcher alone cannot answer a flagship chat."""
     if agent_id != FLAGSHIP_AGENT_ID:
-        return False
-    from gaia.daemon.sidecars import fetch as sidecar_fetch
-    from gaia.daemon.sidecars.errors import IntegrityError
-
-    try:
-        return sidecar_fetch.installer_verified_binary(agent_id) is not None
-    except IntegrityError as e:
-        log.warning("Not counting the installed GAIA agent: %s", e)
-        return False
-
-
-def _agent_build_missing(agent_id: str) -> Tuple[Optional[str], Optional[str]]:
-    """``(no_build, unknown)``: why `gaia init` would skip *agent_id* here for
-    lack of a build, or why that could not be told.
-
-    Not knowing is not "no build": the caller reports the agent missing, with
-    *unknown* saying what to check.
-    """
-    import requests
-
-    from gaia.hub import catalog as hub_catalog
-    from gaia.hub import installer as hub_installer
-
-    try:
-        return hub_installer.no_build_reason(agent_id), None
-    except (
-        hub_catalog.CatalogError,
-        requests.RequestException,
-        # A 200 that isn't JSON (a captive portal), or a file:// hub that
-        # isn't there.
-        ValueError,
-        OSError,
-    ) as e:
-        hub_url = hub_catalog.get_hub_base_url()
-        log.warning("Could not read %s for the '%s' agent: %s", hub_url, agent_id, e)
-        return None, (
-            f"Could not read {hub_url} to check for a build for this PC ({e}); "
-            "check your network or GAIA_HUB_URL."
-        )
-    except hub_installer.InstallError as e:
-        log.warning("Could not tell whether '%s' has a build here: %s", agent_id, e)
-        return None, str(e)
+        return InitCommand._is_hub_agent_available(agent_id)
+    return _native_agent_ready()
 
 
 def remaining_download_gb(full_gb, on_disk_bytes) -> Optional[float]:
@@ -1149,14 +1264,24 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
         said = (
             str(e) if isinstance(e, LemonadeClientError) else f"{type(e).__name__}: {e}"
         )
-        if isinstance(_test_error(e), CheckTimedOut):
-            return failed(CheckTimedOut(said))
+        reason = _test_error(e)
+        if isinstance(reason, (CheckTimedOut, ServerRefused, MemoryShortfall)):
+            return failed(type(reason)(said))
         return failed(said)
     return ModelLoad(model_id, role, size_gb, True)
 
 
 class MemoryShortfall(str):
     """A verification failure from too little free memory, not a broken model."""
+
+    #: Why, more narrowly than the kind: the Test step words the remedy by it.
+    cause: Optional[str] = None
+
+
+class GraphicsMemoryShortfall(MemoryShortfall):
+    """The model server couldn't get graphics memory: another program may hold it."""
+
+    cause = "graphics_memory"
 
 
 class MemoryInUseShortfall(MemoryShortfall):
@@ -1182,18 +1307,36 @@ AGENT_KEPT_EXIT = 5
 class CheckTimedOut(str):
     """A verification that never finished, such as a server stuck reloading."""
 
+    cause: Optional[str] = None
+
+
+class ServerCrashed(CheckTimedOut):
+    """The model server died partway through the test: the file loaded, so it isn't broken."""
+
+    cause = "server_crashed"
+
 
 class WrongAnswer(str):
     """The model loaded but its answer was empty or wrong: not a damaged file."""
+
+
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# A saved "Use mine" server will not be resized at the first chat turn.
+_SMALLEST_SHARED_WINDOW = 8192
 
 
 class WindowTooSmall(str):
     """The model loaded with a smaller context window than GAIA needs: not a damaged file."""
 
 
+class ServerRefused(str):
+    """The model server wants its admin key for GAIA's load options: not a damaged file."""
+
+
 #: A failed test's kind, by its error's class. Anything else is "broken": the
 #: file itself didn't load, and only that is worth a fresh download.
 _TEST_FAILURE_KINDS = (
+    (ServerRefused, "refused"),
     (MemoryInUseShortfall, "memory_in_use"),
     (MemoryShortfall, "memory"),
     (CheckTimedOut, "stuck"),
@@ -1203,7 +1346,7 @@ _TEST_FAILURE_KINDS = (
 
 
 def kind_of_test_failure(error) -> Optional[str]:
-    """``memory_in_use``, ``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
+    """``refused``, ``memory_in_use``, ``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
     if error is None:
         return None
     return next(
@@ -1211,11 +1354,27 @@ def kind_of_test_failure(error) -> Optional[str]:
     )
 
 
+#: A GPU allocation the driver refused: Windows' STATUS_GRAPHICS_NO_VIDEO_MEMORY,
+#: Vulkan's out-of-device-memory, ROCm's out-of-memory.
+_GRAPHICS_MEMORY_RE = re.compile(
+    r"0xC01E0100|STATUS_GRAPHICS_NO_VIDEO_MEMORY|ErrorOutOfDeviceMemory"
+    r"|VK_ERROR_OUT_OF_DEVICE_MEMORY|out of device memory|hipErrorOutOfMemory"
+    r"|Device memory allocation of size \d+ failed",
+    re.IGNORECASE,
+)
+
+#: Lemonade's watchdog reset a backend (loom-serve, llama-server) that died mid-request.
+_SERVER_CRASHED_RE = re.compile(
+    r"backend_watchdog_reset|backend connection failed during request"
+)
+
+
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
     import requests
 
     from gaia.llm.lemonade_client import (
+        AdminKeyRequiredError,
         GaiaLemonadeNotAnsweringError,
         LemonadeUnresponsiveError,
     )
@@ -1230,11 +1389,23 @@ def _test_error(e: Exception, limit: int = 200) -> str:
     )
     cause: Optional[BaseException] = e
     while cause is not None:
+        # Kept whole: the server's refusal names the key that fixes it.
+        if isinstance(cause, AdminKeyRequiredError):
+            return ServerRefused(str(cause))
         if isinstance(cause, unanswered):
             return CheckTimedOut(f"The model server didn't answer: {str(e)[:limit]}")
         cause = cause.__cause__ or cause.__context__
     text = str(e)
-    return text if len(text) <= limit else text[:limit] + "..."
+    short = text if len(text) <= limit else text[:limit] + "..."
+    # Only the file failing to load is worth a fresh download; these are the server.
+    if _GRAPHICS_MEMORY_RE.search(text):
+        return GraphicsMemoryShortfall(
+            "The model server couldn't get the graphics memory it needed. Another "
+            f"program may be using it: {short}"
+        )
+    if _SERVER_CRASHED_RE.search(text):
+        return ServerCrashed(f"The model server stopped during the test: {short}")
+    return short
 
 
 #: A model gets this long to load and answer, plus _TEST_S_PER_GB per GB of size.
@@ -1253,19 +1424,24 @@ def _test_limit_s(model_id: str) -> int:
     return max(_TEST_MIN_S, int(size_gb * _TEST_S_PER_GB))
 
 
-def _solid_red_png(size: int = 64) -> bytes:
-    """A PNG with one known answer, built here so the test needs no image library."""
+def _solid_red_png(width: int = 1264, height: int = 791) -> bytes:
+    """A PNG with one known answer, built here so the test needs no image library.
+
+    Its default size is just under the million pixels GAIA sends a picture at
+    (``MAX_MODEL_IMAGE_PIXELS``), so a model that can't take a real screenshot
+    fails this test instead of passing on a thumbnail.
+    """
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
-    row = b"\x00" + b"\xdc\x14\x14" * size
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + b"\xdc\x14\x14" * width
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(row * size))
+        + chunk(b"IDAT", zlib.compress(row * height))
         + chunk(b"IEND", b"")
     )
 
@@ -1285,6 +1461,11 @@ def _tone_wav(path: str, seconds: float = 1.0, rate: int = 16000) -> None:
 
 def _hf_hub_cache() -> str:
     """Where Lemonade keeps downloaded models: the Hugging Face hub cache."""
+    from gaia.llm.models_folder import chosen_models_folder
+
+    chosen = chosen_models_folder()
+    if chosen:
+        return str(chosen)
     if os.environ.get("HF_HUB_CACHE"):
         return os.environ["HF_HUB_CACHE"]
     if os.environ.get("HF_HOME"):
@@ -1293,27 +1474,136 @@ def _hf_hub_cache() -> str:
 
 
 class _DownloadProgress:
-    """Draws a model pull's streamed events as a live progress bar."""
+    """Draws a model pull's streamed events as a live progress bar.
+
+    As a context manager it also watches for a download that stops moving,
+    which Lemonade reports with silence while it retries.
+    """
 
     REDRAW_S = 0.2
+    #: Seconds without new bytes before saying so, as in the Agent UI and TUI.
+    STALL_NOTICE_S = 15
+    STALL_CHECK_S = 1.0
 
-    def __init__(self, console, model_id: str):
+    def __init__(
+        self,
+        console,
+        model_id: str,
+        warn: Callable[[str], None] = print,
+        success: Callable[[str], None] = print,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.console = console
         self.model_id = model_id
         self.events = 0
         self.reported_error = False
+        self._warn = warn
+        self._success = success
+        self._clock = clock
         self._last_bytes = 0
-        self._last_time = time.monotonic()
+        self._last_time = clock()
         self._drawn_at = None
+        self._shown: Optional[Tuple[int, int, int]] = None
         self._speed_mbps = 0.0
+        self._file: Optional[str] = None
+        self._file_done = 0
+        self._file_total = 0
+        # None until the first bytes are reported: nothing to stall before that.
+        self._moved_at: Optional[float] = None
+        self._stalled = False
+        self._explained = False
+        self._lock = threading.RLock()
+        self._closed = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
+
+    def __enter__(self) -> "_DownloadProgress":
+        self._watcher = threading.Thread(
+            target=self._watch, name="gaia-download-stall", daemon=True
+        )
+        self._watcher.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._closed.set()
+        self._watcher.join()
+
+    @property
+    def watching(self) -> bool:
+        return self._watcher is not None and self._watcher.is_alive()
+
+    def _watch(self) -> None:
+        while not self._closed.wait(self.STALL_CHECK_S):
+            self.check_stall()
+
+    def check_stall(self) -> None:
+        """Say once that the download stopped moving."""
+        with self._lock:
+            if self._stalled or self._moved_at is None:
+                return
+            # Lemonade is also silent for minutes while it hashes a finished file.
+            if self._file_total and self._file_done >= self._file_total:
+                return
+            if self._clock() - self._moved_at < self.STALL_NOTICE_S:
+                return
+            self._stalled = True
+            self._speed_mbps = 0.0
+            if self._shown is not None:
+                self._draw(*self._shown)
+                print()  # end the in-place progress line
+            if self._explained:
+                self._warn(f"No data for {self.STALL_NOTICE_S} seconds. Still trying…")
+                return
+            self._explained = True
+            self._warn(
+                f"No data for {self.STALL_NOTICE_S} seconds: the connection seems "
+                "to have dropped. GAIA keeps trying, and the download resumes "
+                "where it stopped. Ctrl+C is safe: what has downloaded is kept."
+            )
+
+    def _track(self, event: dict, now: float) -> None:
+        """Note whether *event* brought new bytes; retries repeat the last count."""
+        name, done = event.get("file") or "", event.get("bytes_downloaded") or 0
+        new_file = name != self._file
+        if new_file:
+            self._file, self._file_total = name, 0
+        # Mid-file events can carry bytes_total 0, so keep the largest seen.
+        self._file_total = max(self._file_total, event.get("bytes_total") or 0)
+        moved = new_file or done > self._file_done
+        self._file_done = done
+        if not moved:
+            return
+        self._moved_at = now
+        if self._stalled:
+            self._stalled = False
+            self._last_bytes, self._last_time = done, now
+            self._success("Connection is back. The download resumed.")
+
+    def _draw(self, percent: int, done: int, total: int) -> None:
+        self._shown = (percent, done, total)
+        self.console.print_download_progress(
+            percent=percent,
+            bytes_downloaded=done,
+            bytes_total=total,
+            speed_mbps=self._speed_mbps,
+        )
 
     def __call__(self, event: dict) -> None:
+        with self._lock:
+            self._on_event(event)
+
+    def _on_event(self, event: dict) -> None:
         self.events += 1
         kind = event.get("event")
         if kind == "progress":
             done = event.get("bytes_downloaded", 0)
             total = event.get("bytes_total", 0)
-            now = time.monotonic()
+            now = self._clock()
+            self._track(event, now)
+            if self._stalled:
+                return
+            # A resume first reports the part on disk as if it were the whole file.
+            if done == total < self._file_total:
+                return
             # Lemonade streams thousands of events, many for 0-byte metadata.
             if not total or (
                 self._drawn_at is not None and now - self._drawn_at < self.REDRAW_S
@@ -1321,16 +1611,11 @@ class _DownloadProgress:
                 return
             if now - self._last_time > 0.5 and done > self._last_bytes:
                 self._speed_mbps = (
-                    (done - self._last_bytes) / (now - self._last_time) / 1024**2
+                    (done - self._last_bytes) / (now - self._last_time) / 1000**2
                 )
                 self._last_bytes, self._last_time = done, now
             self._drawn_at = now
-            self.console.print_download_progress(
-                percent=int(event.get("percent", 0)),
-                bytes_downloaded=done,
-                bytes_total=total,
-                speed_mbps=self._speed_mbps,
-            )
+            self._draw(int(event.get("percent", 0)), done, total)
         elif kind == "complete" and self._drawn_at is not None:
             print()  # end the in-place progress line
         elif kind == "error":
@@ -1341,9 +1626,15 @@ class _DownloadProgress:
 
 
 def _failure_kind(exc: BaseException) -> str:
-    """``transient`` when running setup again may get past *exc*, else ``other``."""
+    """``transient`` when running setup again may get past *exc*, ``no_release``
+    when this GAIA release has no gaiacpp to download, ``custom_build`` when
+    GAIA is a build of your own with none, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_CUSTOM_BUILD, KIND_NO_RELEASE
     from gaia.hub import prerelease
 
+    kind = getattr(exc, "kind", None)
+    if kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+        return kind
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 
@@ -1487,6 +1778,7 @@ class InitCommand:
         keep_trying: bool = False,
         extra_models: Optional[list] = None,
         server_only: bool = False,
+        choose_model: Optional[Callable[[], Optional[int]]] = None,
     ):
         """
         Initialize the init command.
@@ -1526,6 +1818,9 @@ class InitCommand:
                 vision model when ``default_model`` replaced it.
             server_only: Start the model server and stop, fetching nothing
                 else, so the user can choose before anything downloads.
+            choose_model: Saves the chat model asked for. Called once the
+                server is up, which judging its fit needs; returns the exit
+                code to stop with, or None to go on.
         """
         if lemonade_url and gaia_lemonade:
             raise ValueError(
@@ -1559,6 +1854,7 @@ class InitCommand:
         self.keep_trying = keep_trying
         self.extra_models = list(extra_models or [])
         self.server_only = server_only
+        self._choose_model = choose_model
         # Models in skipped_models that this run left out.
         self._skipped_now: list = []
         self.progress_callback = progress_callback
@@ -1569,9 +1865,15 @@ class InitCommand:
         # setting can't stop the flag that fixes it.
         from gaia.llm.lemonade_client import configured_lemonade_url
 
-        self._lemonade_base_url = (
-            None if (lemonade_url or gaia_lemonade) else configured_lemonade_url()
-        )
+        self._lemonade_base_url = None
+        if not (lemonade_url or gaia_lemonade):
+            if _unparsable_config() is None:
+                self._lemonade_base_url = configured_lemonade_url()
+            else:
+                # The file holds no choice (run() sets it aside); the env still does.
+                from gaia.llm.lemonade_choice import _raw_env_url
+
+                self._lemonade_base_url = _raw_env_url()
         if self.remote and not self._lemonade_base_url:
             raise ValueError(
                 "--remote needs LEMONADE_BASE_URL set to the server to use, e.g. "
@@ -1598,17 +1900,23 @@ class InitCommand:
         # verification (only for LLM models with a min context size); its
         # absence means verification was not attempted for that model.
         self._ctx_warning = None
-        # Set when the hub has no build of the profile's agent for this machine:
+        # Set when the release has no native build for this machine:
         # setup is otherwise done, and nothing the user runs can change that.
-        self._no_hub_build_for_machine = False
+        self._no_agent_build_for_machine = False
         # Set when a runtime step failed and the agent installs on the way out.
         self._runtime_failed = False
+        # Set when a --skip-chat-model setup went on without the backend or embedder.
+        self._local_models_off = False
+        # Set when a --skip-chat-model setup had every local model skipped by the user.
+        self._local_models_skipped = False
         # Why the agent could not be checked or installed, for refresh_agent().
         self._agent_problem: Optional[str] = None
         # "transient" when running setup again may fix _agent_problem, else "other".
         self._agent_problem_kind = "other"
         # The working agent stayed because the hub couldn't be asked about it.
         self._agent_kept = False
+        # Why gaiacpp, the GAIA agent here, is still missing after its step.
+        self._native_problem: Optional[str] = None
 
     def _print(self, message: str, end: str = "\n"):
         """Print message to stdout."""
@@ -1819,6 +2127,31 @@ class InitCommand:
         self._print_success(f"Installed [{extras_str}] dependencies")
         return True
 
+    def _set_aside_unreadable_config(self) -> None:
+        """Move a config.json that won't parse out of the way, keeping a copy.
+
+        Every later step reads the config, and init is the recovery path. A
+        file that parses but holds a bad value still stops setup, naming it.
+        """
+        from gaia.config import GaiaConfig, GaiaConfigError
+
+        reason = _unparsable_config()
+        if reason is None:
+            return
+        path = GaiaConfig.config_path()
+        kept = path.with_name(path.name + ".unreadable")
+        try:
+            path.replace(kept)
+        except OSError as e:
+            raise GaiaConfigError(
+                f"{reason} gaia init couldn't move it aside to {kept} ({e}); "
+                "delete or fix it, then run `gaia init` again."
+            ) from e
+        self._print_warning(
+            f"Your GAIA settings at {path} couldn't be read, so setup starts "
+            f"from defaults. The old file is kept at {kept}."
+        )
+
     def run(self) -> int:
         """
         Execute the initialization workflow.
@@ -1839,6 +2172,45 @@ class InitCommand:
             return 1
 
         self._print_header()
+        try:
+            with self._setup_lock():
+                return self._run_setup()
+        except KeyboardInterrupt:
+            self._print("")
+            self._print("Initialization cancelled by user.")
+            return 130
+
+    @contextmanager
+    def _setup_lock(self):
+        """Hold ``init.lock`` in GAIA's home for the whole run; wait while
+        another setup has it.
+
+        Two setups at once (the Agent UI's and a terminal's) would unpack
+        GAIA's Lemonade into the same folder and download each model twice.
+        """
+        from gaia.daemon.lock import try_lock, unlock
+
+        path = _require_home_dir() / "init.lock"
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if not try_lock(fd):
+                self._print_warning(
+                    "Another GAIA setup is running on this PC (the Agent UI's "
+                    "setup or `gaia init` in another terminal). Waiting for it "
+                    "to finish; press Ctrl+C to stop waiting."
+                )
+                while not try_lock(fd):
+                    time.sleep(1)
+            try:
+                yield
+            finally:
+                unlock(fd)
+        finally:
+            os.close(fd)
+
+    def _run_setup(self) -> int:
+        """Every step of :meth:`run` after the header, under the setup lock."""
+        self._set_aside_unreadable_config()
 
         profile_config = INIT_PROFILES[self.profile]
         has_pip_extras = (
@@ -1848,7 +2220,7 @@ class InitCommand:
         # hardcoded profile-name literal, so it never touches profiles for
         # agents outside the catalog (chat/sd/vlm/...), each of which
         # has its own, separately-owned install lifecycle.
-        has_hub_agent_check = profile_config.get("agent") in HUB_INSTALL_AGENTS
+        installs_agent = profile_config.get("agent") in NATIVE_INSTALL_AGENTS
 
         _webui_src = Path(__file__).resolve().parent.parent / "apps" / "webui" / "src"
         _is_dev_install = _webui_src.is_dir()
@@ -1864,7 +2236,7 @@ class InitCommand:
             total_steps += 1
         if has_pip_extras:
             total_steps += 1
-        if has_hub_agent_check:
+        if installs_agent:
             total_steps += 1
         if _runs_webui_build:
             total_steps += 1
@@ -1872,13 +2244,17 @@ class InitCommand:
         try:
             step_num = 1
             if not self._choose_lemonade():
-                return self._fail_before_agent(has_hub_agent_check)
+                return self._fail_before_agent(installs_agent)
             self._print_step(step_num, total_steps, "Starting Lemonade Server...")
             self._component("server", "active")
             if not self._ensure_lemonade_ready():
                 self._component("server", "failed")
-                return self._fail_before_agent(has_hub_agent_check)
+                return self._fail_before_agent(installs_agent)
             self._component("server", "done")
+            if self._choose_model is not None:
+                refused = self._choose_model()
+                if refused is not None:
+                    return refused
             if self.server_only:
                 return 0
 
@@ -1888,7 +2264,7 @@ class InitCommand:
                 self._print("")
                 self._print_step(step_num, total_steps, "Detecting NPU hardware...")
                 if not self._check_device_available():
-                    return self._fail_before_agent(has_hub_agent_check)
+                    return self._fail_before_agent(installs_agent)
 
             # NPU-specific: Install backend
             if has_backend_install:
@@ -1901,7 +2277,7 @@ class InitCommand:
                     f"Installing {backend_spec} backend...",
                 )
                 if not self._install_backend():
-                    return self._fail_before_agent(has_hub_agent_check)
+                    return self._fail_before_agent(installs_agent)
                 if self.profile == "npu":
                     self._offer_memlock_fix_for_npu_profile()
 
@@ -1909,11 +2285,23 @@ class InitCommand:
             # the model pickers without a separate profile.
             if not has_backend_install and self.profile in HARDWARE_CHAT_PROFILES:
                 self._enable_npu_if_present()
-            self._component("backend", "active")
-            if not self._ensure_llamacpp_backend():
-                self._component("backend", "failed")
-                return self._fail_before_agent(has_hub_agent_check)
-            self._component("backend", "done")
+            if self._no_local_model_wanted():
+                self._local_models_skipped = True
+                self._print(
+                    "   Skipped the llama.cpp backend: chat runs in the cloud and the "
+                    "memory model is turned off, so nothing runs on this PC. Memory "
+                    "and document search stay off until you add the memory model "
+                    "(Agent UI: Settings > Models > Model provider)."
+                )
+            else:
+                self._component("backend", "active")
+                if self._ensure_llamacpp_backend():
+                    self._component("backend", "done")
+                else:
+                    self._component("backend", "failed")
+                    if not self.skip_chat_model:
+                        return self._fail_before_agent(installs_agent)
+                    self._continue_without_local_models("the llama.cpp backend")
 
             # Step 3+: Download models (unless skipped)
             if not self.skip_models:
@@ -1924,8 +2312,16 @@ class InitCommand:
                     total_steps,
                     f"Downloading models for '{self.profile}' profile...",
                 )
-                if not self._download_models():
-                    return self._fail_before_agent(has_hub_agent_check)
+                if self._local_models_off:
+                    self._print(
+                        "   Skipped: nothing local can run without the backend."
+                    )
+                elif not self._download_models():
+                    # A refused --force-models is a wrong command, not a download
+                    # that failed, so it still stops the run.
+                    if not self.skip_chat_model or self._force_models_refused():
+                        return self._fail_before_agent(installs_agent)
+                    self._continue_without_local_models("the embedding model")
 
             # Install pip extras (after models, before verify)
             if has_pip_extras:
@@ -1937,20 +2333,12 @@ class InitCommand:
                 self._component("packages", "active")
                 if not self._install_pip_extras():
                     self._component("packages", "failed")
-                    return self._fail_before_agent(has_hub_agent_check)
+                    return self._fail_before_agent(installs_agent)
                 self._component("packages", "done")
 
-            # Ensure the profile's hub agent (chat's standalone wheel) is
-            # installed (#2358). Independent of the pip-extras step above:
-            # the hub install targets the isolated
-            # ~/.gaia/agents/chat/site-packages dir, while [rag] extras
-            # target the ACTIVE interpreter — one must not replace or block
-            # the other. A genuine failure here is allowed to propagate into this
-            # method's own top-level `except Exception` below, which already
-            # converts it into an actionable non-zero exit — silently
-            # continuing would just recreate the "chat isn't installed"
-            # state this issue exists to close.
-            if has_hub_agent_check:
+            # The chat engine is independent of the active Python environment.
+            # Both the CLI and the desktop show its own failure on this row.
+            if installs_agent:
                 step_num += 1
                 self._print("")
                 self._print_step(
@@ -1960,7 +2348,7 @@ class InitCommand:
                 )
                 self._component("agent", "active")
                 try:
-                    self._ensure_hub_agent_installed()
+                    self._ensure_profile_agent()
                 except Exception as exc:  # re-raised; the row first learns its kind
                     self._component("agent", "failed", kind=_failure_kind(exc))
                     raise
@@ -2056,6 +2444,19 @@ class InitCommand:
                 traceback.print_exc()
             return 1
 
+    def _continue_without_local_models(self, missing: str) -> None:
+        """Warn that a setup with no local chat model goes on without *missing*.
+
+        Nothing local answers chat there, so only memory and document search wait.
+        """
+        self._local_models_off = True
+        self._print_warning(
+            f"Setup could not get {missing}. This setup has no local chat model, "
+            "so it continues; memory and document search will not work until it "
+            f"is installed. Run `{self._rerun_command()} --skip-chat-model` again to "
+            "install it."
+        )
+
     def _fail_before_agent(self, installs_agent: bool) -> int:
         """Exit 1 for a failed runtime step, installing the profile's agent first.
 
@@ -2065,21 +2466,20 @@ class InitCommand:
         install failure here is reported as a second error, after the first.
         """
         if installs_agent and not self.server_only:
-            from gaia.hub.installer import InstallError
-
-            agent_id = INIT_PROFILES[self.profile]["agent"]
             self._runtime_failed = True
             self._print("")
             self._print(
-                f"   Setup did not finish; installing the '{agent_id}' agent anyway..."
+                "   Setup did not finish; installing the 'gaia' agent anyway..."
             )
-            try:
-                self._ensure_hub_agent_installed()
-            except InstallError as e:
+            self._ensure_profile_agent()
+            if self._native_problem:
                 self._print_error(
-                    f"The '{agent_id}' agent did not install either: {e}. Fix the "
-                    f"failure above, then run `{self._flagship_install_command()}` "
-                    "again."
+                    f"The GAIA agent did not install either: {self._native_problem}"
+                )
+            else:
+                self._print_error(
+                    "Setup did not finish: fix the problem above, then run "
+                    f"`{self._rerun_command()}` again."
                 )
         return 1
 
@@ -2217,6 +2617,10 @@ class InitCommand:
 
         return external_mode_active()
 
+    def _on_users_server(self) -> bool:
+        """A Lemonade the user runs, where GAIA installs and changes nothing."""
+        return self._uses_saved_server() or bool(self._lemonade_base_url)
+
     def _ensure_lemonade_ready(self) -> bool:
         """Get a Lemonade Server answering: the configured one, or GAIA's own.
 
@@ -2235,6 +2639,7 @@ class InitCommand:
         """Check the server ``LEMONADE_BASE_URL`` names: reachable and new enough."""
         from gaia.llm.lemonade_choice import switch_back_hint
         from gaia.llm.lemonade_client import (
+            LemonadeAuthError,
             LemonadeClient,
             LemonadeClientError,
             resolve_lemonade_base_url,
@@ -2244,8 +2649,15 @@ class InitCommand:
         try:
             health = LemonadeClient(base_url=url, verbose=self.verbose).health_check()
         except LemonadeClientError as e:
-            self._print_error(f"Lemonade Server at {url} is not reachable: {e}")
-            self._print(f"   Start that server, or {switch_back_hint()}.")
+            if isinstance(e, LemonadeAuthError) or e.http_status in (401, 403):
+                self._print_error(f"Lemonade Server at {url} refused GAIA's key: {e}")
+                self._print(
+                    "   Set LEMONADE_API_KEY to that server's key, or "
+                    f"{switch_back_hint()}."
+                )
+            else:
+                self._print_error(f"Lemonade Server at {url} is not reachable: {e}")
+                self._print(f"   Start that server, or {switch_back_hint()}.")
             return False
 
         too_old = configured_server_too_old(health, url)
@@ -2270,14 +2682,17 @@ class InitCommand:
         from gaia.llm.lemonade_embedded import (
             EmbeddedLemonade,
             EmbeddedLemonadeError,
+            EmbeddedLemonadeExitedError,
         )
 
         embedded = EmbeddedLemonade(progress_callback=self._download_progress)
         try:
             # is_installed() checks this version's own dist dir, so an older
             # binary left on disk after a version change does not count.
+            installed_now = False
             if not self.force_reinstall and not embedded.is_installed():
                 self._install_embedded(embedded)
+                installed_now = True
 
             current = embedded.status()
             ready = current.running and current.version == embedded.version
@@ -2309,8 +2724,25 @@ class InitCommand:
                 )
                 embedded.stop()
 
-            status = embedded.start(install_if_missing=False)
-        except EmbeddedLemonadeError as e:
+            try:
+                status = embedded.start(install_if_missing=False)
+            except (EmbeddedLemonadeExitedError, OSError) as e:
+                if installed_now or self.force_reinstall:
+                    raise
+                # Only lemond's presence marks it installed; damaged files
+                # otherwise fail every run the same way.
+                self._print_warning(
+                    f"Lemonade Server v{embedded.version} didn't start; "
+                    "reinstalling it in case its files are damaged..."
+                )
+                try:
+                    self._install_embedded(embedded, force=True)
+                    status = embedded.start(install_if_missing=False)
+                except (EmbeddedLemonadeError, OSError) as again:
+                    raise EmbeddedLemonadeError(
+                        f"{e}\nReinstalling it didn't help: {again}"
+                    ) from again
+        except (EmbeddedLemonadeError, OSError) as e:
             self._print_error(str(e))
             return False
 
@@ -2327,9 +2759,9 @@ class InitCommand:
         self._hand_server_to_daemon()
         return True
 
-    def _install_embedded(self, embedded) -> None:
+    def _install_embedded(self, embedded, force: bool = False) -> None:
         self._print(f"   Downloading Lemonade Server v{embedded.version}...")
-        embedded.install(force=self.force_reinstall)
+        embedded.install(force=force or self.force_reinstall)
         self._print("")
         self._print_success(
             f"Installed Lemonade Server v{embedded.version} in {embedded.dist_dir}"
@@ -2456,6 +2888,13 @@ class InitCommand:
         if not (isinstance(npu, dict) and npu.get("available")):
             return
         self._print(f"   NPU detected: {npu.get('name', 'AMD NPU')}")
+        if self._on_users_server():
+            self._print(
+                "   Your Lemonade Server is yours to set up, so GAIA does not install "
+                "its NPU backend. To use the NPU models, install the 'flm:npu' "
+                "backend in Lemonade."
+            )
+            return
         if not self._install_backend("flm:npu", "flm"):
             self._print_warning(
                 "The NPU models will not be offered until Lemonade's NPU backend "
@@ -2545,19 +2984,43 @@ class InitCommand:
         """
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import LemonadeClient
-        from gaia.llm.model_server_info import available_llamacpp_backends
+        from gaia.llm.model_server_info import (
+            available_llamacpp_backends,
+            llamacpp_recipe,
+        )
 
-        if self.skip_models or self._uses_saved_server() or self._lemonade_base_url:
+        if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
+        system_info = client.get_system_info()
+        saved = GaiaConfig.load().llamacpp_backend
+        # Keep a backend the user already chose (e.g. ROCm or CPU) instead of
+        # overwriting it back to Vulkan.
+        if saved:
+            # A server that reports no backend list can't say the saved one won't run.
+            reported = llamacpp_recipe(system_info).get("backends")
+            runnable = {
+                b["name"].lower()
+                for b in available_llamacpp_backends(system_info, experimental=True)
+            }
+            if reported and saved not in runnable:
+                self._print_error(
+                    f"llama.cpp's '{saved}' backend, saved as llamacpp_backend in "
+                    "~/.gaia/config.json, isn't one Lemonade can run on this PC. Run "
+                    "`gaia config set llamacpp_backend auto` to let Lemonade pick, or "
+                    "choose another in Settings → Advanced → Model server, then run "
+                    "`gaia init` again."
+                )
+                return False
+            return self._install_backend(f"llamacpp:{saved}", "llamacpp")
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.
         tested = [
-            b["name"] for b in available_llamacpp_backends(client.get_system_info())
+            b["name"]
+            for b in available_llamacpp_backends(system_info, experimental=False)
         ]
         if tested:
             backend = tested[0]
-            if GaiaConfig.load().llamacpp_backend != backend:
-                GaiaConfig.save_key("llamacpp_backend", backend)
+            GaiaConfig.save_key("llamacpp_backend", backend)
             return self._install_backend(f"llamacpp:{backend}", "llamacpp")
         backend = client._default_llamacpp_backend()
         if not backend:
@@ -2584,8 +3047,10 @@ class InitCommand:
             return True
 
         from gaia.llm.lemonade_client import (
+            NPU_BACKEND_INSTALL_TIMEOUT,
             LemonadeClient,
             LemonadeClientError,
+            npu_runtime_not_ready,
             split_backend_spec,
         )
 
@@ -2598,6 +3063,7 @@ class InitCommand:
             recipe_name = recipe or profile_config.get("recipe", spec_recipe)
             recipe_status = client.get_recipe_status(recipe_name)
 
+            backend_info = {}
             if recipe_status:
                 backends = recipe_status.get("backends", {})
                 backend_info = backends.get(backend_key, {})
@@ -2608,7 +3074,39 @@ class InitCommand:
 
             # Install the backend
             self._print(f"   Installing backend: {backend_spec}...")
-            client.install_backend(backend_spec)
+            if spec_recipe == "flm":
+                # A stale FLM backend hides every NPU model, so check it updated.
+                status = client.install_backend_current(
+                    backend_spec, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+                )
+                if status.get("state") != "installed":
+                    self._print_error(npu_runtime_not_ready(status))
+                    return False
+            else:
+                # An older llama.cpp still runs models, so a failed update warns.
+                had_build = backend_info.get("state") in (
+                    "update_required",
+                    "update_available",
+                )
+                try:
+                    status = client.install_backend_current(backend_spec)
+                except LemonadeClientError as e:
+                    if not had_build:
+                        raise
+                    self._warn_kept_backend(backend_spec, backend_info, e)
+                    return True
+                # A Lemonade that reports no state is taken at its word, as before.
+                state = status.get("state") if isinstance(status, dict) else None
+                if state not in (None, "installed"):
+                    if not had_build:
+                        self._print_error(
+                            f"Backend '{backend_spec}' isn't ready after installing "
+                            f"it ({state}). "
+                            f"{self._server_problem_hint()}"
+                        )
+                        return False
+                    self._warn_kept_backend(backend_spec, status, None)
+                    return True
             self._print_success(f"Backend '{backend_spec}' installed")
             return True
 
@@ -2616,6 +3114,18 @@ class InitCommand:
             self._print_error(f"Failed to install backend '{backend_spec}': {e}")
             self._print_error(self._server_problem_hint())
             return False
+
+    def _warn_kept_backend(self, backend_spec, backend_info, error) -> None:
+        """Say Lemonade kept an older build of *backend_spec*, and why."""
+        version = str(backend_info.get("version") or "").strip()
+        build = f"its older build {version}" if version else "its older build"
+        why = f": {error}" if error else ""
+        self._print_warning(
+            f"Backend '{backend_spec}' wasn't updated, so Lemonade keeps {build} "
+            f"({backend_info.get('state')}){why}. Models still run on it. Check "
+            "that this PC can reach github.com, then run `gaia init` again to "
+            "update it."
+        )
 
     def _apply_profile_to(self, config) -> None:
         """Record this profile, its device and the chat model setup chose."""
@@ -2630,14 +3140,15 @@ class InitCommand:
 
     def _record_chat_choice(self, config) -> None:
         """Save a hardware-picked chat model as ``default_model`` so every agent
-        resolves to it. Never overwrites a model the user chose, except under
+        resolves to it. Never overwrites a model the user chose, except the
+        retired large default (:func:`_retired_default_upgrade`) and under
         ``--profile npu``: asking for the NPU is the choice, so its model
         replaces a local ``default_model`` and ``last_model``, the one the Agent
         UI and TUI start on. A Claude or cloud model is left as it is.
         Records nothing when the pick is Gemma, which every agent already
         defaults to (unless free memory forced it), when setup did not
         download it (declined, or ``--skip-models``), or when setup could not
-        verify it, unless the pick is smaller than Gemma.
+        verify it, unless the pick is smaller than Gemma or the NPU's.
         """
         from gaia.llm.lemonade_client import (
             DEFAULT_MODEL_NAME,
@@ -2652,9 +3163,10 @@ class InitCommand:
         # An undownloaded default would make every agent's first load fail.
         if not self._chat_model_ready:
             return
-        # A failed verify records nothing, except a small PC's downloaded pick:
-        # without it every agent falls back to a Gemma that PC never downloaded.
-        if not self._setup_verified and not below_gemma(choice.model_id):
+        # A failed verify records nothing, except a downloaded pick no agent
+        # would fall back to: a small PC's, or the NPU's (its device is saved).
+        npu_pick = self.profile == "npu" and runs_on_npu(choice.model_id)
+        if not self._setup_verified and not (below_gemma(choice.model_id) or npu_pick):
             return
 
         def replaceable(model_id) -> bool:
@@ -2662,12 +3174,20 @@ class InitCommand:
                 model_id.startswith("claude-") or cloud_model_provider(model_id)
             )
 
-        if self.profile == "npu" and runs_on_npu(choice.model_id):
+        if npu_pick:
             if replaceable(config.default_model):
                 config.default_model = choice.model_id
             if replaceable(config.last_model):
                 config.last_model = choice.model_id
                 config.last_provider = "local"
+            return
+        if choice.replaces and model_choice.ids_match(
+            config.default_model, choice.replaces
+        ):
+            config.default_model = choice.model_id
+            # Chat would otherwise reopen on the retired model it was left on.
+            if model_choice.ids_match(config.last_model, choice.replaces):
+                config.last_model = choice.model_id
             return
         if choice.user_set or config.default_model:
             return
@@ -2711,9 +3231,12 @@ class InitCommand:
                 )
                 if cap and _floor_without_room(client, choice):
                     where = (
-                        ", the smallest model GAIA offers. It shares memory with "
-                        f"your other apps: this PC has {format_gb(cap.memory_gb)} "
-                        f"GB for models{kept} ({cap.memory_source})"
+                        ", the smallest model GAIA offers. This PC has "
+                        f"{format_gb(cap.memory_gb)} GB for models after allowing "
+                        "for other apps. Even this model exceeds that budget "
+                        "and may slow down your PC or fail to load. You can "
+                        "skip local downloads with `gaia init --skip-models` "
+                        "and choose a cloud model in the Agent UI."
                     )
                 self._print(f"   Chat model: {choice.model_id}{where}")
                 for skipped_id, reason in choice.skipped:
@@ -2724,6 +3247,62 @@ class InitCommand:
                     "to download, or pick a cloud model in the Agent UI."
                 )
         return self._chat_choice.model_id
+
+    def _ready_chat_engine(self, client) -> bool:
+        """Install the engine the chat model runs on before downloading it.
+
+        When that fails on a model GAIA picked, setup says so and moves to the
+        next model on the ladder; on a model the user chose, setup stops.
+        False when setup should stop.
+        """
+        from dataclasses import replace
+
+        from gaia.llm.lemonade_client import (
+            EngineBackendError,
+            recommend_default_chat_model,
+        )
+
+        if self.profile not in HARDWARE_CHAT_PROFILES:
+            return True
+        choice = self._chat_model_choice(client)
+        if client.check_model_available(choice.model_id):
+            return True
+        try:
+            client.ensure_engine_backend(choice.model_id)
+            return True
+        except EngineBackendError as e:
+            failed, why = choice.model_id, str(e)
+        if choice.user_set:
+            message = (
+                f"{why} You chose {failed} as default_model; run "
+                f"`{self._rerun_command()}` again later, or choose another model "
+                "with `gaia init --use-model <id>`."
+            )
+            self._print_error(message)
+            self.events.emit("error", model=failed, message=message)
+            return False
+        # No ladder pick needs an engine install today (Loom is experimental,
+        # so only a user's choice); kept for an engine a future pick needs.
+        ruled_out = {failed: why}
+        model_id, skipped, capacity = recommend_default_chat_model(
+            client, ruled_out=ruled_out
+        )
+        capacity_pick = recommend_default_chat_model(
+            client, judge_free_memory=False, ruled_out=ruled_out
+        )[0]
+        self._chat_choice = replace(
+            choice,
+            model_id=model_id,
+            skipped=skipped,
+            capacity=capacity,
+            capacity_pick=capacity_pick,
+        )
+        self._print_warning(
+            f"{why} Using {model_id} instead, the next model that fits this PC. "
+            f"To try {failed} again later: `gaia init --use-model {failed}`."
+        )
+        self._print(f"   Chat model: {model_id} (in place of {failed})")
+        return True
 
     def _models_to_ensure(self, client) -> list:
         """The profile's models plus this PC's chat model, minus the user's skips."""
@@ -2782,6 +3361,21 @@ class InitCommand:
             self._print(f"   Skipping {model_id} (in skipped_models). {caveat or ''}")
         return model_ids
 
+    def _no_local_model_wanted(self) -> bool:
+        """A cloud-chat run whose embedding models the user skipped: llama.cpp would run nothing."""
+        if not self.skip_chat_model or self.skip_models or self.extra_models:
+            return False
+        from gaia.llm.lemonade_client import LemonadeClient
+
+        profile_config = INIT_PROFILES[self.profile]
+        model_ids = list(profile_config["models"]) or LemonadeClient(
+            verbose=self.verbose
+        ).get_required_models(profile_config["agent"])
+        wanted, _ = model_choice.split_skipped(
+            [m for m in model_ids if is_embedding_model_id(m)], self._skip_list()
+        )
+        return not wanted
+
     def _skipped_chat_model(self) -> Optional[str]:
         """The chat model when this run left it out; ``--check`` calls that not ready."""
         if self.skip_chat_model:
@@ -2839,6 +3433,30 @@ class InitCommand:
             self._print(f"   Total download: about {total_gb:.1f} GB")
         self._print("")
 
+    def _delete_for_redownload(self, client, model_id: str) -> bool:
+        """Delete *model_id* for ``--force-models``; False when that failed."""
+        from gaia.llm.lemonade_client import LemonadeClientError
+
+        if not client.check_model_available(model_id):
+            return True
+        self._print(f"   Deleting (force re-download) {model_id}...")
+        try:
+            client.delete_model(model_id)
+        except LemonadeClientError as e:
+            self._print_error(
+                f"Couldn't delete {model_id} to download it again: {e}. "
+                f"{self._server_problem_hint()}"
+            )
+            return False
+        self._print_success(f"Deleted {model_id}")
+        return True
+
+    def _rerun_command(self) -> str:
+        command = "gaia init"
+        if self.profile != "gaia":
+            command += f" --profile {self.profile}"
+        return command + (" --yes" if self.yes else "")
+
     def _say_retrying(self, model_id: str, until: float) -> None:
         left = max(0, int(until - time.time()))
         self._print_warning(
@@ -2846,6 +3464,10 @@ class InitCommand:
             f"for up to {left} more seconds (--keep-trying)."
         )
         self.events.emit("retrying", model=model_id, until=int(until))
+
+    def _force_models_refused(self) -> bool:
+        """``--force-models`` against the user's own server, which GAIA won't do."""
+        return self.force_models and self._uses_saved_server()
 
     def _download_models(self) -> bool:
         """
@@ -2858,7 +3480,7 @@ class InitCommand:
         Returns:
             True if all models downloaded, False on failure
         """
-        if self.force_models and self._uses_saved_server():
+        if self._force_models_refused():
             self._print_error(
                 "--force-models deletes models, and GAIA doesn't delete models "
                 "from your own Lemonade Server. Delete them there, then re-run "
@@ -2866,11 +3488,18 @@ class InitCommand:
             )
             return False
         try:
-            from gaia.llm.lemonade_client import LemonadeClient
+            from gaia.llm.lemonade_client import (
+                LemonadeClient,
+                LemonadeClientError,
+                runs_on_npu,
+            )
+            from gaia.llm.retry import model_retry_notices
 
             client = LemonadeClient(verbose=self.verbose)
 
             profile_config = INIT_PROFILES[self.profile]
+            if not self.skip_chat_model and not self._ready_chat_engine(client):
+                return False
             model_ids = self._models_to_ensure(client)
             if not model_ids:
                 self.events.emit(
@@ -2894,7 +3523,6 @@ class InitCommand:
             disk_free_gb = None
             on_disk: dict = {}
             if total_gb:
-                from gaia.llm.lemonade_client import LemonadeClientError
                 from gaia.llm.model_fit import (
                     check_download_fits_disk,
                     model_store_free_gb,
@@ -2966,24 +3594,6 @@ class InitCommand:
                 self._print("   Skipping model downloads")
                 return True
 
-            # Force re-download: delete models first
-            if self.force_models:
-                for model_id in model_ids:
-                    if client.check_model_available(model_id):
-                        if RICH_AVAILABLE and self.console:
-                            self.console.print(
-                                f"   [dim]Deleting (force re-download)[/dim] [cyan]{model_id}[/cyan]..."
-                            )
-                        else:
-                            self._print(
-                                f"   Deleting (force re-download) {model_id}..."
-                            )
-                        try:
-                            client.delete_model(model_id)
-                            self._print_success(f"Deleted {model_id}")
-                        except Exception as e:
-                            self._print_error(f"Failed to delete {model_id}: {e}")
-
             # Download each model via LemonadeClient API.
             # NPU/FLM models (e.g. ``gemma4-it-e2b-FLM``) are built-in Lemonade
             # models — pull them by name only. Passing ``recipe`` makes Lemonade
@@ -2997,10 +3607,35 @@ class InitCommand:
             # the model registry so the pull request is valid (#1745 auto-label bug
             # is avoided by passing ``embedding=True`` explicitly).
             recipe = profile_config.get("recipe")
+            retry_budget = model_choice.RetryBudget(
+                model_choice.KEEP_TRYING_S if self.keep_trying else 0
+            )
             success = True
             for index, model_id in enumerate(model_ids, start=1):
                 self._print("")
-                label = f"{model_id} (recipe={recipe})" if recipe else model_id
+                if self.force_models:
+                    # Delete each model only as it is re-downloaded, and none
+                    # after a failure, so a dropped connection costs one model.
+                    if not success:
+                        self._print_warning(
+                            f"Kept {model_id} as it is: an earlier download failed."
+                        )
+                        continue
+                    if not self._delete_for_redownload(client, model_id):
+                        success = False
+                        continue
+                unknown = self._unknown_default_model(client, model_id)
+                if unknown:
+                    self._print_error(unknown)
+                    self.events.emit("error", model=model_id, message=unknown)
+                    success = False
+                    continue
+                # Only the NPU's models run on the profile's recipe.
+                label = (
+                    f"{model_id} (recipe={recipe})"
+                    if recipe and runs_on_npu(model_id)
+                    else model_id
+                )
                 self.agent_console.print(
                     f"   [bold cyan]Downloading:[/bold cyan] {label}"
                 )
@@ -3014,15 +3649,27 @@ class InitCommand:
                         _gb_to_bytes(sizes.get(model_id)),
                     )
                 else:
-                    progress = _DownloadProgress(self.agent_console, model_id)
-                if model_choice.pull_model(
-                    client,
-                    model_id,
-                    progress,
-                    keep_trying_s=model_choice.KEEP_TRYING_S if self.keep_trying else 0,
-                    on_retry=lambda until, m=model_id: self._say_retrying(m, until),
-                    **model_choice.pull_kwargs_for(model_id),
+                    progress = _DownloadProgress(
+                        self.agent_console,
+                        model_id,
+                        warn=self._print_warning,
+                        success=self._print_success,
+                    )
+                # The Stop hook moves the read off this thread, so Ctrl+C works
+                # while Lemonade sends nothing.
+                with (
+                    nullcontext() if self.events.enabled else progress,
+                    model_retry_notices(lambda _notice: None, lambda: False),
                 ):
+                    downloaded = model_choice.pull_model(
+                        client,
+                        model_id,
+                        progress,
+                        budget=retry_budget,
+                        on_retry=lambda until, m=model_id: self._say_retrying(m, until),
+                        **model_choice.pull_kwargs_for(model_id),
+                    )
+                if downloaded:
                     if progress.events:
                         self._print_success(f"Downloaded {model_id}")
                     else:
@@ -3040,8 +3687,24 @@ class InitCommand:
                             model=model_id,
                             message=f"Failed to download {model_id}",
                         )
-                    self._print(f"   {self._server_problem_hint()}")
                     success = False
+                    try:
+                        client.health_check()
+                    except LemonadeClientError as e:
+                        self._print_error(
+                            f"Lemonade stopped answering ({e}), so setup stopped "
+                            f"downloading. {self._server_problem_hint()}"
+                        )
+                        break
+                    self._print(
+                        f"   Run `{self._rerun_command()}` again to resume; finished "
+                        "files are kept."
+                        + (
+                            ""
+                            if self.keep_trying
+                            else " Add --keep-trying if the connection keeps dropping."
+                        )
+                    )
 
             skipped_chat = self._skipped_chat_model()
             if success and skipped_chat:
@@ -3054,13 +3717,45 @@ class InitCommand:
             self.events.emit("error", message=f"Error downloading models: {e}")
             return False
 
-    def _test_model_inference(self, client, model_id: str) -> tuple:
+    def _unknown_default_model(self, client, model_id: str) -> Optional[str]:
+        """Why the user's ``default_model`` *model_id* can't download, when
+        neither GAIA nor this Lemonade Server knows it; else None."""
+        from gaia.config import GaiaConfig
+        from gaia.llm.lemonade_client import (
+            LemonadeClientError,
+            _model_ids_match,
+            find_model_requirement,
+        )
+
+        choice = self._chat_choice
+        if not (choice and choice.user_set and choice.model_id == model_id):
+            return None
+        if find_model_requirement(model_id) is not None:
+            return None
+        try:
+            catalog = client.list_models(show_all=True).get("data", [])
+        except LemonadeClientError:
+            return None  # The pull reports why the server can't answer.
+        if any(_model_ids_match(m.get("id"), model_id) for m in catalog):
+            return None
+        return (
+            f"Your default_model in {GaiaConfig.config_path()} is {model_id}, "
+            "a model neither GAIA nor this Lemonade Server knows, so it can't "
+            "download. Pick another with `gaia init --use-model <id>`, or clear "
+            'it with `gaia config set default_model ""` to use the one GAIA '
+            "picks for this PC."
+        )
+
+    def _test_model_inference(
+        self, client, model_id: str, *, original_ctx: Optional[int] = None
+    ) -> tuple:
         """
         Test a model with a small inference request.
 
         Args:
             client: LemonadeClient instance
             model_id: Model ID to test
+            original_ctx: The owner's loaded ctx_size before testing other models.
 
         Returns:
             Tuple of (success: bool, error_message: str or None). A load refused
@@ -3089,22 +3784,24 @@ class InitCommand:
             if is_llm and min_ctx:
                 from gaia.llm.lemonade_client import (
                     PIN_UNLOAD_SETTLE_DEADLINE_S,
+                    is_cloud_model_entry,
                     resolve_ctx_size,
+                )
+                from gaia.llm.model_server_info import (
+                    entry_ctx_size,
+                    entry_request_window,
                 )
 
                 min_ctx = resolve_ctx_size(
                     model=model_id, device="npu" if self.profile == "npu" else "gpu"
                 )
-                # A user's own server keeps its models and saved options; one
-                # saved with "Use mine" is never unloaded either.
-                users_server = bool(self._lemonade_base_url)
-                # Unload just this model so its recipe_options are saved; the
-                # embedder stays loaded instead of being reloaded after it.
-                # Wait until it is gone, or the load's free-memory check would
-                # count its memory as neither free nor its own.
-                if not self._uses_saved_server() and client.check_model_loaded(
-                    model_id
-                ):
+                requested_ctx = original_ctx or min_ctx
+                already_loaded = client.check_model_loaded(model_id)
+                # Even /load without /unload can replace the owner's window.
+                users_server = self._uses_saved_server()
+                keep_window = already_loaded and users_server
+                if already_loaded and not keep_window:
+                    # The next load's memory check needs the old one to be gone.
                     client.unload_model(model_id)
                     client._wait_model_state(
                         model_id,
@@ -3112,57 +3809,75 @@ class InitCommand:
                         deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S,
                     )
 
-                client.load_model(
-                    model_id,
-                    auto_download=False,
-                    prompt=False,
-                    ctx_size=min_ctx,
-                    save_options=not users_server,
-                )
+                if not keep_window:
+                    client.load_model(
+                        model_id,
+                        auto_download=False,
+                        prompt=False,
+                        ctx_size=requested_ctx,
+                        save_options=not self._lemonade_base_url,
+                    )
 
                 # Read the window back from the loaded entry; /models holds the
                 # saved options, which a user's own server leaves unchanged.
                 try:
-                    from gaia.llm.lemonade_client import loaded_ctx_size
-
                     loaded = client.health_check().get("all_models_loaded") or []
-                    if not any(
-                        model_choice.ids_match(m.get("model_name"), model_id)
-                        for m in loaded
-                        if isinstance(m, dict)
-                    ):
+                    entry = next(
+                        (
+                            m
+                            for m in loaded
+                            if isinstance(m, dict)
+                            and not is_cloud_model_entry(m)
+                            and model_choice.ids_match(
+                                m.get("model_name") or m.get("id"), model_id
+                            )
+                        ),
+                        None,
+                    )
+                    if entry is None:
                         return (
                             False,
-                            f"Lemonade accepted the load of {model_id}, but its "
-                            f"/health does not list it as loaded, so its context "
-                            f"window is unknown",
+                            f"Lemonade's /health does not list {model_id} as "
+                            "loaded, so its context window is unknown",
                         )
 
-                    actual_ctx = loaded_ctx_size(loaded, model_id)
-
-                    if actual_ctx and actual_ctx >= min_ctx:
-                        # Success - context verified
-                        # Store for success message, and flag if larger than expected
-                        self._ctx_verified = actual_ctx
-                        if actual_ctx > min_ctx:
-                            self._ctx_warning = (
-                                f"(configured: {actual_ctx}, required: {min_ctx})"
-                            )
-                    elif actual_ctx:
-                        # Context was set but is too small
+                    # /load takes total context. A parallel server may give a
+                    # single chat only part of that window.
+                    actual_ctx = entry_ctx_size(entry)
+                    window = entry_request_window(entry) if users_server else actual_ctx
+                    if users_server and window and window < _SMALLEST_SHARED_WINDOW:
                         return (
                             False,
                             WindowTooSmall(
-                                f"Context {actual_ctx} < {min_ctx} required"
+                                f"Your server gives this model {window} tokens per request. "
+                                "Reload it on your Lemonade server with at least "
+                                f"{_SMALLEST_SHARED_WINDOW} tokens per request, then run setup again."
                             ),
                         )
+                    if actual_ctx and not keep_window and actual_ctx < requested_ctx:
+                        return (
+                            False,
+                            WindowTooSmall(
+                                f"Context {actual_ctx} < {requested_ctx} required"
+                            ),
+                        )
+                    if window:
+                        self._ctx_verified = window
+                        if window < min_ctx:
+                            self._ctx_warning = (
+                                f"(your server has a {window}-token window per request. "
+                                "Raise ctx_size there if long chats don't fit.)"
+                            )
+                        elif window > min_ctx:
+                            self._ctx_warning = (
+                                f"(configured: {window}, required: {min_ctx})"
+                            )
                     else:
                         # Inference still runs, so warn rather than fail.
                         log.warning(
-                            "Lemonade did not report ctx_size for %s after loading "
-                            "it with ctx_size=%s; context is unverified",
+                            "Lemonade did not report ctx_size for %s. "
+                            "The context window is unverified.",
                             model_id,
-                            min_ctx,
                         )
                         self._ctx_verified = None
                 except Exception as e:
@@ -3343,6 +4058,8 @@ class InitCommand:
         if isinstance(error, MemoryInUseShortfall):
             extra["in_use_models"] = list(error.models)
             extra["in_use_chats"] = list(error.chats)
+        if getattr(error, "cause", None):
+            extra["cause"] = error.cause
         self.events.emit(
             "test",
             job=job,
@@ -3414,20 +4131,28 @@ class InitCommand:
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud chat setup, or on
-        an NPU chat model that reads no images."""
+        """The model setup leaves reading images; None on a cloud chat setup, on
+        an NPU chat model that reads no images, or when the user skipped it."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
         if self.skip_chat_model:
             return None
         chat = self._chat_model(client)
-        if runs_on_npu(chat):
-            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
+        if runs_on_npu(chat):
+            if model_choice.reads_images(chat) or (
+                chosen and model_choice.ids_match(chosen, chat)
+            ):
+                return chat
+            return None
         if chosen:
             return chosen
-        return chat if model_choice.reads_images(chat) else DEFAULT_MODEL_NAME
+        if model_choice.reads_images(chat):
+            return chat
+        if model_choice.is_skipped(DEFAULT_MODEL_NAME, model_choice.skipped_models()):
+            return None
+        return DEFAULT_MODEL_NAME
 
     def _verify_setup(self) -> bool:
         """
@@ -3437,7 +4162,7 @@ class InitCommand:
             True if verification passes, False on failure
         """
         try:
-            from gaia.llm.lemonade_client import LemonadeClient
+            from gaia.llm.lemonade_client import LemonadeClient, loaded_ctx_size
 
             client = LemonadeClient(verbose=self.verbose)
 
@@ -3460,11 +4185,16 @@ class InitCommand:
             # Ensure proper context size for this profile
             profile_config = INIT_PROFILES[self.profile]
             min_ctx = profile_config.get("min_context_size")
-            # Loading an undownloaded model makes Lemonade pull it, unannounced.
+            users_server = self._uses_saved_server()
+            # Testing Gemma can evict the chat model on a single-slot server.
+            # Keep the owner's original load size even if it has to come back.
+            original_models = health.get("all_models_loaded") if users_server else None
+            # Respect --skip-models: a load can make Lemonade download a missing model.
             if (
                 min_ctx
                 and not self.skip_chat_model
                 and not self.skip_models
+                and not users_server
                 and not model_choice.is_skipped(
                     self._chat_model(client), self._skip_list()
                 )
@@ -3472,20 +4202,14 @@ class InitCommand:
                 from gaia.llm.lemonade_client import (
                     fit_ctx_to_free_memory,
                     resolve_ctx_size,
-                    runs_on_npu,
                 )
                 from gaia.llm.lemonade_manager import LemonadeManager
 
-                # The window the chat model gets in the memory free right now.
+                # The window the chat model gets in the memory free right now:
+                # its own, as the apps size it, or they would keep a smaller load.
                 min_ctx = fit_ctx_to_free_memory(
                     self._chat_model(client),
-                    # An NPU model's window is its own (64K for the twins, 32K
-                    # for other FLM builds), not one profile-wide number.
-                    (
-                        resolve_ctx_size(self._chat_model(client))
-                        if runs_on_npu(self._chat_model(client))
-                        else resolve_ctx_size(device="gpu")
-                    ),
+                    resolve_ctx_size(self._chat_model(client)),
                     client.base_url,
                 )
 
@@ -3493,13 +4217,31 @@ class InitCommand:
                 self.console.print(
                     f"   [dim]Ensuring {min_ctx} token context for {self.profile} profile...[/dim]"
                 )
-                success = LemonadeManager.ensure_ready(
-                    min_context_size=min_ctx,
-                    quiet=True,
-                    # The local model set up above, even when default_model is cloud.
-                    model=self._chat_model(client),
-                )
-                if success:
+                from gaia.llm.lemonade_client import AdminKeyRequiredError
+
+                try:
+                    success = LemonadeManager.ensure_ready(
+                        min_context_size=min_ctx,
+                        quiet=True,
+                        # The local model set up above, even when default_model is cloud.
+                        model=self._chat_model(client),
+                    )
+                except AdminKeyRequiredError as e:
+                    chat = self._chat_model(client)
+                    self._emit_test("chat", chat, "failed", ServerRefused(str(e)))
+                    self._print_error(
+                        f"The model server refused GAIA's key while loading {chat}; "
+                        f"nothing needs re-downloading. {e}"
+                    )
+                    return False
+                loaded_ctx = LemonadeManager.get_context_size()
+                if success and loaded_ctx and loaded_ctx < min_ctx:
+                    # ensure_ready accepts a model capped by its trained context.
+                    self._print_success(
+                        f"Context size: {loaded_ctx} tokens, the most this "
+                        f"model supports ({min_ctx} was asked for)"
+                    )
+                elif success:
                     self._print_success(f"Context size verified: {min_ctx} tokens")
                 else:
                     self._print_error(
@@ -3534,7 +4276,8 @@ class InitCommand:
                 ),
             ]
 
-            if not model_ids or self.skip_models:
+            # Loading a model would make Lemonade fetch the backend that just failed.
+            if not model_ids or self.skip_models or self._local_models_off:
                 return True
 
             # Prompt to run model verification (can be slow)
@@ -3559,16 +4302,38 @@ class InitCommand:
             models_failed = []
             extras_failed = []
             models_ctx_unverified = []
+            vision_tested, vision_failed = False, None
             chat_id = None if self.skip_chat_model else self._chat_model(client)
 
             try:
-                for model_id in model_ids:
-                    job = self._test_job(model_id, chat_id)
+                checks = [(model_id, False) for model_id in model_ids]
+                vision = self._vision_test_model(client)
+                if vision:
+                    checks.append((vision, True))
+                if users_server and chat_id:
+                    # Leave chat in the last slot. A separate image model could
+                    # otherwise evict it, losing the window we just verified.
+                    checks.sort(
+                        key=lambda check: model_choice.ids_match(check[0], chat_id)
+                    )
+
+                for model_id, image_test in checks:
+                    if image_test and any(
+                        model_choice.ids_match(m, model_id) for m, _ in models_failed
+                    ):
+                        # Don't overwrite a failed load with the image test.
+                        continue
+                    job = (
+                        model_choice.ROLE_VISION
+                        if image_test
+                        else self._test_job(model_id, chat_id)
+                    )
                     # Check if model is available first
                     if not client.check_model_available(model_id):
-                        self.console.print(
-                            f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
-                        )
+                        if not image_test:
+                            self.console.print(
+                                f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
+                            )
                         self._emit_test(job, model_id, "skipped")
                         continue
 
@@ -3582,15 +4347,29 @@ class InitCommand:
                     self._ctx_warning = None
 
                     # Test the model
+                    if image_test:
+                        vision_tested = True
+                        test = self._test_vision
+                    else:
+                        test = self._test_model_inference
+                        original_ctx = loaded_ctx_size(original_models, model_id)
+                        if original_ctx:
+                            test = functools.partial(test, original_ctx=original_ctx)
                     success, error = self._run_test(
                         job,
                         model_id,
                         self._test_alone_when_short,
-                        self._test_model_inference,
+                        test,
                         client,
                         model_id,
                     )
-                    if success:
+                    if success and image_test:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{model_id}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
+                        models_passed += 1
+                    elif success:
                         # Show context only when verification was attempted
                         # (LLM models with a min_ctx requirement).
                         ctx_msg = ""
@@ -3599,7 +4378,7 @@ class InitCommand:
                                 # Context successfully verified
                                 ctx_msg = f" [dim](ctx: {self._ctx_verified})[/dim]"
 
-                                # Warn if context is larger than required
+                                # Explain any difference from the requested size.
                                 if self._ctx_warning:
                                     ctx_msg = f" [yellow]{self._ctx_warning}[/yellow]"
                                     self._ctx_warning = None
@@ -3617,34 +4396,14 @@ class InitCommand:
                             f"   [red]❌[/red] [cyan]{model_id}[/cyan] [dim]- {error}[/dim]"
                         )
                         # An optional extra failing is reported, but chat still works.
-                        if model_choice.optional_role(model_id):
+                        if not image_test and model_choice.optional_role(model_id):
                             extras_failed.append((model_id, error))
                         else:
                             models_failed.append((model_id, error))
-
-                vision = self._vision_test_model(client)
-                # A vision-only model already failed its load test on this row.
-                load_failed = vision and any(
-                    model_choice.ids_match(m, vision) for m, _ in models_failed
-                )
-                if load_failed:
-                    pass
-                elif vision and client.check_model_available(vision):
-                    success, error = self._run_test(
-                        model_choice.ROLE_VISION,
-                        vision,
-                        self._test_alone_when_short,
-                        self._test_vision,
-                        client,
-                        vision,
-                    )
-                    if not success:
-                        self.console.print(
-                            f"   [red]❌[/red] [cyan]{vision}[/cyan] [dim]- {error}[/dim]"
-                        )
-                        models_failed.append((vision, error))
-                elif vision:
-                    self._emit_test(model_choice.ROLE_VISION, vision, "skipped")
+                        if image_test and not isinstance(
+                            error, (MemoryShortfall, CheckTimedOut)
+                        ):
+                            vision_failed = (model_id, error)
 
             except KeyboardInterrupt:
                 self.console.print()
@@ -3653,20 +4412,34 @@ class InitCommand:
                 # propagate to run()'s own KeyboardInterrupt handler.
                 raise
 
-            # Summary
-            total = len(model_ids)
+            # Summary: each model's load test, plus the image test when it ran.
+            total = len(model_ids) + (1 if vision_tested else 0)
             self.console.print()
             short_of_memory = [
                 (m, e) for m, e in models_failed if isinstance(e, MemoryShortfall)
             ]
             stuck = [(m, e) for m, e in models_failed if isinstance(e, CheckTimedOut)]
+            refused = [(m, e) for m, e in models_failed if isinstance(e, ServerRefused)]
             broken = [
                 (m, e)
                 for m, e in models_failed
-                if not isinstance(e, (MemoryShortfall, CheckTimedOut))
+                if not isinstance(
+                    e, (MemoryShortfall, CheckTimedOut, ServerRefused, WindowTooSmall)
+                )
+                and (m, e) != vision_failed
             ]
             if models_failed:
-                self._print_warning(f"Models verified: {models_passed}/{total} passed")
+                self._print_warning(f"Checks passed: {models_passed} of {total}")
+            if vision_failed:
+                self.console.print()
+                self.console.print(
+                    f"   [bold]{vision_failed[0]} loaded but failed the image "
+                    "test, so reading images may not work.[/bold]"
+                )
+                self.console.print(
+                    "   [dim]Its files are fine; nothing needs re-downloading. "
+                    "Update Lemonade Server, then re-run `gaia init`.[/dim]"
+                )
             if short_of_memory:
                 names = ", ".join(m for m, _ in short_of_memory)
                 self.console.print()
@@ -3677,7 +4450,7 @@ class InitCommand:
                 self.console.print(
                     "   [dim]Close memory-heavy apps and re-run, or choose a cloud "
                     "model or a smaller local model in the Agent UI (Settings > "
-                    "Model).[/dim]"
+                    "Models > Model provider).[/dim]"
                 )
             if stuck:
                 names = ", ".join(m for m, _ in stuck)
@@ -3690,6 +4463,14 @@ class InitCommand:
                     "   [dim]The download itself is fine. Restart the model server "
                     "or the PC and run setup again.[/dim]"
                 )
+            if refused:
+                names = ", ".join(m for m, _ in refused)
+                self.console.print()
+                self.console.print(
+                    f"   [bold]Not tested ({names}): the model server refused "
+                    "GAIA's key.[/bold]"
+                )
+                self.console.print(f"   [dim]{refused[0][1]}[/dim]")
             if broken:
                 self.console.print()
                 self.console.print(
@@ -3750,7 +4531,7 @@ class InitCommand:
                 names = ", ".join(m for m, _ in extras_failed)
                 self._print_warning(f"Optional models that failed their test: {names}")
             if not models_failed:
-                self._print_success(f"All {models_passed} model(s) verified")
+                self._print_success(f"All {models_passed} check(s) passed")
 
             if models_ctx_unverified:
                 self.console.print()
@@ -3772,6 +4553,14 @@ class InitCommand:
                     "re-download them, then re-run `gaia init`."
                 )
                 return False
+            if refused:
+                self.console.print()
+                self._print_error(
+                    "The model server refused GAIA's key while testing "
+                    f"{', '.join(m for m, _ in refused)}; nothing needs "
+                    f"re-downloading. {refused[0][1]}"
+                )
+                return False
             if short_of_memory:
                 self.console.print()
                 self._print_error(
@@ -3789,8 +4578,16 @@ class InitCommand:
                     "then run setup again; nothing needs re-downloading."
                 )
                 return False
+            if vision_failed:
+                self.console.print()
+                self._print_error(
+                    f"{vision_failed[0]} failed the image test. Update Lemonade "
+                    "Server, then re-run `gaia init`; nothing needs re-downloading."
+                )
+                return False
 
-            return True
+            # WindowTooSmall already explains how to reload on the model's row.
+            return not models_failed
 
         except Exception as e:
             self._print_error(f"Verification failed: {e}")
@@ -3798,20 +4595,10 @@ class InitCommand:
 
     @staticmethod
     def _is_hub_agent_available(agent_id: str) -> bool:
-        """Whether this profile's hub agent is already present.
+        """Whether the optional launcher is managed by the Hub.
 
-        Two probes, because an agent ships in two artifact shapes and only one
-        of them is importable. A wheel agent (``chat``) is there when
-        ``gaia_agent_<id>`` imports -- the naming convention
-        ``install_hints._AGENT_SOURCE_SUBDIRS`` and every ``gaia-agent-*``
-        wheel share, with the flagship's ``gaiapy`` spelling read from
-        ``_AGENT_IMPORT_NAMES``. The flagship itself publishes a native
-        BINARY, which no import can ever see, so its install sentinel under
-        ``~/.gaia/agents`` is the only evidence it is there. Probing the
-        module alone would re-download it from the hub on every run and
-        report a finished setup as "incomplete". The flagship counts only as
-        its binary: the apps run it that way, so an importable package from a
-        checkout must not stand in for it.
+        Only a real Hub install has a sentinel to update. The Python SDK or
+        an importable source checkout is independent of this installation.
         """
         module = _AGENT_IMPORT_NAMES.get(agent_id, f"gaia_agent_{agent_id}")
         if (
@@ -3855,7 +4642,9 @@ class InitCommand:
         installs the flagship when it is missing: the Agent UI and gaia-cli list
         no agent without it (#2972).
         """
-        if self._is_hub_agent_available(FLAGSHIP_AGENT_ID):
+        if self._native_problem:
+            return self._native_problem
+        if _native_agent_ready():
             return None
         if self._profile_installs_flagship():
             return (
@@ -3864,36 +4653,116 @@ class InitCommand:
             )
         return (
             f"No chat agent is installed: the '{self.profile}' profile sets up "
-            "models only. Install the GAIA agent with: gaia init"
+            "models only. Install the GAIA agent with: gaia init "
+            "(no --profile)"
         )
 
-    def _ensure_hub_agent_installed(self) -> None:
-        """Install this profile's hub agent from the Agent Hub catalog if it
-        isn't already available.
+    def _ensure_profile_agent(self) -> None:
+        """Only the native engine is required to run flagship chat."""
+        if self._profile_installs_flagship():
+            self._ensure_native_flagship()
 
-        Scoped by ``run()``'s ``has_hub_agent_check`` (profiles whose declared
-        ``"agent"`` is in ``HUB_INSTALL_AGENTS``).
+    def _ensure_native_flagship(self) -> None:
+        """Download gaiacpp when it is the GAIA agent and missing or from another release.
 
-        * Catalog unreachable, or the agent not listed in it: prints an error
-          naming the hub URL, the cause and the retry command, and returns.
-          The rest of setup still runs so the model downloads are not wasted,
-          but the agent stays missing, so ``_print_completion()`` reports the
-          setup incomplete and ``run()`` exits non-zero.
-        * Published but the install itself genuinely fails: the exception
-          propagates into ``run()``'s top-level handler and exits non-zero.
-        * No build for this machine: a warning, and setup still succeeds --
-          see ``_no_hub_build_for_machine``.
+        A failed download leaves setup incomplete unless a working copy stays.
         """
-        agent_id = INIT_PROFILES[self.profile]["agent"]
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+        from gaia.daemon.sidecars.errors import (
+            IntegrityError,
+            PlatformError,
+            SidecarError,
+        )
 
-        # A release candidate's flagship comes from its own pre-release. A
-        # broken pre-release raises here: init must not finish "successfully"
-        # with an agent that predates the candidate.
+        self._native_problem = None
+        self._no_agent_build_for_machine = False
+        try:
+            installed = fetch.verified_native_flagship()
+            if installed is not None:
+                gaiacpp_fetch.installed_version(installed)
+        except (IntegrityError, PlatformError, OSError) as exc:
+            installed = fetch.native_flagship()
+            if (
+                installed is not None
+                and installed != gaiacpp_fetch.install_target()
+                and (
+                    installed in fetch.checkout_native_flagships()
+                    or gaiacpp_fetch.is_own_build(installed)
+                )
+            ):
+                self._agent_kept = False
+                self._agent_problem = self._native_problem = (
+                    f"Could not verify the local gaiacpp at {installed}: {exc}. "
+                    "Rebuild it or set GAIA_GAIACPP_PATH to a working build."
+                )
+                self._print_error(self._native_problem)
+                return
+            # A corrupt download must never be described as a working installation,
+            # even if its version record is current or the repair fails.
+            self._print_warning(f"Repairing the installed gaiacpp: {exc}")
+            installed = None
+        if installed is None:
+            try:
+                gaiacpp_fetch.asset_name()
+            except PlatformError as exc:
+                self._no_agent_build_for_machine = True
+                self._native_problem = str(exc)
+                self._print_warning(self._native_problem)
+                return
+        if installed is not None and not gaiacpp_fetch.update_available(installed):
+            if installed in fetch.checkout_native_flagships():
+                self._print_success(
+                    "gaiacpp agent is installed, built from this checkout"
+                )
+            else:
+                self._print_success("gaiacpp agent is installed")
+            return
+        self._print(
+            "   Updating gaiacpp, the GAIA agent..."
+            if installed is not None
+            else "   Downloading gaiacpp, the GAIA agent..."
+        )
+        try:
+            target = gaiacpp_fetch.download()
+        except (SidecarError, RuntimeError) as e:
+            if installed is not None:
+                self._agent_problem = f"Could not update gaiacpp at {installed}: {e}"
+                self._agent_kept = True
+                self._print_warning(
+                    f"Could not update gaiacpp ({e}); keeping the one at "
+                    f"{installed}. Run `{self._flagship_install_command()}` again "
+                    "to retry."
+                )
+                return
+            kind = _failure_kind(e)
+            if kind == "transient":
+                remedy = f"Run `{self._flagship_install_command()}` again."
+            elif "GAIA_GAIACPP_PATH" in str(e):
+                remedy = ""
+            else:
+                remedy = "Build gaiacpp from cpp/ and set GAIA_GAIACPP_PATH."
+            self._native_problem = (
+                f"gaiacpp could not be downloaded: {str(e).rstrip('.')}. {remedy}"
+            ).rstrip()
+            self._agent_problem = self._native_problem
+            self._agent_problem_kind = kind
+            self._agent_kept = False
+            self._print_error(self._native_problem)
+            return
+        self._print_success(f"Installed gaiacpp at {target}")
+
+    def _ensure_hub_agent_package(self) -> None:
+        """Refresh the compatibility launcher for an existing managed install.
+
+        New profiles need only gaiacpp. Keep the release-candidate and final
+        launcher verification rules when updating an older installation.
+        """
         import requests
 
         from gaia.hub import catalog as hub_catalog
         from gaia.hub import prerelease
 
+        agent_id = FLAGSHIP_AGENT_ID
         try:
             rc_source = prerelease.flagship_source(
                 agent_id, fetcher=hub_catalog.fetch_bytes
@@ -3978,7 +4847,7 @@ class InitCommand:
             # Deliberately narrow. Every OTHER InstallError still propagates
             # into run()'s handler and exits non-zero (#2358): an install that
             # was attempted and failed must stay loud.
-            self._no_hub_build_for_machine = True
+            self._no_agent_build_for_machine = True
             self._print_warning(
                 f"The '{agent_id}' agent has no build for this machine: {exc}"
             )
@@ -4013,19 +4882,35 @@ class InitCommand:
     def refresh_agent(self) -> int:
         """Bring the flagship up to this release, with no Lemonade or model step.
 
-        The desktop app runs this after an update. Returns 1 with the cause as
-        the last line of stderr when the agent could not be checked or replaced,
-        and :data:`AGENT_KEPT_EXIT` when the hub couldn't be reached and the
-        installed agent stays, so the app can carry on and try again later.
+        The desktop app runs this after an update. A retryable failure is
+        reported on stderr and leaves Settings available. Only an existing
+        managed compatibility launcher is refreshed alongside the engine.
         """
+        from gaia.hub import installer as hub_installer
+
         try:
-            self._ensure_hub_agent_installed()
-        except Exception as e:  # noqa: BLE001 - reported below, exits non-zero
-            self._agent_problem = str(e)
-            self._agent_kept = False
+            self._ensure_profile_agent()
+        except Exception as exc:  # noqa: BLE001 - report a fatal refresh failure
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if self._agent_problem or self._native_problem:
+            print(
+                f"Error: {self._native_problem or self._agent_problem}", file=sys.stderr
+            )
+            return AGENT_KEPT_EXIT if self._agent_kept or self._native_problem else 1
+
+        # Optional launcher failures must not block a verified native engine.
+        try:
+            if hub_installer.read_sentinel(FLAGSHIP_AGENT_ID) is not None:
+                self._ensure_hub_agent_package()
+        except Exception as exc:  # noqa: BLE001 - report the cause and retry later
+            self._agent_problem = str(exc) or type(exc).__name__
         if self._agent_problem:
-            print(f"Error: {self._agent_problem}", file=sys.stderr)
-            return AGENT_KEPT_EXIT if self._agent_kept else 1
+            print(
+                f"Warning: Could not update the compatibility launcher: {self._agent_problem}",
+                file=sys.stderr,
+            )
+            return AGENT_KEPT_EXIT
         return 0
 
     def _installed_agent_is_stale(self, agent_id: str, installed) -> bool:
@@ -4095,7 +4980,7 @@ class InitCommand:
             hub_installer.CompatibilityError,
         ) as exc:
             if installed is None:
-                self._no_hub_build_for_machine = True
+                self._no_agent_build_for_machine = True
             self._print_warning(
                 f"Release candidate {rc_source.tag} has no '{agent_id}' agent build "
                 f"for this machine: {exc}"
@@ -4137,8 +5022,7 @@ class InitCommand:
         Returns False when the headline says setup is incomplete, which
         ``run()`` turns into a non-zero exit.
         """
-        # The flagship is a downloaded BINARY, so the remedy is `gaia init`,
-        # never a pip install from a git checkout.
+        # The native agent comes from the matching core release.
         agent_note = self._agent_install_note()
         tui_command = self._tui_command()
         has_tui = tui_command is not None
@@ -4149,7 +5033,7 @@ class InitCommand:
         agent_missing = agent_note is not None
         # Incomplete only when init was meant to install the agent and could have.
         setup_incomplete = (
-            agent_missing and installs_flagship and not self._no_hub_build_for_machine
+            agent_missing and installs_flagship and not self._no_agent_build_for_machine
         )
         if setup_incomplete:
             headline = "GAIA initialization incomplete - see below"
@@ -4160,6 +5044,16 @@ class InitCommand:
             )
         elif agent_missing:
             headline = "GAIA initialization complete - no chat agent installed"
+        elif self._local_models_skipped:
+            headline = (
+                "GAIA initialization complete. Memory and document search are off "
+                "until you add the memory model"
+            )
+        elif self._local_models_off:
+            headline = (
+                "GAIA initialization complete, except memory and document search: "
+                "the local backend or embedding model is missing (see above)"
+            )
         else:
             headline = "GAIA initialization complete!"
         color = "red" if setup_incomplete else "green"
@@ -4500,6 +5394,7 @@ def run_init(
     keep_trying: bool = False,
     extra_models: Optional[list] = None,
     server_only: bool = False,
+    choose_model: Optional[Callable[[], Optional[int]]] = None,
 ) -> int:
     """
     Entry point for `gaia init` command.
@@ -4523,10 +5418,13 @@ def run_init(
         keep_trying: Retry a dropped download for up to two minutes
         extra_models: Models to download beside the profile's
         server_only: Start the model server and stop
+        choose_model: Saves the chat model asked for, once the server is up
 
     Returns:
         Exit code (0 for success, non-zero for failure)
     """
+    from gaia.config import GaiaConfigError
+
     try:
         cmd = InitCommand(
             profile=profile,
@@ -4546,8 +5444,12 @@ def run_init(
             keep_trying=keep_trying,
             extra_models=extra_models,
             server_only=server_only,
+            choose_model=choose_model,
         )
         return cmd.run()
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        return 1
     except ValueError as e:
         print(f"❌ Error: {e}", file=sys.stderr)
         return 1

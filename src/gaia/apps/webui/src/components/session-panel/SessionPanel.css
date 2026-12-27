@@ -44,8 +44,7 @@
     bottom: 0;
     display: flex;
     flex-direction: column;
-    background: var(--bg-primary);
-    border-inline-start: 1px solid var(--border-light);
+    background: var(--bg-sidebar);
     font-family: var(--font-sans);
     font-size: var(--sp-fs);
     color: var(--text-primary);
@@ -108,7 +107,7 @@
 .sp-title {
     margin: 0;
     font-size: var(--sp-fs-title);
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-secondary);
 }
 
@@ -125,7 +124,7 @@
 
 /* The details are one quiet list under their heading. */
 .sp-group-title ~ .sp-section { border-top: none; }
-.sp-group-title ~ .sp-section .sp-section-head { padding-top: var(--sp-space-2); font-weight: 500; }
+.sp-group-title ~ .sp-section .sp-section-head { padding-top: var(--sp-space-2); font-weight: var(--fw-text); }
 
 /* How the chat ran, below what it made and may touch. */
 .sp-group-title {
@@ -133,7 +132,7 @@
     padding: var(--sp-space-3) var(--sp-space-1) var(--sp-space-2);
     border-top: 1px solid var(--border-light);
     font-size: var(--sp-fs-sm);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
 }
 
@@ -148,7 +147,7 @@
     padding: var(--sp-space-3) var(--sp-space-1) var(--sp-space-2);
     font: inherit;
     font-size: var(--sp-fs-title);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     text-align: start;
     border-radius: var(--radius-sm);
@@ -416,7 +415,7 @@
 .sp-tool-group-title {
     margin: 0 0 var(--sp-space-1);
     font-size: var(--sp-fs-sm);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .sp-tool {
@@ -500,7 +499,7 @@
     height: var(--sp-switch-h);
     flex-shrink: 0;
     border-radius: var(--radius-full);
-    background: var(--border);
+    background: var(--border-control);
     transition: background var(--duration-fast) var(--ease);
 }
 
@@ -555,10 +554,27 @@
     color: var(--text-primary);
     background: var(--bg-card);
     box-shadow: var(--shadow-sm);
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .sp-segmented button.is-risky.is-selected { color: var(--accent-yellow); }
+
+/* Four modes need the whole row once the pill wraps under its label, and
+   tighter options so the longest translations (es-419, pt-BR) fit on one line.
+   One that still doesn't fades out at its end, like other cut text; its title
+   keeps the name. */
+.sp-row-permission .sp-row-end { max-width: 100%; }
+.sp-row-permission .sp-segmented { max-width: 100%; }
+.sp-row-permission .sp-segmented button {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 2px var(--sp-space-1);
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
 
 .sp-toggle.is-warn { color: var(--accent-yellow); }
 
@@ -733,7 +749,7 @@
 .sd-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 3cqw; }
 .sd-col-head { font-size: 2.4cqw; font-weight: 700; color: var(--slide-accent); margin-bottom: 1cqw; }
 .sd-table { border-collapse: collapse; font-size: 1.9cqw; width: 100%; }
-.sd-table th { background: var(--slide-accent); color: var(--slide-on-accent); text-align: left; }
+.sd-table th { font-weight: 700; background: var(--slide-accent); color: var(--slide-on-accent); text-align: left; }
 .sd-table th, .sd-table td { padding: 0.6cqw 1cqw; border-bottom: 1px solid var(--slide-rule); }
 .sd-chart { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--slide-panel); border-radius: 0.8cqw; color: var(--slide-ink-dim); font-size: 2.2cqw; text-transform: capitalize; }
 .sd-source { font-size: 1.4cqw; color: var(--slide-ink-dim); }
@@ -758,7 +774,7 @@
     padding: 2px var(--sp-space-2);
     font: inherit;
     font-size: var(--sp-fs-sm);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     background: var(--bg-secondary);
     border: 1px solid var(--border-light);
@@ -810,10 +826,7 @@ button.sp-chip:hover { color: var(--text-primary); background: var(--bg-hover); 
 
 .sp-plan-step.is-done .sp-plan-text,
 .sp-plan-step.is-pending .sp-plan-text { color: var(--text-muted); }
-.sp-plan-step.is-done .sp-row-icon { color: var(--accent-green); }
-.sp-plan-step.is-running .sp-row-icon { color: var(--accent); }
-.sp-plan-step.is-failed .sp-row-icon { color: var(--danger); }
-.sp-plan-step.is-running .sp-plan-text { font-weight: 500; }
+.sp-plan-step.is-running .sp-plan-text { font-weight: var(--fw-title); }
 
 .sp-badge {
     padding: 0 var(--sp-space-2);

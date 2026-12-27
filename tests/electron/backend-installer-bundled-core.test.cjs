@@ -7,6 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
@@ -66,6 +67,7 @@ function load({ shipsCore = true, flagship = false, env = {}, files: given = {} 
     process: { platform: "linux", arch: "x64", env, resourcesPath: "/app/resources" },
     setTimeout, clearTimeout, queueMicrotask, URL,
     require: (n) => {
+      if (n === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), n), context);
       if (n === "fs") return fakeFs;
       if (n === "path") return path.posix;
       if (n === "os") return { ...require("os"), homedir: () => "/fixture" };
@@ -108,6 +110,24 @@ describe("a packaged app's bundled core", () => {
     files.set("/fixture/.gaia/agents/gaia/.installed", "{}");
     expect(installer.isBackendCurrent()).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["/fixture/.gaia/bin/gaiacpp", {}],
+    ["/fixture/.gaia/bin/gaiacpp.install.json", {}],
+    ["/custom/bin/gaiacpp", { GAIA_HOME: "/custom" }],
+  ])("refreshes a native-only install at %s without a Hub sentinel", async (file, env) => {
+    const { installer, spawn, state } = load({ env, files: { [file]: "" } });
+    expect(installer.isBackendCurrent()).toBe(false);
+    await installer.ensureBackend({ isPackaged: true });
+    expect(spawn).toHaveBeenCalledWith(CORE, ["init", "--agent-only"], expect.anything());
+    expect(state()).toMatchObject({ state: "ready" });
+    expect(installer.isBackendCurrent()).toBe(true);
+  });
+
+  test("native installations in another GAIA_HOME do not trigger an update", () => {
+    const { installer } = load({ env: { GAIA_HOME: "/custom" }, files: { "/fixture/.gaia/bin/gaiacpp": "" } });
+    expect(installer.isBackendCurrent()).toBe(true);
   });
 
   test("still updates an installed agent through the core", async () => {

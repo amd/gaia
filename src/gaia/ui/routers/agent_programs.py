@@ -1,15 +1,14 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The two programs that can be the GAIA agent: what each weighs, and getting gaiacpp.
+"""Availability and verified download of the native GAIA engine.
 
-``GET /api/agent-programs`` lists gaiapy and gaiacpp with whether each is on
+``GET /api/agent-programs`` reports whether gaiacpp is on
 this PC and its download size. ``POST /api/agent-programs/gaiacpp/download``
 starts the verified download in the background; ``GET`` on the same path
 reports its bytes so the UI can draw a progress bar. Choosing the agent itself
 stays ``PUT /api/settings``.
 """
 
-import importlib.util
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -18,8 +17,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
+    KIND_CUSTOM_BUILD,
     KIND_NO_RELEASE,
     IntegrityError,
     PlatformError,
@@ -27,6 +26,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.logger import get_logger
 from gaia.ui.security import FLAGSHIP_AGENT_ID, require_local_pc, require_ui_header
+from gaia.ui.utils import refuse_while_busy
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -45,7 +45,7 @@ _UNREACHABLE = (
 )
 _UNVERIFIABLE = (
     "this GAIA release's gaiacpp can't be verified, so GAIA won't install it. "
-    "Use the Python agent, or update GAIA."
+    "Update GAIA and try again."
 )
 _job: Dict[str, Any] = {
     "state": "idle",
@@ -55,32 +55,21 @@ _job: Dict[str, Any] = {
 }
 
 
-def _gaiapy_size() -> Optional[int]:
-    """This PC's download size for the Python agent, from the hub manifest."""
-    from gaia.hub import catalog, installer
-
-    manifest = catalog.fetch_manifest(FLAGSHIP_AGENT_ID)
-    return installer._artifact_size(manifest, None) or None
-
-
 def _measure() -> None:
     values: Dict[str, Optional[int]] = {}
     reasons: Dict[str, Optional[str]] = {}
     code: Optional[str] = None
     lasting = True
     try:
-        values[fetch.PYTHON_FLAGSHIP] = _gaiapy_size()
-    except Exception as e:  # noqa: BLE001 - a size is information, never a gate
-        logger.warning("agent programs: no size for gaiapy: %s", e)
-        values[fetch.PYTHON_FLAGSHIP] = None
-    try:
         values[fetch.NATIVE_FLAGSHIP] = gaiacpp_fetch.download_info().size
         reasons[fetch.NATIVE_FLAGSHIP] = None
     except PlatformError as e:
-        logger.warning("agent programs: gaiacpp cannot be downloaded: %s", e)
+        # A build from source has no download: expected, so not a warning.
+        log = logger.info if e.kind == KIND_CUSTOM_BUILD else logger.warning
+        log("agent programs: gaiacpp cannot be downloaded: %s", e)
         values[fetch.NATIVE_FLAGSHIP] = None
         reasons[fetch.NATIVE_FLAGSHIP] = str(e)
-        code = KIND_NO_RELEASE if e.kind == KIND_NO_RELEASE else None
+        code = e.kind if e.kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD) else None
     except IntegrityError as e:
         logger.warning("agent programs: gaiacpp cannot be verified: %s", e)
         values[fetch.NATIVE_FLAGSHIP] = None
@@ -100,24 +89,6 @@ def _measure() -> None:
             reasons=reasons,
             code=code,
         )
-
-
-def _gaiapy_installed() -> bool:
-    """True when the Python agent can answer: importable, or a binary setup installed."""
-    if importlib.util.find_spec("gaiapy") is not None:
-        return True
-    if fetch.installer_placed_flagship() is not None:
-        return True
-    try:
-        hub = fetch._hub_installed_binary(
-            fetch.default_cache_dir(FLAGSHIP_AGENT_ID), plat.current_platform_key()
-        )
-    except SidecarError as e:
-        logger.warning(
-            "agent programs: the installed Python agent failed its check: %s", e
-        )
-        return False
-    return hub is not None
 
 
 #: ``chosen_agent_problem()`` codes: why the chosen gaiacpp can't be started.
@@ -142,7 +113,7 @@ def chosen_agent_problem() -> Optional[Dict[str, str]]:
         return {
             "code": GAIACPP_MISSING,
             "detail": (
-                "gaiacpp is chosen as the agent but it is not installed on this "
+                "gaiacpp is the GAIA agent but it is not installed on this "
                 f"PC (looked in: {looked})."
             ),
         }
@@ -165,6 +136,22 @@ def _installed_version(binary) -> Optional[str]:
         return gaiacpp_fetch.installed_version(binary)
     except (SidecarError, OSError) as e:
         logger.warning("agent programs: no version for %s: %s", binary, e)
+        return None
+
+
+def running_program() -> Optional[str]:
+    """The program the GAIA agent answers on: the one running, else the one a terminal pinned it to.
+
+    ``None`` when neither applies or the daemon can't be asked.
+    """
+    from gaia.ui.sidecar import daemon_client
+
+    try:
+        return (
+            daemon_client.running_program(FLAGSHIP_AGENT_ID) or fetch.pinned_flagship()
+        )
+    except SidecarError as e:
+        logger.warning("agent programs: could not ask which program runs: %s", e)
         return None
 
 
@@ -197,18 +184,9 @@ def _listing() -> Dict[str, Any]:
         native_size = native_path.stat().st_size
     return {
         "current": fetch.saved_flagship(),
+        # Can differ from the saved choice: a terminal session may have started the other one.
+        "running": running_program(),
         "programs": [
-            {
-                "id": fetch.PYTHON_FLAGSHIP,
-                "installed": _gaiapy_installed(),
-                "size_bytes": values.get(fetch.PYTHON_FLAGSHIP),
-                "can_download": False,
-                "update_available": False,
-                "unavailable_reason": None,
-                "unavailable_code": None,
-                "version": None,
-                "release_version": None,
-            },
             {
                 "id": fetch.NATIVE_FLAGSHIP,
                 "installed": native_path is not None,
@@ -227,6 +205,8 @@ def _listing() -> Dict[str, Any]:
                     _installed_version(native_path) if native_path is not None else None
                 ),
                 "release_version": gaiacpp_fetch.release_version(),
+                "from_checkout": native_path is not None
+                and native_path in fetch.checkout_native_flagships(),
             },
         ],
         "download": _job_view(),
@@ -266,40 +246,19 @@ def _require_gaiacpp(program_id: str) -> None:
     if program_id != fetch.NATIVE_FLAGSHIP:
         raise HTTPException(
             status_code=404,
-            detail=(
-                f"'{program_id}' is not downloaded here. Only gaiacpp is; the "
-                "Python agent is installed by GAIA's setup."
-            ),
+            detail=f"{program_id!r} is not downloaded here. Only gaiacpp is available.",
         )
 
 
 def _refuse_while_agent_is_busy() -> None:
     """An update stops the running gaiacpp; refuse while it is answering or under test."""
-    from gaia.ui.run_manager import run_manager
-    from gaia.ui.setup_runner import runner as setup_runner
-
-    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_update_setup_busy",
-                "message": (
-                    "GAIA is still setting up and testing the agent. Update gaiacpp "
-                    "once setup has finished."
-                ),
-            },
-        )
-    if run_manager.active_sessions():
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_update_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and updating gaiacpp now would cut "
-                    "that answer off. Let it finish or stop it, then update."
-                ),
-            },
-        )
+    refuse_while_busy(
+        "gaiacpp_update",
+        "GAIA is still setting up and testing the agent. Update gaiacpp "
+        "once setup has finished.",
+        "GAIA is answering in a chat, and updating gaiacpp now would cut "
+        "that answer off. Let it finish or stop it, then update.",
+    )
 
 
 def _start_download() -> Dict[str, Any]:

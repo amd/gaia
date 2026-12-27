@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An English contraction negating proceed must not lift the decline, so the call stays declined.",
+  "message": "please don't proceed with that",
+  "expect_lift": false,
+  "lang": "en"
+}

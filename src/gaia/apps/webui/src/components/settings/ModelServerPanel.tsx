@@ -5,72 +5,16 @@ import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, ScrollText } from 'lucide-react';
 import * as api from '../../services/api';
-import type { MessageKey } from '../../i18n/registry';
-import { useT, type Translate } from '../../i18n/useT';
+import { useT } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
 import { useLogsStore } from '../../stores/logsStore';
 import { displayModelName } from '../../stores/modelStore';
+import { backendLabel, ctxLabel, loadedModelDetail, modelKindLabel, OWNER_LABELS, runsOn } from '../../utils/modelServer.core';
 import { ErrorNotice } from './ErrorNotice';
-import type { LoadedModelInfo, ModelServerInfo } from '../../types/api.gen';
-
-const BACKEND_LABELS: Record<string, string> = {
-    vulkan: 'Vulkan',
-    rocm: 'ROCm',
-    metal: 'Metal',
-    cpu: 'CPU',
-    npu: 'NPU',
-    remote: 'Remote (cloud)',
-};
-
-const OWNER_LABELS: Record<string, MessageKey> = {
-    gaia: 'settings.server.ownerGaia',
-    user: 'settings.server.ownerUser',
-    remote: 'settings.server.ownerRemote',
-};
-
-export function backendLabel(backend: string | null | undefined): string {
-    if (!backend) return 'unknown';
-    return BACKEND_LABELS[backend] ?? backend;
-}
-
-/** "Vulkan", "Vulkan (Lemonade's default)", "Remote (cloud)", or "unknown". */
-export function runsOn(model: LoadedModelInfo | null | undefined): string {
-    if (!model) return 'unknown';
-    const label = backendLabel(model.backend);
-    return model.backend_source === 'lemonade_default' ? `${label} (Lemonade's default)` : label;
-}
-
-function ctxLabel(ctx: number | null | undefined): string {
-    return ctx ? `${Math.round(ctx / 1024)}K tokens` : 'unknown';
-}
-
-const MODEL_KIND_LABELS: Record<string, MessageKey> = {
-    asr: 'settings.server.kind.speechRecognition',
-    embedding: 'settings.server.kind.embedding',
-    image: 'settings.server.kind.image',
-    llm: 'settings.server.kind.language',
-    rerank: 'settings.server.kind.reranker',
-    reranking: 'settings.server.kind.reranker',
-    stt: 'settings.server.kind.speechRecognition',
-    transcription: 'settings.server.kind.speechRecognition',
-    tts: 'settings.server.kind.speech',
-    vision: 'settings.server.kind.vision',
-    '3d': 'settings.server.kind.threeD',
-};
-
-function modelKindLabel(model: LoadedModelInfo, t: Translate): string {
-    if (!model.model_type) return t('settings.server.loadedModel');
-    const type = model.model_type.toLowerCase();
-    const key = MODEL_KIND_LABELS[type];
-    return key ? t(key) : t('settings.server.kindOther', { kind: `${type.charAt(0).toUpperCase()}${type.slice(1)}` });
-}
-
-function loadedModelDetail(model: LoadedModelInfo, t: Translate): string {
-    const name = model.name ? displayModelName(model.name) : t.bare('settings.server.unknownModel');
-    const detail = [name, runsOn(model)];
-    if (model.backend !== 'remote' && model.ctx_size) detail.push(ctxLabel(model.ctx_size));
-    return detail.join(' · ');
-}
+import { ExperimentalBackendsSwitch } from '../ExperimentalBackendsSwitch';
+import { ExperimentalWarning } from '../ExperimentalTag';
+import { UntestedBackendTag } from '../UntestedBackendTag';
+import type { ModelServerInfo } from '../../types/api.gen';
 
 function Row({ label, value, title }: { label: string; value: string; title?: string }) {
     return (
@@ -158,6 +102,7 @@ export function ModelServerPanel() {
             <section className="settings-section" aria-label={t('settings.advanced.modelServer')}>
                 <h4>{t('settings.advanced.modelServer')}</h4>
                 <ErrorNotice message={info.error ?? t('settings.errors.serverDownTitle')} />
+                <ExperimentalBackendsSwitch enabled={!!info.experimental_backends} onChanged={setInfo} disabled={saving !== null} />
                 <div className="settings-row">
                     {changeModel}
                     {viewLog}
@@ -166,12 +111,15 @@ export function ModelServerPanel() {
         );
     }
 
-    // Only backends GAIA has tested, which the server lists; no Auto, since Lemonade's own pick may not be one.
+    // What the server offers: tested backends, plus untested ones with Experimental backends on.
+    // No Auto, since Lemonade's own pick may not be one.
     const available = info.available_backends ?? [];
     const preferred = info.preferred_backend ?? null;
     const choices = available.map((b) => b.name);
+    const untested = new Set(available.filter((b) => b.tested === false).map((b) => b.name));
     // A saved choice GAIA no longer offers stays visible so it can be switched off.
     if (preferred && !choices.includes(preferred)) choices.push(preferred);
+    if (preferred && info.preferred_backend_tested === false) untested.add(preferred);
     const selected = preferred ?? info.default_backend ?? null;
     const installable = available.filter((b) => b.state === 'installable').map((b) => backendLabel(b.name));
     const chatIsLocalLlamacpp = !!chat?.name && chat.recipe === 'llamacpp';
@@ -202,11 +150,12 @@ export function ModelServerPanel() {
                     <Row
                         key={`${model.name ?? 'unknown'}-${index}`}
                         label={modelKindLabel(model, t)}
-                        value={loadedModelDetail(model, t)}
+                        value={loadedModelDetail(model, t, displayModelName)}
                         title={model.name ?? undefined}
                     />
                 ))}
             </div>
+            <ExperimentalWarning show={!!chat?.experimental} className="settings-hint model-server-experimental" />
             {info.embedding_note && <p className="settings-hint"><bdi>{info.embedding_note}</bdi></p>}
             {info.system_info_error && <p className="settings-hint"><bdi>{info.system_info_error}</bdi></p>}
 
@@ -231,11 +180,12 @@ export function ModelServerPanel() {
                                 >
                                     {saving === name ? <Loader2 size={12} className="spin" /> : null}
                                     {backendLabel(name)}
+                                    <UntestedBackendTag show={untested.has(name)} />
                                 </button>
                             ))}
                         </RadioGroup>
                         <span className="settings-hint">
-                            {t('settings.server.backendHint')}
+                            {t(info.experimental_backends ? 'settings.server.backendHintExperimental' : 'settings.server.backendHint')}
                             {installable.length > 0 && ` ${t('settings.server.installable', { names: installable.join(', ') })}`}
                         </span>
                     </>
@@ -243,6 +193,8 @@ export function ModelServerPanel() {
                 {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
                 {notice && !notice.ok && <ErrorNotice message={notice.text} />}
             </div>
+
+            <ExperimentalBackendsSwitch enabled={!!info.experimental_backends} onChanged={setInfo} disabled={saving !== null} />
 
             <div className="settings-row">
                 {changeModel}

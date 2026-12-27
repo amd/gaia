@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelServerPanel } from '../ModelServerPanel';
 import * as api from '../../../services/api';
@@ -126,6 +126,55 @@ describe('ModelServerPanel', () => {
         await screen.findByText(/applies the next time the chat model loads/);
         expect(mockedApi.setModelServerBackend).toHaveBeenCalledWith('vulkan');
         expect(screen.getByRole('radio', { name: 'Vulkan' })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('lists untested backends with an Untested backend tag while Experimental backends is on', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info({
+            experimental_backends: true,
+            available_backends: [
+                { name: 'vulkan', state: 'installed', tested: true },
+                { name: 'rocm', state: 'installable', tested: false },
+            ],
+        }));
+        render(<ModelServerPanel />);
+
+        const rocm = await screen.findByRole('radio', { name: /ROCm/ });
+        expect(rocm).toHaveTextContent('Untested backend');
+        expect(screen.getByRole('radio', { name: 'Vulkan' })).not.toHaveTextContent('Untested backend');
+        expect(screen.getByRole('switch', { name: 'Experimental backends' })).toBeChecked();
+    });
+
+    it('asks before turning Experimental backends on, then shows what the server now offers', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info());
+        mockedApi.setExperimentalBackends.mockResolvedValue(info({
+            experimental_backends: true,
+            available_backends: [
+                { name: 'vulkan', state: 'installed', tested: true },
+                { name: 'cpu', state: 'installed', tested: false },
+            ],
+        }));
+        render(<ModelServerPanel />);
+
+        fireEvent.click(await screen.findByRole('switch', { name: 'Experimental backends' }));
+        expect(mockedApi.setExperimentalBackends).not.toHaveBeenCalled();
+        const sheet = screen.getByRole('alertdialog');
+        expect(sheet).toHaveTextContent("GAIA hasn't tested these backends");
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Turn on' }));
+
+        await waitFor(() => expect(mockedApi.setExperimentalBackends).toHaveBeenCalledWith(true));
+        expect(await screen.findByRole('radio', { name: /CPU/ })).toHaveTextContent('Untested backend');
+    });
+
+    it('turns Experimental backends off without asking, and keeps a saved untested backend tagged', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info({ experimental_backends: true, preferred_backend: 'rocm', preferred_backend_tested: false }));
+        mockedApi.setExperimentalBackends.mockResolvedValue(info({ experimental_backends: false, preferred_backend: 'rocm', preferred_backend_tested: false }));
+        render(<ModelServerPanel />);
+
+        fireEvent.click(await screen.findByRole('switch', { name: 'Experimental backends' }));
+        await waitFor(() => expect(mockedApi.setExperimentalBackends).toHaveBeenCalledWith(false));
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.getByRole('switch', { name: 'Experimental backends' })).not.toBeChecked());
+        expect(screen.getByRole('radio', { name: /ROCm/ })).toHaveTextContent('Untested backend');
     });
 
     it('shows a refused choice as an error', async () => {

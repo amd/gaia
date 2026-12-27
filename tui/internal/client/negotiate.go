@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 )
 
@@ -120,6 +121,14 @@ const (
 	workingDirectoryContractMinor = 24
 )
 
+// workspaceContract is the contract version that introduced the flagship's
+// workspace mode: `POST /sessions/{id}/workspace` and `/query`'s
+// `workspace_folders` (schema 2.35). Gaia only, like surface.
+const (
+	workspaceContractMajor = 2
+	workspaceContractMinor = 35
+)
+
 // versionProbeTimeout bounds the negotiation round-trip. Short: it is a local
 // daemon relay, and the probe must never be the reason a turn feels slow. On
 // failure the client assumes the peer is old, which is the answer that keeps
@@ -147,6 +156,9 @@ type peerContract struct {
 	supportsSurface bool
 	// supportsWorkingDirectory is true only when the peer is the gaia agent at >= 2.24.
 	supportsWorkingDirectory bool
+	// gaiacpp advertises workspace support separately from its contract version.
+	supportsWorkspace    bool
+	workspaceCommandsAsk string
 	// answered is true only when the /version probe actually heard from the
 	// peer: a parsed 200 body, or a 404 (no such route -- which is itself a
 	// definitive "old enough to predate every contract this file tracks").
@@ -249,6 +261,10 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 	var payload struct {
 		APIVersion   string `json:"apiVersion"`
 		Version      string `json:"version"`
+		Capabilities struct {
+			Workspace   bool   `json:"workspace_folders"`
+			CommandsAsk string `json:"workspace_commands_ask"`
+		} `json:"capabilities"`
 		AgentVersion string `json:"agentVersion"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || payload.APIVersion == "" {
@@ -266,9 +282,11 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		contractAtLeast(payload.APIVersion, surfaceContractMajor, surfaceContractMinor)
 	supportsWorkingDirectory := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, workingDirectoryContractMajor, workingDirectoryContractMinor)
-	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t)",
+	supportsWorkspace := s.agentID == surfaceAgentID &&
+		(payload.Capabilities.Workspace || contractAtLeast(payload.APIVersion, workspaceContractMajor, workspaceContractMinor))
+	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, workspace: %t)",
 		s.agentID, payload.APIVersion, supports, supportsSession, supportsFollowUp, supportsDecision,
-		supportsSurface, supportsWorkingDirectory)
+		supportsSurface, supportsWorkingDirectory, supportsWorkspace)
 	agentVersion := payload.Version
 	if agentVersion == "" {
 		agentVersion = payload.AgentVersion
@@ -283,6 +301,8 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		supportsSurface:          supportsSurface,
 		answered:                 true,
 		supportsWorkingDirectory: supportsWorkingDirectory,
+		supportsWorkspace:        supportsWorkspace,
+		workspaceCommandsAsk:     payload.Capabilities.CommandsAsk,
 	}
 }
 
@@ -331,9 +351,8 @@ func noticeForMissingCapability(agentID, version string) string {
 	return fmt.Sprintf(
 		"the installed '%s' agent speaks %s, so it cannot ask questions mid-task — "+
 			"that needs %d.%d or newer. "+
-			"Update it with `%s` then `%s`.",
-		agentID, have, questionsContractMajor, questionsContractMinor,
-		updateCommand("uninstall", agentID), updateCommand("install", agentID))
+			"Update it with `%s`.",
+		agentID, have, questionsContractMajor, questionsContractMinor, catalog.InstallCommand)
 }
 
 // noticeForMissingFollowUp is what the user is told when the installed sidecar
@@ -347,10 +366,9 @@ func noticeForMissingFollowUp(agentID, version string) string {
 	}
 	return fmt.Sprintf(
 		"the installed '%s' agent speaks %s, so it cannot take a message mid-turn — "+
-			"that needs %d.%d or newer. Update it with `%s` then `%s`. "+
+			"that needs %d.%d or newer. Update it with `%s`. "+
 			"Your message is queued and will be sent when this turn ends.",
-		agentID, have, followUpContractMajor, followUpContractMinor,
-		updateCommand("uninstall", agentID), updateCommand("install", agentID))
+		agentID, have, followUpContractMajor, followUpContractMinor, catalog.InstallCommand)
 }
 
 // noticeForMissingMemory is what the user is told when the installed sidecar
@@ -362,28 +380,12 @@ func noticeForMissingMemory(agentID, version string) string {
 	if version != "" {
 		have = "contract " + version
 	}
-	// Deliberately does NOT promise that reinstalling fixes it. `gaia hub
-	// install` fetches the PUBLISHED artifact, so when the floor is newer than
-	// the latest release the same build comes back and the advice is worse
-	// than none -- it sends the user in a circle.
+	// Deliberately does NOT promise that updating fixes it: setup fetches the
+	// PUBLISHED build, which may still predate the floor.
 	return fmt.Sprintf(
 		"the installed '%s' agent speaks %s, so it cannot serve its memory dump "+
 			"over this connection -- that needs %d.%d or newer. Check for a newer "+
 			"build with `%s`; if that is already the latest, this agent gets the "+
 			"memory view when the next one publishes.",
-		agentID, have, memoryContractMajor, memoryContractMinor,
-		updateCommand("install", agentID))
-}
-
-// updateCommand names the AGENT-scoped hub command, never the bare verb.
-//
-// `gaia uninstall` also exists and looks right, which is the trap: it is
-// GAIA-wide — the tiered cleanup of the GAIA install itself, one flag away from
-// `--purge`. It rejects a trailing agent id, so a user handed `gaia uninstall
-// gaia` sees an argparse error and may reasonably retry without the argument,
-// straight at the wrong tool. `gaia hub
-// <verb> <id>` takes the agent id and is the same command whether the TUI was
-// launched standalone or through the Python CLI.
-func updateCommand(verb, agentID string) string {
-	return fmt.Sprintf("gaia hub %s %s", verb, agentID)
+		agentID, have, memoryContractMajor, memoryContractMinor, catalog.InstallCommand)
 }

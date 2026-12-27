@@ -247,6 +247,63 @@ class TestWriteGuardrailsStillHold:
         assert not (home / "tent.pdf.part").exists()
 
 
+class TestFilePathDestination:
+    """A save_to naming a file saves under that name, not in a folder of it."""
+
+    def test_file_path_saves_under_that_name(self, harness, tmp_path):
+        workspace = tmp_path / "workspace"
+
+        result = harness.download(save_to=str(workspace / "out" / "setup.exe"))
+
+        assert "Downloaded: setup.exe" in result, result
+        assert (workspace / "out" / "setup.exe").read_bytes() == BODY
+        assert (workspace / "out" / "setup.exe").is_file()
+
+    def test_tilde_file_path_saves_under_that_name(self, harness, home):
+        result = harness.download(save_to="~/x/setup.exe")
+
+        assert "Downloaded: setup.exe" in result, result
+        assert (home / "x" / "setup.exe").is_file()
+        assert harness.asked == [home / "x"]
+
+    def test_matching_filename_is_accepted(self, harness, tmp_path):
+        workspace = tmp_path / "workspace"
+
+        result = harness.download(
+            save_to=str(workspace / "setup.exe"), filename="setup.exe"
+        )
+
+        assert (workspace / "setup.exe").is_file(), result
+
+    def test_conflicting_filename_is_refused_before_any_request(
+        self, harness, tmp_path
+    ):
+        workspace = tmp_path / "workspace"
+
+        result = harness.download(
+            save_to=str(workspace / "setup.exe"), filename="other.exe"
+        )
+
+        assert "setup.exe" in result and "other.exe" in result, result
+        harness.get.assert_not_called()
+        assert list(workspace.iterdir()) == []
+
+    def test_existing_folder_with_a_dot_stays_a_folder(self, harness, tmp_path):
+        folder = tmp_path / "workspace" / "release.files"
+        folder.mkdir()
+
+        result = harness.download(save_to=str(folder))
+
+        assert (folder / "tent.pdf").read_bytes() == BODY, result
+
+    def test_version_like_folder_stays_a_folder(self, harness, tmp_path):
+        folder = tmp_path / "workspace" / "v1.2"
+
+        result = harness.download(save_to=str(folder))
+
+        assert (folder / "tent.pdf").read_bytes() == BODY, result
+
+
 class TestHostileNamesCannotEscapeTheDestination:
     @pytest.mark.parametrize(
         "disposition",

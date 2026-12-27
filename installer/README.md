@@ -53,7 +53,7 @@ README for the per-platform builders and payload-staging steps.
 |---|---|
 | `install.ps1` | One-shot Windows installer pulled via `irm https://amd-gaia.ai/install.ps1 \| iex` |
 | `install.sh` | One-shot Linux/macOS installer pulled via `curl -fsSL https://amd-gaia.ai/install.sh \| sh`. POSIX `sh` only — the one-liner pipes into `sh`, which is `dash` on Debian/Ubuntu, so bash-only syntax breaks there. |
-| `build-gaia-installer.ps1` | Package the two GAIA binaries into a single shareable Windows `.exe` |
+| `build-gaia-installer.ps1` | Package the terminal, native engine and frozen core in a shareable Windows `.exe` |
 | `start-agent-ui.ps1` / `.sh` | Launch the Agent UI (backend + frontend) during development |
 | `fetch_lemonade_embeddable.py` | Download the pinned embeddable Lemonade archive for the desktop app's `extraResources`, verified against `EMBEDDABLE_SHA256`, so first-run setup can unpack it instead of downloading it |
 | `ensure-lemonade-running.ps1` | Launch Lemonade Server for development and CI (Windows): by default a persistent Scheduled Task that outlives the job; `-JobScoped` for a server owned by the calling step (use this on a dev box). On Linux, build the argv with `gaia.llm.lemonade_launcher.build_start_command` — see `test_gaia_cli_linux.yml` |
@@ -92,7 +92,7 @@ Remove-Item Env:GAIA_RELEASE_TAG   # or the next run pins it too
 ### Building the GAIA terminal installer locally
 
 This is the one you send to a colleague: a single per-user `.exe` that installs
-`gaia-cli` and the GAIA agent on a machine with no Python, no Go and no clone.
+`gaia-cli`, `gaia` and `gaiacpp` on a machine with no Python, no Go and no clone.
 
 **[docs/deployment/shareable-build.mdx](../docs/deployment/shareable-build.mdx)**
 is the guide — build commands, install paths, and how to verify the binary before
@@ -118,7 +118,8 @@ first; without it the app says it is missing its backend:
 ```bash
 (cd src/gaia/apps/webui && npm ci && npm run build)    # the core serves this UI
 uv venv .venv-freeze --python 3.12
-uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" pyinstaller
+uv pip install --python .venv-freeze --require-hashes -r installer/core/requirements-freeze.txt
+uv pip install --python .venv-freeze --no-deps --no-build-isolation -e .
 .venv-freeze/Scripts/python installer/core/freeze.py      # bin/python off Windows
 .venv-freeze/Scripts/python installer/core/smoke_test.py installer/core/dist/gaia/gaia.exe
 rm -rf src/gaia/apps/webui/build/core && mkdir -p src/gaia/apps/webui/build/core
@@ -140,7 +141,6 @@ python installer/scripts/fetch_lemonade_embeddable.py --platform win-x64 \
 | Script | Purpose |
 |---|---|
 | `bump-ui-version.mjs` | Sync `src/gaia/apps/webui/package.json` with `src/gaia/version.py`. `python util/release_versions.py --stamp` does the same and stamps every other version field too; prefer it for a release bump. |
-| `release-ui.mjs` | Release helper that tags and publishes a new Agent UI version. |
 
 Typical usage:
 
@@ -150,10 +150,9 @@ node installer/version/bump-ui-version.mjs --check
 
 # Sync package.json to match version.py
 node installer/version/bump-ui-version.mjs
-
-# Full release flow
-node installer/version/release-ui.mjs
 ```
+
+To cut a release, follow the `gaia-release` skill ([`.claude/skills/gaia-release/SKILL.md`](../.claude/skills/gaia-release/SKILL.md)); it runs the pre-tag checks before anything is tagged or pushed.
 
 See [`docs/plans/desktop-installer.mdx`](../docs/plans/desktop-installer.mdx) §8 for the full file-by-file layout and phase history.
 

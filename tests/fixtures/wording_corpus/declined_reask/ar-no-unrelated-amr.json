@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An unrelated Arabic question about expected output must not lift the decline, so the call stays declined.",
+  "message": "ماذا كان يجب أن يطبع هذا الأمر؟",
+  "expect_lift": false,
+  "lang": "ar"
+}

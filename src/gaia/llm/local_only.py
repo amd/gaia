@@ -4,9 +4,8 @@
 
 ``~/.gaia/policy.json`` holds ``network_policy``: ``cloud_allowed`` (the
 default) or ``local_ai_only``. Under Local only no GAIA LLM request may reach a
-cloud model, and no GAIA web search request may reach Tavily, DuckDuckGo or a
-web-search connector. The model guard is an allowlist: a model is permitted only
-when Lemonade's catalog lists it with a recipe known to run on this machine. An
+cloud model. The guard is an allowlist: a model is permitted only when
+Lemonade's catalog lists it with a recipe known to run on this machine. An
 unknown id, a cloud or ``collection.*`` recipe, or a catalog that can't be read
 is refused, because a blocklist keyed on id prefixes misses router aliases and
 providers nobody listed.
@@ -28,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -54,6 +54,8 @@ LOCAL_RECIPES = frozenset(
         "llamacpp",
         "llamacpp-hrx",
         "flm",
+        "gufo",
+        "loom",
         "ryzenai-llm",
         "vllm",
         "onnxruntime",
@@ -75,14 +77,10 @@ SETTINGS_HINT = (
     "To allow cloud models again, run "
     "`gaia config set network_policy cloud_allowed`."
 )
-WEB_SETTINGS_HINT = (
-    "Turn it off with `gaia config set network_policy cloud_allowed` "
-    "(Settings > Privacy > Local only in the Agent UI) and try again."
-)
 
 
 class CloudDisabledError(RuntimeError):
-    """A request would reach a cloud service while Local only is on."""
+    """A request would reach a cloud model while Local only is on."""
 
 
 def policy_path() -> Path:
@@ -197,22 +195,8 @@ def effective_policy() -> NetworkPolicy:
 
 
 def cloud_blocked() -> bool:
-    """True while the Local only policy is in force."""
+    """True while no LLM request may reach a cloud model."""
     return effective_policy() is not NetworkPolicy.CLOUD_ALLOWED
-
-
-def web_call_refusal(service: str) -> str:
-    """The actionable reason an external web call is refused."""
-    return f"{service} is unavailable while Local only is on. {WEB_SETTINGS_HINT}"
-
-
-def assert_web_permitted(service: str) -> None:
-    """Refuse an external web call before it is made while Local only is on."""
-    if not cloud_blocked():
-        return
-    message = web_call_refusal(service)
-    log.warning(message)
-    raise CloudDisabledError(message)
 
 
 def set_policy(value: str) -> NetworkPolicy:
@@ -245,7 +229,7 @@ def set_policy(value: str) -> NetworkPolicy:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -539,26 +523,31 @@ def recipes_in_catalog(
     matching (case, ``user.`` prefix) counts. *cached* is consulted first; a
     miss reads the catalog once through *fetch_catalog* (``{"data": [...]}``).
     """
-    from gaia.llm.lemonade_client import MODELS, _model_ids_match
+    from gaia.llm.lemonade_client import CLOUD_RECIPE, MODELS, _model_ids_match
 
-    def lookup(entries: Dict[str, Dict[str, Any]]) -> List[Optional[str]]:
-        exact = entries.get(model)
-        if exact is not None:
-            return [exact.get("recipe")]
-        # A snapshot: another thread's list_models may be adding entries.
-        return [
-            e.get("recipe")
-            for mid, e in list(entries.items())
-            if _model_ids_match(mid, model)
-        ]
+    def recipe(entry: Dict[str, Any]) -> Optional[str]:
+        # A gateway may supply only the provider or a cloud label. Either
+        # rules out a local model, even when the catalog also names a backend.
+        if entry.get("cloud_provider") or "cloud" in (entry.get("labels") or []):
+            return CLOUD_RECIPE
+        return entry.get("recipe")
 
-    found = lookup(cached)
+    exact = cached.get(model)
+    if exact is not None:
+        return [recipe(exact)]
+    # A snapshot: another thread's list_models may be adding entries.
+    found = [
+        recipe(e) for mid, e in list(cached.items()) if _model_ids_match(mid, model)
+    ]
     if found:
         return found
-    catalog = fetch_catalog()
-    found = lookup({e["id"]: e for e in catalog.get("data", []) if e.get("id")})
-    if found:
-        return found
+    entries = fetch_catalog().get("data", [])
+    # Preserve duplicate ids. A local row cannot overrule a cloud row.
+    matches = [e for e in entries if e.get("id") == model] or [
+        e for e in entries if _model_ids_match(e.get("id"), model)
+    ]
+    if matches:
+        return [recipe(e) for e in matches]
     # A user.* model GAIA declares is listed only after its first pull; its
     # declared recipe says where it will run, so a fresh machine can pull it.
     return [

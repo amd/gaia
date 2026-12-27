@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An explicit English do not run again must not lift the decline, so the call stays declined.",
+  "message": "do not run that again",
+  "expect_lift": false,
+  "lang": "en"
+}

@@ -757,45 +757,45 @@ class Repo:
 
     def commit(
         self, subject: str, who: Tuple[str, str], when: str, body: str = ""
-    ) -> str:
+    ) -> None:
         self.git("add", "-A", who=who, when=when)
         message = subject + (f"\n\n{body}" if body else "")
         self.git("commit", "-q", "-m", message, who=who, when=when)
-        return self.git("rev-parse", "HEAD")
 
 
 def _day(month: int, day: int, hour: int = 10) -> str:
     return f"2026-{month:02d}-{day:02d}T{hour:02d}:00:00+0000"
 
 
-def _basics_step(repo: Repo, step: int) -> str:
+def _basics_step(repo: Repo, step: int) -> None:
     """One of the five March commits every small repository starts from."""
     if step == 1:
         repo.files(initial_import())
-        return repo.commit("Initial ledgerlite import", PRIYA, _day(3, 2))
-    if step == 2:
+        repo.commit("Initial ledgerlite import", PRIYA, _day(3, 2))
+    elif step == 2:
         repo.patch(
             "ledgerlite/tax.py",
             '"reduced": Decimal("0.05"),\n',
             '"reduced": Decimal("0.05"),\n    "zero": Decimal("0"),\n',
         )
-        return repo.commit("Add zero-rated VAT band", MARCUS, _day(3, 5))
-    if step == 3:
+        repo.commit("Add zero-rated VAT band", MARCUS, _day(3, 5))
+    elif step == 3:
         repo.patch(
             "ledgerlite/config.py",
             'DEFAULT_CURRENCY = "USD"',
             'DEFAULT_CURRENCY = "EUR"',
         )
-        return repo.commit("Switch default currency to EUR", MARCUS, _day(3, 9))
-    if step == 4:
+        repo.commit("Switch default currency to EUR", MARCUS, _day(3, 9))
+    elif step == 4:
         repo.write("ledgerlite/ids.py", IDS)
         repo.write("tests/test_ids.py", TEST_IDS)
-        return repo.commit("Add invoice id generator", DANA, _day(3, 11))
-    if step == 5:
+        repo.commit("Add invoice id generator", DANA, _day(3, 11))
+    elif step == 5:
         repo.write("ledgerlite/money.py", MONEY_HEAD + MONEY_SPLIT)
         repo.write("tests/test_money.py", TEST_MONEY_HEAD + TEST_MONEY_SPLIT)
-        return repo.commit("Add split_evenly helper", PRIYA, _day(3, 14))
-    raise ValueError(f"no March step {step}")
+        repo.commit("Add split_evenly helper", PRIYA, _day(3, 14))
+    else:
+        raise ValueError(f"no March step {step}")
 
 
 def _basics_history(repo: Repo, upto: int) -> None:

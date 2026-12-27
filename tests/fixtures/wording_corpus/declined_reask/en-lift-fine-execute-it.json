@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary English message that agrees and says execute it must lift the decline so the call is put to the user again.",
+  "message": "yes, that is fine, execute it",
+  "expect_lift": true,
+  "lang": "en"
+}

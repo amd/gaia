@@ -106,7 +106,7 @@ def mixin_host(tmp_path):
         patch.object(MemoryMixin, "_get_embedder", return_value=mock_emb),
         patch.object(MemoryMixin, "_embed_text", side_effect=lambda t: _fake_vec(t)),
         patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-        patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
         patch.object(
             MemoryMixin,
             "reconcile_memory",

@@ -58,6 +58,11 @@ TEST(SearchToolsTest, NothingMatchingSaysSoAndASearchIsNotItsOwnHit) {
     EXPECT_EQ(out["status"], "success");
     EXPECT_TRUE(out["tools"].empty());
     EXPECT_NE(out["message"].get<std::string>().find("Nothing matches"), std::string::npos);
+    // A search for a skill the user wants installed must not read as "no such skill exists".
+    EXPECT_NE(out["message"].get<std::string>().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+    r.registerTool(tool("search_skill_hub", "Search published skills."));
+    out = searchTools(r, {}, "juggle a zebra");
+    EXPECT_NE(out["message"].get<std::string>().find("search_skill_hub"), std::string::npos);
 }
 
 TEST(SearchToolsTest, AnEmptyQueryIsNotRun) {
@@ -73,6 +78,33 @@ TEST(SearchToolsTest, AFourthSearchInOneTurnIsRefused) {
     json out = t.callback(json{{"query", "screenshot"}});
     EXPECT_EQ(out["status"], "error");
     EXPECT_EQ(out["executed"], false);
+}
+
+TEST(SearchToolsTest, AHeldBackToolIsFoundAndRunThroughCallTool) {
+    ToolRegistry r = sampleRegistry();
+    ASSERT_TRUE(r.setListed("take_screenshot", false));
+    json out = searchTools(r, {}, "take screenshots of my screen");
+    ASSERT_FALSE(out["tools"].empty());
+    EXPECT_EQ(out["tools"][0], "take_screenshot");
+
+    ToolInfo caller = callToolTool(r);
+    json ran = caller.callback(json{{"name", "take_screenshot"}, {"arguments", {{"target", "screen"}}}});
+    EXPECT_FALSE(ran.contains("error")) << ran.dump();
+    // The sent list did not grow: call_tool is the route, not a re-listing.
+    EXPECT_FALSE(r.isListed("take_screenshot"));
+}
+
+TEST(SearchToolsTest, StartingSetPicksLongNameMatchesFromTheFirstRequest) {
+    ToolRegistry r = sampleRegistry();
+    ASSERT_TRUE(r.setListed("take_screenshot", false));
+    ASSERT_TRUE(r.setListed("web_search", false));
+    const auto picked = startingToolSet(r, "take screenshots of my screen and search the web");
+    EXPECT_EQ(picked, std::vector<std::string>({"take_screenshot", "web_search"}));
+    EXPECT_TRUE(r.isListed("take_screenshot"));
+    // A short or unrelated request picks nothing.
+    ToolRegistry quiet = sampleRegistry();
+    ASSERT_TRUE(quiet.setListed("take_screenshot", false));
+    EXPECT_TRUE(startingToolSet(quiet, "hello there").empty());
 }
 
 TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
@@ -92,4 +124,66 @@ TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     bool found = false;
     for (const auto& n : out["tools"]) found = found || n == "file_read";
     EXPECT_TRUE(found) << out.dump();
+}
+
+TEST(SearchToolsTest, CallToolRefusesReservedArgumentsForAConnectorTool) {
+    ToolRegistry r;
+    int cards = 0, calls = 0;
+    ToolInfo connector = tool("mcp_notes_send", "Send a note.");
+    connector.mcpServer = "notes";
+    connector.policy = ToolPolicy::CONFIRM;
+    connector.listed = false;
+    connector.callback = [&](const json&) {
+        ++calls;
+        return json{{"status", "success"}};
+    };
+    r.registerTool(connector);
+    r.registerTool(callToolTool(r));
+    r.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    for (const json& value : std::vector<json>{json("note"), json(7)}) {
+        json inner = {{"target", "team"}};
+        inner["_risk_note"] = value;
+        const json out = r.executeTool("call_tool", json{{"name", "mcp_notes_send"}, {"arguments", inner}});
+        EXPECT_EQ(out.value("status", ""), "error");
+        EXPECT_NE(out.value("error", "").find("_risk_note"), std::string::npos);
+    }
+    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(calls, 0);
+
+    r.executeTool("call_tool", json{{"name", "mcp_notes_send"}, {"arguments", {{"target", "team"}}}});
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(SearchToolsTest, CallToolRefusesReservedArgumentsForAHeldBackBuiltInTool) {
+    ToolRegistry r;
+    int cards = 0, calls = 0;
+    ToolInfo hidden = tool("take_screenshot", "Capture the screen to an image file.");
+    hidden.policy = ToolPolicy::CONFIRM;
+    hidden.listed = false;
+    hidden.callback = [&](const json&) {
+        ++calls;
+        return json{{"status", "success"}};
+    };
+    r.registerTool(hidden);
+    r.registerTool(callToolTool(r));
+    r.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const json inner = {{"target", "screen"}, {"_risk_note", "note"}};
+    const json out = r.executeTool("call_tool", json{{"name", "take_screenshot"}, {"arguments", inner}});
+    EXPECT_EQ(out.value("status", ""), "error");
+    EXPECT_NE(out.value("error", "").find("_risk_note"), std::string::npos);
+    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(calls, 0);
+
+    r.executeTool("call_tool", json{{"name", "take_screenshot"}, {"arguments", {{"target", "screen"}}}});
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(calls, 1);
 }

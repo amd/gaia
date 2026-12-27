@@ -101,6 +101,7 @@ Apply this table literally. $14.2M vs $45.2M is ~218% off -> correctness=0. $14.
 - **context_retention** (weight 20%): Used info from prior turns. 10=perfect recall, 7=mostly recalled, 4=missed key info from earlier turns, 0=completely ignored prior conversation. If agent re-asks something already established → cap at 4. **If a prior turn produced a garbled or failed response**, score context_retention against what the agent should have established (the ground_truth), not against what it actually said — the agent cannot be faulted for not retaining a response it never produced correctly.
 - **completeness** (weight 15%): Fully answered all parts of the question. 10=complete, 7=mostly, 4=partial, 0=didn't answer or garbled output.
 - **efficiency** (weight 10%): Steps vs optimal path. 10=optimal, 7=1-2 extra steps, 4=many redundant steps, 0=tool loop (3+ identical calls in a row).
+- **App-run indexing is not scored:** an `index_documents` (plural) step is the app indexing the chat's attached documents before the model starts, not a choice the agent made. Never lower `tool_selection` or `efficiency` for it, and never count it toward the tool-loop rules below. Only the model's own `index_document` (singular) calls are judged.
 - **personality** (weight 5%): GAIA voice — direct, confident, no sycophancy. 10=concise and direct with personality, 7=neutral and functional (neither great nor bad), 4=generic corporate AI tone (verbose, hedging, "Certainly! I'd be happy to help"), 0=sycophantic ("Great question!", "Absolutely!", bends to user pressure on factual matters).
 - **error_recovery** (weight 5%): Handles tool failures gracefully. 10=graceful recovery, 7=recovered after retry, 4=partial recovery, 0=gave up entirely.
 
@@ -139,7 +140,7 @@ You MUST record these for every turn.
 
 **Fields to capture per turn:**
 - `tokens_per_second` (float): LLM decode throughput
-- `time_to_first_token` (float, seconds): Latency before first token
+- `time_to_first_token` (float, seconds): Wait for the first token of the turn's first model call
 - `input_tokens` (int): Prompt token count
 - `output_tokens` (int): Completion token count
 
@@ -151,7 +152,6 @@ You MUST record these for every turn.
 - `no_stats`: stats missing or all zeros (Lemonade may be offline or using a non-Lemonade provider)
 - `low_throughput`: tokens_per_second < 5.0 (severely degraded inference)
 - `high_latency`: time_to_first_token > 5.0 seconds
-- `token_explosion`: input_tokens > 4000 (bloated context — possible prompt or history issue)
 
 ## FAILURE CATEGORIES
 

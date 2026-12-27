@@ -46,12 +46,22 @@ from gaia.daemon.sidecars.errors import (
     BinaryNotFoundError,
     IntegrityError,
     PlatformError,
+    SidecarError,
 )
+from gaia.env import child_env
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+# Metadata probes never authenticate to the API listener or a model server.
+_PROBE_DENY = (
+    "GAIA_API_KEY",
+    "LEMONADE_API_KEY",
+    "FIREWORKS_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -216,13 +226,11 @@ NATIVE_FLAGSHIP = "gaiacpp"
 
 
 def saved_flagship() -> str:
-    """The saved ``flagship_agent`` as written, even one this version can't run; the Python one if never chosen.
-
-    For showing the choice (Settings, the program list), never for starting it.
-    """
+    """Resolve old launcher names even when reading a pre-upgrade file."""
     from gaia.config import GaiaConfig
+    from gaia.harnesses import canonical_harness, default_harness
 
-    return GaiaConfig.load().flagship_agent or PYTHON_FLAGSHIP
+    return canonical_harness(GaiaConfig.load().flagship_agent or default_harness())
 
 
 def chosen_flagship() -> str:
@@ -236,6 +244,60 @@ def chosen_flagship() -> str:
     return require_runnable(saved_flagship())
 
 
+def _flagship_pin_path() -> Path:
+    from gaia.daemon import paths
+
+    return paths.host_dir() / "flagship_program.json"
+
+
+def pinned_flagship() -> Optional[str]:
+    """The program a terminal session moved the GAIA agent onto, while it still applies; else ``None``.
+
+    The pin outlives a stop, a crash and a daemon restart, so the agent comes
+    back on that program. It lapses once ``flagship_agent`` changes, and an
+    explicit switch (:func:`pin_flagship`) replaces it.
+    """
+    path = _flagship_pin_path()
+    try:
+        pin = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise SidecarError(
+            f"Cannot read which program the GAIA agent was moved onto ({path}): {e}. "
+            "Delete that file; the agent then starts on the saved choice."
+        ) from e
+    program, over = (
+        (pin.get("program"), pin.get("over")) if isinstance(pin, dict) else (None, None)
+    )
+    if program not in (PYTHON_FLAGSHIP, NATIVE_FLAGSHIP) or not isinstance(over, str):
+        raise SidecarError(
+            f"{path} does not name a GAIA agent program. Delete that file; the "
+            "agent then starts on the saved choice."
+        )
+    from gaia.harnesses import canonical_harness
+
+    return (
+        canonical_harness(program)
+        if canonical_harness(over) == saved_flagship()
+        else None
+    )
+
+
+def pin_flagship(program: str) -> None:
+    """Start the GAIA agent on *program* from now on, until ``flagship_agent`` changes."""
+    from gaia.daemon import paths
+    from gaia.harnesses import canonical_harness
+
+    program = canonical_harness(program)
+    saved = saved_flagship()
+    if program == saved:
+        _flagship_pin_path().unlink(missing_ok=True)
+        return
+    paths.ensure_host_dir()
+    paths.atomic_write_json(_flagship_pin_path(), {"program": program, "over": saved})
+
+
 def native_flagship_executable_name() -> str:
     return "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
 
@@ -245,11 +307,29 @@ NATIVE_FLAGSHIP_PATH_ENV = "GAIA_GAIACPP_PATH"
 NATIVE_INSTALL_RECORD_NAME = "gaiacpp.install.json"
 
 
+#: Where ``cmake --build build --target gaiacpp`` in ``cpp/`` leaves it: a
+#: single-config generator in ``build/``, Visual Studio under the config's name.
+_CHECKOUT_BUILD_DIRS = ("", "Release", "RelWithDebInfo", "MinSizeRel", "Debug")
+
+
+def checkout_native_flagships() -> "list[Path]":
+    """Where a gaiacpp built from this checkout's ``cpp/`` would be; empty unless GAIA runs from a checkout."""
+    from gaia.version import checkout_root
+
+    root = checkout_root()
+    if root is None:
+        return []
+    build = root / "cpp" / "build"
+    name = native_flagship_executable_name()
+    return [build / sub / name if sub else build / name for sub in _CHECKOUT_BUILD_DIRS]
+
+
 def native_flagship_candidates() -> "list[Path]":
     """Where ``gaiacpp`` is looked for, in order.
 
-    ``GAIA_GAIACPP_PATH`` when set, GAIA's bin dir, then beside a packaged
-    gaia and its PATH. A pip install's PATH is not trusted for it.
+    ``GAIA_GAIACPP_PATH`` when set, a build from this checkout's ``cpp/`` when
+    GAIA runs from source, GAIA's bin dir, then beside a packaged gaia and its
+    PATH. A pip install's PATH is not trusted for it.
     """
     from gaia.frozen import is_frozen
     from gaia.home import gaia_home
@@ -259,6 +339,8 @@ def native_flagship_candidates() -> "list[Path]":
     explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     if explicit:
         candidates.append(Path(explicit))
+    # A source build's own gaiacpp matches its code; a downloaded one may not.
+    candidates.extend(checkout_native_flagships())
     candidates.append(gaia_home() / "bin" / name)
     if is_frozen():
         candidates.append(Path(sys.executable).parent / name)
@@ -280,13 +362,18 @@ def native_flagship() -> Optional[Path]:
 
 
 def native_install_record(binary: Path) -> Optional[dict]:
-    """The record the in-app download wrote beside *binary*, else ``None``."""
+    """The record the download or installer wrote beside *binary*, else ``None``."""
     record = binary.parent / NATIVE_INSTALL_RECORD_NAME
-    if binary.name != native_flagship_executable_name() or not record.is_file():
+    # On Windows shutil.which can return gaiacpp.EXE from PATHEXT.
+    # Use the platform's path comparison so this still enforces the record.
+    if (
+        binary != binary.parent / native_flagship_executable_name()
+        or not record.is_file()
+    ):
         return None
     try:
         data = json.loads(record.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeError, json.JSONDecodeError) as e:
         raise IntegrityError(
             f"the gaiacpp install record at {record} cannot be read: {e}. "
             "Download gaiacpp again in Settings."
@@ -294,6 +381,11 @@ def native_install_record(binary: Path) -> Optional[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("sha256"), str):
         raise IntegrityError(
             f"the gaiacpp install record at {record} has no checksum. "
+            "Download gaiacpp again in Settings."
+        )
+    if not isinstance(data.get("version"), str) or not data["version"].strip():
+        raise IntegrityError(
+            f"the gaiacpp install record at {record} has no version. "
             "Download gaiacpp again in Settings."
         )
     return data
@@ -329,6 +421,7 @@ def native_flagship_stamp(binary: Path) -> str:
     try:
         done = subprocess.run(
             [str(binary), "--version"],
+            env=child_env(deny=_PROBE_DENY),
             capture_output=True,
             text=True,
             timeout=20,
@@ -366,6 +459,7 @@ def native_flagship_flags(binary: Path) -> frozenset:
         try:
             done = subprocess.run(
                 [str(binary), "--help"],
+                env=child_env(deny=_PROBE_DENY),
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -459,8 +553,8 @@ def installer_verified_binary(
     record that digest and the version beside the binary
     (``gaia-agent.install.json``). Returns ``None`` when there is no copy or
     no record; raises :class:`IntegrityError` when the copy no longer matches
-    its record. The daemon starts this copy and `gaia init --check` counts
-    it, so the two agree on it.
+    its record. This checks only the optional compatibility launcher.
+    Flagship chat and setup verify the native engine independently.
     """
     if agent_dir_name != FLAGSHIP_AGENT_ID:
         return None

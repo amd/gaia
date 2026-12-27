@@ -10,6 +10,7 @@ idled out, hours after the chat was gone.
 from types import SimpleNamespace
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
@@ -17,12 +18,19 @@ from gaia.ui import session_environment
 from gaia.ui.routers import sessions as sessions_router
 from gaia.ui.server import create_app
 from gaia.ui.sidecar import daemon_client
+from gaia.ui.sidecar.proxy import END_SESSION_TIMEOUT
 
 
 class _Proxy:
-    def __init__(self, raises=None):
+    def __init__(self, raises=None, capabilities=None):
         self.ended = []
         self.raises = raises
+        self._capabilities = capabilities or {}
+
+    def capabilities(self):
+        if isinstance(self._capabilities, Exception):
+            raise self._capabilities
+        return self._capabilities
 
     def end_session(self, session_id):
         self.ended.append(session_id)
@@ -32,7 +40,11 @@ class _Proxy:
 
 
 def _handle(proxy, api_version="2.30"):
-    return SimpleNamespace(api_version=api_version, proxy=lambda: proxy)
+    def make(timeout=None):
+        proxy.timeout = timeout
+        return proxy
+
+    return SimpleNamespace(api_version=api_version, proxy=make)
 
 
 @pytest.fixture
@@ -72,6 +84,25 @@ def test_an_older_sidecar_is_not_asked(running):
     running(_handle(proxy, api_version="2.29"))
     sessions_router._end_sidecar_session("chat-1", "gaia")
     assert proxy.ended == []
+
+
+def test_gaiacpp_is_asked_because_it_lists_the_route(running):
+    """Its contract version stays at 2.27, so deleted chats stayed in its memory."""
+    proxy = _Proxy(capabilities={"end_session": True})
+    running(_handle(proxy, api_version="2.27"))
+    sessions_router._end_sidecar_session("chat-1", "gaia")
+    assert proxy.ended == ["chat-1"]
+    assert (
+        proxy.timeout == END_SESSION_TIMEOUT
+    ), "a stuck agent must not hold the delete"
+
+
+def test_an_unreachable_agent_does_not_fail_the_delete(running, caplog):
+    proxy = _Proxy(capabilities=requests.exceptions.ConnectionError("refused"))
+    running(_handle(proxy, api_version="2.27"))
+    sessions_router._end_sidecar_session("chat-1", "gaia")
+    assert proxy.ended == []
+    assert "Could not end deleted chat chat-1" in caplog.text
 
 
 def test_an_agent_without_the_route_is_not_looked_up(running):
@@ -390,7 +421,7 @@ def test_a_delete_goes_through_the_relay_never_ensure(monkeypatch, live_daemon):
     assert deletes == [
         (
             f"http://127.0.0.1:1/v1/gaia/sessions/{sid}",
-            proxy_mod._END_SESSION_TIMEOUT,
+            proxy_mod.END_SESSION_TIMEOUT,
             "Bearer dt",
         )
     ]
@@ -399,8 +430,8 @@ def test_a_delete_goes_through_the_relay_never_ensure(monkeypatch, live_daemon):
 def test_end_session_timeout_matches_the_other_best_effort_calls():
     from gaia.ui.sidecar import proxy as proxy_mod
 
-    assert proxy_mod._END_SESSION_TIMEOUT == proxy_mod._CANCEL_TIMEOUT
-    assert proxy_mod._END_SESSION_TIMEOUT == proxy_mod._SWITCH_TIMEOUT
+    assert proxy_mod.END_SESSION_TIMEOUT == proxy_mod._CANCEL_TIMEOUT
+    assert proxy_mod.END_SESSION_TIMEOUT == proxy_mod._SWITCH_TIMEOUT
 
 
 def test_an_agent_that_exits_before_the_call_is_not_restarted(
@@ -493,7 +524,7 @@ def test_a_hung_agent_cannot_stall_the_delete(monkeypatch, live_daemon, caplog):
         # The real transport, so only the timeout can end the call.
         reply=lambda self, url, **k: requests.Session.request(self, "DELETE", url, **k),
     )
-    monkeypatch.setattr(proxy_mod, "_END_SESSION_TIMEOUT", 0.5)
+    monkeypatch.setattr(proxy_mod, "END_SESSION_TIMEOUT", 0.5)
     client, sid = _relayed_app(monkeypatch)
 
     try:

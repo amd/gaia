@@ -1,0 +1,112 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# Raise tests/coverage-baseline.json where coverage rose.
+#
+# Called by a test workflow on main pushes and the nightly, after its coverage
+# step passed the ratchet and uploaded coverage-areas-<lang>. When any area
+# rose by more than the baseline's tolerance, this opens a bot pull request
+# (or updates the open one) that writes the new values into the baseline, so
+# the floor only ever moves up. One branch and PR per language.
+
+name: Raise Coverage Baseline
+
+on:
+  workflow_call:
+    inputs:
+      lang:
+        description: python, go, jest or vitest
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  raise:
+    name: Raise ${{ inputs.lang }} coverage baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # push the bot branch
+      pull-requests: write   # open or update the bot PR
+    # Two runs racing on one branch would drop one's raise; the later run wins.
+    concurrency:
+      group: coverage-raise-${{ inputs.lang }}
+      cancel-in-progress: false
+    steps:
+      - name: Check the language
+        env:
+          LANG_NAME: ${{ inputs.lang }}
+        run: |
+          case "$LANG_NAME" in
+            python|go|jest|vitest) ;;
+            *) echo "::error::'$LANG_NAME' is not a coverage language this workflow raises."; exit 1 ;;
+          esac
+
+      # Main's head, not the measured commit: the bot PR applies on top of main.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download this run's coverage areas
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-areas-${{ inputs.lang }}
+          path: ${{ runner.temp }}/areas
+
+      - name: Raise the baseline
+        id: raise
+        env:
+          LANG_NAME: ${{ inputs.lang }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python -I util/coverage_ratchet.py raise --baseline=tests/coverage-baseline.json \
+            --current "$RUNNER_TEMP/areas/coverage-areas-$LANG_NAME.json" \
+            --commit "$SHA" --run-id "$RUN_ID" --body "$RUNNER_TEMP/raised.md"
+
+      - name: Open or update the baseline PR
+        if: steps.raise.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LANG_NAME: ${{ inputs.lang }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          BRANCH="bot/coverage-baseline-${LANG_NAME}"
+          TITLE="test(coverage): raise the ${LANG_NAME} coverage baseline"
+          {
+            echo "${LANG_NAME} coverage rose on main, so its floor moves up to match. Merging this keeps a later drop from passing unnoticed."
+            echo
+            cat "$RUNNER_TEMP/raised.md"
+            echo
+            echo "Measured at ${SHA:0:10} by ${RUN_URL}. A newer rise updates this PR."
+            echo
+            echo "## Test plan"
+            echo "- [ ] The values match the run's step summary."
+          } > "$RUNNER_TEMP/body.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "$TITLE"
+          # Rebuilt from main every time, so the branch never conflicts.
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/${BRANCH}"
+          existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$BRANCH" \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+            echo "Updated #$existing." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md" \
+              --base main --head "$BRANCH" --label tests
+          fi
+
+      - name: Report no rise
+        if: steps.raise.outputs.changed != 'true'
+        env:
+          LANG_NAME: ${{ inputs.lang }}
+        run: echo "No $LANG_NAME area rose past the tolerance; the baseline stays." >> "$GITHUB_STEP_SUMMARY"

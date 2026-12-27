@@ -1,0 +1,14 @@
+# Inputs for the frozen gaiapy build (build_gaiapy.yml). Compile with:
+#   python util/freeze_lock.py
+# Why each one is here is in that workflow's install step.
+.[api,rag,diarize,browser]
+./hub/agents/gaia/python
+numpy>=2.5.5
+anthropic
+pandas
+matplotlib
+tiktoken
+pyinstaller
+patchelf; sys_platform == 'linux'
+# The checkouts are built with --no-build-isolation, so their build backend is hashed too.
+setuptools>=70.0

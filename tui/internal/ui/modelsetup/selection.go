@@ -38,8 +38,12 @@ type rowEntry struct {
 	installed bool
 	gaiaModel bool
 	// support is "verified", "untested" or "" for an optional model.
-	support     string
-	readsImages bool
+	support string
+	// backendUntested: it runs on a Lemonade engine GAIA hasn't tested.
+	backendUntested bool
+	// experimental: offered, but it may crash.
+	experimental bool
+	readsImages  bool
 	// compact is a chat model that can't take image creation.
 	compact bool
 	// optional is the extra's role: speech, voice or image creation.
@@ -50,30 +54,32 @@ type rowEntry struct {
 
 func entryFrom(e setupapi.CatalogEntry) rowEntry {
 	r := rowEntry{
-		id:          e.ID,
-		name:        displayName(e),
-		chatable:    e.ChatChoice && !e.HasRole(setupapi.RoleEmbedding),
-		vision:      e.HasRole(setupapi.RoleVision),
-		embedding:   e.HasRole(setupapi.RoleEmbedding),
-		npu:         e.RunsOnNPU(),
-		recommended: e.Recommended,
-		planned:     e.Planned,
-		selected:    e.Selected,
-		skipped:     e.Skipped,
-		downloaded:  e.IsDownloaded(),
-		partial:     e.Partial,
-		partialGB:   e.PartialGB,
-		leftGB:      e.SizeGB,
-		fits:        e.Fits,
-		fitCode:     e.FitCode,
-		tight:       e.Tight,
-		fitReason:   e.FitReason,
-		needGB:      e.NeedGB,
-		haveGB:      e.CapacityGB,
-		gaiaModel:   e.GaiaModel,
-		readsImages: e.ReadsImages,
-		compact:     e.FeatureTier == setupapi.TierCompact,
-		purpose:     e.Purpose,
+		id:              e.ID,
+		name:            displayName(e),
+		chatable:        e.ChatChoice && !e.HasRole(setupapi.RoleEmbedding),
+		vision:          e.HasRole(setupapi.RoleVision),
+		embedding:       e.HasRole(setupapi.RoleEmbedding),
+		npu:             e.RunsOnNPU(),
+		recommended:     e.Recommended,
+		planned:         e.Planned,
+		selected:        e.Selected,
+		skipped:         e.Skipped,
+		downloaded:      e.IsDownloaded(),
+		partial:         e.Partial,
+		partialGB:       e.PartialGB,
+		leftGB:          e.SizeGB,
+		fits:            e.Fits,
+		fitCode:         e.FitCode,
+		tight:           e.Tight,
+		fitReason:       e.FitReason,
+		needGB:          e.NeedGB,
+		haveGB:          e.CapacityGB,
+		gaiaModel:       e.GaiaModel,
+		readsImages:     e.ReadsImages,
+		compact:         e.FeatureTier == setupapi.TierCompact,
+		purpose:         e.Purpose,
+		backendUntested: e.BackendUntested,
+		experimental:    e.Experimental,
 	}
 	if e.FullSizeGB != nil {
 		r.fullGB = *e.FullSizeGB
@@ -96,8 +102,12 @@ func entryFrom(e setupapi.CatalogEntry) rowEntry {
 	return r
 }
 
-// supportText is the row's label, in the Agent UI's words.
+// supportText is the row's label, in the Agent UI's words. An experimental
+// model has none: its Experimental mark replaces Verified.
 func (r rowEntry) supportText() string {
+	if r.experimental {
+		return ""
+	}
 	switch r.support {
 	case setupapi.SupportVerified:
 		return labelVerified
@@ -152,6 +162,11 @@ func newSelection(p setupapi.Plan, cloud bool) selection {
 	}
 	for _, e := range p.Catalog {
 		r := entryFrom(e)
+		// The entry describes the whole pool. The plan reserves room for
+		// other apps. An NPU uses its own pool, independent of that budget.
+		if !r.npu && r.haveGB != nil && p.CapacityGB != nil && *p.CapacityGB < *r.haveGB {
+			r.haveGB = p.CapacityGB
+		}
 		if cloud && !(r.embedding && r.planned) {
 			continue
 		}
@@ -505,11 +520,34 @@ func (s selection) shortfall(free *float64, drive string) string {
 	return diskShortfall(need, *free, drive, "", 0)
 }
 
-// noFit is the first ticked download that won't fit this PC's memory and has
-// not been confirmed yet.
+// searchChange is a download choice that can change the chat model's fit.
+// Skipping a model already on disk cannot stop the agent from using it.
+func (s selection) searchChange() (rowEntry, bool) {
+	for _, r := range s.rows {
+		if r.embedding && r.planned && !r.downloaded && s.ticked[r.id] != r.selected {
+			return r, true
+		}
+	}
+	return rowEntry{}, false
+}
+
+// noFit checks the selected chat model even when it is the default or on disk.
+// A changed search download gets its new verdict from the plan returned by Skip.
 func (s selection) noFit(acked map[string]bool) (rowEntry, bool) {
+	overBudget := func(r rowEntry) bool {
+		return r.fits != nil && !*r.fits && !r.cantRunHere() && r.needGB != nil && r.haveGB != nil
+	}
+	if r, ok := s.find(s.chat); ok && !s.cloud && !acked[r.id] && (r.tight || overBudget(r)) {
+		if _, changing := s.searchChange(); !changing {
+			return r, true
+		}
+	}
 	for _, r := range s.pending() {
-		if r.fits != nil && !*r.fits && !acked[r.id] && r.needGB != nil && r.haveGB != nil {
+		// The selected chat was checked above, or waits for the new search plan.
+		if !s.cloud && sameID(r.id, s.chat) {
+			continue
+		}
+		if !acked[r.id] && overBudget(r) {
 			return r, true
 		}
 	}

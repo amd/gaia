@@ -116,11 +116,10 @@ const (
 	// PermissionDeny refuses this call. The run continues — the agent sees a
 	// denied tool result and can choose something else.
 	PermissionDeny PermissionDecision = "deny"
-	// PermissionAlways runs this call and stops asking for the same TOOL for
-	// the rest of the session, whatever arguments later calls carry. That is
-	// the scope the agent actually records
-	// (OutputHandler.session_approved_tools); any UI offering this must say so.
+	// PermissionAlways grants the prompt's always_scope for this session.
 	PermissionAlways PermissionDecision = "always"
+	// PermissionAlwaysChanges grants the HTTP prompt's changes_scope instead.
+	PermissionAlwaysChanges PermissionDecision = "always_changes"
 	// PermissionTimeout refuses this call because nobody answered in time. The
 	// agent reports it as a timeout, never as the user saying no.
 	PermissionTimeout PermissionDecision = "timeout"
@@ -165,6 +164,29 @@ type FullAccessSetter interface {
 // while shell commands and code still ask.
 type AcceptEditsSetter interface {
 	SetAcceptEdits(enabled bool) error
+}
+
+// WorkspaceSetter is implemented by transports that can put the agent into
+// workspace mode: file edits inside the workspace run without asking, and so
+// do shell commands that start there, inside an OS sandbox that can write only
+// the workspace. Everything else still asks. The agent says whether it offers
+// the mode (the status event's permission_modes); a transport implementing
+// this only means the toggle can be carried. A transport that learns it some
+// other way (the daemon's negotiated contract) implements WorkspaceReporter.
+type WorkspaceSetter interface {
+	SetWorkspace(enabled bool) error
+}
+
+// WorkspaceReporter is implemented by a transport that knows from its own
+// negotiation whether the agent has workspace mode, instead of from the status
+// event: SSEClient, whose sidecar sends no such event.
+type WorkspaceReporter interface {
+	// SupportsWorkspace is false until the agent has answered.
+	SupportsWorkspace() bool
+	// WorkspaceUnavailableReason says why not, or "" when it is supported.
+	WorkspaceUnavailableReason() string
+	// WorkspaceCommandsAsk is why its commands still ask on this PC, or "".
+	WorkspaceCommandsAsk() string
 }
 
 // Capability names one optional thing a session can do, so the UI can offer

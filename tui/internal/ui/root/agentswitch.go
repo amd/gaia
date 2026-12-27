@@ -65,9 +65,20 @@ func (m FlagshipModel) switchAgent(id string) (tea.Model, tea.Cmd) {
 		if m.chat != nil {
 			m.chat.AppendStatus(fmt.Sprintf(
 				"%q is not an installed agent GAIA knows about. Run `%s`, then try /agents again.",
-				id, catalog.InstallCommand(id)))
+				id, catalog.InstallCommand))
 		}
 		return m, nil
+	}
+
+	// A launch into a hub agent has not resolved the flagship yet. Never
+	// start the legacy executable a previous install may have registered.
+	if id == catalog.FlagshipID && !next.Native {
+		if _, err := m.catalog.SelectFlagshipAgent(""); err != nil {
+			if m.chat != nil {
+				m.chat.AppendStatus(err.Error())
+			}
+			return m, nil
+		}
 	}
 
 	// The outgoing client is NOT touched here: the user can still back out of

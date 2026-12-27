@@ -4,6 +4,7 @@
 /** Connector calls, re-exported by api.ts; callers keep importing from there. */
 
 import type { AgentMcpServer, ConnectorAccount, ConnectorListEntry, ConnectorRow } from '../types';
+import type { ConnectorTestResponse } from '../types/api.gen';
 import { apiFetch, UI_HEADER } from './api';
 
 // -- Connections (issue #915) ---------------------------------------------------
@@ -76,10 +77,21 @@ export async function configureConnector(
     return apiFetch('POST', `/connectors/${connectorId}/configure`, { config }, UI_HEADER);
 }
 
-/** Start the connector once and report whether it started. */
-export async function testConnector(
+/**
+ * Ask GAIA to create this connector's credential and store it.
+ *
+ * The response carries `key` — the only time the secret leaves the keyring.
+ * Show it once for the user to copy, then drop it. Returns 409 when a
+ * credential already exists: minting again would switch to a new owner.
+ */
+export async function generateConnectorCredential(
     connectorId: string,
-): Promise<{ ok: boolean; detail: string; reason?: 'timeout' | 'disabled' }> {
+): Promise<{ key: string }> {
+    return apiFetch('POST', `/connectors/${connectorId}/generate`, undefined, UI_HEADER);
+}
+
+/** Check the configured launch and report whether the server started. */
+export async function testConnector(connectorId: string): Promise<ConnectorTestResponse> {
     return apiFetch('POST', `/connectors/${connectorId}/test`, undefined, UI_HEADER);
 }
 

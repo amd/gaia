@@ -2151,9 +2151,18 @@ def test_only_git_has_an_ungranted_floor():
     assert {name for name, p in BINARY_POLICIES.items() if p.ungranted} == {"git"}
 
 
-def test_a_granted_write_is_never_pre_authorized_by_the_grant_alone():
+def test_a_granted_write_is_never_pre_authorized_by_the_grant_alone(
+    tmp_path, monkeypatch
+):
     """The property the whole CONFIRM tier rests on, re-checked for git: a
     commit reaches the user's prompt, a read does not."""
+    # A repo whose config names no program; a CI checkout's includeIf would ask.
+    git = tmp_path / ".git"
+    (git / "objects").mkdir(parents=True)
+    (git / "refs").mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "config").write_text("[core]\n\trepositoryformatversion = 0\n")
+    monkeypatch.chdir(tmp_path)
     host = _Gated("git")
     assert (
         host.skill_grant_covers_call(
@@ -2795,7 +2804,7 @@ _TRIAGE_TIERS = {
     "**Reads — run with no prompt.**": ALLOW,
     "**Writes — the user approves each one.**": TIER_CONFIRM,
     _REFUSED_LEAD: TIER_REFUSE,
-    "**Outside this skill's grant — approved one run at a time.**": TIER_CONFIRM_ONCE,
+    "**Outside this skill's grant — GAIA asks the user first.**": TIER_CONFIRM_ONCE,
 }
 
 

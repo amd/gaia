@@ -221,9 +221,9 @@ class TestHumanReadableSize:
     def test_kilobytes(self, helpers):
         # 1536 bytes = 1.5 KB
         assert helpers.human_readable_size(1536) == "1.5 KB"
-        # Just under 1 MB
-        result = helpers.human_readable_size(1024 * 1024 - 1)
-        assert "KB" in result
+        # Just under 1 MB rounds up into MB rather than reading 1024.0 KB
+        assert helpers.human_readable_size(1024 * 1024 - 1) == "1.0 MB"
+        assert helpers.human_readable_size(1048524) == "1023.9 KB"
 
     def test_megabytes(self, helpers):
         assert helpers.human_readable_size(1024 * 1024) == "1.0 MB"
@@ -1278,7 +1278,7 @@ def _analyze_csv(tmp_path, text, **kwargs):
 
 
 class TestHeaderlessCsv:
-    def test_headerless_csv_flags_ambiguous_first_row_in_both_tools(self, tmp_path):
+    def test_headerless_csv_reads_every_row_in_both_tools(self, tmp_path):
         path = tmp_path / "counts.csv"
         path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
         _StubMixin().register_file_search_tools()
@@ -1286,14 +1286,23 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert "If it is actually data" in analyze["header_note"]
-        assert "['alpha', '3']" in analyze["header_note"]
-        assert analyze["columns"] == ["alpha", "3"]
-        assert analyze["row_count"] == 2
-        assert analyze["summary"]["3"]["sum"] == 14
+        assert "no header row" in analyze["header_note"]
+        assert analyze["columns"] == ["1", "2"]
+        assert analyze["row_count"] == 3
+        assert analyze["summary"]["2"]["sum"] == 17
         assert info["header_note"] == analyze["header_note"]
-        assert info["csv_columns"] == ["alpha", "3"]
-        assert info["csv_row_count"] == 2
+        assert info["csv_columns"] == ["1", "2"]
+        assert info["csv_row_count"] == 3
+
+    def test_second_column_of_a_headerless_csv_is_asked_for_by_number(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](
+            str(path), columns="2"
+        )
+        assert analyze["summary"]["2"]["sum"] == 17
 
     def test_named_header_is_still_a_header(self, tmp_path):
         path = tmp_path / "counts.csv"
@@ -1317,9 +1326,9 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert "If it is actually data" in analyze["header_note"]
-        assert analyze["summary"]["3"]["sum"] == 14
-        assert info["csv_row_count"] == 2
+        assert "no header row" in analyze["header_note"]
+        assert analyze["summary"]["2"]["sum"] == 17
+        assert info["csv_row_count"] == 3
         assert info["header_note"] == analyze["header_note"]
 
     def test_numeric_years_in_pivot_header_are_not_treated_as_data(self, tmp_path):
@@ -1344,8 +1353,8 @@ class TestHeaderlessCsv:
         assert info["header_note"] == analyze["header_note"]
 
     def test_ambiguous_wide_csv_bounds_first_row_note(self, tmp_path):
-        first = ["alpha", "3"] + [str(3000 + i) for i in range(300)]
-        second = ["beta", "5"] + ["5"] * 300
+        first = ["alpha", "2024"] + [str(1900 + i) for i in range(200)]
+        second = ["beta", "5"] + ["5"] * 200
         path = tmp_path / "wide.csv"
         path.write_text(
             ",".join(first) + "\n" + ",".join(second) + "\n", encoding="utf-8"
@@ -1650,6 +1659,54 @@ class TestSpreadsheetHeaderBelowATitle:
 
         assert result["columns"] == ["Name", "Email", "Column_2"]
         assert result["row_count"] == 2
+
+
+class TestCellsWithoutANumber:
+    """A cell like "N/A" in a numeric column is left out, not counted as 0."""
+
+    @pytest.mark.parametrize("missing", ["N/A", "NaN", "-"])
+    def test_summary_leaves_them_out(self, sandboxed_read_tools, missing):
+        tools, safe_dir, _ = sandboxed_read_tools
+        path = safe_dir / "scores.csv"
+        path.write_text(f"name,score\na,10\nb,20\nc,30\nd,{missing}\n")
+
+        score = tools["analyze_data_file"](str(path))["summary"]["score"]
+
+        assert (score["min"], score["mean"], score["median"]) == (10.0, 20.0, 20.0)
+        assert score["sum"] == 60.0
+        assert score["count"] == 3
+        assert score["cells_without_number"] == 1
+
+    @pytest.mark.parametrize("missing", ["N/A", "NaN"])
+    def test_averages_and_totals_leave_them_out(self, sandboxed_read_tools, missing):
+        tools, safe_dir, _ = sandboxed_read_tools
+        path = safe_dir / "sales.csv"
+        path.write_text(
+            "date,region,amount\n2025-01-01,N,10\n2025-01-02,N,20\n"
+            f"2025-01-03,S,30\n2025-01-04,S,{missing}\n"
+        )
+
+        result = tools["analyze_data_file"](
+            str(path), analysis_type="full", group_by="region"
+        )
+
+        assert result["spending_analysis"]["avg_transaction"] == 20.0
+        assert result["spending_analysis"]["total_transactions"] == 3
+        assert result["trends_analysis"]["monthly"] == [
+            {"period": "2025-01", "total": 60.0, "count": 3, "average": 20.0}
+        ]
+        totals = {r["region"]: r["amount_total"] for r in result["group_by_results"]}
+        assert totals == {"N": 30.0, "S": 30.0}
+
+    def test_a_column_of_numbers_says_nothing_extra(self, sandboxed_read_tools):
+        tools, safe_dir, _ = sandboxed_read_tools
+        path = safe_dir / "full.csv"
+        path.write_text("name,score\na,0\nb,(5)\nc,\n")
+
+        score = tools["analyze_data_file"](str(path))["summary"]["score"]
+
+        assert (score["min"], score["max"], score["count"]) == (-5.0, 0.0, 2)
+        assert "cells_without_number" not in score
 
 
 class TestMultiSheetWorkbook:

@@ -287,6 +287,9 @@ func RunOneShot(
 		case event.CanonicalDraftEvent:
 			// A preview of what a tool is writing; the call itself is printed.
 			debugf("draft: %s, %d characters", e.Tool, len(e.Text))
+		case event.CanonicalSpeedEvent:
+			// A live meter; a one-shot prints the answer, not its speed.
+			debugf("speed: %d tokens in %d ms", e.Tokens, e.MS)
 
 		case event.CanonicalUnsupportedEvent:
 			// Contract §7: visible, never dropped.
@@ -311,6 +314,9 @@ func RunOneShot(
 			res.TerminalType = event.CanonicalTypeError
 			res.ErrorDetail = e.Content
 			fmt.Fprintf(errW, "❌ %s\n", e.Content)
+			if e.Output != "" {
+				fmt.Fprintf(errW, "Output from the process that exited:\n%s\n", e.Output)
+			}
 		case event.ToolStartEvent:
 			fmt.Fprintf(errW, "  🔧 %s\n", e.Tool)
 		case event.StepEvent:

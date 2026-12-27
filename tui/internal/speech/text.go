@@ -23,8 +23,6 @@ const (
 
 var (
 	reFence       = regexp.MustCompile("(?s)```.*?(```|$)")
-	reImage       = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
-	reLink        = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
 	reTag         = regexp.MustCompile(`(?i)</?[a-z][^>]*>`)
 	reURL         = regexp.MustCompile(`https?://\S+`)
 	reInlineCode  = regexp.MustCompile("`([^`]*)`")
@@ -41,9 +39,10 @@ var (
 // aloud. Code blocks, images, raw URLs and table rules are skipped; links read
 // as their text; list, heading and emphasis marks are dropped.
 func SpeakableText(markdown string) string {
-	s := reFence.ReplaceAllString(markdown, "\n")
-	s = reImage.ReplaceAllString(s, "")
-	s = reLink.ReplaceAllString(s, "$1")
+	// JavaScript's ^ and $ also break at \r; Go's (?m) breaks only at \n.
+	s := strings.ReplaceAll(markdown, "\r\n", "\n")
+	s = reFence.ReplaceAllString(s, "\n")
+	s = stripLinks(s)
 	s = reTag.ReplaceAllString(s, "")
 	s = reURL.ReplaceAllString(s, "")
 	s = reInlineCode.ReplaceAllString(s, "$1")
@@ -64,6 +63,60 @@ func SpeakableText(markdown string) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// stripLinks reads [label](target) as its label and drops ![alt](target).
+func stripLinks(s string) string {
+	if !strings.Contains(s, "](") || !strings.Contains(s, ")") {
+		return s
+	}
+	n := len(s)
+	// Brackets balance, so [report[1].pdf](u) keeps its whole label.
+	closeOf := make([]int, n)
+	var open []int
+	for k := 0; k < n; k++ {
+		closeOf[k] = -1
+		if s[k] == '[' {
+			open = append(open, k)
+		} else if s[k] == ']' && len(open) > 0 {
+			closeOf[open[len(open)-1]] = k
+			open = open[:len(open)-1]
+		}
+	}
+	nextParen := make([]int, n)
+	last := -1
+	for k := n - 1; k >= 0; k-- {
+		if s[k] == ')' {
+			last = k
+		}
+		nextParen[k] = last
+	}
+
+	out := make([]byte, 0, n)
+	for i := 0; i < n; {
+		closeBracket, closeParen := -1, -1
+		if s[i] == '[' {
+			closeBracket = closeOf[i]
+		}
+		image := i > 0 && s[i-1] == '!'
+		linked := closeBracket >= 0 && closeBracket+1 < n && s[closeBracket+1] == '(' &&
+			(image || closeBracket > i+1)
+		if linked && closeBracket+2 < n {
+			closeParen = nextParen[closeBracket+2]
+		}
+		if closeParen < 0 {
+			out = append(out, s[i])
+			i++
+			continue
+		}
+		if image {
+			out = out[:len(out)-1]
+		} else {
+			out = append(out, s[i+1:closeBracket]...)
+		}
+		i = closeParen + 1
+	}
+	return string(out)
 }
 
 // replaceTableRows reads "| a | b |" as "a, b".
@@ -229,8 +282,12 @@ func Pieces(markdown string, max int) []string {
 		return nil
 	}
 	var sentences []string
-	for _, s := range splitSentences(text) {
-		sentences = append(sentences, cutLong(s, min(PieceChars, max))...)
+	for i, s := range splitSentences(text) {
+		limit := PieceChars
+		if i == 0 {
+			limit = FirstPieceChars
+		}
+		sentences = append(sentences, cutLong(s, min(limit, max))...)
 	}
 	var pieces []string
 	current := ""

@@ -16,7 +16,7 @@ import (
 
 // Research mode. `/research <topic>` sends one research turn: the agent loads
 // its research-report skill and writes a report citing every page it read
-// (gaiapy.research). A bare `/research` switches research mode on or off,
+// (gaiacpp/gaia_agent.cpp). A bare `/research` switches research mode on or off,
 // the TUI's form of the Agent UI's Research switch: while it is on, every
 // message is sent as `/research <message>`.
 
@@ -81,7 +81,9 @@ func (m ChatModel) withResearch(query string) string {
 // command: /<name>, or /<plugin>:<name> for a Claude Code plugin's skill, then
 // any sentence punctuation. The word may start the line or come later in it
 // (gaia.skills.command holds the same rule). The agent lowercases the name;
-// the TUI sends it lowercased too, so the line shows what runs.
+// the TUI sends it lowercased too, so the line shows what runs. Words end at
+// ASCII whitespace here; the agent also ends one at a no-break or other
+// Unicode space. tests/fixtures/skill_command_cases.json holds the shared cases.
 var skillCommandRE = regexp.MustCompile(`^/((?:[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*:)?[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*)[.,!?;:\x{060C}\x{061F}]*$`)
 
 // wordRE splits a line into the words a skill command is looked for in.

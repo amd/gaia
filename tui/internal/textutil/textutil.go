@@ -29,6 +29,18 @@ func FormatGB(gb float64) string {
 	return fmt.Sprintf("%.1f GB", gb)
 }
 
+// FormatBytes is a byte count in binary units: whole bytes, then one decimal
+// in KB or MB.
+func FormatBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
 // Wrap breaks text into lines of at most w columns (never fewer than 8), on
 // word boundaries where it can and mid-token when a single token (a URL, a
 // long command) is longer. Empty text is one empty line.

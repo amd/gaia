@@ -244,6 +244,115 @@ def test_three_restarts_a_day_then_the_bridge_says_how_to_restart_it():
         ch.close()
 
 
+def test_a_child_that_crashed_mid_answer_is_replaced_for_the_next_message():
+    clock, seen, procs = FakeClock(), [], []
+    ch = _channel(_spawner(procs), clock, seen)
+    try:
+        ch.submit(Turn(text="crash", sender="U1"))
+        assert _wait_for(lambda: procs[0].stdin.lines)
+        procs[0].stdout.eof()
+        assert _wait_for(lambda: _texts(seen, "crash", "error"))
+        detail = _texts(seen, "crash")[0]["detail"]
+        assert "Send your message again" in detail
+        assert "restart the adapter" not in detail.lower()
+
+        ch.submit(Turn(text="again", sender="U1"))
+        assert _wait_for(lambda: len(procs) == 2 and procs[1].stdin.lines)
+        procs[1].stdout.emit({"type": "final", "answer": "hi"})
+        assert _wait_for(lambda: _texts(seen, "again", "final"))
+        # U1 heard of the reset with the crash, so it isn't said twice.
+        assert _texts(seen, "again", "final")[0]["answer"] == "hi"
+    finally:
+        ch.close()
+
+
+def test_a_child_that_exited_between_messages_is_replaced_unnoticed():
+    clock, seen, procs = FakeClock(), [], []
+    ch = _channel(_spawner(procs), clock, seen)
+    try:
+        ch.submit(Turn(text="first", sender="U1"))
+        assert _wait_for(lambda: procs[0].stdin.lines)
+        procs[0].stdout.emit({"type": "final", "answer": "hi"})
+        assert _wait_for(lambda: not ch.busy)
+        procs[0].stdout.eof()
+        assert _wait_for(lambda: ch._exited is procs[0])
+
+        ch.submit(Turn(text="second", sender="U1"))
+        assert _wait_for(lambda: len(procs) == 2 and procs[1].stdin.lines)
+        assert procs[0].terminated, "the old process was not reaped"
+        procs[1].stdout.emit({"type": "final", "answer": "answer"})
+        assert _wait_for(lambda: _texts(seen, "second"))
+        [event] = _texts(seen, "second")
+        assert event["answer"].startswith(bridge.RESTART_NOTICE)
+    finally:
+        ch.close()
+
+
+def test_a_question_the_dead_child_never_read_goes_to_the_new_one():
+    clock, seen, procs = FakeClock(), [], []
+    ch = _channel(_spawner(procs), clock, seen)
+
+    def broken(_line):
+        raise OSError(22, "Invalid argument")
+
+    try:
+        procs[0].stdin.write = broken  # exited, but its output is still open
+        ch.submit(Turn(text="q", sender="U1"))
+        assert _wait_for(lambda: len(procs) == 2 and procs[1].stdin.lines)
+        procs[1].stdout.emit({"type": "final", "answer": "hi"})
+        assert _wait_for(lambda: _texts(seen, "q"))
+        assert [e["type"] for e in _texts(seen, "q")] == ["final"]
+        assert _texts(seen, "q")[0]["answer"] == "hi"
+    finally:
+        ch.close()
+
+
+def test_crashes_use_up_the_same_restart_budget():
+    clock, seen, procs = FakeClock(), [], []
+    ch = _channel(_spawner(procs), clock, seen, restart_hint="RESTART-IT")
+    try:
+        for i in range(bridge.MAX_AGENT_RESTARTS + 1):
+            ch.submit(Turn(text=f"crash{i}"))
+            assert _wait_for(lambda i=i: len(procs) > i and procs[i].stdin.lines)
+            procs[i].stdout.eof()
+            assert _wait_for(lambda i=i: _texts(seen, f"crash{i}", "error"))
+            assert _wait_for(lambda: not ch.busy)
+        for text in ("after", "later"):
+            ch.submit(Turn(text=text))
+            assert _wait_for(lambda text=text: _texts(seen, text, "error"))
+            assert "RESTART-IT" in _texts(seen, text)[0]["detail"]
+        assert len(procs) == 1 + bridge.MAX_AGENT_RESTARTS
+    finally:
+        ch.close()
+
+
+def test_an_agent_that_could_not_start_is_tried_again_on_the_next_message():
+    """An update swaps the binary: missing for one message, back for the next."""
+    clock, seen, procs = FakeClock(), [], []
+    missing = threading.Event()
+
+    def spawn():
+        if missing.is_set():
+            raise bridge.AgentChannelError("The agent binary is missing.")
+        procs.append(FakeProc())
+        return procs[-1]
+
+    ch = _channel(spawn, clock, seen)
+    try:
+        missing.set()
+        procs[0].stdout.eof()
+        assert _wait_for(lambda: ch._exited is procs[0])
+        ch.submit(Turn(text="one"))
+        assert _wait_for(lambda: _texts(seen, "one", "error"))
+        assert "binary is missing" in _texts(seen, "one")[0]["detail"]
+
+        missing.clear()
+        ch.submit(Turn(text="two"))
+        assert _wait_for(lambda: len(procs) == 2 and procs[1].stdin.lines)
+    finally:
+        ch.close()
+
+
 def test_restarts_spread_over_days_never_use_up_the_budget():
     clock, seen, procs = FakeClock(), [], []
     ch = _channel(_spawner(procs), clock, seen, restart_hint="RESTART-IT")
@@ -292,7 +401,7 @@ def test_telegram_follows_gaia_stream_timeout(monkeypatch):
 
 
 def test_slack_passes_its_restart_hint_to_the_channel():
-    from gaia.messaging.slack.adapter import SlackAdapter, slack_restart_hint
+    from gaia.messaging.slack.adapter import SLACK_RESTART_HINT, SlackAdapter
 
     from .test_slack_adapter import FakeWeb
 
@@ -310,19 +419,17 @@ def test_slack_passes_its_restart_hint_to_the_channel():
 
         return Channel()
 
-    hint = slack_restart_hint(background=True)
     adapter = SlackAdapter(
         bot_token="xoxb",
         app_token="xapp",
         allowed_users={"U1"},
         channel_factory=factory,
         web_client=FakeWeb(),
-        restart_hint=hint,
     )
     adapter.start(connect=False)
-    assert made["restart_hint"] == hint
-    assert "--background" in hint and "gaia slack stop" in hint
-    assert "--allowed-users" in slack_restart_hint()
+    assert made["restart_hint"] == SLACK_RESTART_HINT
+    # It is read in Slack, often on a phone, where no command can be run.
+    assert "gaia slack" not in SLACK_RESTART_HINT and "`" not in SLACK_RESTART_HINT
 
 
 def test_slack_start_turns_a_bad_stream_timeout_into_a_clean_error(monkeypatch):

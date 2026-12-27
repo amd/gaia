@@ -116,9 +116,10 @@ describe('Choose your models', () => {
         expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
     });
 
-    it('says free space is unknown and offers no after-value', () => {
+    it('shows no free space or after-value when free space is unknown', () => {
         render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: null, free_gb: null, source: null } })} />);
-        expect(within(summary()).getByText('Free space unknown')).toBeInTheDocument();
+        expect(within(summary()).queryByText('Free')).not.toBeInTheDocument();
+        expect(within(summary()).queryByText(/unknown/i)).not.toBeInTheDocument();
         expect(within(summary()).queryByText('After')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
     });
@@ -154,6 +155,15 @@ describe('Choose your models', () => {
         expect(screen.getByText('Everything is already on this PC.')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
         expect(chat(/Qwen3\.6-35B-A3B/)).toHaveAccessibleName(/On this PC/);
+        expect(screen.getByRole('radio', { name: 'Graphics (GPU)' })).toBeEnabled();
+        expect(screen.queryByText(/Show untested models/)).toBeNull();
+        expect(screen.getByRole('switch', { name: 'Experimental backends' })).toBeEnabled();
+    });
+
+    it('does not offer to change experimental backends on an unreachable server', () => {
+        const p = COLD_BIG();
+        render(<Harness plan={{ ...p, lemonade: { ...p.lemonade, reachable: false } }} />);
+        expect(screen.queryByRole('switch', { name: 'Experimental backends' })).toBeNull();
     });
 
     it('goes back to the recommended set', () => {

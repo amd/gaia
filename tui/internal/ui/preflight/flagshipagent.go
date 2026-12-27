@@ -17,7 +17,7 @@ import (
 const FlagshipAgentKey = "flagship_agent"
 
 const (
-	// FlagshipAgentPython is the Python agent, gaia-agent.
+	// FlagshipAgentPython is the legacy settings alias for gaiacpp.
 	FlagshipAgentPython = "gaiapy"
 	// FlagshipAgentNative is the native C++ agent, gaiacpp.
 	FlagshipAgentNative = "gaiacpp"
@@ -30,17 +30,21 @@ type FlagshipAgent struct {
 	Path   string
 }
 
-// Program is the program name the saved choice runs, or "" with no choice.
-func (f FlagshipAgent) Program() string {
-	return FlagshipAgentProgram(f.Choice)
+// Effective resolves an unset or legacy setting to the native default.
+func (f FlagshipAgent) Effective() string {
+	if f.Choice == "" || f.Choice == FlagshipAgentPython {
+		return catalog.DefaultFlagshipChoice()
+	}
+	return f.Choice
 }
+
+// Program maps both current and legacy settings to gaiacpp.
+func (f FlagshipAgent) Program() string { return FlagshipAgentProgram(f.Effective()) }
 
 // FlagshipAgentProgram maps a saved choice to the program catalog selects by.
 func FlagshipAgentProgram(choice string) string {
 	switch choice {
-	case FlagshipAgentPython:
-		return catalog.PythonAgentBinary
-	case FlagshipAgentNative:
+	case FlagshipAgentPython, FlagshipAgentNative:
 		return catalog.NativeAgentBinary
 	}
 	return ""

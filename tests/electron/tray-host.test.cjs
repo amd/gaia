@@ -159,8 +159,27 @@ describe("TrayManager without a tray host", () => {
     expect(message).toBe("GAIA is still running, minimized.");
     // Fedora's GNOME shows no dock outside the overview.
     expect(detail).toMatch(/dock or the Activities overview/);
-    expect(detail).toMatch(/right-click GAIA there and choose Quit/);
+    // Quit from the dock only minimizes a window that is showing.
+    expect(detail).toMatch(/press Ctrl\+Q, or choose Quit GAIA in Settings/);
+    expect(detail).not.toMatch(/right-click/);
     expect(`${message} ${detail}`).not.toMatch(/tray|AppIndicator/i);
+  });
+
+  test.each([
+    ["win32", { available: true, reason: "ok" }],
+    ["darwin", { available: true, reason: "ok" }],
+    ["linux", { available: false, reason: "no-host" }],
+  ])("on %s the notice says the model's memory is freed, not kept", (platform, host) => {
+    // A hidden, unused app gives its models back; the notice used to promise
+    // that closing the window "keeps your model loaded".
+    setPlatform(platform);
+    const mgr = newTray();
+    mgr.config.tray = { ...ON };
+    mgr.setHost(host);
+    const { detail } = mgr.closeNoticeText();
+    expect(detail).toMatch(/frees your model's memory after a while/);
+    expect(detail).toMatch(/your next message loads the model again/);
+    expect(detail).not.toMatch(/keeps your model loaded/);
   });
 
   test("the first-close notice waits for the tray check, so it names the right place", () => {

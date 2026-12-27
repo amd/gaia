@@ -5,6 +5,10 @@ description: "GAIA's multi-tier regression harness — runs unit, integration, a
 
 # GAIA Testing
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Test the way that catches regressions `pytest` misses: **unit → integration → real-world**, where the real-world tier drives the *real* interface on *real* hardware and returns screenshots, logs, traces, and timing as evidence. Features ship broken while CI is green — a RAG feature that worked in the backend but was hard-blocked in the UI, a release-note claim about a CLI command the source flatly contradicted. **Runtime observation plus source cross-checking is the point.**
 
 **This is the GAIA specialization of the generic `testing` skill** — the same surface→evidence discipline, wired to GAIA's drivers: the Agent UI via Playwright (`gaia chat --ui`), the Agent UI MCP (`gaia mcp serve`), Lemonade ports, and `gaia eval agent` baselines. It extends that skill; it does not supersede it.
@@ -33,6 +37,8 @@ Availability-awareness here is about *mechanics* — a remote UI may need on-mac
 | **MCP tools / servers** | a live MCP client against the server under test — for the Agent UI's own tools/agents, **GAIA's Agent UI MCP** (`gaia mcp serve`, `:8766`/`--stdio` → `:4200` backend) | The actual tool call and its returned response (text) |
 | **CLI** — a command, flag, or output | the real `gaia <subcommand>` a user runs | The command and its real output, as a code block (text) |
 | **HTTP API / REST** — an endpoint | a real request to the running server | The real request and the response, status + body, as a code block (text) |
+| **The C++ agent (`cpp/`, gaiacpp)** | the built `gaiacpp` binary: startup, `--version`/`--help`, flags, a `--stdio` handshake, and `ctest` for its unit tests | The commands and their real output, as a code block (text) |
+| **The terminal app (`tui/`, gaia-cli)** | the built `gaia-cli`, driven through its loopback control API (see [`driving-the-tui`](../driving-the-tui/SKILL.md)): wait on state, read `/control/v1/screen` | The control-API request and the rendered frame, plus `go test ./...` output, as code blocks |
 
 **For anything exposed in the Agent UI, the required proof is an Agent UI screenshot** — driving the same agent via the API, CLI, or Agent UI MCP gives useful text evidence but does **not** replace it (use the MCP alongside, as the tool-level complement). Non-UI surfaces (API, CLI, MCP) are proven with the text evidence above. A change proven only by green unit tests, text logs, or a prose "it works" has **not** been tested to this bar. State in the plan which surfaces the change touches; a surface it genuinely doesn't touch is marked **N/A with the reason**, never silently dropped.
 
@@ -81,6 +87,7 @@ When this skill runs **inside CI** (the PR-review evidence stage), there is no d
 
 - **Test what the runner you're on can actually do; mark the rest, don't fake it.** A no-inference runner can't do a real LLM turn or render the Agent UI — produce the CLI / API-contract / MCP evidence it *can*, and defer only what genuinely needs inference or a GPU to the inference-capable lane (per the workflow). **Deferral is per-surface, never per-PR: a bundle is always written.** If every surface truly defers, the bundle still lists each one with its reason — "no evidence file" is a failure of this step, not a valid outcome.
 - **A UI surface almost always sits on a route or CLI this lane *can* exercise — test that layer; defer only the pixels.** The Agent UI banner, panel, or view the PR changes is driven by an HTTP route (`src/gaia/ui/routers/**`), a CLI command, or an API the runner can boot and hit with `curl` / the real command *without a model*. Exercise that underlying layer for real (start `gaia.ui.server` or the daemon app, request the changed route, capture status+body) and mark **only the rendered screenshot** "pending strix-halo lane". Reporting a UI-backed change as *wholly* deferred when its route was testable here is the gap that let a UI PR emit zero evidence (#2402) — do not repeat it.
+- **The C++ agent and the terminal app are surfaces too, with their own builds.** When the PR changes `cpp/` or `tui/`, a separate build job builds that tree with the commands `build_cpp.yml` / `build_tui.yml` already use and hands the binaries and their build/test logs to the evidence run (`$GAIA_CPP_BIN`, `$GAIA_TUI_BIN`, `$GAIA_NATIVE_DIR`); drive those binaries, don't rebuild them. On a no-inference runner, gaiacpp evidence is startup, flags and the `--stdio` handshake; drive the TUI through its loopback control API and defer only the chat turns that need a model, with the lane's one line.
 - **Spot-regression — adjacent operations, not a full re-run.** The full unit net (`test_unit.yml`) and the per-area suites (`test_api`, `test_rag`, `test_chat_agent`, `test_distributed_seams`, …) already run in their own CI jobs — **do not duplicate them.** This lane's unique value is a *booted real surface*: while it's up, exercise **1–3 adjacent operations the change could plausibly affect** — a sibling route in the same router, a sibling `gaia` subcommand in the same group, or a direct importer of the changed module (`grep -rl 'import <changed_module>' src`) — and confirm each still returns its expected shape/status. This catches runtime collateral the changed-surface test and the static path-filters both miss (#1030 class). Report it as a distinct **Spot regression** subsection (what you poked · expected · got); name it *spot*, not exhaustive — the suites above are the real net.
 - **Evidence sinks differ** — the local file-send tool and the R2 `gaia` remote's secret key aren't available on fork runs. Screenshots → a `…-evidence` branch embedded by `raw.githubusercontent.com` URL (same reason as PRs — camo won't render R2 reliably, and R2 needs a secret forks lack); text evidence → an `evidence-bundle.md` artifact and/or the review comment. It all lands in **one review comment** = the code review **plus** the evidence the reviewer evaluated; the evidence stage *writes* the bundle, the review job *reads* it and never executes PR code.
 
@@ -97,7 +104,11 @@ Present the **realistic** plan (already excluding impossible tiers): tiers + why
 Run the affected unit tests (`python -m pytest tests/unit`, or the narrower path) and lint (`python util/lint.py --all`, or the relevant subset). **Distinguish new failures from pre-existing ones concretely — do not eyeball it:**
 
 ```bash
-git stash && python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_base.txt; git stash pop
+# Baseline in a throwaway worktree of main — never `git stash` (worktrees share one stash list)
+git fetch origin main
+git worktree add --detach ~/.cache/worktrees/gaia/baseline-<name> origin/main
+(cd ~/.cache/worktrees/gaia/baseline-<name> && python -m pytest <failing-subset> 2>&1) | tee <run-dir>/unit_base.txt
+git worktree remove --force ~/.cache/worktrees/gaia/baseline-<name>
 python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_patch.txt
 ```
 
@@ -169,7 +180,7 @@ Phase 6, for every confirmed finding, unless the user said report-only.
 4. **Start one fix session per issue, in parallel**, each in its own worktree
    (`start_session`, `use_worktree: true`). An issue filed with the `bug` label also
    starts the repo's auto-fix workflow (`gh pr list -R amd/gaia --head autofix/issue-<N>`):
-   leave that issue to its draft, or fix it here and say so on the draft, never both
+   leave that issue to its PR, or fix it here and say so on that PR, never both
    silently. The brief names the issue, the repro, the
    evidence path on this machine, and what done looks like. Done means: a test that fails
    before the fix, the fix, the repro passing, and a PR that says `Closes #N`. Sessions
@@ -225,9 +236,11 @@ If the run died mid-deploy, also check for a corrupt/partial model cache before 
 - **Durable / user-facing hosting, videos, demos — R2 evidence bucket.** R2 (`assets.amd-gaia.ai`) is the stable public store that outlives a deleted evidence branch — use it for the user-facing copy (the browser renders it fine; only GitHub-inline via camo is unreliable), for videos, and for demos. Upload sanitized; link it beside the inline raw image (`durable copy: assets.amd-gaia.ai/…`).
 
   ```bash
-  rclone copy <run-dir>/shots/NN_step.png gaia:amd-gaia/testing/<pr-or-issue>/<run-id>/ --s3-no-check-bucket
-  # → durable link https://assets.amd-gaia.ai/testing/<pr-or-issue>/<run-id>/NN_step.png
+  scripts/testing/upload-evidence.sh <pr-or-issue> <run-dir>/shots/NN_step.png <run-dir>/run.log
+  # → prints https://assets.amd-gaia.ai/testing/<pr-or-issue>/<run-id>/NN_step.png, one URL per file
   ```
+
+  Always upload through this helper, never a bare `rclone copy`: it secret-scans every file, its name and image metadata (including encoded, line-wrapped and unlabelled random-looking keys), refuses anything it can't read (zip, gz, UTF-16, symlinks, data after an image's end), uploads the exact copy it scanned, uploads nothing if one fails, and names each image for you to review by eye (layout and patterns: `scripts/video-demo/R2-SETUP.md`).
 
   Credentials are **machine-local only** — an rclone remote named `gaia` in the user's `rclone.conf` (one-time setup: `scripts/video-demo/R2-SETUP.md`); they are gated by a secret key and must **never** be committed, echoed, or pasted into an issue/PR. No `gaia` remote on this machine → use the evidence branch alone and say so in the report. **The bucket is world-readable** (`assets.amd-gaia.ai`), so the sanitize Hard rule is a hard gate before every upload — an artifact you wouldn't post publicly does not go to R2.
 - **Video artifacts** (Agent UI journeys, demos): record with Playwright's built-in video capture or a screen recorder, compress with `scripts/video-demo/compress-video.sh|.ps1`, then upload/link exactly like screenshots (same bucket, same sanitize gate). Prefixes: test-evidence video goes with its run under `testing/<pr-or-issue>/<run-id>/`; demos go under the top-level `demos/<name>/`. A demo that isn't tied to a PR is shared on a GitHub **issue** — demos don't need to live in the repo.

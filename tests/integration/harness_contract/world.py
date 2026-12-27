@@ -16,16 +16,20 @@ import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 import psutil
 import requests
+
+from gaia.ui._chat_helpers import _TITLE_FORM
 
 REPO = Path(__file__).resolve().parents[3]
 FAKE_SERVER = REPO / "installer" / "headless" / "fake_model_server.py"
@@ -40,11 +44,34 @@ LAST_MODEL = "Qwen3-VL-4B-Instruct-GGUF"
 #: Listed by the fake, never downloaded.
 ABSENT_MODEL = "Qwen3.5-2B-GGUF"
 EMBEDDER = "user.embeddinggemma-300m-GGUF"
+#: How the Agent UI's title request opens; the fake logs a request's opening.
+_TITLE_PROMPT = _TITLE_FORM[:40]
 
 _SCRUBBED = re.compile(
     r"^(GAIA_|LEMONADE_|PYTHONPATH$|VIRTUAL_ENV_DISABLE)|^(all|http|https|no)_proxy$",
     re.IGNORECASE,
 )
+
+
+def fixture_command(directory: Path, name: str, source: str) -> Path:
+    """Launch a local Python fixture as an argv command, even with an empty PATH."""
+    script = directory / f"{name}.py"
+    script.write_text(source, encoding="utf-8")
+    if sys.platform == "win32":
+        # CreateProcess needs an actual executable. Use the same isolated
+        # console launcher as the eval GitHub fixture, never a .cmd fallback.
+        from gaia.eval.bench.ghstub import _exe_launcher
+
+        command = directory / f"{name}.exe"
+        command.write_bytes(_exe_launcher(sys.executable, script))
+    else:
+        command = directory / name
+        command.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(script))} "$@"\n',
+            encoding="utf-8",
+        )
+        command.chmod(0o700)
+    return command
 
 
 def free_port() -> int:
@@ -64,6 +91,11 @@ def gaiacpp_binary() -> Optional[Path]:
                 "(cmake --build cpp/build --target gaiacpp) and point it there."
             )
         return path.resolve()
+    if os.environ.get("GAIA_TEST_REQUIRE_GAIACPP") == "1":
+        raise FileNotFoundError(
+            "Set GAIA_TEST_GAIACPP to the binary this job built or downloaded. "
+            "GAIA_TEST_REQUIRE_GAIACPP=1 disables local build discovery."
+        )
     name = "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
     for found in sorted((REPO / "cpp" / "build").glob(f"**/{name}")):
         if found.is_file():
@@ -245,6 +277,7 @@ class World:
         self,
         port: Optional[int] = None,
         models: Optional[List[str]] = None,
+        lemonade_version: str | None = None,
         **fake_env: str,
     ) -> int:
         """Start the fake and record it the way GAIA's embedded Lemonade does.
@@ -267,6 +300,8 @@ class World:
         ]
         for model in models if models is not None else [SAVED_MODEL, LAST_MODEL]:
             argv += ["--model", model]
+        if lemonade_version is not None:
+            argv += ["--lemonade-version", lemonade_version]
         log = (self.logs / "fake.log").open("ab")
         self.fake = subprocess.Popen(
             argv, env=self.env(**fake_env), cwd=self.root, stdout=log, stderr=log
@@ -325,10 +360,17 @@ class World:
         return [json.loads(line) for line in lines if line.strip()]
 
     def chats(self, since: int = 0) -> List[Dict[str, Any]]:
+        """Chat requests, less the Agent UI's chat titles.
+
+        The backend titles a chat in the background after its turn, so a title
+        can land after the next test has started counting.
+        """
         return [
             r
             for r in self.requests()[since:]
-            if r["method"] == "POST" and r["path"].endswith("/chat/completions")
+            if r["method"] == "POST"
+            and r["path"].endswith("/chat/completions")
+            and not r.get("opening", "").startswith(_TITLE_PROMPT)
         ]
 
     def pulls(self, since: int = 0) -> List[Dict[str, Any]]:
@@ -392,6 +434,7 @@ class World:
             argv,
             env=self.env(**env),
             cwd=cwd or self.work,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -483,6 +526,35 @@ class World:
             for pid in pids:
                 _kill_pid(pid)
         self.stop_model_server()
+
+
+@contextmanager
+def packaged_world(
+    root: Path,
+    harness: str,
+    *,
+    model: str = SAVED_MODEL,
+    models: list[str] | None = None,
+    lemonade_version: str | None = None,
+    **fake_env: str,
+) -> Iterator[World]:
+    """A fresh install for one case, without another case's skills or loaded models."""
+    if gaiacpp_binary() is None:
+        raise FileNotFoundError("Set GAIA_TEST_GAIACPP to the packaged executable.")
+    world = World(root / harness, source_agent=harness == "gaiapy")
+    world.harness = harness
+    try:
+        world.configure(default_model=model, flagship_agent=harness)
+        world.mark_agent_installed()
+        world.start_model_server(
+            models=models, lemonade_version=lemonade_version, **fake_env
+        )
+        yield world
+    except Exception:
+        print(world.describe())
+        raise
+    finally:
+        world.stop()
 
 
 def _ok(url: str) -> bool:

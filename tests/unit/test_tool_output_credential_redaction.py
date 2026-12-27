@@ -57,6 +57,8 @@ PEM = _fake("-----BEGIN PRIVATE", " KEY-----")
             "s3cr3tvalue1",
         ),
         (_fake("HTTPS://User:", "Pa55w0rdXYZ@Example.COM/x"), "Pa55w0rdXYZ"),
+        (_fake("https://alice:", "hunter@2@example.com/api"), "hunter@2"),
+        (_fake("https://alice:", "p,w@example.com/x"), "p,w"),
         (f"export AWS_ACCESS_KEY_ID={AKIA}", AKIA),
         (f"token: {GHP.upper().replace('GHP_', 'ghp_')}", GHP.upper()[4:]),
         (f"GITLAB={GLPAT.upper().replace('GLPAT-', 'glpat-')}", GLPAT.upper()[6:]),
@@ -87,6 +89,20 @@ def test_credentials_are_masked(text, secret):
 )
 def test_ordinary_text_is_left_alone(text):
     assert redact_credentials(text) == text
+
+
+def test_userinfo_with_at_does_not_cross_adjacent_urls_or_emails():
+    two_urls = _fake("https://a:1@h,https://b:", "2@h")
+    assert redact_credentials(two_urls) == f"https://{REDACTED}@h,https://{REDACTED}@h"
+
+    json_email = _fake('{"url":"https://a:1@h","email":"', 'user@example.com"}')
+    assert (
+        redact_credentials(json_email)
+        == f'{{"url":"https://{REDACTED}@h","email":"user@example.com"}}'
+    )
+
+    at_pw = _fake("https://alice:", "hunter@2@example.com/api")
+    assert redact_credentials(at_pw) == f"https://{REDACTED}@example.com/api"
 
 
 def test_nested_results_are_masked_and_rebuilt():
@@ -294,3 +310,43 @@ def test_real_git_remote_v_runs_with_the_token_masked(tmp_path, monkeypatch):
     assert result["status"] == "success", result
     assert GHP not in str(result)
     assert "github.com/amd/gaia.git (fetch)" in str(result)
+
+
+# The key body and BEGIN line are assembled so scanners skip the fixture.
+KEY_BODY = _fake("MIIEowIBAAKCAQEA", "q7x9FAKEKEYBODY")
+RSA_BEGIN = _fake("-----BEGIN RSA PRIVATE", " KEY-----")
+RSA_END = _fake("-----END RSA PRIVATE", " KEY-----")
+
+
+def test_a_private_key_block_is_masked_and_its_surroundings_kept():
+    text = f"deploy key:\n{RSA_BEGIN}\n{KEY_BODY}\n{RSA_END}\nafter"
+
+    assert redact_credentials(text) == "deploy key:\n[redacted private key]\nafter"
+
+
+def test_a_private_key_cut_short_is_masked_to_the_end():
+    begin = _fake("-----BEGIN OPENSSH PRIVATE", " KEY-----")
+    text = f"$ cat id_ed25519\n{begin}\n{KEY_BODY}"
+
+    assert redact_credentials(text) == "$ cat id_ed25519\n[redacted private key]"
+
+
+def test_two_private_keys_are_each_masked():
+    block = f"{RSA_BEGIN}\n{KEY_BODY}\n{RSA_END}"
+
+    out = redact_credentials(f"{block}\nmiddle\n{block}")
+
+    assert out == "[redacted private key]\nmiddle\n[redacted private key]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+        "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----",
+        "-----BEGIN " + "X" * 80 + " PRIVATE KEY-----\nMIIB",
+        "-----BEGIN PRIVATE KEY",
+    ],
+)
+def test_public_pem_blocks_and_near_misses_are_left_alone(text):
+    assert redact_credentials(text) == text

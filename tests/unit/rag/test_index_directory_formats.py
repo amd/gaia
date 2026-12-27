@@ -32,14 +32,6 @@ UNSUPPORTED = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _RagHost(RAGToolsMixin):
     def __init__(self, rag):
         self.rag = rag

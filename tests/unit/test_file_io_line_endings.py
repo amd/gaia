@@ -33,14 +33,6 @@ LF_SOURCE = "def one():\n    return 1\n\n\ndef two():\n    return 2\n"
 CRLF_SOURCE = LF_SOURCE.replace("\n", "\r\n")
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _Host(Agent, FileIOToolsMixin):
     def __init__(self, **kwargs):
         self.path_validator = PathValidator()

@@ -6,6 +6,7 @@ package lemonade
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -69,6 +70,8 @@ type loadedEntry struct {
 	Device        string          `json:"device"`
 	LaunchCommand json.RawMessage `json:"launch_command"`
 	RecipeOptions json.RawMessage `json:"recipe_options"`
+	// The window of a recipe whose bundle fixes it (Loom), which takes no ctx_size.
+	MaxContextWindow int `json:"max_context_window"`
 }
 
 type healthReply struct {
@@ -103,6 +106,8 @@ func describeEntry(e loadedEntry, defaultBackend string) *LoadedModel {
 	_ = json.Unmarshal(e.RecipeOptions, &opts)
 	if n, err := opts.CtxSize.Int64(); err == nil && n > 0 {
 		m.CtxSize = int(n)
+	} else if e.Recipe == "loom" && e.MaxContextWindow > 0 {
+		m.CtxSize = e.MaxContextWindow
 	}
 	switch {
 	case e.Recipe == "llamacpp":
@@ -115,6 +120,8 @@ func describeEntry(e loadedEntry, defaultBackend string) *LoadedModel {
 		}
 	case strings.Contains(strings.ToLower(e.Device), "npu"):
 		m.Backend = "npu"
+	case e.Recipe != "":
+		m.Backend = e.Recipe
 	}
 	return m
 }
@@ -272,7 +279,7 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return ErrUnreachable
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -293,7 +300,7 @@ func (c *Client) ServerInfo(ctx context.Context) (ServerInfo, error) {
 	base := c.current()
 	var health healthReply
 	if err := c.get(ctx, "/health", &health); err != nil {
-		if err == ErrUnreachable {
+		if errors.Is(err, ErrUnreachable) {
 			return ServerInfo{BaseURL: base}, fmt.Errorf("Lemonade is not answering at %s", base)
 		}
 		return ServerInfo{BaseURL: base}, fmt.Errorf("Could not read Lemonade at %s: %v", base, err)

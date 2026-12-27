@@ -120,9 +120,10 @@ MAX_TOOL_PARAM_DESCRIPTION_CHARS = 160
 # Both are already trimmed to safety-relevant facts only (no examples, no
 # rationale) — the overage is what it costs to state which shell operators
 # run vs. refuse, and the exact skill-correction contract, without which the
-# model cannot use either tool safely.
+# model cannot use either tool safely. The shell's first line also asks for a
+# step title, the only line a model without native tool calls reads.
 TOOL_DESCRIPTION_ALLOWANCES = {
-    "run_shell_command": 600,
+    "run_shell_command": 650,
     "remember_skill_lesson": 450,
 }
 
@@ -557,9 +558,13 @@ def tool_call_progress_message(tool: Optional[str], chars: int) -> str:
     return f"{label} — {chars:,} characters so far"
 
 
+#: The live line while a thinking model works something out before it answers.
+REASONING_LINE = "Thinking it through"
+
+
 def reasoning_progress_message(words: int) -> str:
     """Progress line for a thought still being held back: how long it is so far."""
-    return f"Reasoning — {words:,} {'word' if words == 1 else 'words'} so far"
+    return f"{REASONING_LINE} — {words:,} {'word' if words == 1 else 'words'} so far"
 
 
 _JSON_ESCAPES = {

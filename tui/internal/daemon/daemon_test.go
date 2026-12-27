@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,6 +40,7 @@ type fakeDaemon struct {
 	statusCode   int
 	ensureStatus int
 	ensureDetail string
+	ensureKind   string
 	ensureBody   []byte
 	authSeen     []string
 	paths        []string
@@ -110,10 +112,13 @@ func (f *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 			f.t.Fatalf("read ensure request body: %v", err)
 		}
 		f.mu.Lock()
-		code, detail := f.ensureStatus, f.ensureDetail
+		code, detail, kind := f.ensureStatus, f.ensureDetail, f.ensureKind
 		f.ensureBody = append([]byte(nil), body...)
 		f.mu.Unlock()
 		if code != http.StatusOK {
+			if kind != "" {
+				w.Header().Set(ErrorKindHeader, kind)
+			}
 			w.WriteHeader(code)
 			writeJSON(w, map[string]any{"detail": detail})
 			return
@@ -526,8 +531,51 @@ func TestEnsureAgentOmitsModeWithoutAPreference(t *testing.T) {
 		t.Fatalf("EnsureAgent: %v", err)
 	}
 
+	if got := strings.TrimSpace(string(f.lastEnsureBody())); got != `{"program":"gaiacpp"}` {
+		t.Fatalf("ensure request body = %s, want only the program", got)
+	}
+	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "word-count"); err != nil {
+		t.Fatalf("EnsureAgent: %v", err)
+	}
 	if got := strings.TrimSpace(string(f.lastEnsureBody())); got != "{}" {
-		t.Fatalf("ensure request body = %s, want {}", got)
+		t.Fatalf("ensure request body for another agent = %s, want {}", got)
+	}
+}
+
+// Only a launch may replace an old sidecar running another program.
+func TestEnsureAgentExpectsTheNativeProgramAndLaunchAsksForIt(t *testing.T) {
+	f := newFakeDaemon(t)
+	f.writeInstance(nil)
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "")
+
+	if _, err := testClient(t, nil).LaunchAgent(context.Background(), "gaia"); err != nil {
+		t.Fatalf("LaunchAgent: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(f.lastEnsureBody(), &body); err != nil {
+		t.Fatalf("decode ensure request body: %v", err)
+	}
+	if body["program"] != "gaiacpp" || body["replace_program"] != true {
+		t.Fatalf("launch ensure body = %v, want program gaiacpp with replace_program", body)
+	}
+}
+
+func TestAProgramConflictSaysWhatRunsAndHowToSwitch(t *testing.T) {
+	f := newFakeDaemon(t)
+	f.writeInstance(nil)
+	f.ensureStatus = http.StatusConflict
+	f.ensureKind = KindProgramConflict
+	f.ensureDetail = "The GAIA agent is running on gaiapy, not gaiacpp"
+
+	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
+	var conflict *ProgramConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("EnsureAgent error = %v (%T), want *ProgramConflictError", err, err)
+	}
+	for _, want := range []string{"running on gaiapy", "gaiacpp", "Nothing was sent"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("conflict error %q does not say %q", err.Error(), want)
+		}
 	}
 }
 
@@ -631,11 +679,11 @@ func TestEnsureAgentDevModeNeedsNoCheckoutForGaiacpp(t *testing.T) {
 	}
 }
 
-func TestEnsureAgentDevModeStillNeedsACheckoutForThePythonAgent(t *testing.T) {
+func TestEnsureAgentDevModeStillNeedsACheckoutForCustomAgents(t *testing.T) {
 	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
-	chooseHarness(t, "gaiapy")
+	chooseHarness(t, "custom")
 
 	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
 	if err == nil || !strings.Contains(err.Error(), "git checkout root") {
@@ -732,6 +780,9 @@ func TestHelperProcess(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "helper: %v\n", err)
 			os.Exit(2)
 		}
+	}
+	if output := os.Getenv("GAIA_TUI_TEST_OUTPUT"); output != "" {
+		fmt.Fprintln(os.Stderr, output)
 	}
 	if code := os.Getenv("GAIA_TUI_TEST_EXIT"); code != "" {
 		fmt.Fprintln(os.Stderr, "helper: simulated launcher failure")
@@ -1225,6 +1276,8 @@ func TestGaiaDaemonStartInstalledButUnresolvable(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
+		t.Setenv("GAIA_HOME", "")
+		t.Setenv("GAIA_CONFIG_DIR", "")
 
 		gaiaDir := filepath.Join(home, ".gaia")
 		if err := os.MkdirAll(gaiaDir, 0o755); err != nil {
@@ -1321,5 +1374,18 @@ func TestRequiredAPIVersionMatchesTheFloorItChecks(t *testing.T) {
 	}
 	if err := (&Instance{APIVersion: RequiredAPIVersion()}).CheckAgentsFloor(); err != nil {
 		t.Errorf("the version the message tells users to install must pass: %v", err)
+	}
+}
+
+func TestLeftoverConfigIsLookedForInTheGaiaHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("VIRTUAL_ENV", "")
+	t.Setenv("GAIA_HOME", home)
+	config := filepath.Join(home, "config.json")
+	if err := os.WriteFile(config, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ev := findInstalledButUnresolvable(); !strings.Contains(ev.description, config) {
+		t.Errorf("evidence = %q, want it to name %s", ev.description, config)
 	}
 }

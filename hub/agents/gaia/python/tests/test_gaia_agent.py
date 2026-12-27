@@ -33,8 +33,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 from gaiapy import build_gaia
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 from registry_isolation import isolated_registry
 
 # The canonical name set for the memory surface — hand-copying it here is
@@ -51,11 +51,12 @@ def tool_surfaces():
 
     Both are pinned open in GAIA desktop's browser pane, where the browser
     tools register Playwright or not, so the count doesn't depend on the machine.
+    Both are built as the apps build the agent, with the step list on.
     """
     with isolated_registry(), pytest.MonkeyPatch.context() as mp:
         mp.setenv("GAIA_MEMORY_DISABLED", "1")
         mp.setattr(BrowserUseToolsMixin, "_pane_at_startup", lambda self: (True, True))
-        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, step_list=True))
         agent._register_tools()
         core = sorted(agent._tools_registry.keys())
 
@@ -254,6 +255,18 @@ def test_memory_contributes_exactly_the_memory_tools(core_tools, registered_tool
     assert set(registered_tools) - set(core_tools) == set(_MEMORY_TOOLS)
 
 
+def test_context7_schema_requires_library(monkeypatch):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    with isolated_registry():
+        monkeypatch.setattr(shutil, "which", lambda name: "npx")
+        monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+        GaiaAgent._register_external_tools_conditional(object())
+        params = _TOOL_REGISTRY["search_documentation"]["parameters"]
+        assert params["library"]["required"]
+        assert params["query"]["required"]
+
+
 def test_profile_is_full_not_doc():
     """Pin the profile: 'doc' looks right and silently costs 17 tools."""
     assert GaiaAgentConfig().prompt_profile == "full"
@@ -365,7 +378,7 @@ def test_passing_both_a_config_and_kwargs_is_refused():
 
 def test_flagship_step_limit_defaults_to_1000(monkeypatch):
     """150 steps ended multi-part desktop tasks before the last part."""
-    from gaiapy.agent import FLAGSHIP_MAX_STEPS
+    from gaia_reference.agent import FLAGSHIP_MAX_STEPS
 
     from gaia.agents.base.agent import DEFAULT_MAX_STEPS
 
@@ -377,7 +390,7 @@ def test_flagship_step_limit_defaults_to_1000(monkeypatch):
 
 def test_the_flagship_limit_does_not_bring_the_wrap_up_notices_forward():
     """The notices count steps left, so a higher limit must not fire them early."""
-    from gaiapy.agent import FLAGSHIP_MAX_STEPS
+    from gaia_reference.agent import FLAGSHIP_MAX_STEPS
 
     from gaia.agents.base.agent import _BUDGET_NOTICES, _budget_notice_trigger
 
@@ -396,7 +409,7 @@ def test_flagship_step_limit_env_and_explicit_values_win(monkeypatch):
 
 def test_an_unset_step_limit_resolves_to_the_flagship_default(monkeypatch):
     """The CLI passes ``max_steps=None`` when --max-steps is not given."""
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     seen = {}
 
@@ -414,7 +427,7 @@ def test_an_unset_step_limit_resolves_to_the_flagship_default(monkeypatch):
 def test_the_readiness_probe_takes_no_request_parameters():
     """``init(response: Any = None)`` was unused, and FastAPI published it as a
     real query parameter — an argument callers could pass that does nothing."""
-    from gaiapy.server import build_app
+    from gaia_reference.server import build_app
 
     schema = build_app().openapi()
     operation = schema["paths"]["/v1/gaia/init"]["get"]
@@ -559,7 +572,7 @@ def test_fast_mode_meets_the_conversational_prefill_budget(monkeypatch):
     from pathlib import Path
     from types import SimpleNamespace
 
-    from gaiapy import chat_agent
+    from gaia_reference import chat_agent
 
     from gaia.agents.base import project_map
 
@@ -815,7 +828,7 @@ def test_building_the_registration_does_not_import_the_heavy_agent_module():
         "import sys\n"
         "from gaiapy import build_gaia\n"
         "build_gaia()\n"
-        "print('gaiapy.agent' in sys.modules)\n"
+        "print('gaia_reference.agent' in sys.modules)\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", probe],

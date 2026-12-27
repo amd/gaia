@@ -225,7 +225,7 @@ def test_the_old_comma_separated_remedy_really_does_fail():
     "os_name, remedy, note",
     [
         ("posix", "kill -9 4242 4243", "SIGTERM"),
-        ("nt", "taskkill /F /PID 4242 /PID 4243", None),
+        ("nt", r"C:\Windows\System32\taskkill.exe /F /PID 4242 /PID 4243", None),
     ],
 )
 def test_the_stray_process_error_names_the_working_command_and_sigkill(
@@ -253,6 +253,9 @@ def test_the_stray_process_error_names_the_working_command_and_sigkill(
         _Proc(4243, str(install_dir / "email-agent")),
     ]
     monkeypatch.setattr(mod, "os", SimpleNamespace(name=os_name))
+    monkeypatch.setattr(
+        mod, "taskkill_exe", lambda: r"C:\Windows\System32\taskkill.exe"
+    )
     monkeypatch.setattr("psutil.process_iter", lambda attrs=None: fake)
 
     with pytest.raises(StopFailedError) as exc_info:

@@ -137,9 +137,7 @@ env:
   BASELINE_DIR: ${{ inputs.baseline-dir }}
   AGENT_MODEL: ${{ inputs.agent-model }}
   BACKEND_URL: http://127.0.0.1:4200
-  # Without it every scenario with `setup.index_documents` 403s on this
-  # runner's systemprofile home (#3585).
-  GAIA_DOCUMENT_ROOTS: ${{ github.workspace }}\eval\corpus
+  # GAIA_DOCUMENT_ROOTS is set by the run step, to the staged copy of the corpus.
   ENFORCE: ${{ inputs.enforce }}
   EVAL_MODEL_OVERRIDE: ${{ inputs.eval-model }}
   NO_PROXY: 'localhost,127.0.0.1'
@@ -181,6 +179,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
 
       # Before anything touches the pool: a baseline captured on another model
       # cannot judge this one, so a mismatch here is a wiring error.
@@ -276,7 +278,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the eval's scenario driver)
         uses: ./.github/actions/install-claude-cli
@@ -494,9 +496,22 @@ jobs:
           }
 
           $fixture = $null
+          $providerFault = $null
           $backend = $null
           $extraArgs = @()
-          $backendCwd = "$PWD"
+          # The checkout holds every scenario's expected answer, so the agent
+          # works in a copy of the corpus documents outside it, which is also
+          # its only declared document root (#3585).
+          $agentRoot = Join-Path $env:RUNNER_TEMP "gaia-eval-agent"
+          if (Test-Path $agentRoot) { Remove-Item $agentRoot -Recurse -Force }
+          $stagedCorpus = & $env:VENV_PY -m gaia.eval.agent_corpus --root $agentRoot | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0 -or -not $stagedCorpus) {
+            Write-Host "::error::Staging the agent's corpus into $agentRoot failed (see the error above); without it the agent could read the expected answers."
+            exit 1
+          }
+          $env:GAIA_EVAL_CORPUS_DIR = "$stagedCorpus".Trim()
+          $env:GAIA_DOCUMENT_ROOTS = $env:GAIA_EVAL_CORPUS_DIR
+          $backendCwd = $agentRoot
           if ($env:GAIA_FIXTURES -eq '1') {
             $backendCwd = Join-Path $env:USERPROFILE "gaia-eval"
             $env:GAIA_HUB_URL = "http://127.0.0.1:8765/fixture_hub"
@@ -515,10 +530,12 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py."
               exit 1
             }
-            $extraArgs = @('--exclude-tag', 'live', '--exclude-tag', 'local_blocked_win_shim')
+            $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {
+            $providerFault = & .\util\start_eval_proxy.ps1
+            if (-not $providerFault) { exit 1 }
             if ($fixture) {
               $served = $false
               foreach ($attempt in 1..6) {
@@ -533,9 +550,11 @@ jobs:
               }
             }
 
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 
@@ -762,6 +781,9 @@ jobs:
             if ($fixture -and -not $fixture.HasExited) {
               Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue
             }
+            if ($providerFault -and -not $providerFault.HasExited) {
+              Stop-Process -Id $providerFault.Id -Force -ErrorAction SilentlyContinue
+            }
           }
           if ($stoppedAt) {
             Write-Host "::error::This lane is INCOMPLETE: $stoppedAt stopped part-way and the categories after it never started. Failing so it is never read as a full run."
@@ -829,12 +851,6 @@ jobs:
             if (Test-Path $traces) { Copy-Item $traces "eval-out\$category\traces" -Recurse -Force }
             $recorded = (Get-Content -Raw "eval-out\$category\scorecard.json" | ConvertFrom-Json).config.agent_model
             Write-Host "${category}: $runDir (agent model recorded: $recorded)"
-          }
-          $lemonadeLogs = "C:\ProgramData\GaiaLemonadeServer"
-          if (Test-Path $lemonadeLogs) {
-            New-Item -ItemType Directory -Force -Path "eval-out\lemonade" | Out-Null
-            Get-ChildItem -Path $lemonadeLogs -Filter "lemonade-task-*.log" -ErrorAction SilentlyContinue |
-              ForEach-Object { Copy-Item $_.FullName "eval-out\lemonade\$($_.Name)" -Force }
           }
 
       - name: Integrity gate - did we actually measure?

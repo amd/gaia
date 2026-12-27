@@ -13,6 +13,7 @@ import csv
 import fnmatch
 import heapq
 import itertools
+import math
 import mimetypes
 import os
 import platform
@@ -22,7 +23,6 @@ from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
-from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.install_hints import missing_package_hint
 from gaia.agents.tools import search_scope
@@ -34,14 +34,11 @@ from gaia.agents.tools.document_text import (
     with_small_limit_warning,
 )
 from gaia.agents.tools.file_edit import (
-    after_excerpt,
-    apply_unique_replacement,
     file_read_record,
-    masked_secret_refusal,
-    read_first_preflight,
     stamp_of,
-    turn_of,
 )
+from gaia.agents.tools.file_io_tools import FileIOToolsMixin
+from gaia.agents.tools.file_registration import file_tool
 from gaia.agents.tools.path_access import (
     missing_file_error,
     read_access_error,
@@ -63,15 +60,12 @@ from gaia.agents.tools.search_scope import (
 )
 from gaia.agents.tools.text_files import (
     match_excerpt,
-    read_exact,
     read_text,
     text_encoding,
-    write_exact,
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
-from gaia.security import BackupError
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
@@ -80,14 +74,34 @@ from gaia.utils.user_folders import documents_dir
 logger = get_logger(__name__)
 
 
-def _read_delimited_rows(content: str, delimiter: str) -> tuple:
-    """Assume a header, but flag files whose first row may instead be data."""
+def _bounded_rows(reader):
+    """Limit materialization even for sparse or compressed sheets."""
+    cells = 0
+    for index, row in enumerate(reader):
+        cells += len(row)
+        if index >= 100_000 or cells > 1_000_000:
+            raise ValueError("Analysis exceeds 100,000 rows or 1,000,000 cells")
+        yield row
+
+
+def _read_delimited_rows(
+    content: str, delimiter: str, *, bounded: bool = False
+) -> tuple:
+    """Rows, column names and a note on the header.
+
+    A first row that holds a number where the rows below do, and that the
+    sniffer doesn't take for a header, is data: every row is read and the
+    columns are numbered 1, 2, …, because local models trust the totals they
+    are given. Numbers that look like years (``Region,2024,2025``)
+    keep the header, with a note that it may be data.
+    """
     lines = content.splitlines()
     first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
     if not first_rows:
         return [], [], None
 
     header_note = None
+    fieldnames = None
     if len(first_rows) > 1:
         try:
             sniffer_says_header = csv.Sniffer().has_header(content[:4096])
@@ -101,54 +115,35 @@ def _read_delimited_rows(content: str, delimiter: str) -> tuple:
             except ValueError:
                 return False
 
-        repeated_numeric_column = any(
-            numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
+        def year_like(value: str) -> bool:
+            value = value.strip()
+            return value.isdigit() and 1900 <= int(value) <= 2100
+
+        repeated_numeric = [
+            first
             for i, first in enumerate(first_rows[0])
-        )
-        if not sniffer_says_header and repeated_numeric_column:
-            first_row_preview = repr(first_rows[0][:10])
-            if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
-                first_row_preview = first_row_preview[:200] + "..."
-            header_note = (
-                "The first row was read as column names. If it is actually data, "
-                "row counts and totals exclude it; check the file to confirm. "
-                f"First row: {first_row_preview}."
-            )
+            if numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
+        ]
+        if not sniffer_says_header and repeated_numeric:
+            if not all(year_like(v) for v in repeated_numeric):
+                fieldnames = [str(i + 1) for i in range(len(first_rows[0]))]
+                header_note = (
+                    "This file has no header row, so every row was read as data "
+                    "and the columns are numbered 1, 2, … in file order."
+                )
+            else:
+                first_row_preview = repr(first_rows[0][:10])
+                if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
+                    first_row_preview = first_row_preview[:200] + "..."
+                header_note = (
+                    "The first row was read as column names. If it is actually data, "
+                    "row counts and totals exclude it; check the file to confirm. "
+                    f"First row: {first_row_preview}."
+                )
 
-    reader = csv.DictReader(lines, delimiter=delimiter)
-    rows = [dict(row) for row in reader]
+    reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
+    rows = list(_bounded_rows(reader) if bounded else reader)
     return rows, reader.fieldnames or [], header_note
-
-
-def _canonical_tool_already_registered(tool_name: str, module_name: str) -> bool:
-    """Return whether a canonical implementation already owns *tool_name*.
-
-    File-search is composed with the file-I/O and filesystem mixins in several
-    profiles. Those mixins provide the authoritative implementations for the
-    overlapping generic tools; checking the registry before defining another
-    closure makes the result independent of registrar order.
-    """
-    from gaia.agents.base.tools import _BUILD_NAMES, _TOOL_REGISTRY
-
-    # The process-wide registry outlives an Agent.  Only reuse a canonical
-    # implementation that was registered earlier in this same build; an entry
-    # left by a different Agent belongs to that Agent's workspace and policy.
-    build = _BUILD_NAMES.get()
-    if build is None or tool_name not in build:
-        return False
-
-    entry = _TOOL_REGISTRY.get(tool_name)
-    function = entry.get("function") if entry else None
-    return getattr(function, "__module__", None) == module_name
-
-
-def _tool_or_reuse(tool_name: str, canonical_module: str, **kwargs):
-    """Register a tool unless its canonical sibling is already registered."""
-    from gaia.agents.base.tools import tool
-
-    if _canonical_tool_already_registered(tool_name, canonical_module):
-        return lambda function: function
-    return tool(**kwargs)
 
 
 #: Root-level operating-system trees a deep search walks last, so they cannot
@@ -334,23 +329,6 @@ def _match_column(name: str, columns: List[str]) -> str | None:
         return name
     folded = [c for c in columns if c.strip().casefold() == name.casefold()]
     return folded[0] if len(folded) == 1 else None
-
-
-def _python_syntax_error(source: str, filename: str) -> str | None:
-    """The SyntaxError *source* would raise on import, or None if it is valid.
-
-    Uses ``compile`` rather than ``ast.parse``: the parser accepts a dedented
-    ``return``, a stray ``yield``/``await``, ``break`` outside a loop and
-    duplicate argument names — all of which fail at import. #3733's own
-    corruption (``return 0`` dedented out of ``main()``) is one of them.
-    Grammar is the running interpreter's, so syntax newer than the host
-    Python reads as invalid.
-    """
-    try:
-        compile(source, filename, "exec")
-    except (SyntaxError, ValueError) as e:  # ValueError: source has null bytes
-        return str(e)
-    return None
 
 
 DATE_RANGE_FORMATS = (
@@ -613,8 +591,9 @@ class FileSearchToolsMixin:
                 directory: WHERE to look. Pass it whenever the user names a
                     folder ("under docs"); without it the search covers the
                     whole workspace and can match the wrong file.
-                deep_search: search entire drives. Slow; only after a normal
-                    search found nothing.
+                deep_search: also search common folders (Documents, Downloads,
+                    Desktop) and entire drives. Slow; only use when the user
+                    explicitly asks to search outside the working folder.
                 file_types: comma-separated extensions to restrict to, e.g.
                     "go,md". Defaults to common document and source types.
             """
@@ -796,6 +775,7 @@ class FileSearchToolsMixin:
                     return result
 
                 walked = set()
+                candidate_files: List[Path] = []
                 guard = ProtectedFolders(self)
 
                 def search_location(
@@ -814,8 +794,10 @@ class FileSearchToolsMixin:
                     searched_locations.append(str(location))
                     walked.add(location)
                     logger.debug(f"Searching {location}...")
+                    location_candidates = 0
 
                     def search_recursive(current_path: Path, depth: int):
+                        nonlocal location_candidates
                         if depth > max_depth or len(matching_files) >= 20:
                             return
 
@@ -864,6 +846,9 @@ class FileSearchToolsMixin:
                                     if matches_pattern_and_type(item):
                                         matching_files.append(str(item.resolve()))
                                         logger.debug(f"Found: {item.name}")
+                                    elif not deep_search and location_candidates < 200:
+                                        candidate_files.append(item)
+                                        location_candidates += 1
                                 elif (
                                     item.is_dir()
                                     and depth < max_depth
@@ -938,52 +923,53 @@ class FileSearchToolsMixin:
                             hidden, max_depth=search_scope.SHALLOW_ROOT_DEPTH
                         )
 
-                    # Always also search common locations (Documents, Downloads, etc.)
-                    # Wider than the allowed folders on purpose: a name search only
-                    # returns paths, and opening one goes through the read check.
-                    if hasattr(self, "console") and hasattr(
-                        self.console, "start_progress"
-                    ):
-                        self.console.start_progress(
-                            "🔍 Searching common folders (Documents, Downloads, Desktop)..."
+                    # Phase 1: Common folders (Documents, Downloads, etc.) — only
+                    # when the user explicitly asks to search beyond the working
+                    # folder (`deep_search=True`).
+                    if deep_search:
+                        if hasattr(self, "console") and hasattr(
+                            self.console, "start_progress"
+                        ):
+                            self.console.start_progress(
+                                "🔍 Searching common folders (Documents, Downloads, Desktop)..."
+                            )
+
+                        logger.debug("Phase 1: Searching common document locations...")
+
+                        common_locations = confine_roots(
+                            self,
+                            [
+                                documents_dir(home),
+                                home / "Downloads",
+                                home / "Desktop",
+                                home / "OneDrive",
+                                home / "Google Drive",
+                                home / "Dropbox",
+                            ],
                         )
 
-                    logger.debug("Phase 1: Searching common document locations...")
-
-                    common_locations = confine_roots(
-                        self,
-                        [
-                            documents_dir(home),
-                            home / "Downloads",
-                            home / "Desktop",
-                            home / "OneDrive",
-                            home / "Google Drive",
-                            home / "Dropbox",
-                        ],
-                    )
-
-                    # By path, not string prefix: a root ~/Doc must not cover ~/Documents.
-                    for location in common_locations:
-                        if len(matching_files) >= 20:
-                            break
-                        # Skip anything already covered by a searched root. A
-                        # broad root was only walked shallowly, so it covers
-                        # nothing.
-                        try:
-                            resolved = location.resolve()
-                            if any(
-                                resolved.is_relative_to(root.resolve())
-                                for root in roots
-                                if not is_broad_root(root)
-                            ):
-                                continue
-                        except (OSError, ValueError) as e:
-                            logger.debug(
-                                "Could not resolve %s, searching it anyway: %s",
-                                location,
-                                e,
-                            )
-                        search_location(location, max_depth=5)
+                        # By path, not string prefix: a root ~/Doc must not cover ~/Documents.
+                        for location in common_locations:
+                            if len(matching_files) >= 20:
+                                break
+                            # Skip anything already covered by a searched root. A
+                            # broad root was only walked shallowly, so it covers
+                            # nothing.
+                            try:
+                                resolved = location.resolve()
+                                if any(
+                                    resolved.is_relative_to(root.resolve())
+                                    for root in roots
+                                    if not is_broad_root(root)
+                                ):
+                                    continue
+                            except (OSError, ValueError) as e:
+                                logger.debug(
+                                    "Could not resolve %s, searching it anyway: %s",
+                                    location,
+                                    e,
+                                )
+                            search_location(location, max_depth=5)
 
                 # Deduplicate results (CWD and common locations may overlap)
                 unique_files = []
@@ -1010,7 +996,13 @@ class FileSearchToolsMixin:
                             # Report only what the UI can actually access (avoid "count > returned files").
                             "count": len(limited_files),
                             "total_locations_searched": len(searched_locations),
-                            "search_context": "common_locations",
+                            "search_context": (
+                                "directory"
+                                if directory
+                                else (
+                                    "common_locations" if deep_search else "workspace"
+                                )
+                            ),
                             "display_message": f"✓ Found {len(limited_files)} file(s)",
                         }
                     )
@@ -1024,28 +1016,58 @@ class FileSearchToolsMixin:
                     # Name the places that were searched. A bare zero reads as
                     # "there are none", and the model relays it that way.
                     where = ", ".join(str(r) for r in roots) or "nowhere"
-                    return with_truncation(
-                        {
-                            "status": "success",
-                            "files": [],
-                            "count": 0,
-                            "total_locations_searched": len(searched_locations),
-                            "searched_paths": [str(p) for p in searched_locations],
-                            "search_context": (
-                                "directory" if directory else "workspace"
-                            ),
-                            "display_message": (
-                                f"No files matching '{file_pattern}' under {where}"
-                            ),
-                            "deep_search_available": not directory,
-                            "suggestion": (
-                                "Zero here means zero UNDER THE PATHS LISTED IN "
-                                "searched_paths, not zero on the machine. Say where "
-                                "you looked. If the user named a folder, pass it as "
-                                "`directory`."
-                            ),
-                        }
-                    )
+                    close_matches: List[str] = []
+                    if candidate_files and not any(ch in file_pattern for ch in "*?[]"):
+                        import difflib
+
+                        by_name: Dict[str, List[str]] = {}
+                        for cand in candidate_files:
+                            key = cand.name.lower()
+                            by_name.setdefault(key, []).append(str(cand.resolve()))
+                        matched_names = difflib.get_close_matches(
+                            file_pattern.strip().lower(),
+                            list(by_name.keys()),
+                            n=5,
+                            cutoff=0.5,
+                        )
+                        for m in matched_names:
+                            for p in by_name[m]:
+                                if p not in close_matches:
+                                    close_matches.append(p)
+                                    if len(close_matches) >= 5:
+                                        break
+                            if len(close_matches) >= 5:
+                                break
+                    display_msg = f"No files matching '{file_pattern}' under {where}"
+                    if close_matches:
+                        names = ", ".join(Path(p).name for p in close_matches)
+                        display_msg += f" (close matches: {names})"
+                    miss_result: Dict[str, Any] = {
+                        "status": "success",
+                        "files": [],
+                        "count": 0,
+                        "total_locations_searched": len(searched_locations),
+                        "searched_paths": [str(p) for p in searched_locations],
+                        "search_context": ("directory" if directory else "workspace"),
+                        "display_message": display_msg,
+                        "deep_search_available": not directory,
+                        "suggestion": (
+                            "Zero here means zero UNDER THE PATHS LISTED IN "
+                            "searched_paths, not zero on the machine. Say where "
+                            "you looked, report that the file is missing"
+                            + (
+                                " and mention the close matches"
+                                if close_matches
+                                else ""
+                            )
+                            + ", and only search elsewhere (e.g. deep_search=True) "
+                            "if the user asks. If the user named a folder, pass "
+                            "it as `directory`."
+                        ),
+                    }
+                    if close_matches:
+                        miss_result["close_matches"] = close_matches
+                    return with_truncation(miss_result)
 
                 # Phase 2: Deep drive search (only when explicitly requested).
                 # Paths only, like phase 1; reading a hit is still checked.
@@ -1249,9 +1271,7 @@ class FileSearchToolsMixin:
         # Keep FileSearchToolsMixin's version for doc-only profiles, but reuse
         # the already-registered implementation when composition order puts the
         # canonical mixin first.
-        @_tool_or_reuse(
-            "read_file", "gaia.agents.tools.file_io_tools", atomic=True, override=True
-        )
+        @file_tool(self, atomic=True)
         def read_file(
             file_path: str, offset: int = 0, limit: Optional[int] = None
         ) -> Dict[str, Any]:
@@ -1680,558 +1700,9 @@ class FileSearchToolsMixin:
                     "operation": "search_file_content",
                 }
 
-        def _workspace_target(args: Dict[str, Any]) -> Path:
-            return _resolve_target(args["file_path"], None, _workspace_default(self))
+        FileIOToolsMixin.register_file_changes(self, search_only=True)
 
-        @_tool_or_reuse(
-            "write_file",
-            "gaia.agents.tools.file_io_tools",
-            atomic=True,
-            preflight=read_first_preflight(self, _workspace_target, "overwriting"),
-        )
-        def write_file(
-            file_path: str, content: str, create_dirs: bool = True
-        ) -> Dict[str, Any]:
-            """
-            Write content to a file with full security guardrails.
-
-            Overwriting an existing file requires reading it with read_file first.
-
-            Security checks performed:
-            1. Path allowlist validation (PathValidator)
-            2. Blocked directory enforcement (system dirs, .ssh, etc.)
-            3. Sensitive file protection (.env, credentials, keys)
-            4. Content size limit (10 MB max)
-            5. Overwrite confirmation for existing files
-            6. Backup creation before overwrite
-            7. Audit logging of all write operations
-            """
-            file_path = str(_resolve_target(file_path, None, _workspace_default(self)))
-            try:
-                resolved_path = Path(file_path).resolve()
-                content_size = len(content.encode("utf-8"))
-
-                # Get the PathValidator from the agent (if available)
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-
-                backup_path = None
-
-                if path_validator is not None:
-                    # Full write validation: allowlist + blocklist + size + overwrite
-                    is_allowed, reason = path_validator.validate_write(
-                        str(resolved_path), content_size=content_size
-                    )
-                    if not is_allowed:
-                        path_validator.audit_write(
-                            "write", str(resolved_path), content_size, "denied", reason
-                        )
-                        logger.warning(f"Write denied: {reason}")
-                        return {
-                            **NOT_EXECUTED,
-                            "status": "error",
-                            "error": reason,
-                            "operation": "write_file",
-                        }
-                else:
-                    logger.warning(
-                        "No PathValidator available — write_file proceeding without "
-                        "security checks for: %s",
-                        resolved_path,
-                    )
-
-                reads = file_read_record(self)
-                refusal = reads.refusal(
-                    resolved_path, "overwriting"
-                ) or masked_secret_refusal(resolved_path, {"content": content})
-                if refusal is not None:
-                    if path_validator is not None:
-                        path_validator.audit_write(
-                            "write",
-                            str(resolved_path),
-                            content_size,
-                            "denied",
-                            refusal.get("error_type", "read_required"),
-                        )
-                    return {**refusal, "operation": "write_file"}
-
-                before_change(resolved_path, "write_file")
-                # Create backup of existing file before overwriting
-                if path_validator is not None and resolved_path.exists():
-                    backup_path = path_validator.create_backup(str(resolved_path))
-
-                # Create parent directories if needed
-                if create_dirs and resolved_path.parent:
-                    resolved_path.parent.mkdir(parents=True, exist_ok=True)
-
-                # Write the file
-                with open(resolved_path, "w", encoding="utf-8", newline="") as f:
-                    f.write(content)
-                reads.note(resolved_path)
-
-                # Audit the successful write
-                if path_validator is not None:
-                    detail = ""
-                    if backup_path:
-                        detail = f"backup={backup_path}"
-                    path_validator.audit_write(
-                        "write", str(resolved_path), content_size, "success", detail
-                    )
-
-                logger.info(f"File written: {resolved_path} ({content_size} bytes)")
-
-                result = {
-                    "status": "success",
-                    "file_path": str(resolved_path),
-                    "bytes_written": content_size,
-                    "line_count": len(content.splitlines()),
-                }
-                if backup_path:
-                    result["backup_path"] = backup_path
-                return result
-
-            except BackupError as e:
-                # Nothing was written, so this must not enter the agent's
-                # memory as a durable 'writing here fails' lesson.
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("write", file_path, 0, "denied", str(e))
-                return {
-                    **NOT_EXECUTED,
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "write_file",
-                }
-            except PermissionError:
-                logger.error(f"Permission denied writing to: {file_path}")
-                return {
-                    "status": "error",
-                    "error": f"Permission denied: cannot write to '{file_path}'. "
-                    "This folder may be protected by the operating system. "
-                    "Try writing to a different location such as the Downloads folder.",
-                    "operation": "write_file",
-                }
-            except FileNotFoundError:
-                logger.error(f"Path not found for writing: {file_path}")
-                return {
-                    "status": "error",
-                    "error": f"Path not found: '{file_path}'. "
-                    "The parent directory does not exist and could not be created.",
-                    "operation": "write_file",
-                }
-            except OSError as e:
-                logger.error(f"OS error writing file: {e}")
-                hint = ""
-                if "read-only" in str(e).lower():
-                    hint = " The file or folder may be read-only."
-                elif "No space" in str(e) or "ENOSPC" in str(e):
-                    hint = " The disk may be full."
-                return {
-                    "status": "error",
-                    "error": f"Cannot write to '{file_path}': {e}.{hint}",
-                    "operation": "write_file",
-                }
-            except Exception as e:
-                logger.error(f"Error writing file: {e}")
-                # Audit the failed write
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("write", file_path, 0, "error", str(e))
-                return {
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "write_file",
-                }
-
-        # --- Helper functions for new file browsing/analysis tools ---
-
-        def _read_tabular_file(file_path: str, sheet: Optional[str] = None) -> tuple:
-            """
-            Read a tabular data file (CSV, TSV, or Excel) into a list of dicts.
-
-            Args:
-                file_path: The file to read.
-                sheet: For a workbook, the sheet to read (default: the active one).
-
-            Returns:
-                Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-                sheets: workbook sheet names and the one read, or for CSV/TSV
-                an optional header_note when the first row may be data).
-            """
-            ext = Path(file_path).suffix.lower()
-            rows: List[Dict[str, Any]] = []
-            columns: List[str] = []
-            error = None
-            sheets = None
-
-            if ext in (".xlsx", ".xls"):
-                try:
-                    import openpyxl
-
-                    wb = openpyxl.load_workbook(
-                        file_path, read_only=True, data_only=True
-                    )
-                    names = list(wb.sheetnames)
-                    if sheet is None:
-                        ws = wb.active
-                    else:
-                        wanted = sheet.strip().lower()
-                        match = next(
-                            (n for n in names if n.strip().lower() == wanted), None
-                        )
-                        if match is None:
-                            wb.close()
-                            return (
-                                [],
-                                [],
-                                f"No sheet named {sheet!r}. Sheets: {', '.join(names)}",
-                                {"sheets": names},
-                            )
-                        ws = wb[match]
-                    sheets = {"sheet": ws.title, "sheets": names}
-                    ws_rows = list(ws.iter_rows(values_only=True))
-                    wb.close()
-                    if not ws_rows:
-                        return [], [], None, sheets
-                    header = _header_row_index(ws_rows)
-                    columns = [
-                        str(c) if c is not None else f"Column_{i}"
-                        for i, c in enumerate(ws_rows[header])
-                    ]
-                    for row_vals in ws_rows[header + 1 :]:
-                        if all(v is None or not str(v).strip() for v in row_vals):
-                            continue
-                        row_dict = {}
-                        for i, val in enumerate(row_vals):
-                            col_name = columns[i] if i < len(columns) else f"Column_{i}"
-                            row_dict[col_name] = val
-                        rows.append(row_dict)
-                except ImportError:
-                    error = (
-                        "Excel support requires openpyxl. "
-                        f"{missing_package_hint('openpyxl')} "
-                        "Alternatively, save the file as CSV and try again."
-                    )
-                except Exception as e:
-                    error = f"Error reading Excel file: {e}"
-            else:
-                # CSV or TSV
-                delimiter = "\t" if ext == ".tsv" else ","
-                try:
-                    with open(file_path, "rb") as f:
-                        content = decode_text(f.read())[0]
-                except UnicodeDecodeError as exc:
-                    error = (
-                        f"Could not decode {file_path} as text "
-                        f"(tried {TRIED_ENCODINGS}): {exc.reason}. "
-                        "Re-save it as UTF-8 CSV and try again."
-                    )
-                    return [], [], error, None
-
-                try:
-                    # Use csv.Sniffer to detect delimiter if possible
-                    try:
-                        sample = content[:4096]
-                        dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
-                        delimiter = dialect.delimiter
-                    except csv.Error:
-                        pass  # Use default delimiter
-
-                    rows, columns, header_note = _read_delimited_rows(
-                        content, delimiter
-                    )
-                    sheets = {"header_note": header_note} if header_note else None
-                except Exception as e:
-                    error = f"Error parsing CSV/TSV file: {e}"
-
-            return rows, columns, error, sheets
-
-        def _infer_column_type(values: list) -> str:
-            """Infer the data type of a column from its values."""
-            numeric_count = 0
-            date_count = 0
-            total = 0
-
-            for val in values:
-                if val is None or (isinstance(val, str) and val.strip() == ""):
-                    continue
-                total += 1
-                # Check numeric
-                try:
-                    cleaned = (
-                        str(val)
-                        .replace(",", "")
-                        .replace("$", "")
-                        .replace("£", "")
-                        .replace("€", "")
-                        .strip()
-                    )
-                    if cleaned.startswith("(") and cleaned.endswith(")"):
-                        cleaned = cleaned[1:-1]  # Handle accounting negatives
-                    float(cleaned)
-                    numeric_count += 1
-                    continue
-                except (ValueError, TypeError):
-                    pass
-                # Check date-like
-                val_str = str(val).strip()
-                if any(sep in val_str for sep in ["/", "-"]) and len(val_str) >= 6:
-                    date_count += 1
-
-            if total == 0:
-                return "empty"
-            if numeric_count / total > 0.7:
-                return "numeric"
-            if date_count / total > 0.7:
-                return "date"
-            return "text"
-
-        def _parse_numeric(val) -> float:
-            """Parse a value as a float, handling currency symbols and accounting format."""
-            if val is None:
-                return 0.0
-            cleaned = (
-                str(val)
-                .replace(",", "")
-                .replace("$", "")
-                .replace("£", "")
-                .replace("€", "")
-                .strip()
-            )
-            negative = False
-            if cleaned.startswith("(") and cleaned.endswith(")"):
-                cleaned = cleaned[1:-1]
-                negative = True
-            if cleaned.startswith("-"):
-                cleaned = cleaned[1:]
-                negative = True
-            try:
-                result = float(cleaned)
-                return -result if negative else result
-            except (ValueError, TypeError):
-                return 0.0
-
-        # --- New tool definitions ---
-
-        @_tool_or_reuse(
-            "edit_file",
-            "gaia.agents.tools.file_io_tools",
-            atomic=True,
-            preflight=read_first_preflight(self, _workspace_target),
-        )
-        def edit_file(
-            file_path: str, old_content: str, new_content: str
-        ) -> Dict[str, Any]:
-            """
-            Edit a file by replacing old content with new content.
-
-            Similar to Claude Code's Edit tool — performs a partial string replacement
-            rather than overwriting the entire file. Includes all security guardrails.
-            The file must have been read with read_file first.
-
-            old_content must match exactly one location. Zero or several matches
-            are errors that carry the file's current content, so a retry does not
-            need a separate read. new_content replaces old_content only; to
-            rewrite the whole file, use write_file. Repeating an edit already
-            applied this turn is refused.
-
-            Security checks performed:
-            1. Path allowlist validation (PathValidator)
-            2. Blocked directory enforcement
-            3. Sensitive file protection
-            4. Backup creation before edit
-            5. Audit logging
-            """
-            file_path = str(_resolve_target(file_path, None, _workspace_default(self)))
-            try:
-                import difflib
-
-                resolved_path = Path(file_path).resolve()
-
-                # Get the PathValidator
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-
-                if path_validator is not None:
-                    # Validate write access (skip overwrite prompt since we're editing).
-                    # Pass the *actual* size of the replacement string so
-                    # MAX_WRITE_SIZE_BYTES is enforced — passing 0 here would
-                    # silently bypass the size guardrail.
-                    is_allowed, reason = path_validator.validate_write(
-                        str(resolved_path),
-                        content_size=len(new_content.encode("utf-8")),
-                        prompt_user=False,
-                    )
-                    if (
-                        not is_allowed
-                        and "not in allowed paths" in reason
-                        and path_validator.is_path_allowed(
-                            str(resolved_path), prompt_user=True
-                        )
-                    ):
-                        # Approval grants scope only; blocklist and size still apply.
-                        is_allowed, reason = path_validator.validate_write(
-                            str(resolved_path),
-                            content_size=len(new_content.encode("utf-8")),
-                            prompt_user=False,
-                        )
-                    if not is_allowed:
-                        path_validator.audit_write(
-                            "edit", str(resolved_path), 0, "denied", reason
-                        )
-                        return {
-                            **NOT_EXECUTED,
-                            "status": "error",
-                            "error": reason,
-                            "operation": "edit_file",
-                        }
-
-                # File must exist for editing
-                if not resolved_path.exists():
-                    return {
-                        **missing_file_error(resolved_path),
-                        "operation": "edit_file",
-                    }
-
-                reads = file_read_record(self)
-                refusal = (
-                    reads.refusal(resolved_path)
-                    or reads.repeat_refusal(
-                        resolved_path, old_content, new_content, turn_of(self)
-                    )
-                    or masked_secret_refusal(
-                        resolved_path,
-                        {"old_content": old_content, "new_content": new_content},
-                    )
-                )
-                if refusal is not None:
-                    return {**refusal, "operation": "edit_file"}
-
-                # Read current content
-                current_content = read_exact(resolved_path)
-
-                updated_content, edit_error = apply_unique_replacement(
-                    str(resolved_path), current_content, old_content, new_content
-                )
-                if edit_error is not None:
-                    if path_validator is not None:
-                        path_validator.audit_write(
-                            "edit", str(resolved_path), 0, "denied", edit_error["error"]
-                        )
-                    return {**edit_error, "operation": "edit_file"}
-
-                # Validate Python syntax before editing. Existing syntax errors
-                # are allowed so an edit can repair a broken file incrementally.
-                if resolved_path.suffix.lower() == ".py":
-                    was_broken = _python_syntax_error(
-                        current_content, str(resolved_path)
-                    )
-                    if was_broken is not None:
-                        logger.debug(
-                            "Allowing edit to already-invalid Python file %s: %s",
-                            resolved_path,
-                            was_broken,
-                        )
-                    else:
-                        would_break = _python_syntax_error(
-                            updated_content, str(resolved_path)
-                        )
-                        if would_break is not None:
-                            return {
-                                "status": "error",
-                                "error": (
-                                    f"Edit refused: it would leave {resolved_path} "
-                                    f"with invalid Python syntax ({would_break}). "
-                                    f"The file is unchanged — fix the replacement "
-                                    f"text and retry."
-                                ),
-                                "syntax_errors": [would_break],
-                                "file_path": str(resolved_path),
-                                "operation": "edit_file",
-                            }
-
-                # Create backup before editing
-                backup_path = None
-                if path_validator is not None:
-                    backup_path = path_validator.create_backup(str(resolved_path))
-
-                # Generate diff for logging/display
-                diff = "\n".join(
-                    difflib.unified_diff(
-                        current_content.splitlines(keepends=True),
-                        updated_content.splitlines(keepends=True),
-                        fromfile=str(resolved_path),
-                        tofile=str(resolved_path),
-                    )
-                )
-
-                before_change(resolved_path, "edit_file")
-                # Write updated content
-                write_exact(resolved_path, updated_content)
-                reads.note(resolved_path)
-                reads.note_edit(resolved_path, old_content, new_content, turn_of(self))
-
-                # Audit the edit
-                edit_size = len(updated_content.encode("utf-8"))
-                if path_validator is not None:
-                    detail = f"replaced {len(old_content)} chars with {len(new_content)} chars"
-                    if backup_path:
-                        detail += f", backup={backup_path}"
-                    path_validator.audit_write(
-                        "edit", str(resolved_path), edit_size, "success", detail
-                    )
-
-                logger.info(
-                    f"File edited: {resolved_path} "
-                    f"(replaced {len(old_content)} -> {len(new_content)} chars)"
-                )
-
-                result = {
-                    "status": "success",
-                    "operation": "edit_file",
-                    "file_path": str(resolved_path),
-                    "old_size": len(current_content),
-                    "new_size": len(updated_content),
-                    **after_excerpt(current_content, updated_content),
-                    "diff": diff,
-                }
-                if backup_path:
-                    result["backup_path"] = backup_path
-                return result
-
-            except BackupError as e:
-                # Nothing was written, so this must not enter the agent's
-                # memory as a durable 'writing here fails' lesson.
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("edit", file_path, 0, "denied", str(e))
-                return {
-                    **NOT_EXECUTED,
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "edit_file",
-                }
-            except Exception as e:
-                logger.error(f"Error editing file: {e}")
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("edit", file_path, 0, "error", str(e))
-                return {
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "edit_file",
-                }
-
-        # Shares its name with FileSystemToolsMixin.browse_directory. Keep the
-        # historical FileSearch schema here; changing the owner changes the
-        # model-facing arguments and needs a separate eval-backed change.
-        @tool(atomic=True, override=True)
+        @file_tool(self, atomic=True)
         def browse_directory(
             directory_path: str = None, show_hidden: bool = False, sort_by: str = "name"
         ) -> Dict[str, Any]:
@@ -2675,717 +2146,9 @@ class FileSearchToolsMixin:
                         "operation": "analyze_data_file",
                     }
 
-                # Read the file (use resolved fp path in case of fallback)
-                rows, all_columns, read_error, sheet_info = _read_tabular_file(
-                    str(fp), sheet
+                return analyze_tabular_file(
+                    fp, analysis_type, columns, group_by, date_range, sheet
                 )
-                sheet_fields = {}
-                if sheet_info and "header_note" in sheet_info:
-                    sheet_fields["header_note"] = sheet_info["header_note"]
-                if sheet_info and "sheet" in sheet_info:
-                    read, names = sheet_info["sheet"], sheet_info["sheets"]
-                    sheet_fields = {"sheet": read, "sheets": names}
-                    others = [n for n in names if n != read]
-                    if others:
-                        sheet_fields["other_sheets_note"] = (
-                            f"This covers sheet {read!r} only. The workbook also "
-                            f"has {', '.join(repr(n) for n in others)}; pass "
-                            "sheet=<name> to analyze one."
-                        )
-
-                if read_error:
-                    return {
-                        "status": "error",
-                        "error": read_error,
-                        "has_errors": True,
-                        "operation": "analyze_data_file",
-                    }
-
-                if not rows:
-                    return {
-                        "status": "success",
-                        "file": fp.name,
-                        "row_count": 0,
-                        "columns": all_columns,
-                        **sheet_fields,
-                        "message": "File is empty or contains only headers.",
-                    }
-
-                # --- Date range filtering ---
-                if date_range:
-                    parsed_range = parse_date_range(date_range)
-                    if parsed_range is None:
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"Unsupported date_range: {date_range!r}. "
-                                f"Use a {DATE_RANGE_FORMATS}."
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-                    start_ym, end_ym = parsed_range
-
-                    # Find a date column
-                    date_col_candidates = [
-                        c
-                        for c in all_columns
-                        if any(
-                            kw in c.lower()
-                            for kw in (
-                                "date",
-                                "time",
-                                "posted",
-                                "period",
-                                "month",
-                                "year",
-                                "quarter",
-                            )
-                        )
-                    ]
-                    if not date_col_candidates:
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"date_range {date_range!r} given, but no date "
-                                "column was found (looked for a column name "
-                                "containing date/time/posted/period/month/year/"
-                                f"quarter). Available columns: {', '.join(all_columns)}"
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-                    date_col_filter = date_col_candidates[0]
-
-                    filtered = []
-                    unreadable = []
-                    dated = 0
-                    for row in rows:
-                        dv = row.get(date_col_filter)
-                        if dv is None or str(dv).strip() == "":
-                            continue
-                        span = _cell_month_span(dv)
-                        if span is None:
-                            unreadable.append(str(dv))
-                            continue
-                        dated += 1
-                        if start_ym <= span[0] and span[1] <= end_ym:
-                            filtered.append(row)
-                    if unreadable and not dated:
-                        examples = ", ".join(repr(v) for v in unreadable[:3])
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"date_range {date_range!r} could not be applied: "
-                                f"no value in column '{date_col_filter}' reads as "
-                                f"a date (e.g. {examples}). Cells must hold a "
-                                "quarter ('2025-Q1', 'Q1 2025'), year, month "
-                                "('2025-03') or date. Call again without "
-                                "date_range, using group_by="
-                                f"'{date_col_filter}' to split the rows by it."
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-                    rows = filtered
-                    if not rows:
-                        return {
-                            "status": "success",
-                            "file": fp.name,
-                            "row_count": 0,
-                            "date_filter_applied": date_range,
-                            "date_filter_parsed": {"start": start_ym, "end": end_ym},
-                            "date_column": date_col_filter,
-                            **(
-                                {"date_rows_unreadable": len(unreadable)}
-                                if unreadable
-                                else {}
-                            ),
-                            "message": (
-                                f"No rows in column '{date_col_filter}' fall "
-                                f"between {start_ym} and {end_ym} (inclusive), "
-                                f"parsed from date_range {date_range!r}."
-                            ),
-                        }
-
-                # Filter columns if specified
-                focus_columns = all_columns
-                if columns:
-                    requested = [c.strip() for c in columns.split(",")]
-                    focus_columns = [
-                        m
-                        for m in (_match_column(c, all_columns) for c in requested)
-                        if m
-                    ]
-                    if not focus_columns:
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"None of the requested columns found. "
-                                f"Available columns: {', '.join(all_columns)}"
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-
-                result = {
-                    "status": "success",
-                    "file": fp.name,
-                    "file_path": str(fp.resolve()),
-                    **sheet_fields,
-                    "row_count": len(rows),
-                    "columns": all_columns,
-                    "column_count": len(all_columns),
-                }
-                if date_range:
-                    result["date_filter_applied"] = date_range
-                    result["date_filter_parsed"] = {"start": start_ym, "end": end_ym}
-                    result["date_column"] = date_col_filter
-                    if unreadable:
-                        result["date_rows_unreadable"] = len(unreadable)
-
-                # Infer column types
-                column_types = {}
-                for col in all_columns:
-                    col_values = [row.get(col) for row in rows]
-                    column_types[col] = _infer_column_type(col_values)
-                result["column_types"] = column_types
-
-                # --- Summary analysis ---
-                if analysis_type in ("summary", "full"):
-                    summary = {}
-                    for col in focus_columns:
-                        col_values = [row.get(col) for row in rows]
-                        col_type = column_types.get(col, "text")
-
-                        col_summary: Dict[str, Any] = {"type": col_type}
-
-                        if col_type == "numeric":
-                            numeric_vals = []
-                            for v in col_values:
-                                parsed = _parse_numeric(v)
-                                if v is not None and str(v).strip() != "":
-                                    numeric_vals.append(parsed)
-                            if numeric_vals:
-                                numeric_vals_sorted = sorted(numeric_vals)
-                                col_summary["min"] = round(min(numeric_vals), 2)
-                                col_summary["max"] = round(max(numeric_vals), 2)
-                                col_summary["sum"] = round(sum(numeric_vals), 2)
-                                col_summary["mean"] = round(
-                                    sum(numeric_vals) / len(numeric_vals), 2
-                                )
-                                mid = len(numeric_vals_sorted) // 2
-                                if (
-                                    len(numeric_vals_sorted) % 2 == 0
-                                    and len(numeric_vals_sorted) > 1
-                                ):
-                                    col_summary["median"] = round(
-                                        (
-                                            numeric_vals_sorted[mid - 1]
-                                            + numeric_vals_sorted[mid]
-                                        )
-                                        / 2,
-                                        2,
-                                    )
-                                else:
-                                    col_summary["median"] = round(
-                                        numeric_vals_sorted[mid], 2
-                                    )
-                                col_summary["count"] = len(numeric_vals)
-                        else:
-                            # Text or date column
-                            non_empty = [
-                                str(v).strip()
-                                for v in col_values
-                                if v is not None and str(v).strip()
-                            ]
-                            col_summary["unique_values"] = len(set(non_empty))
-                            counter = Counter(non_empty)
-                            col_summary["top_values"] = [
-                                {"value": val, "count": cnt}
-                                for val, cnt in counter.most_common(10)
-                            ]
-                            col_summary["total_non_empty"] = len(non_empty)
-
-                        summary[col] = col_summary
-
-                    result["summary"] = summary
-                    groupable = [
-                        col
-                        for col, info in summary.items()
-                        if info["type"] != "numeric"
-                        and 1 < info.get("unique_values", 0) <= 20
-                    ]
-                    has_numeric = any(
-                        info["type"] == "numeric" for info in summary.values()
-                    )
-                    if groupable and has_numeric and not group_by:
-                        # Models read the overall sum as the answer to "which X has the most".
-                        result["per_group_totals"] = (
-                            "Not computed in this summary. Call analyze_data_file "
-                            f"again with group_by set to one of {groupable} to sum "
-                            "every numeric column per value."
-                        )
-
-                    # Sample rows (first 5)
-                    result["sample_rows"] = rows[:5]
-
-                # --- Spending analysis ---
-                if analysis_type in ("spending", "full"):
-                    spending = {}
-
-                    # Auto-detect amount columns
-                    amount_keywords = {
-                        "amount",
-                        "debit",
-                        "credit",
-                        "total",
-                        "balance",
-                        "price",
-                        "cost",
-                        "payment",
-                        "charge",
-                        "withdrawal",
-                        "deposit",
-                        "net",
-                        "gross",
-                        "fee",
-                    }
-                    date_keywords = {
-                        "date",
-                        "time",
-                        "posted",
-                        "transaction",
-                        "effective",
-                        "settlement",
-                        "booking",
-                    }
-                    desc_keywords = {
-                        "description",
-                        "desc",
-                        "memo",
-                        "merchant",
-                        "payee",
-                        "category",
-                        "name",
-                        "vendor",
-                        "details",
-                        "narrative",
-                        "reference",
-                        "particulars",
-                    }
-
-                    def _find_columns(keywords: set) -> List[str]:
-                        found = []
-                        for col in all_columns:
-                            col_lower = col.lower()
-                            for kw in keywords:
-                                if kw in col_lower:
-                                    found.append(col)
-                                    break
-                        return found
-
-                    amount_cols = _find_columns(amount_keywords)
-                    date_cols = _find_columns(date_keywords)
-                    desc_cols = _find_columns(desc_keywords)
-
-                    # Also consider numeric columns as potential amount columns
-                    if not amount_cols:
-                        amount_cols = [
-                            col
-                            for col in all_columns
-                            if column_types.get(col) == "numeric"
-                        ]
-
-                    spending["detected_amount_columns"] = amount_cols
-                    spending["detected_date_columns"] = date_cols
-                    spending["detected_description_columns"] = desc_cols
-
-                    if amount_cols:
-                        # Use the first amount column for primary analysis
-                        primary_amount_col = amount_cols[0]
-                        amounts = []
-                        for row in rows:
-                            val = row.get(primary_amount_col)
-                            if val is not None and str(val).strip():
-                                amounts.append(_parse_numeric(val))
-
-                        debits = [a for a in amounts if a < 0]
-                        credits = [a for a in amounts if a > 0]
-
-                        spending["primary_amount_column"] = primary_amount_col
-                        spending["total_transactions"] = len(amounts)
-                        spending["total_spending"] = (
-                            round(abs(sum(debits)), 2) if debits else 0
-                        )
-                        spending["total_income"] = (
-                            round(sum(credits), 2) if credits else 0
-                        )
-                        spending["net"] = round(sum(amounts), 2)
-                        spending["avg_transaction"] = (
-                            round(sum(amounts) / len(amounts), 2) if amounts else 0
-                        )
-                        spending["largest_expense"] = (
-                            round(min(debits), 2) if debits else 0
-                        )
-                        spending["largest_income"] = (
-                            round(max(credits), 2) if credits else 0
-                        )
-
-                        # Check for separate debit/credit columns
-                        debit_cols = [
-                            c
-                            for c in amount_cols
-                            if "debit" in c.lower()
-                            or "withdrawal" in c.lower()
-                            or "charge" in c.lower()
-                        ]
-                        credit_cols = [
-                            c
-                            for c in amount_cols
-                            if "credit" in c.lower() or "deposit" in c.lower()
-                        ]
-
-                        if debit_cols and credit_cols:
-                            debit_col = debit_cols[0]
-                            credit_col = credit_cols[0]
-                            total_debits = 0.0
-                            total_credits = 0.0
-                            for row in rows:
-                                dv = row.get(debit_col)
-                                cv = row.get(credit_col)
-                                if dv is not None and str(dv).strip():
-                                    total_debits += abs(_parse_numeric(dv))
-                                if cv is not None and str(cv).strip():
-                                    total_credits += abs(_parse_numeric(cv))
-                            spending["separate_columns_detected"] = True
-                            spending["debit_column"] = debit_col
-                            spending["credit_column"] = credit_col
-                            spending["total_debits"] = round(total_debits, 2)
-                            spending["total_credits"] = round(total_credits, 2)
-
-                        # Group by category/merchant
-                        if desc_cols:
-                            primary_desc_col = desc_cols[0]
-                            category_spending: Dict[str, float] = {}
-                            for row in rows:
-                                desc = str(row.get(primary_desc_col, "")).strip()
-                                if not desc:
-                                    desc = "Unknown"
-                                amount_val = _parse_numeric(row.get(primary_amount_col))
-                                if amount_val < 0:
-                                    # Accumulate spending (as positive values)
-                                    category_spending[desc] = category_spending.get(
-                                        desc, 0
-                                    ) + abs(amount_val)
-
-                            # Sort by total spending, top 20
-                            sorted_categories = sorted(
-                                category_spending.items(),
-                                key=lambda x: x[1],
-                                reverse=True,
-                            )[:20]
-                            spending["spending_by_category"] = [
-                                {"category": cat, "total": round(total, 2)}
-                                for cat, total in sorted_categories
-                            ]
-                            spending["description_column"] = primary_desc_col
-
-                        # Monthly breakdown if dates detected
-                        if date_cols:
-                            primary_date_col = date_cols[0]
-                            monthly_totals: Dict[str, float] = {}
-                            monthly_spending: Dict[str, float] = {}
-                            monthly_income: Dict[str, float] = {}
-                            quarterly_totals: Dict[str, float] = {}
-                            quarterly_spending: Dict[str, float] = {}
-                            quarterly_income: Dict[str, float] = {}
-                            unplaced = 0
-
-                            for row in rows:
-                                date_val = row.get(primary_date_col)
-                                amount_val = _parse_numeric(row.get(primary_amount_col))
-                                period = (
-                                    None
-                                    if date_val is None or str(date_val).strip() == ""
-                                    else _cell_period(date_val)
-                                )
-                                if period is None:
-                                    unplaced += 1
-                                    continue
-                                kind, key, _day = period
-                                if kind == "quarter":
-                                    totals, spent, income = (
-                                        quarterly_totals,
-                                        quarterly_spending,
-                                        quarterly_income,
-                                    )
-                                else:
-                                    totals, spent, income = (
-                                        monthly_totals,
-                                        monthly_spending,
-                                        monthly_income,
-                                    )
-                                totals[key] = totals.get(key, 0) + amount_val
-                                if amount_val < 0:
-                                    spent[key] = spent.get(key, 0) + abs(amount_val)
-                                else:
-                                    income[key] = income.get(key, 0) + amount_val
-
-                            for name, label, totals, spent, income in (
-                                (
-                                    "monthly_breakdown",
-                                    "month",
-                                    monthly_totals,
-                                    monthly_spending,
-                                    monthly_income,
-                                ),
-                                (
-                                    "quarterly_breakdown",
-                                    "quarter",
-                                    quarterly_totals,
-                                    quarterly_spending,
-                                    quarterly_income,
-                                ),
-                            ):
-                                if not totals:
-                                    continue
-                                spending[name] = [
-                                    {
-                                        label: k,
-                                        "net": round(totals.get(k, 0), 2),
-                                        "spending": round(spent.get(k, 0), 2),
-                                        "income": round(income.get(k, 0), 2),
-                                    }
-                                    for k in sorted(totals)
-                                ]
-                                spending["date_column"] = primary_date_col
-                            if unplaced:
-                                spending["date_rows_unplaced"] = unplaced
-                    else:
-                        spending["message"] = (
-                            "Could not auto-detect amount columns. "
-                            "Try specifying columns manually with the 'columns' parameter."
-                        )
-
-                    result["spending_analysis"] = spending
-
-                # --- Trends analysis ---
-                if analysis_type in ("trends", "full"):
-                    trends: Dict[str, Any] = {}
-
-                    # Find date and amount columns
-                    date_keywords_t = {
-                        "date",
-                        "time",
-                        "posted",
-                        "transaction",
-                        "effective",
-                    }
-                    amount_keywords_t = {
-                        "amount",
-                        "debit",
-                        "credit",
-                        "total",
-                        "price",
-                        "cost",
-                        "payment",
-                    }
-
-                    def _find_cols(keywords: set) -> List[str]:
-                        found = []
-                        for col in all_columns:
-                            cl = col.lower()
-                            for kw in keywords:
-                                if kw in cl:
-                                    found.append(col)
-                                    break
-                        return found
-
-                    trend_date_cols = _find_cols(date_keywords_t)
-                    trend_amount_cols = _find_cols(amount_keywords_t)
-
-                    if not trend_amount_cols:
-                        trend_amount_cols = [
-                            col
-                            for col in all_columns
-                            if column_types.get(col) == "numeric"
-                        ]
-
-                    if trend_date_cols and trend_amount_cols:
-                        date_col = trend_date_cols[0]
-                        amount_col = trend_amount_cols[0]
-
-                        monthly_data: Dict[str, List[float]] = {}
-                        weekly_data: Dict[str, List[float]] = {}
-                        quarterly_data: Dict[str, List[float]] = {}
-                        trend_unplaced = 0
-
-                        for row in rows:
-                            date_val = row.get(date_col)
-                            amount_val = _parse_numeric(row.get(amount_col))
-                            period = (
-                                None
-                                if date_val is None or str(date_val).strip() == ""
-                                else _cell_period(date_val)
-                            )
-                            if period is None:
-                                trend_unplaced += 1
-                                continue
-                            kind, key, day = period
-                            if kind == "quarter":
-                                quarterly_data.setdefault(key, []).append(amount_val)
-                                continue
-                            monthly_data.setdefault(key, []).append(amount_val)
-                            if day is not None:
-                                weekly_data.setdefault(
-                                    day.strftime("%Y-W%W"), []
-                                ).append(amount_val)
-
-                        if monthly_data:
-                            monthly_summary = []
-                            for month in sorted(monthly_data.keys()):
-                                vals = monthly_data[month]
-                                monthly_summary.append(
-                                    {
-                                        "period": month,
-                                        "total": round(sum(vals), 2),
-                                        "count": len(vals),
-                                        "average": (
-                                            round(sum(vals) / len(vals), 2)
-                                            if vals
-                                            else 0
-                                        ),
-                                    }
-                                )
-                            trends["monthly"] = monthly_summary
-
-                            # Identify highest/lowest periods
-                            if len(monthly_summary) > 1:
-                                by_total = sorted(
-                                    monthly_summary, key=lambda x: x["total"]
-                                )
-                                trends["lowest_period"] = by_total[0]
-                                trends["highest_period"] = by_total[-1]
-
-                        if weekly_data:
-                            weekly_summary = []
-                            for week in sorted(weekly_data.keys()):
-                                vals = weekly_data[week]
-                                weekly_summary.append(
-                                    {
-                                        "period": week,
-                                        "total": round(sum(vals), 2),
-                                        "count": len(vals),
-                                    }
-                                )
-                            # Limit weekly to most recent 20 weeks
-                            trends["weekly"] = weekly_summary[-20:]
-
-                        if quarterly_data:
-                            trends["quarterly"] = [
-                                {
-                                    "period": quarter,
-                                    "total": round(sum(vals), 2),
-                                    "count": len(vals),
-                                    "average": round(sum(vals) / len(vals), 2),
-                                }
-                                for quarter, vals in sorted(quarterly_data.items())
-                            ]
-                        if trend_unplaced:
-                            trends["date_rows_unplaced"] = trend_unplaced
-
-                        trends["date_column"] = date_col
-                        trends["amount_column"] = amount_col
-                    else:
-                        trends["message"] = (
-                            "Could not detect both date and amount columns for trend analysis. "
-                            f"Date columns found: {trend_date_cols}, "
-                            f"Amount columns found: {trend_amount_cols}"
-                        )
-
-                    result["trends_analysis"] = trends
-
-                # --- GROUP BY aggregation ---
-                if group_by:
-                    group_by = _match_column(group_by, all_columns) or group_by
-                    if group_by not in all_columns:
-                        result["group_by_error"] = (
-                            f"Column '{group_by}' not found. Available: {', '.join(all_columns)}"
-                        )
-                    else:
-                        # Determine which numeric columns to aggregate
-                        agg_columns = focus_columns if columns else all_columns
-                        numeric_agg_cols = [
-                            c
-                            for c in agg_columns
-                            if column_types.get(c) == "numeric" and c != group_by
-                        ]
-                        # Group and sum
-                        group_sums: Dict[str, Dict[str, float]] = {}
-                        group_counts: Dict[str, int] = {}
-                        for row in rows:
-                            key = str(row.get(group_by, "")).strip() or "(empty)"
-                            if key not in group_sums:
-                                group_sums[key] = {c: 0.0 for c in numeric_agg_cols}
-                                group_counts[key] = 0
-                            group_counts[key] += 1
-                            for c in numeric_agg_cols:
-                                raw = row.get(c)
-                                if raw is not None and str(raw).strip():
-                                    group_sums[key][c] += _parse_numeric(raw)
-                        # Sort by the most "revenue-like" numeric column first.
-                        # Try keywords in priority order so "revenue" beats "unit_price".
-                        _SORT_PRIORITY = (
-                            "revenue",
-                            "sales",
-                            "total",
-                            "amount",
-                            "gross",
-                            "net",
-                            "value",
-                        )
-                        sort_col = None
-                        for _kw in _SORT_PRIORITY:
-                            _match = next(
-                                (c for c in numeric_agg_cols if _kw in c.lower()), None
-                            )
-                            if _match:
-                                sort_col = _match
-                                break
-                        if sort_col is None:
-                            sort_col = numeric_agg_cols[0] if numeric_agg_cols else None
-                        sorted_groups = sorted(
-                            group_sums.items(),
-                            key=lambda kv: kv[1].get(sort_col, 0) if sort_col else 0,
-                            reverse=True,
-                        )
-                        group_by_result = []
-                        for grp_key, grp_sums in sorted_groups[:25]:
-                            entry: Dict[str, Any] = {
-                                group_by: grp_key,
-                                "row_count": group_counts[grp_key],
-                            }
-                            for c in numeric_agg_cols:
-                                entry[f"{c}_total"] = round(grp_sums[c], 2)
-                            group_by_result.append(entry)
-                        result["group_by"] = group_by
-                        result["group_by_sort_column"] = sort_col
-                        result["group_by_results"] = group_by_result
-                        if group_by_result:
-                            result["top_1"] = group_by_result[0]
-
-                # Limit output size for LLM context
-                # Truncate sample_rows if too many columns
-                if "sample_rows" in result and len(all_columns) > 20:
-                    for i, row in enumerate(result["sample_rows"]):
-                        truncated_row = {k: row[k] for k in list(row.keys())[:20]}
-                        truncated_row["_note"] = (
-                            f"Showing 20 of {len(all_columns)} columns"
-                        )
-                        result["sample_rows"][i] = truncated_row
-
-                return result
 
             except ImportError as e:
                 logger.error(f"Missing dependency for data analysis: {e}")
@@ -3680,3 +2443,884 @@ class FileSearchToolsMixin:
                     "has_errors": True,
                     "operation": "list_recent_files",
                 }
+
+
+def _read_tabular_file(
+    file_path: str, sheet: Optional[str] = None, snapshot: Optional[bytes] = None
+) -> tuple:
+    """
+    Read a tabular data file (CSV, TSV, or Excel) into a list of dicts.
+
+    Args:
+        file_path: The file to read.
+        sheet: For a workbook, the sheet to read (default: the active one).
+
+    Returns:
+        Tuple of (rows: List[Dict], columns: List[str], error: str or None,
+        sheets: workbook sheet names and the one read, or for CSV/TSV
+        an optional header_note when the first row may be data).
+    """
+    ext = Path(file_path).suffix.lower()
+    rows: List[Dict[str, Any]] = []
+    columns: List[str] = []
+    error = None
+    sheets = None
+
+    if ext in (".xlsx", ".xls"):
+        try:
+            from io import BytesIO
+
+            import openpyxl
+
+            wb = openpyxl.load_workbook(
+                BytesIO(snapshot) if snapshot is not None else file_path,
+                read_only=True,
+                data_only=True,
+                keep_links=False,
+            )
+            names = list(wb.sheetnames)
+            if sheet is None:
+                ws = wb.active
+            else:
+                wanted = sheet.strip().lower()
+                match = next((n for n in names if n.strip().lower() == wanted), None)
+                if match is None:
+                    wb.close()
+                    return (
+                        [],
+                        [],
+                        f"No sheet named {sheet!r}. Sheets: {', '.join(names)}",
+                        {"sheets": names},
+                    )
+                ws = wb[match]
+            sheets = {"sheet": ws.title, "sheets": names}
+            try:
+                values = ws.iter_rows(values_only=True)
+                ws_rows = list(
+                    _bounded_rows(values) if snapshot is not None else values
+                )
+            finally:
+                wb.close()
+            if not ws_rows:
+                return [], [], None, sheets
+            header = _header_row_index(ws_rows)
+            columns = [
+                str(c) if c is not None else f"Column_{i}"
+                for i, c in enumerate(ws_rows[header])
+            ]
+            for row_vals in ws_rows[header + 1 :]:
+                if all(v is None or not str(v).strip() for v in row_vals):
+                    continue
+                row_dict = {}
+                for i, val in enumerate(row_vals):
+                    col_name = columns[i] if i < len(columns) else f"Column_{i}"
+                    row_dict[col_name] = val
+                rows.append(row_dict)
+        except ImportError:
+            error = (
+                "Excel support requires openpyxl. "
+                f"{missing_package_hint('openpyxl')} "
+                "Alternatively, save the file as CSV and try again."
+            )
+        except Exception as e:
+            error = f"Error reading Excel file: {e}"
+    else:
+        # CSV or TSV
+        delimiter = "\t" if ext == ".tsv" else ","
+        try:
+            data = Path(file_path).read_bytes() if snapshot is None else snapshot
+            content = decode_text(data)[0]
+        except UnicodeDecodeError as exc:
+            error = (
+                f"Could not decode {file_path} as text "
+                f"(tried {TRIED_ENCODINGS}): {exc.reason}. "
+                "Re-save it as UTF-8 CSV and try again."
+            )
+            return [], [], error, None
+
+        try:
+            # Use csv.Sniffer to detect delimiter if possible
+            try:
+                sample = content[:4096]
+                dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
+                delimiter = dialect.delimiter
+            except csv.Error:
+                pass  # Use default delimiter
+
+            rows, columns, header_note = _read_delimited_rows(
+                content, delimiter, bounded=snapshot is not None
+            )
+            sheets = {"header_note": header_note} if header_note else None
+        except Exception as e:
+            error = f"Error parsing CSV/TSV file: {e}"
+
+    return rows, columns, error, sheets
+
+
+def _infer_column_type(values: list) -> str:
+    """Infer the data type of a column from its values."""
+    numeric_count = 0
+    date_count = 0
+    total = 0
+
+    for val in values:
+        if val is None or (isinstance(val, str) and val.strip() == ""):
+            continue
+        total += 1
+        # Check numeric
+        try:
+            cleaned = (
+                str(val)
+                .replace(",", "")
+                .replace("$", "")
+                .replace("£", "")
+                .replace("€", "")
+                .strip()
+            )
+            if cleaned.startswith("(") and cleaned.endswith(")"):
+                cleaned = cleaned[1:-1]  # Handle accounting negatives
+            float(cleaned)
+            numeric_count += 1
+            continue
+        except (ValueError, TypeError):
+            pass
+        # Check date-like
+        val_str = str(val).strip()
+        if any(sep in val_str for sep in ["/", "-"]) and len(val_str) >= 6:
+            date_count += 1
+
+    if total == 0:
+        return "empty"
+    if numeric_count / total > 0.7:
+        return "numeric"
+    if date_count / total > 0.7:
+        return "date"
+    return "text"
+
+
+def _read_number(val) -> Optional[float]:
+    """A cell as a float, or None when it holds no number ("N/A", "NaN", "").
+
+    Handles currency symbols and accounting format.
+    """
+    if val is None:
+        return None
+    cleaned = (
+        str(val)
+        .replace(",", "")
+        .replace("$", "")
+        .replace("£", "")
+        .replace("€", "")
+        .strip()
+    )
+    negative = False
+    if cleaned.startswith("(") and cleaned.endswith(")"):
+        cleaned = cleaned[1:-1]
+        negative = True
+    if cleaned.startswith("-"):
+        cleaned = cleaned[1:]
+        negative = True
+    try:
+        result = float(cleaned)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(result):
+        return None
+    return -result if negative else result
+
+
+def _parse_numeric(val) -> float:
+    """A cell's amount for a running total; one without a number adds nothing."""
+    return _read_number(val) or 0.0
+
+
+def analyze_tabular_file(
+    fp: Path,
+    analysis_type: str = "summary",
+    columns: Optional[str] = None,
+    group_by: Optional[str] = None,
+    date_range: Optional[str] = None,
+    sheet: Optional[str] = None,
+    *,
+    snapshot: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Analyze a caller-authorized file or its bytes without running an agent."""
+    # Read the file (use resolved fp path in case of fallback)
+    rows, all_columns, read_error, sheet_info = _read_tabular_file(
+        str(fp), sheet, snapshot
+    )
+    sheet_fields = {}
+    if sheet_info and "header_note" in sheet_info:
+        sheet_fields["header_note"] = sheet_info["header_note"]
+    if sheet_info and "sheet" in sheet_info:
+        read, names = sheet_info["sheet"], sheet_info["sheets"]
+        sheet_fields = {"sheet": read, "sheets": names}
+        others = [n for n in names if n != read]
+        if others:
+            sheet_fields["other_sheets_note"] = (
+                f"This covers sheet {read!r} only. The workbook also "
+                f"has {', '.join(repr(n) for n in others)}; pass "
+                "sheet=<name> to analyze one."
+            )
+
+    if read_error:
+        return {
+            "status": "error",
+            "error": read_error,
+            "has_errors": True,
+            "operation": "analyze_data_file",
+        }
+
+    if not rows:
+        return {
+            "status": "success",
+            "file": fp.name,
+            "row_count": 0,
+            "columns": all_columns,
+            **sheet_fields,
+            "message": "File is empty or contains only headers.",
+        }
+
+    # --- Date range filtering ---
+    if date_range:
+        parsed_range = parse_date_range(date_range)
+        if parsed_range is None:
+            return {
+                "status": "error",
+                "error": (
+                    f"Unsupported date_range: {date_range!r}. "
+                    f"Use a {DATE_RANGE_FORMATS}."
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+        start_ym, end_ym = parsed_range
+
+        # Find a date column
+        date_col_candidates = [
+            c
+            for c in all_columns
+            if any(
+                kw in c.lower()
+                for kw in (
+                    "date",
+                    "time",
+                    "posted",
+                    "period",
+                    "month",
+                    "year",
+                    "quarter",
+                )
+            )
+        ]
+        if not date_col_candidates:
+            return {
+                "status": "error",
+                "error": (
+                    f"date_range {date_range!r} given, but no date "
+                    "column was found (looked for a column name "
+                    "containing date/time/posted/period/month/year/"
+                    f"quarter). Available columns: {', '.join(all_columns)}"
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+        date_col_filter = date_col_candidates[0]
+
+        filtered = []
+        unreadable = []
+        dated = 0
+        for row in rows:
+            dv = row.get(date_col_filter)
+            if dv is None or str(dv).strip() == "":
+                continue
+            span = _cell_month_span(dv)
+            if span is None:
+                unreadable.append(str(dv))
+                continue
+            dated += 1
+            if start_ym <= span[0] and span[1] <= end_ym:
+                filtered.append(row)
+        if unreadable and not dated:
+            examples = ", ".join(repr(v) for v in unreadable[:3])
+            return {
+                "status": "error",
+                "error": (
+                    f"date_range {date_range!r} could not be applied: "
+                    f"no value in column '{date_col_filter}' reads as "
+                    f"a date (e.g. {examples}). Cells must hold a "
+                    "quarter ('2025-Q1', 'Q1 2025'), year, month "
+                    "('2025-03') or date. Call again without "
+                    "date_range, using group_by="
+                    f"'{date_col_filter}' to split the rows by it."
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+        rows = filtered
+        if not rows:
+            return {
+                "status": "success",
+                "file": fp.name,
+                "row_count": 0,
+                "date_filter_applied": date_range,
+                "date_filter_parsed": {"start": start_ym, "end": end_ym},
+                "date_column": date_col_filter,
+                **({"date_rows_unreadable": len(unreadable)} if unreadable else {}),
+                "message": (
+                    f"No rows in column '{date_col_filter}' fall "
+                    f"between {start_ym} and {end_ym} (inclusive), "
+                    f"parsed from date_range {date_range!r}."
+                ),
+            }
+
+    # Filter columns if specified
+    focus_columns = all_columns
+    if columns:
+        requested = [c.strip() for c in columns.split(",")]
+        focus_columns = [
+            m for m in (_match_column(c, all_columns) for c in requested) if m
+        ]
+        if not focus_columns:
+            return {
+                "status": "error",
+                "error": (
+                    f"None of the requested columns found. "
+                    f"Available columns: {', '.join(all_columns)}"
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+
+    result = {
+        "status": "success",
+        "file": fp.name,
+        "file_path": str(fp.resolve() if snapshot is None else fp),
+        **sheet_fields,
+        "row_count": len(rows),
+        "columns": all_columns,
+        "column_count": len(all_columns),
+    }
+    if date_range:
+        result["date_filter_applied"] = date_range
+        result["date_filter_parsed"] = {"start": start_ym, "end": end_ym}
+        result["date_column"] = date_col_filter
+        if unreadable:
+            result["date_rows_unreadable"] = len(unreadable)
+
+    # Infer column types
+    column_types = {}
+    for col in all_columns:
+        col_values = [row.get(col) for row in rows]
+        column_types[col] = _infer_column_type(col_values)
+    result["column_types"] = column_types
+
+    # --- Summary analysis ---
+    if analysis_type in ("summary", "full"):
+        summary = {}
+        for col in focus_columns:
+            col_values = [row.get(col) for row in rows]
+            col_type = column_types.get(col, "text")
+
+            col_summary: Dict[str, Any] = {"type": col_type}
+
+            if col_type == "numeric":
+                filled = [
+                    v for v in col_values if v is not None and str(v).strip() != ""
+                ]
+                numeric_vals = [n for n in map(_read_number, filled) if n is not None]
+                if len(numeric_vals) < len(filled):
+                    col_summary["cells_without_number"] = len(filled) - len(
+                        numeric_vals
+                    )
+                if numeric_vals:
+                    numeric_vals_sorted = sorted(numeric_vals)
+                    col_summary["min"] = round(min(numeric_vals), 2)
+                    col_summary["max"] = round(max(numeric_vals), 2)
+                    col_summary["sum"] = round(sum(numeric_vals), 2)
+                    col_summary["mean"] = round(
+                        sum(numeric_vals) / len(numeric_vals), 2
+                    )
+                    mid = len(numeric_vals_sorted) // 2
+                    if (
+                        len(numeric_vals_sorted) % 2 == 0
+                        and len(numeric_vals_sorted) > 1
+                    ):
+                        col_summary["median"] = round(
+                            (numeric_vals_sorted[mid - 1] + numeric_vals_sorted[mid])
+                            / 2,
+                            2,
+                        )
+                    else:
+                        col_summary["median"] = round(numeric_vals_sorted[mid], 2)
+                    col_summary["count"] = len(numeric_vals)
+            else:
+                # Text or date column
+                non_empty = [
+                    str(v).strip()
+                    for v in col_values
+                    if v is not None and str(v).strip()
+                ]
+                col_summary["unique_values"] = len(set(non_empty))
+                counter = Counter(non_empty)
+                col_summary["top_values"] = [
+                    {"value": val, "count": cnt} for val, cnt in counter.most_common(10)
+                ]
+                col_summary["total_non_empty"] = len(non_empty)
+
+            summary[col] = col_summary
+
+        result["summary"] = summary
+        groupable = [
+            col
+            for col, info in summary.items()
+            if info["type"] != "numeric" and 1 < info.get("unique_values", 0) <= 20
+        ]
+        has_numeric = any(info["type"] == "numeric" for info in summary.values())
+        if groupable and has_numeric and not group_by:
+            # Models read the overall sum as the answer to "which X has the most".
+            result["per_group_totals"] = (
+                "Not computed in this summary. Call analyze_data_file "
+                f"again with group_by set to one of {groupable} to sum "
+                "every numeric column per value."
+            )
+
+        # Sample rows (first 5)
+        result["sample_rows"] = rows[:5]
+
+    # --- Spending analysis ---
+    if analysis_type in ("spending", "full"):
+        spending = {}
+
+        # Auto-detect amount columns
+        amount_keywords = {
+            "amount",
+            "debit",
+            "credit",
+            "total",
+            "balance",
+            "price",
+            "cost",
+            "payment",
+            "charge",
+            "withdrawal",
+            "deposit",
+            "net",
+            "gross",
+            "fee",
+        }
+        date_keywords = {
+            "date",
+            "time",
+            "posted",
+            "transaction",
+            "effective",
+            "settlement",
+            "booking",
+        }
+        desc_keywords = {
+            "description",
+            "desc",
+            "memo",
+            "merchant",
+            "payee",
+            "category",
+            "name",
+            "vendor",
+            "details",
+            "narrative",
+            "reference",
+            "particulars",
+        }
+
+        def _find_columns(keywords: set) -> List[str]:
+            found = []
+            for col in all_columns:
+                col_lower = col.lower()
+                for kw in keywords:
+                    if kw in col_lower:
+                        found.append(col)
+                        break
+            return found
+
+        amount_cols = _find_columns(amount_keywords)
+        date_cols = _find_columns(date_keywords)
+        desc_cols = _find_columns(desc_keywords)
+
+        # Also consider numeric columns as potential amount columns
+        if not amount_cols:
+            amount_cols = [
+                col for col in all_columns if column_types.get(col) == "numeric"
+            ]
+
+        spending["detected_amount_columns"] = amount_cols
+        spending["detected_date_columns"] = date_cols
+        spending["detected_description_columns"] = desc_cols
+
+        if amount_cols:
+            # Use the first amount column for primary analysis
+            primary_amount_col = amount_cols[0]
+            amounts = []
+            for row in rows:
+                amount = _read_number(row.get(primary_amount_col))
+                if amount is not None:
+                    amounts.append(amount)
+
+            debits = [a for a in amounts if a < 0]
+            credits = [a for a in amounts if a > 0]
+
+            spending["primary_amount_column"] = primary_amount_col
+            spending["total_transactions"] = len(amounts)
+            spending["total_spending"] = round(abs(sum(debits)), 2) if debits else 0
+            spending["total_income"] = round(sum(credits), 2) if credits else 0
+            spending["net"] = round(sum(amounts), 2)
+            spending["avg_transaction"] = (
+                round(sum(amounts) / len(amounts), 2) if amounts else 0
+            )
+            spending["largest_expense"] = round(min(debits), 2) if debits else 0
+            spending["largest_income"] = round(max(credits), 2) if credits else 0
+
+            # Check for separate debit/credit columns
+            debit_cols = [
+                c
+                for c in amount_cols
+                if "debit" in c.lower()
+                or "withdrawal" in c.lower()
+                or "charge" in c.lower()
+            ]
+            credit_cols = [
+                c
+                for c in amount_cols
+                if "credit" in c.lower() or "deposit" in c.lower()
+            ]
+
+            if debit_cols and credit_cols:
+                debit_col = debit_cols[0]
+                credit_col = credit_cols[0]
+                total_debits = 0.0
+                total_credits = 0.0
+                for row in rows:
+                    dv = row.get(debit_col)
+                    cv = row.get(credit_col)
+                    if dv is not None and str(dv).strip():
+                        total_debits += abs(_parse_numeric(dv))
+                    if cv is not None and str(cv).strip():
+                        total_credits += abs(_parse_numeric(cv))
+                spending["separate_columns_detected"] = True
+                spending["debit_column"] = debit_col
+                spending["credit_column"] = credit_col
+                spending["total_debits"] = round(total_debits, 2)
+                spending["total_credits"] = round(total_credits, 2)
+
+            # Group by category/merchant
+            if desc_cols:
+                primary_desc_col = desc_cols[0]
+                category_spending: Dict[str, float] = {}
+                for row in rows:
+                    desc = str(row.get(primary_desc_col, "")).strip()
+                    if not desc:
+                        desc = "Unknown"
+                    amount_val = _parse_numeric(row.get(primary_amount_col))
+                    if amount_val < 0:
+                        # Accumulate spending (as positive values)
+                        category_spending[desc] = category_spending.get(desc, 0) + abs(
+                            amount_val
+                        )
+
+                # Sort by total spending, top 20
+                sorted_categories = sorted(
+                    category_spending.items(),
+                    key=lambda x: x[1],
+                    reverse=True,
+                )[:20]
+                spending["spending_by_category"] = [
+                    {"category": cat, "total": round(total, 2)}
+                    for cat, total in sorted_categories
+                ]
+                spending["description_column"] = primary_desc_col
+
+            # Monthly breakdown if dates detected
+            if date_cols:
+                primary_date_col = date_cols[0]
+                monthly_totals: Dict[str, float] = {}
+                monthly_spending: Dict[str, float] = {}
+                monthly_income: Dict[str, float] = {}
+                quarterly_totals: Dict[str, float] = {}
+                quarterly_spending: Dict[str, float] = {}
+                quarterly_income: Dict[str, float] = {}
+                unplaced = 0
+
+                for row in rows:
+                    date_val = row.get(primary_date_col)
+                    amount_val = _parse_numeric(row.get(primary_amount_col))
+                    period = (
+                        None
+                        if date_val is None or str(date_val).strip() == ""
+                        else _cell_period(date_val)
+                    )
+                    if period is None:
+                        unplaced += 1
+                        continue
+                    kind, key, _day = period
+                    if kind == "quarter":
+                        totals, spent, income = (
+                            quarterly_totals,
+                            quarterly_spending,
+                            quarterly_income,
+                        )
+                    else:
+                        totals, spent, income = (
+                            monthly_totals,
+                            monthly_spending,
+                            monthly_income,
+                        )
+                    totals[key] = totals.get(key, 0) + amount_val
+                    if amount_val < 0:
+                        spent[key] = spent.get(key, 0) + abs(amount_val)
+                    else:
+                        income[key] = income.get(key, 0) + amount_val
+
+                for name, label, totals, spent, income in (
+                    (
+                        "monthly_breakdown",
+                        "month",
+                        monthly_totals,
+                        monthly_spending,
+                        monthly_income,
+                    ),
+                    (
+                        "quarterly_breakdown",
+                        "quarter",
+                        quarterly_totals,
+                        quarterly_spending,
+                        quarterly_income,
+                    ),
+                ):
+                    if not totals:
+                        continue
+                    spending[name] = [
+                        {
+                            label: k,
+                            "net": round(totals.get(k, 0), 2),
+                            "spending": round(spent.get(k, 0), 2),
+                            "income": round(income.get(k, 0), 2),
+                        }
+                        for k in sorted(totals)
+                    ]
+                    spending["date_column"] = primary_date_col
+                if unplaced:
+                    spending["date_rows_unplaced"] = unplaced
+        else:
+            spending["message"] = (
+                "Could not auto-detect amount columns. "
+                "Try specifying columns manually with the 'columns' parameter."
+            )
+
+        result["spending_analysis"] = spending
+
+    # --- Trends analysis ---
+    if analysis_type in ("trends", "full"):
+        trends: Dict[str, Any] = {}
+
+        # Find date and amount columns
+        date_keywords_t = {
+            "date",
+            "time",
+            "posted",
+            "transaction",
+            "effective",
+        }
+        amount_keywords_t = {
+            "amount",
+            "debit",
+            "credit",
+            "total",
+            "price",
+            "cost",
+            "payment",
+        }
+
+        def _find_cols(keywords: set) -> List[str]:
+            found = []
+            for col in all_columns:
+                cl = col.lower()
+                for kw in keywords:
+                    if kw in cl:
+                        found.append(col)
+                        break
+            return found
+
+        trend_date_cols = _find_cols(date_keywords_t)
+        trend_amount_cols = _find_cols(amount_keywords_t)
+
+        if not trend_amount_cols:
+            trend_amount_cols = [
+                col for col in all_columns if column_types.get(col) == "numeric"
+            ]
+
+        if trend_date_cols and trend_amount_cols:
+            date_col = trend_date_cols[0]
+            amount_col = trend_amount_cols[0]
+
+            monthly_data: Dict[str, List[float]] = {}
+            weekly_data: Dict[str, List[float]] = {}
+            quarterly_data: Dict[str, List[float]] = {}
+            trend_unplaced = 0
+
+            for row in rows:
+                date_val = row.get(date_col)
+                amount_val = _read_number(row.get(amount_col))
+                period = (
+                    None
+                    if date_val is None or str(date_val).strip() == ""
+                    else _cell_period(date_val)
+                )
+                if period is None:
+                    trend_unplaced += 1
+                    continue
+                if amount_val is None:
+                    continue
+                kind, key, day = period
+                if kind == "quarter":
+                    quarterly_data.setdefault(key, []).append(amount_val)
+                    continue
+                monthly_data.setdefault(key, []).append(amount_val)
+                if day is not None:
+                    weekly_data.setdefault(day.strftime("%Y-W%W"), []).append(
+                        amount_val
+                    )
+
+            if monthly_data:
+                monthly_summary = []
+                for month in sorted(monthly_data.keys()):
+                    vals = monthly_data[month]
+                    monthly_summary.append(
+                        {
+                            "period": month,
+                            "total": round(sum(vals), 2),
+                            "count": len(vals),
+                            "average": (round(sum(vals) / len(vals), 2) if vals else 0),
+                        }
+                    )
+                trends["monthly"] = monthly_summary
+
+                # Identify highest/lowest periods
+                if len(monthly_summary) > 1:
+                    by_total = sorted(monthly_summary, key=lambda x: x["total"])
+                    trends["lowest_period"] = by_total[0]
+                    trends["highest_period"] = by_total[-1]
+
+            if weekly_data:
+                weekly_summary = []
+                for week in sorted(weekly_data.keys()):
+                    vals = weekly_data[week]
+                    weekly_summary.append(
+                        {
+                            "period": week,
+                            "total": round(sum(vals), 2),
+                            "count": len(vals),
+                        }
+                    )
+                # Limit weekly to most recent 20 weeks
+                trends["weekly"] = weekly_summary[-20:]
+
+            if quarterly_data:
+                trends["quarterly"] = [
+                    {
+                        "period": quarter,
+                        "total": round(sum(vals), 2),
+                        "count": len(vals),
+                        "average": round(sum(vals) / len(vals), 2),
+                    }
+                    for quarter, vals in sorted(quarterly_data.items())
+                ]
+            if trend_unplaced:
+                trends["date_rows_unplaced"] = trend_unplaced
+
+            trends["date_column"] = date_col
+            trends["amount_column"] = amount_col
+        else:
+            trends["message"] = (
+                "Could not detect both date and amount columns for trend analysis. "
+                f"Date columns found: {trend_date_cols}, "
+                f"Amount columns found: {trend_amount_cols}"
+            )
+
+        result["trends_analysis"] = trends
+
+    # --- GROUP BY aggregation ---
+    if group_by:
+        group_by = _match_column(group_by, all_columns) or group_by
+        if group_by not in all_columns:
+            result["group_by_error"] = (
+                f"Column '{group_by}' not found. Available: {', '.join(all_columns)}"
+            )
+        else:
+            # Determine which numeric columns to aggregate
+            agg_columns = focus_columns if columns else all_columns
+            numeric_agg_cols = [
+                c
+                for c in agg_columns
+                if column_types.get(c) == "numeric" and c != group_by
+            ]
+            # Group and sum
+            group_sums: Dict[str, Dict[str, float]] = {}
+            group_counts: Dict[str, int] = {}
+            for row in rows:
+                key = str(row.get(group_by, "")).strip() or "(empty)"
+                if key not in group_sums:
+                    group_sums[key] = {c: 0.0 for c in numeric_agg_cols}
+                    group_counts[key] = 0
+                group_counts[key] += 1
+                for c in numeric_agg_cols:
+                    raw = row.get(c)
+                    if raw is not None and str(raw).strip():
+                        group_sums[key][c] += _parse_numeric(raw)
+            # Sort by the most "revenue-like" numeric column first.
+            # Try keywords in priority order so "revenue" beats "unit_price".
+            _SORT_PRIORITY = (
+                "revenue",
+                "sales",
+                "total",
+                "amount",
+                "gross",
+                "net",
+                "value",
+            )
+            sort_col = None
+            for _kw in _SORT_PRIORITY:
+                _match = next((c for c in numeric_agg_cols if _kw in c.lower()), None)
+                if _match:
+                    sort_col = _match
+                    break
+            if sort_col is None:
+                sort_col = numeric_agg_cols[0] if numeric_agg_cols else None
+            sorted_groups = sorted(
+                group_sums.items(),
+                key=lambda kv: kv[1].get(sort_col, 0) if sort_col else 0,
+                reverse=True,
+            )
+            group_by_result = []
+            for grp_key, grp_sums in sorted_groups[:25]:
+                entry: Dict[str, Any] = {
+                    group_by: grp_key,
+                    "row_count": group_counts[grp_key],
+                }
+                for c in numeric_agg_cols:
+                    entry[f"{c}_total"] = round(grp_sums[c], 2)
+                group_by_result.append(entry)
+            result["group_by"] = group_by
+            result["group_by_sort_column"] = sort_col
+            result["group_by_results"] = group_by_result
+            if group_by_result:
+                result["top_1"] = group_by_result[0]
+
+    # Limit output size for LLM context
+    # Truncate sample_rows if too many columns
+    if "sample_rows" in result and len(all_columns) > 20:
+        for i, row in enumerate(result["sample_rows"]):
+            truncated_row = {k: row[k] for k in list(row.keys())[:20]}
+            truncated_row["_note"] = f"Showing 20 of {len(all_columns)} columns"
+            result["sample_rows"][i] = truncated_row
+
+    return result

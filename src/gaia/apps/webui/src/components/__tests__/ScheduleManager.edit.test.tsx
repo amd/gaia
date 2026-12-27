@@ -58,6 +58,9 @@ describe('Editing a schedule', () => {
         expect(screen.getByLabelText('When to run')).toHaveValue('daily at 8am');
         expect(screen.getByLabelText('Name')).toHaveValue('Morning brief');
         expect(screen.getByLabelText('Name')).toHaveAttribute('readonly');
+        const nameHint = screen.getByText(/name stays as it is, so this task keeps its chat and past runs/);
+        expect(screen.getByLabelText('Name')).toHaveAccessibleName('Name');
+        expect(screen.getByLabelText('Name').getAttribute('aria-describedby')).toContain(nameHint.id);
         expect(screen.getByLabelText('What GAIA does')).toHaveValue('Summarize my inbox');
 
         fireEvent.click(screen.getByRole('button', { name: 'Weekdays at 9' }));
@@ -90,6 +93,7 @@ describe('Editing a schedule', () => {
 
         expect(screen.getByLabelText('Name')).toHaveValue('');
         expect(screen.getByLabelText('Name')).not.toHaveAttribute('readonly');
+        expect(screen.queryByText(/name stays as it is/)).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Create schedule' })).toBeInTheDocument();
     });
 });

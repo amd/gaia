@@ -15,7 +15,8 @@ import email.policy
 import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -27,7 +28,7 @@ from gaia.agents.base.model_features import COMPACT, FULL, withheld_tools
 from gaia.agents.base.offline import ONLINE_SERVICE_TOOLS
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools._email import fixture
+from gaia.agents.tools._email import fixture, outgoing
 from gaia.agents.tools._email.gmail import GMAIL_API_BASE, GmailWriteBackend
 from gaia.agents.tools._email.graph import GRAPH_API_BASE, OutlookWriteBackend
 from gaia.agents.tools._email.outgoing import (
@@ -929,6 +930,21 @@ def test_graph_forward_turns_html_into_the_text_shown(outlook, agent_for):
     assert console.shown[0][1][EXACT_TEXT_ARG].endswith(content)
 
 
+@pytest.mark.parametrize(
+    "html, expected",
+    [
+        ("<div>Hi</div>Bye", "Hi\nBye"),
+        ("<div>Hi</div> <b>Bye</b>", "Hi\nBye"),
+        ("<tr><td>Total</td><td>$<b>5</b></td></tr>", "Total $5"),
+        ("<div>One</div><div>Two</div>", "One\nTwo"),
+        ("<p>One</p>\n<p>Two</p>", "One\n\nTwo"),
+    ],
+)
+def test_forwarded_html_keeps_blocks_and_cells_apart(html, expected):
+    source = SimpleNamespace(body=html, body_type="html")
+    assert outgoing._plain_text(source) == expected
+
+
 def test_graph_refuses_to_discard_a_message_that_is_not_a_draft(outlook, agent_for):
     graph = _Graph(is_draft=False)
     console = _Asked()
@@ -1664,12 +1680,15 @@ def test_a_retry_after_a_no_is_not_asked_and_an_edit_asks_with_its_own_text(
 def test_a_yes_to_a_reroute_question_still_shows_the_exact_email(
     mailbox, agent_for, monkeypatch
 ):
-    """Lifting an earlier no is not approval of a message nobody has seen."""
+    """Lifting an earlier no is not approval of a message nobody has seen.
+
+    A send that repeats a declined effect goes on to its own card, which
+    carries the whole message; nothing else approves it.
+    """
     gmail = _Gmail()
     console = _Asked(answer=False)
     agent = agent_for(console, gmail)
-    agent._denied_effects = MagicMock()
-    monkeypatch.setattr(agent, "_check_denied_effects", lambda *_: (None, True))
+    monkeypatch.setattr(agent, "_check_denied_effects", lambda *_: None)
     result = agent._execute_tool("send_now", SEND_NOW)
     assert result["status"] == "denied"
     assert console.shown[0][1][EXACT_TEXT_ARG].startswith(FROM)

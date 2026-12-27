@@ -1,0 +1,20 @@
+{
+  "name": "gaia-embed",
+  "version": "0.1.0",
+  "description": "Add a local AI agent to your own app with AMD GAIA: whether it fits, which way in to use (gaiacpp's OpenAI-compatible server, MCP, headless runs, the C++ or Python SDK), the commands, and the limits",
+  "author": {
+    "name": "AMD"
+  },
+  "homepage": "https://amd-gaia.ai",
+  "repository": "https://github.com/amd/gaia",
+  "license": "MIT",
+  "keywords": [
+    "local-ai-agent",
+    "agent-framework",
+    "embed",
+    "amd",
+    "ryzen-ai",
+    "local-llm",
+    "gaiacpp"
+  ]
+}

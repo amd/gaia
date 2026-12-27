@@ -28,7 +28,7 @@
 
 .render-unsupported__message {
     margin: 0 0 6px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-unsupported__details summary {
@@ -70,7 +70,7 @@
 }
 
 .render-table-card__title {
-    font-weight: 500;
+    font-weight: var(--fw-title);
     margin-bottom: 6px;
 }
 
@@ -93,7 +93,7 @@
 }
 
 .render-table th {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 
@@ -108,7 +108,7 @@
 }
 
 .render-kv__title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin-bottom: 6px;
 }
 
@@ -146,7 +146,7 @@
 }
 
 .render-list__title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin-bottom: 6px;
 }
 
@@ -227,7 +227,7 @@
 }
 
 .render-diff__title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin-bottom: 6px;
     font-size: 13px;
 }
@@ -261,7 +261,7 @@
 }
 
 .render-diff__badge {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-size: 11px;
     color: var(--text-secondary);
     border: 1px solid var(--border-light);
@@ -301,13 +301,13 @@
     border-radius: 4px;
     padding: 2px 8px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
 
 .render-confirmation__label {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-size: 14px;
 }
 
@@ -381,7 +381,7 @@
     border-radius: 4px;
     padding: 2px 8px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
@@ -392,7 +392,7 @@
     border-radius: 4px;
     padding: 2px 8px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
@@ -496,7 +496,7 @@
 .render-needs-input__answered-note {
     margin: 0;
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .render-needs-input__hint {
@@ -583,7 +583,7 @@
     border: 1px solid var(--action-fill);
     border-radius: 6px;
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     cursor: pointer;
     transition: background-color var(--duration-fast) var(--ease);
 }
@@ -740,7 +740,7 @@
     border: 1px solid var(--border-light);
     border-radius: 6px;
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-align: start;
     cursor: pointer;
     transition: background-color var(--duration-fast) var(--ease);

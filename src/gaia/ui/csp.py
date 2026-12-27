@@ -8,12 +8,21 @@ from. Anything else a page tries to run or connect to is refused, so markup or
 a script that reaches the page some other way cannot load code from, or send
 data to, another site.
 
-``img-src`` stays open to http(s) because chat answers may embed remote images.
+Images load only from this server, ``data:`` and ``blob:``. A remote image in
+a chat answer is shown as a link, so a reply cannot send data to another site
+just by being displayed. The desktop build reads the same ``csp.json`` to set
+its ``<meta>`` tag (``src/gaia/apps/webui/src/csp/desktopCsp.ts``).
 """
 
 import base64
 import hashlib
+import json
 import re
+from pathlib import Path
+
+_DIRECTIVES = json.loads(
+    Path(__file__).with_name("csp.json").read_text(encoding="utf-8")
+)
 
 # Inline scripts only: a ``<script>`` with a ``src`` is covered by 'self'.
 _INLINE_SCRIPT = re.compile(
@@ -32,22 +41,8 @@ def _script_hashes(html: str) -> list:
 
 def content_security_policy(html: str) -> str:
     """The policy for *html*, allowing only the inline scripts it contains."""
-    scripts = " ".join(["'self'", *_script_hashes(html)])
-    return "; ".join(
-        [
-            "default-src 'self'",
-            f"script-src {scripts}",
-            # React sets inline style attributes, so styles cannot be hashed.
-            "style-src 'self' 'unsafe-inline'",
-            "img-src 'self' data: blob: http: https:",
-            "font-src 'self' data:",
-            "connect-src 'self'",
-            "media-src 'self' data: blob:",
-            "worker-src 'self'",
-            "manifest-src 'self'",
-            "object-src 'none'",
-            "base-uri 'self'",
-            "form-action 'self'",
-            "frame-ancestors 'none'",
-        ]
-    )
+    directives = {
+        **_DIRECTIVES,
+        "script-src": [*_DIRECTIVES["script-src"], *_script_hashes(html)],
+    }
+    return "; ".join(" ".join([name, *sources]) for name, sources in directives.items())

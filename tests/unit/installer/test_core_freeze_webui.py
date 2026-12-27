@@ -52,6 +52,12 @@ def test_freeze_bundles_the_webui_build_where_the_server_looks():
     )
 
 
+def test_freeze_bundles_the_page_policy_beside_the_server():
+    policy = SERVER.with_name("csp.json")
+    assert policy.is_file()
+    assert (policy, "gaia/ui") in freeze.PACKAGE_DATA
+
+
 def test_freeze_refuses_without_a_webui_build(tmp_path, monkeypatch):
     monkeypatch.setattr(freeze, "WEBUI_DIST", tmp_path / "dist")
     # Only the UI build is missing; the test env need not hold every bundled module.
@@ -69,7 +75,7 @@ def test_freeze_accepts_a_webui_build(tmp_path, monkeypatch):
     dist.mkdir()
     (dist / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
     monkeypatch.setattr(freeze, "WEBUI_DIST", dist)
-    # Skip the module checks: the test env need not hold fastapi/faiss/etc.
+    # Skip the module checks: the test env need not hold fastapi/pypdf/etc.
     monkeypatch.setattr(freeze, "COLLECT_SUBMODULES", [])
     monkeypatch.setattr(freeze, "COLLECT_ALL", [])
     monkeypatch.setattr(

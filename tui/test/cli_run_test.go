@@ -123,6 +123,7 @@ func oneShotEnv(t *testing.T, binDir string) []string {
 	return append(os.Environ(),
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"LEMONADE_BASE_URL="+stubLemonade(t),
+		"GAIA_HOME=",
 		"HOME="+t.TempDir(),
 		"USERPROFILE="+t.TempDir(),
 	)
@@ -195,7 +196,7 @@ func TestRunQueryIsAGenuineOneShot(t *testing.T) {
 // A tool's own error carries the remedy its author wrote — for a mailbox it
 // is a `gaia connectors connect …` line explicitly marked "no Agent UI
 // required". Relayed through the model it came back as "use Settings →
-// Connections in the Agent UI", a GUI a terminal user cannot reach. It has to
+// Connectors in the Agent UI", a GUI a terminal user cannot reach. It has to
 // reach stderr verbatim, straight off the wire.
 func TestFailedToolRemedyReachesStderrVerbatim(t *testing.T) {
 	gaiaBin, binDir := buildBinaries(t)

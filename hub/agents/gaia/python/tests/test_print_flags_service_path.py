@@ -1,20 +1,15 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""``gaia -p`` on an installed GAIA: its flags reach the agent's service (#8495).
+"""Test the historical one-shot service contract via the daemon relay.
 
-There the agent is its own program, so ``gaia -p`` relays the turn through
-GAIA's background service. These run ``gaia -p`` end to end against the real
-sidecar app, the HTTP hop stubbed into a test client, and check what each flag
-did to the run. The outgoing request is checked against the sidecar's own
-request model, so a field the agent would refuse can't pass here.
+The print CLI now launches gaiacpp directly. These checks exercise the
+independent HTTP client against the checkout-only reference sidecar.
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,11 +17,10 @@ pytest.importorskip("gaiapy")
 
 import requests  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
 
-from gaia import print_mode  # noqa: E402
 from gaia.agents.base.agent import Agent  # noqa: E402
 from gaia.daemon import agent_query  # noqa: E402
 
@@ -145,13 +139,6 @@ def service(monkeypatch):
         "ensure_agent",
         lambda _agent_id: SimpleNamespace(base_url=_BASE_URL, token="daemon"),
     )
-    # The installed layout: the agent package is not importable in this process.
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
-    monkeypatch.setattr(
-        print_mode, "_route", lambda text, model, *a, **k: (model, None, None)
-    )
-    monkeypatch.setattr(print_mode, "_model_on_disk", lambda model, *a, **k: model)
-    monkeypatch.setattr("gaia.logger.configure", lambda *a, **k: MagicMock())
     try:
         yield state
     finally:
@@ -160,14 +147,19 @@ def service(monkeypatch):
         caller_auth.reset()
 
 
-def _run(capsys, **flags):
-    code = print_mode.run("write a greeting", model="m", output_format="json", **flags)
-    return code, json.loads(capsys.readouterr().out)
+def _run(**flags):
+    return agent_query.run_query(
+        "gaia",
+        "write a greeting",
+        model="m",
+        surface="cli",
+        can_answer_questions=False,
+        **flags,
+    )
 
 
-def test_every_request_gaia_p_sends_is_one_the_agent_accepts(service, capsys):
+def test_every_request_the_relay_sends_is_one_the_agent_accepts(service):
     _run(
-        capsys,
         time_limit=1,
         disallowed_tools=("run_shell_command",),
         no_web=True,
@@ -182,29 +174,29 @@ def test_every_request_gaia_p_sends_is_one_the_agent_accepts(service, capsys):
         assert getattr(request, field), field
 
 
-def test_unset_flags_are_left_out_of_the_request(service, capsys):
-    _run(capsys)
+def test_unset_flags_are_left_out_of_the_request(service):
+    _run()
     [payload] = service.sent
     assert not set(payload) & server_mod.RUN_SCOPED_FIELDS
 
 
-def test_without_a_flag_the_gated_write_stops_and_names_the_flag(service, capsys):
-    code, record = _run(capsys)
-    assert code == 1
+def test_without_a_flag_the_gated_write_stops_and_names_the_flag(service):
+    record = _run()
+    assert record.exit_code == 1
     assert service.agents[-1].approved is False
-    assert "--dangerously-skip-permissions" in record["error"]
-    assert "surface that supports confirmation" not in record["error"]
+    assert "--dangerously-skip-permissions" in record.final_answer
+    assert "surface that supports confirmation" not in record.final_answer
 
 
 @pytest.mark.parametrize("flag", ["skip_permissions", "full_access"])
-def test_a_permission_flag_lets_the_gated_write_run(service, capsys, flag):
-    code, record = _run(capsys, **{flag: True})
-    assert (code, record["result"]) == (0, "approved=True")
+def test_a_permission_flag_lets_the_gated_write_run(service, flag):
+    record = _run(**{flag: True})
+    assert (record.exit_code, record.final_answer) == (0, "approved=True")
     assert service.agents[-1].approved is True
 
 
-def test_the_override_does_not_reach_a_chat_on_the_same_service(service, capsys):
-    assert _run(capsys, full_access=True)[0] == 0
+def test_the_override_does_not_reach_a_chat_on_the_same_service(service):
+    assert _run(full_access=True).exit_code == 0
     # An Agent UI chat on the same sidecar, right after.
     body = {
         "query": "write a greeting",
@@ -223,36 +215,35 @@ def test_the_override_does_not_reach_a_chat_on_the_same_service(service, capsys)
     assert sr.registry.get("chat-1").permissions.full_access is False
 
 
-def test_disallowed_tools_and_no_web_and_no_skills_take_the_tools_away(service, capsys):
-    code, record = _run(
-        capsys,
+def test_disallowed_tools_and_no_web_and_no_skills_take_the_tools_away(service):
+    record = _run(
         skip_permissions=True,
         disallowed_tools=("run_shell_*",),
         no_web=True,
         no_skills=True,
     )
-    assert code == 0
+    assert record.exit_code == 0
     assert service.agents[-1].offered == ["read_file", "write_file"]
-    assert set(record["withheld_tools"]) == {
+    assert set(record.withheld_tools) == {
         "run_shell_command",
         "search_web",
         "load_skill",
     }
 
 
-def test_the_time_limit_stops_the_turn(service, capsys):
-    code, record = _run(capsys, time_limit=1)
-    assert code == 1
-    assert record["time_limit_reached"] is True
-    assert record["status"] == "incomplete"
-    assert "1-second time limit" in record["result"]
+def test_the_time_limit_stops_the_turn(service):
+    record = _run(time_limit=1)
+    # The relay delivered a terminal answer. The separate time-limit flag
+    # is what tells callers the agent stopped before completing the task.
+    assert record.terminal_type == "final"
+    assert record.time_limit_reached is True
+    assert "1-second time limit" in record.final_answer
 
 
-def test_an_agent_too_old_for_the_flags_is_refused_before_the_turn(service, capsys):
-    # The native harness, or a flagship from before the flags reached it.
+def test_an_agent_too_old_for_the_flags_is_refused_before_the_turn(service):
     service.api_version = "2.27"
-    code = print_mode.run("q", model="m", time_limit=30)
-    err = capsys.readouterr().err
-    assert code == 1
+    with pytest.raises(agent_query.DaemonError) as exc:
+        _run(time_limit=30)
+    err = str(exc.value)
     assert "--time-limit" in err and "2.32" in err and "2.27" in err
     assert service.sent == []

@@ -19,18 +19,6 @@ from tests.unit.agents.test_step_cap_final_answer import (
     _tool_call,
 )
 
-pytestmark = pytest.mark.usefixtures("clean_registry")
-
-
-@pytest.fixture
-def clean_registry():
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
 
 @pytest.fixture(autouse=True)
 def _no_env_overrides(monkeypatch):
@@ -151,7 +139,7 @@ def test_a_per_query_limit_overrides_the_agents(monkeypatch):
 
 
 def test_the_flagship_limit_follows_the_same_rules(monkeypatch):
-    gaiapy = pytest.importorskip("gaiapy.agent")
+    gaiapy = pytest.importorskip("gaia_reference.agent")
     assert gaiapy.flagship_max_steps() == 1000
     assert gaiapy.GaiaAgentConfig().max_steps == 1000
     assert gaiapy.GaiaAgentConfig(max_steps=9).max_steps == 9

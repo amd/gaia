@@ -612,8 +612,14 @@ def test_a_tree_link_that_404s_explains_slashed_branch_names(monkeypatch):
 
     monkeypatch.setattr(skill_link, "_download", missing)
     source = resolve_link("https://github.com/acme/skills/tree/feature/x/skills")
-    with pytest.raises(SkillLinkNotFoundError, match="branch name"):
+    with pytest.raises(SkillLinkNotFoundError, match="branch name") as tree:
         fetch_library(source, Path(tempfile.mkdtemp()))
+    assert tree.value.hint == "slashed_branch"
+
+    blob = resolve_link("https://github.com/acme/skills/blob/feature/x/SKILL.md")
+    with pytest.raises(SkillLinkNotFoundError) as blob_error:
+        fetch_library(blob, Path(tempfile.mkdtemp()))
+    assert blob_error.value.hint == "slashed_branch"
 
     plain = resolve_link("acme/skills")
     with pytest.raises(SkillLinkNotFoundError) as exc:
@@ -622,6 +628,7 @@ def test_a_tree_link_that_404s_explains_slashed_branch_names(monkeypatch):
     # Names what the user pasted, not the codeload archive it resolved to.
     assert str(exc.value).startswith("Nothing found at acme/skills.")
     assert exc.value.link == "acme/skills"
+    assert exc.value.hint is None
 
 
 def test_a_404_names_no_surfaces_remedy(monkeypatch):
@@ -717,4 +724,17 @@ def test_cli_add_installs_at_the_pin_it_just_showed(monkeypatch, library, capsys
 
     assert rc == 0
     assert seen and seen[0].startswith("sha256:")
+    assert (library.user_root / "deslop" / "SKILL.md").is_file()
+
+
+def test_cli_add_refuses_a_changed_review(monkeypatch, library, capsys):
+    import json
+
+    assert _cli(["add", "acme/skills", "--list", "--json"], monkeypatch, library) == 0
+    pin = json.loads(capsys.readouterr().out)["pin"]
+    args = ["add", "acme/skills", "--skill", "deslop", "--yes", "--pin"]
+    assert _cli([*args, pin + "0"], monkeypatch, library) != 0
+    assert "changed after review" in capsys.readouterr().err
+    assert not (library.user_root / "deslop").exists()
+    assert _cli([*args, pin], monkeypatch, library) == 0
     assert (library.user_root / "deslop" / "SKILL.md").is_file()

@@ -23,6 +23,7 @@ from gaia.ui.sse_handler import (
     _strip_balanced_json_blobs,
     _summarize_tool_result,
     _tool_description,
+    strip_tool_call_markup,
 )
 
 # ---------------------------------------------------------------------------
@@ -353,6 +354,25 @@ class TestPrintPlan:
         assert items[0]["args"]["file_path"] == "a.md"
         assert len(items[0]["args"]["content"]) == 300
         assert items[1] == {"description": "Check the totals"}
+
+    def test_the_stage_list_is_not_a_plan_step(self, handler):
+        stages = {"items": [{"content": "Find the price", "status": "in_progress"}]}
+        plan = [
+            {"tool": "update_plan", "tool_args": stages},
+            {"tool": "search_web", "tool_args": {"query": "price"}},
+            {"tool": "fetch_page", "tool_args": {"url": "https://x.test"}},
+        ]
+        handler.print_plan(plan, current_step=1)
+        event = _drain(handler)[0]
+        assert [item["tool"] for item in event["items"]] == ["search_web", "fetch_page"]
+        assert "Updating the plan" not in event["step_narrations"]
+        assert len(event["steps"]) == 2
+        assert event["current_step"] == 0
+
+    def test_a_plan_of_only_the_stage_list_sends_nothing(self, handler):
+        plan = [{"tool": "update_plan", "tool_args": {"items": []}}]
+        handler.print_plan(plan, current_step=0)
+        assert _drain(handler) == []
 
     def test_plan_with_tool_dict_no_args(self, handler):
         plan = [{"tool": "list_files"}]
@@ -839,6 +859,17 @@ class TestPrintWarning:
             "message": "Low disk space",
         }
 
+    def test_emits_key_and_params_when_given(self, handler):
+        handler.print_warning(
+            "Memory is unavailable",
+            key="chat.memoryUnreachable",
+            params={"detailSuffix": " (timed out)"},
+        )
+        events = _drain(handler)
+        assert events[0]["key"] == "chat.memoryUnreachable"
+        assert events[0]["params"] == {"detailSuffix": " (timed out)"}
+        assert events[0]["message"] == "Memory is unavailable"
+
 
 # ===========================================================================
 # SSEOutputHandler.print_info
@@ -1099,40 +1130,6 @@ class TestPrintCompletion:
         assert event["message"] == "Completed in 5 steps"
         assert event["steps"] == 5
         assert event["elapsed"] >= 0.9
-
-
-# ===========================================================================
-# SSEOutputHandler.print_step_paused
-# ===========================================================================
-
-
-class TestPrintStepPaused:
-    """Tests for SSEOutputHandler.print_step_paused."""
-
-    def test_is_noop(self, handler):
-        handler.print_step_paused("Pausing for user input")
-        events = _drain(handler)
-        assert len(events) == 0
-
-
-# ===========================================================================
-# SSEOutputHandler.print_command_executing
-# ===========================================================================
-
-
-class TestPrintCommandExecuting:
-    """Tests for SSEOutputHandler.print_command_executing."""
-
-    def test_emits_tool_start_with_detail(self, handler):
-        handler.print_command_executing("git status")
-        events = _drain(handler)
-        assert len(events) == 1
-        assert events[0] == {
-            "type": "tool_start",
-            "tool": "run_shell_command",
-            "detail": "git status",
-            "narration": "Running command: git status",
-        }
 
 
 # ===========================================================================
@@ -1447,7 +1444,13 @@ class TestResponseEnvelopeNeverStreamsRaw:
     def test_answer_that_contains_json_still_shows(self, handler):
         envelope = '{"thought": "t", "answer": "Use {\\"thought\\": \\"x\\"} here."}'
         events = _stream(handler, [envelope])
-        assert events == [{"type": "answer", "content": 'Use {"thought": "x"} here.'}]
+        assert events == [
+            {
+                "type": "answer",
+                "content": 'Use {"thought": "x"} here.',
+                "streamed": True,
+            }
+        ]
 
     def test_fenced_envelope_is_dropped_with_its_fence(self, handler):
         text = '```json\n{"thought": "t", "tool": "x", "tool_args": {}}\n```\n'
@@ -1573,6 +1576,66 @@ class TestLoneCloseThinkTag:
         _stream(handler, ["Look it up.", "</think>"])
         handler._emit({"type": "tool_start", "tool": "search"})
         assert not any(e["type"] == "commentary" for e in _drain(handler))
+
+
+# What Qwen4 on the NPU wrote beside a real read_tool_output call (#10967).
+_LEFTOVER_CALL_MARKUP = (
+    '<parameter name="offset">9600\n</parameter>\n<parameter length>\n20000\n'
+    "</parameter>\n</function>\n</tool_call>\n"
+)
+
+
+class TestToolCallMarkupBesideACall:
+    """Text beside a native call that only copies the call is never a note."""
+
+    def _notes(self, handler, text):
+        handler._emit({"type": "chunk", "content": text})
+        handler._emit({"type": "tool_start", "tool": "read_tool_output"})
+        return [e for e in _drain(handler) if e["type"] == "commentary"]
+
+    def test_markup_alone_leaves_an_empty_note(self, handler):
+        # Empty, so consumers still take the streamed text back off the answer.
+        assert self._notes(handler, _LEFTOVER_CALL_MARKUP) == [
+            {"type": "commentary", "content": ""}
+        ]
+
+    def test_prose_beside_markup_is_kept(self, handler):
+        notes = self._notes(handler, "Reading the rest.\n" + _LEFTOVER_CALL_MARKUP)
+        assert notes == [{"type": "commentary", "content": "Reading the rest."}]
+
+    def test_plain_prose_is_unchanged(self, handler):
+        notes = self._notes(handler, "Let me check a < b first.")
+        assert notes == [{"type": "commentary", "content": "Let me check a < b first."}]
+
+    def test_streamed_markup_is_no_note(self, handler):
+        _stream(handler, _pieces(_LEFTOVER_CALL_MARKUP, 7))
+        handler._emit({"type": "tool_start", "tool": "read_tool_output"})
+        notes = [e for e in _drain(handler) if e["type"] == "commentary"]
+        assert all(not n["content"] for n in notes)
+
+
+class TestStripToolCallMarkup:
+    def test_the_issue_fragment_is_all_markup(self):
+        assert strip_tool_call_markup(_LEFTOVER_CALL_MARKUP) == ""
+
+    def test_a_whole_call_and_a_cut_off_call_are_markup(self):
+        call = (
+            "<tool_call>\n<function=read_file>\n<parameter=path>\na.txt\n"
+            "</parameter>\n</function>\n</tool_call>"
+        )
+        assert strip_tool_call_markup(call) == ""
+        assert strip_tool_call_markup("<tool_call>\n<function=read_file>\n<param") == ""
+
+    def test_prose_around_a_call_is_kept(self):
+        text = (
+            "First part.\n<tool_call>\n<function=echo>\n<parameter=message>\nhi\n"
+            "</parameter>\n</function>\n</tool_call>\nThen the rest."
+        )
+        assert strip_tool_call_markup(text) == "First part.\n\nThen the rest."
+
+    def test_text_without_call_markup_is_returned_as_is(self):
+        prose = "  Let me check.\nSee <functions>, <parameters> and <b>bold</b>.\n"
+        assert strip_tool_call_markup(prose) == prose
 
 
 class TestCleanAnswerJson:
@@ -1747,6 +1810,19 @@ class TestFormatToolArgs:
         # 150 chars + "content: " prefix + "..."
         assert "x" * 150 in result
         assert "x" * 151 not in result
+
+    def test_shell_command_kept_whole_up_to_its_own_cap(self):
+        command = "ls -la; " + "x" * 300
+        assert _format_tool_args("run_shell_command", {"command": command}) == (
+            f"command: {command}"
+        )
+        huge = _format_tool_args("run_shell_command", {"command": "y" * 5000})
+        assert huge == f"command: {'y' * 4000}..."
+        # Other arguments of the same call are still cut at 150.
+        cwd = _format_tool_args(
+            "run_shell_command", {"command": "ls", "working_directory": "z" * 200}
+        )
+        assert cwd.endswith("z" * 150 + "...")
 
     def test_two_or_fewer_parts_comma_joined(self):
         result = _format_tool_args("tool", {"a": "1", "b": "2"})

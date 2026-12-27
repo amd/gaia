@@ -483,7 +483,7 @@ describe('PermissionPrompt', () => {
         });
 
         it('a relayed card shows the note once, though its summary carries it too', () => {
-            const note = "This text holds characters that don't show. Those that hide or reorder text " +
+            const note = "This text holds characters that don't show. Those " +
                 'appear as [U+XXXX]; ideograph variant marks are kept as written. They are saved as written.';
             useNotificationStore.getState().addNotification(request({
                 tool: 'calendar/create_calendar_event',

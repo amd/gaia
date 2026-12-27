@@ -2,22 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, FileText, Image, MessageSquare, Palette, Sparkles } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
+import { ExperimentalBackendsSwitch } from '../ExperimentalBackendsSwitch';
+import { ExperimentalWarning } from '../ExperimentalTag';
+import { SupportTag } from '../SupportTag';
+import { BackendChoice } from './BackendChoice';
 import { formatSize } from './format';
-import { statusText, tooBigText } from './ModelChecklist';
+import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
-    canCreateImages, cantRunHere, catalogOf, isEmbedding, isNpu, isOptional, isVision, pickChat, pickVision, resolveVision, visionOffOnNpu,
-    toggle, VISION_NONE, type Selection,
+    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, isVisionChoice, pickChat, pickImage, pickVision, resolveVision,
+    sdxlOf, visionOffOnNpu, toggle, VISION_NONE, withModelBudget, type Selection,
 } from './selection';
-
-function Support({ entry }: { entry: SetupCatalogEntry }) {
-    const t = useT();
-    if (entry.support === 'verified') return <span className="mc-chip is-verified">{t('setup.label.verified')}</span>;
-    if (entry.support === 'untested') return <span className="mc-chip is-untested">{t('setup.label.untested')}</span>;
-    return null;
-}
 
 interface RadioRowProps {
     name: string;
@@ -25,11 +22,26 @@ interface RadioRowProps {
     checked: boolean;
     recommended: boolean;
     disabled?: boolean;
+    remote?: boolean;
     onPick: () => void;
     children?: ReactNode;
 }
 
-function RadioRow({ name, entry: e, checked, recommended, disabled, onPick, children }: RadioRowProps) {
+function ModelTags({ entry, recommended }: Pick<RadioRowProps, 'entry' | 'recommended'>) {
+    const t = useT();
+    return (
+        <>
+            {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
+            <SupportTag
+                support={recommended && entry.support === 'verified' ? null : entry.support}
+                experimental={!!entry.experimental}
+                backendUntested={!!entry.backend_untested}
+            />
+        </>
+    );
+}
+
+function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPick, children }: RadioRowProps) {
     const t = useT();
     return (
         <li className={`mc-row${checked ? ' is-ticked' : ''}`}>
@@ -39,14 +51,14 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, onPick, chil
                     <span className="mc-name-line">
                         <span className="mc-name" title={e.id}><bdi>{e.name}</bdi></span>
                         <span className="mc-chips">
-                            {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
-                            <Support entry={e} />
+                            <ModelTags entry={e} recommended={recommended} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
-                    <span className="mc-status">{statusText(e, t)}</span>
+                    <span className="mc-status">{statusText(e, t, remote)}</span>
                     {e.fits === false && <span className="mc-warn is-big" role="note"><AlertTriangle size={13} aria-hidden="true" /> {tooBigText(e, t)}</span>}
                     {e.fits === true && e.tight && <span className="mc-warn" role="note"><AlertTriangle size={13} aria-hidden="true" /> {t('setup.models.warn.tight')}</span>}
+                    <ExperimentalWarning show={!!e.experimental} />
                     {children}
                 </span>
             </label>
@@ -65,7 +77,7 @@ interface CheckRowProps {
     onChange: (on: boolean) => void;
 }
 
-function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
+export function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
     return (
         <li className={`mc-row${checked ? ' is-ticked' : ''}${disabled ? ' is-off' : ''}`}>
             <label className="mc-row-main">
@@ -78,9 +90,37 @@ function CheckRow({ label, note, size, checked, disabled, warning, chips, onChan
                         <span className="mc-name"><bdi>{label}</bdi></span>
                         <span className="mc-chips">{chips}</span>
                     </span>
-                    <span className="mc-status"><bdi dir="ltr">{size}</bdi></span>
+                    <span className="mc-status"><bdi>{size}</bdi></span>
                     <span className="mc-note">{note}</span>
                     {warning && <span className="mc-warn" role="note"><AlertTriangle size={13} aria-hidden="true" /> {warning}</span>}
+                </span>
+            </label>
+        </li>
+    );
+}
+
+interface ImageRowProps {
+    name: string;
+    label: string;
+    /** The model id, shown on hover; none for Off. */
+    id?: string;
+    size?: string;
+    checked: boolean;
+    disabled?: boolean;
+    onPick: () => void;
+}
+
+function ImageRow({ name, label, id, size, checked, disabled, onPick }: ImageRowProps) {
+    const t = useT();
+    return (
+        <li className={`mc-row${checked ? ' is-ticked' : ''}${disabled ? ' is-off' : ''}`}>
+            <label className="mc-row-main">
+                <input type="radio" className="mc-radio" name={name} checked={checked} disabled={disabled} onChange={onPick} />
+                <span className="mc-text">
+                    <span className="mc-name-line">
+                        <span className="mc-name" title={id}><bdi>{label}</bdi></span>
+                    </span>
+                    {size && <span className="mc-status"><bdi dir="ltr">{size}</bdi></span>}
                 </span>
             </label>
         </li>
@@ -91,6 +131,8 @@ interface Props {
     plan: SetupPlan;
     selection: Selection;
     onSelection: (selection: Selection) => void;
+    onRecheck: () => void;
+    gpuOption?: ReactNode;
     disabled?: boolean;
 }
 
@@ -98,13 +140,12 @@ interface Props {
  * Models by the job they do. Each job depends on the chat model, so picking one
  * updates the others here rather than leaving the user to work the links out.
  */
-export function JobModels({ plan, selection, onSelection, disabled }: Props) {
+export function JobModels({ plan, selection, onSelection, onRecheck, gpuOption, disabled }: Props) {
     const t = useT();
     const groupId = useId();
     const catalog = catalogOf(plan);
     const [showVision, setShowVision] = useState(false);
     const chat = catalog.find((e) => e.id === selection.defaultChat);
-    // Only the models for where the chat model runs, as chosen in Run on above.
     const onNpu = !!chat && isNpu(chat);
     const chatRows = catalog.filter((e) => e.chat_choice && !isEmbedding(e) && (e.gaia_model || e.downloaded) && isNpu(e) === onNpu
         && (e.setup_offer || e.id === selection.defaultChat));
@@ -112,17 +153,29 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
-    const visionRows = catalog.filter((e) => isVision(e) && e.id !== chat?.id);
+    const useChatOrSkip = builtIn ? visionPick === chat?.id : visionPick === null;
+    // The one GAIA would pick, whatever the user picks.
+    const visionAdvice = builtIn ? null : resolveVision(catalog, { ...selection, vision: null });
+    const visionRows = catalog
+        .filter((e) => (isVisionChoice(e, !!plan.experimental_backends) || e.id === plan.vision_model) && (!builtIn || e.id !== chat?.id))
+        .sort((a, b) => Number(isVision(b) || b.reads_images) - Number(isVision(a) || a.reads_images));
     const embedder = catalog.find(isEmbedding);
     const extra = (role: string) => catalog.find((e) => isOptional(e) && e.roles.includes(role as never));
-    const sizeOf = (e: SetupCatalogEntry) => (e.downloaded ? t('setup.models.status.onPc') : e.size_gb != null ? formatSize(e.size_gb) : t('setup.contents.sizeOnDownload'));
+    const remote = !!plan.lemonade?.remote;
+    const sizeOf = (e: SetupCatalogEntry) => {
+        if (e.downloaded) return t(onDiskKey(remote));
+        if (e.size_gb === 0) return t('setup.models.status.found');
+        return e.size_gb != null ? formatSize(e.size_gb) : '';
+    };
     const set = (id: string, on: boolean) => onSelection(toggle(selection, catalog, id, on));
     const chooseChat = (id: string) => onSelection(pickChat(selection, catalog, id));
     const chooseVision = (id: string | null) => onSelection(pickVision(selection, catalog, id));
     const speech = extra('speech');
     const voice = extra('voice');
-    const images = extra('image_creation');
+    const images = sdxlOf(catalog);
     const imagesAllowed = canCreateImages(chat);
+    const onServer = imageChoices(catalog);
+    const chooseImage = (id: string | null, sdxlOn = false) => onSelection(pickImage(selection, catalog, id, sdxlOn));
     const untestedPicked = chat?.support === 'untested';
     const [showUntested, setShowUntested] = useState(untestedPicked);
     useEffect(() => {
@@ -132,11 +185,10 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     return (
         <div className="mc">
             <section className="mc-job" aria-labelledby={`${groupId}-chat`}>
-                <h3 className="mc-job-title" id={`${groupId}-chat`}>{t('setup.job.chat')}</h3>
-                <p className="setup-hint">{t('setup.job.verifiedNote')}</p>
+                <h3 className="mc-job-title" id={`${groupId}-chat`}><MessageSquare size={18} className="duo" data-hue="sky" aria-hidden="true" /> {t('setup.job.chat')}</h3>
                 <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-chat`}>
                     {verified.map((e) => (
-                        <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model} disabled={disabled} onPick={() => chooseChat(e.id)} />
+                        <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={withModelBudget(e, plan)} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model && !e.tight && e.fits !== false} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
                     ))}
                 </ul>
                 {untested.length > 0 && (
@@ -145,16 +197,22 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                         <p className="setup-hint">{t('setup.job.untestedNote')}</p>
                         <ul className="mc-list" role="radiogroup" aria-label={t('setup.job.untestedLabel')}>
                             {untested.map((e) => (
-                                <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={false} disabled={disabled} onPick={() => chooseChat(e.id)} />
+                                <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={withModelBudget(e, plan)} checked={e.id === selection.defaultChat} recommended={false} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
                             ))}
                         </ul>
                     </details>
                 )}
                 {untestedPicked && <p className="mc-warn" role="note"><AlertTriangle size={13} aria-hidden="true" /> {t('setup.job.untestedPicked')}</p>}
+                {plan.lemonade.reachable && (
+                    <ExperimentalBackendsSwitch enabled={!!plan.experimental_backends} onChanged={onRecheck} disabled={disabled} />
+                )}
             </section>
 
+            <BackendChoice plan={plan} selection={selection} onSelection={onSelection} disabled={disabled} onRecheck={onRecheck} />
+            {gpuOption}
+
             <section className="mc-job" aria-labelledby={`${groupId}-vision`}>
-                <h3 className="mc-job-title" id={`${groupId}-vision`}>{t('setup.job.vision')}</h3>
+                <h3 className="mc-job-title" id={`${groupId}-vision`}><Image size={18} className="duo" data-hue="rose" aria-hidden="true" /> {t('setup.job.vision')}</h3>
                 {visionOffOnNpu(chat) ? (
                     <p className="setup-hint" role="note">{t('setup.job.visionOffNpu', { name: chat?.name ?? '' })}</p>
                 ) : builtIn ? (
@@ -167,20 +225,20 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                         )}
                     </div>
                 ) : (
-                    <p className="setup-hint">{t('setup.job.visionNeeded', { name: chat?.name ?? '' })}</p>
+                    <p className="setup-hint">{t(chat?.vision_label ? 'setup.job.visionUntested' : 'setup.job.visionNeeded', { name: chat?.name ?? '' })}</p>
                 )}
                 {!onNpu && (!builtIn || showVision) && (
                     <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-vision`}>
                         {visionRows.map((e) => (
-                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={!builtIn && e.gaia_model && e.support === 'verified'} disabled={disabled} onPick={() => chooseVision(e.id)} />
+                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={withModelBudget(e, plan)} checked={visionPick === e.id} recommended={e.id === visionAdvice && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
                         ))}
-                        <li className={`mc-row${visionPick === null ? ' is-ticked' : ''}`}>
+                        <li className={`mc-row${useChatOrSkip ? ' is-ticked' : ''}`}>
                             <label className="mc-row-main">
                                 <input
                                     type="radio"
                                     className="mc-radio"
                                     name={`${groupId}-vision-model`}
-                                    checked={builtIn ? visionPick === chat?.id : visionPick === null}
+                                    checked={useChatOrSkip}
                                     disabled={disabled}
                                     onChange={() => chooseVision(builtIn ? null : VISION_NONE)}
                                 />
@@ -196,7 +254,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
 
             {embedder && (
                 <section className="mc-job" aria-labelledby={`${groupId}-docs`}>
-                    <h3 className="mc-job-title" id={`${groupId}-docs`}>{t('setup.job.documents')}</h3>
+                    <h3 className="mc-job-title" id={`${groupId}-docs`}><FileText size={18} className="duo" data-hue="coral" aria-hidden="true" /> {t('setup.job.documents')}</h3>
                     <ul className="mc-list">
                         <CheckRow
                             label={embedder.name}
@@ -205,7 +263,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                             checked={selection.ticked.has(embedder.id)}
                             disabled={disabled}
                             warning={selection.ticked.has(embedder.id) ? null : t('setup.job.documentsOff')}
-                            chips={<><span className="mc-pill">{t('setup.models.recommended')}</span><Support entry={embedder} /></>}
+                            chips={<ModelTags entry={embedder} recommended />}
                             onChange={(on) => set(embedder.id, on)}
                         />
                     </ul>
@@ -213,12 +271,12 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
             )}
 
             <section className="mc-job" aria-labelledby={`${groupId}-extras`}>
-                <h3 className="mc-job-title" id={`${groupId}-extras`}>{t('setup.job.extras')}</h3>
+                <h3 className="mc-job-title" id={`${groupId}-extras`}><Sparkles size={18} className="duo" data-hue="violet" aria-hidden="true" /> {t('setup.job.extras')}</h3>
                 <p className="setup-hint">{t('setup.job.extrasNote')}</p>
                 <ul className="mc-list">
                     {speech && <CheckRow label={t('setup.job.speech')} note={t('setup.job.speechNote')} size={sizeOf(speech)} checked={selection.ticked.has(speech.id)} disabled={disabled} onChange={(on) => set(speech.id, on)} />}
                     {voice && <CheckRow label={t('setup.job.voice')} note={t('setup.job.voiceNote')} size={sizeOf(voice)} checked={selection.ticked.has(voice.id)} disabled={disabled} onChange={(on) => set(voice.id, on)} />}
-                    {images && (
+                    {images && onServer.length === 0 && (
                         <CheckRow
                             label={t('setup.job.images')}
                             note={t('setup.job.imagesNote')}
@@ -232,6 +290,22 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                 </ul>
             </section>
 
+            {onServer.length > 0 && (
+                <section className="mc-job" aria-labelledby={`${groupId}-images`}>
+                    <h3 className="mc-job-title" id={`${groupId}-images`}><Palette size={18} className="duo" data-hue="moss" aria-hidden="true" /> {t('setup.job.images')}</h3>
+                    <p className="setup-hint">{imagesAllowed ? t('setup.job.imagesOnServer') : t('setup.job.imagesBlocked', { name: chat?.name ?? '' })}</p>
+                    <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-images`}>
+                        {onServer.map((e) => (
+                            <ImageRow key={e.id} name={`${groupId}-image-model`} label={e.name} id={e.id} size={t(onDiskKey(remote))} checked={selection.image === e.id} disabled={disabled || !imagesAllowed} onPick={() => chooseImage(e.id)} />
+                        ))}
+                        {images && (
+                            <ImageRow name={`${groupId}-image-model`} label={images.name} id={images.id} size={sizeOf(images)} checked={!selection.image && selection.ticked.has(images.id)} disabled={disabled || !imagesAllowed} onPick={() => chooseImage(null, true)} />
+                        )}
+                        <ImageRow name={`${groupId}-image-model`} label={t('setup.job.imagesOff')} checked={!selection.image && !(images && selection.ticked.has(images.id))} disabled={disabled || !imagesAllowed} onPick={() => chooseImage(null)} />
+                    </ul>
+                </section>
+            )}
+
             <WhatYouGet plan={plan} selection={selection} />
         </div>
     );
@@ -242,7 +316,7 @@ export function WhatYouGet({ plan, selection }: { plan: SetupPlan; selection: Se
     const t = useT();
     const catalog = catalogOf(plan);
     const name = (id: string | null | undefined) => catalog.find((e) => e.id === id)?.name ?? id ?? t('setup.get.off');
-    const ticked = (role: string) => catalog.find((e) => isOptional(e) && e.roles.includes(role as never) && selection.ticked.has(e.id));
+    const ticked = (role: string) => catalog.find((e) => isOptional(e) && !e.image_choice && e.roles.includes(role as never) && selection.ticked.has(e.id));
     const embedder = catalog.find((e) => isEmbedding(e) && selection.ticked.has(e.id));
     const chat = catalog.find((e) => e.id === selection.defaultChat);
     const vision = resolveVision(catalog, selection);
@@ -255,7 +329,7 @@ export function WhatYouGet({ plan, selection }: { plan: SetupPlan; selection: Se
                 <div><dt>{t('setup.job.vision')}</dt><dd><bdi>{visionOffOnNpu(chat) ? t('setup.get.offNpu') : vision ? name(vision) : t('setup.get.off')}</bdi></dd></div>
                 <div><dt>{t('setup.job.documents')}</dt><dd><bdi>{embedder ? embedder.name : t('setup.get.off')}</bdi></dd></div>
                 <div><dt>{t('setup.get.voice')}</dt><dd>{voice || t('setup.get.off')}</dd></div>
-                <div><dt>{t('setup.job.images')}</dt><dd>{!canCreateImages(chat) ? t('setup.get.notAvailable') : ticked('image_creation') ? t('setup.get.on') : t('setup.get.off')}</dd></div>
+                <div><dt>{t('setup.job.images')}</dt><dd>{!canCreateImages(chat) ? t('setup.get.notAvailable') : selection.image ? <bdi>{name(selection.image)}</bdi> : ticked('image_creation') ? t('setup.get.on') : t('setup.get.off')}</dd></div>
             </dl>
         </section>
     );

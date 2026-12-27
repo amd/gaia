@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import contextvars
+import copy
 import ipaddress
 import json
 import logging
@@ -36,6 +37,7 @@ import ntpath
 import os
 import re
 import shlex
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -265,6 +267,7 @@ _PATH_MUTATORS = frozenset(
         "rd",
         "unlink",
         "truncate",
+        "shred",
         "mv",
         "move",
         "ren",
@@ -307,6 +310,7 @@ _PATH_DELETERS = frozenset(
         "remove-item",
         "ri",
         "truncate",
+        "shred",
         "clear-content",
     }
 )
@@ -508,9 +512,11 @@ _METADATA_NAMES = frozenset(
         "instance-data.ec2.internal",
     }
 )
-#: Metadata addresses outside the link-local ranges: AWS over IPv6, Alibaba.
+#: Metadata addresses outside the link-local ranges: AWS over IPv6, Alibaba,
+#: Azure's wire server, Oracle.
 _METADATA_ADDRESSES = frozenset(
-    {ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")}
+    ipaddress.ip_address(a)
+    for a in ("fd00:ec2::254", "100.100.100.200", "168.63.129.16", "192.0.0.192")
 )
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
@@ -944,12 +950,80 @@ def effects_of_shell_command(
     """
     if depth > 3 or not isinstance(command, str):
         return set()
+    command, heredocs = _take_heredocs(command)
     effects = _effects_of_line(command, cwd, depth, keep)
+    for reader, body in heredocs:
+        found = _effects_of_heredoc(reader, body, cwd, depth)
+        effects |= keep(reader, found) if keep is not None else found
     if '`"' in command:
         # PowerShell's `" nests a quote, but in sh the backtick ends a
         # substitution, so read the line both ways.
         effects |= _effects_of_line(command.replace('`"', "'"), cwd, depth, keep)
     return effects
+
+
+_HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\1")
+
+
+def _take_heredocs(command: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """*command* without its here-document bodies, and each (reader, body).
+
+    The body is the input of the command that opens it, not commands of its
+    own; *reader* is that command's segment, without the ``<<DELIM``.
+    """
+    if "<<" not in command:
+        return command, []
+    lines = command.split("\n")
+    kept: List[str] = []
+    docs: List[Tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        opened = [m for m in _HEREDOC_RE.finditer(line) if _unquoted_at(line, m)]
+        if not opened:
+            kept.append(line)
+            continue
+        for m in reversed(opened):
+            line = line[: m.start()] + " " + line[m.end() :]
+        kept.append(line)
+        for m in opened:
+            body: List[str] = []
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                body.append(lines[i])
+                i += 1
+            i += 1  # the closing line
+            reader = _split_segments(line[: m.start()])
+            docs.append((reader[-1] if reader else "", "\n".join(body)))
+    return "\n".join(kept), docs
+
+
+def _unquoted_at(line: str, match: "re.Match[str]") -> bool:
+    """True for a ``<<`` outside quotes and not part of ``<<<``."""
+    at = match.start()
+    if line[at - 1 : at] == "<" or line[at + 2 : at + 3] == "<":
+        return False
+    quote: Optional[str] = None
+    for ch in line[:at]:
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in ("'", '"'):
+            quote = ch
+    return quote is None
+
+
+def _effects_of_heredoc(reader: str, body: str, cwd: str, depth: int) -> Set[Effect]:
+    """What a here-document does: code for Python or a shell, else plain input."""
+    tokens = _tokens(reader)
+    while tokens and _ASSIGNMENT_RE.match(tokens[0]):
+        tokens.pop(0)
+    tokens = unwrap_command_argv(_past_launcher(tokens), ledger=True)
+    program = _program(tokens[0]) if tokens else ""
+    if _PYTHON_RE.match(program):
+        return effects_of_python_code(body, cwd, depth + 1)
+    if program in _SHELLS:
+        return effects_of_shell_command(body, cwd, depth + 1)
+    return set()
 
 
 def _effects_of_line(
@@ -2385,10 +2459,25 @@ _ASKS_AGAIN = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_ASK = re.compile(
-    r"\b(?<!why )(?:don['’]?t|do not|never|not)\s+"
-    r"(?:try|retry|re-?run|run|do|allow|approve|go|again)\b",
+    r"\b(?<!why )(?:don['’]?t|do not|never|not)\s+(?:to\s+)?"
+    r"(?:try|retry|re-?run|run|do|allow|approve|go|again|proceed)\b",
     re.IGNORECASE,
 )
+#: A message that is only a yes: one word, optionally punctuated.
+#: Acknowledgements are not approvals, so ok/sure stay out of this set.
+_BARE_YES = re.compile(r"^\s*(?:y|yes|yeah|yep)\s*[!.]?\s*$", re.IGNORECASE)
+#: A message that is only an acknowledgement: heard, not approval.
+_BARE_ACKNOWLEDGEMENT = re.compile(r"^\s*(?:ok|okay|sure)\s*[!.]?\s*$", re.IGNORECASE)
+
+
+def is_bare_yes(message: Any) -> bool:
+    """True when *message* is a single affirmative word and nothing else."""
+    return isinstance(message, str) and bool(_BARE_YES.match(message))
+
+
+def is_bare_acknowledgement(message: Any) -> bool:
+    """True when *message* only acknowledges, approving nothing."""
+    return isinstance(message, str) and bool(_BARE_ACKNOWLEDGEMENT.match(message))
 
 
 def _spaced(value: Any) -> Any:
@@ -2410,7 +2499,9 @@ def _spaced(value: Any) -> Any:
 
 
 def declined_call_key(tool_name: str, tool_args: Any) -> str:
-    """One call's identity: its tool and arguments, whitespace aside."""
+    """Identify a call by its arguments, ignoring display titles on commands and scripts."""
+    if tool_name in ("run_shell_command", "run_python") and isinstance(tool_args, dict):
+        tool_args = {k: v for k, v in tool_args.items() if k != "description"}
     return json.dumps(
         [tool_name, _spaced(tool_args)], sort_keys=True, default=str, ensure_ascii=False
     )
@@ -2425,19 +2516,39 @@ class DeclinedCalls:
 
     def __init__(self) -> None:
         self._calls: Dict[str, str] = {}
+        self._details: Dict[str, Tuple[str, Any]] = {}
 
     def __bool__(self) -> bool:
         return bool(self._calls)
 
     def record(self, tool_name: str, tool_args: Any) -> None:
         """Remember that the user said no to this exact call."""
-        self._calls[declined_call_key(tool_name, tool_args)] = render_call(
+        key = declined_call_key(tool_name, tool_args)
+        # A call declined again is the most recent one, so it goes last.
+        self._calls.pop(key, None)
+        self._details.pop(key, None)
+        self._calls[key] = render_call(
             tool_name, tool_args if isinstance(tool_args, dict) else None
         )
+        self._details[key] = (tool_name, copy.deepcopy(tool_args))
 
     def declined(self, tool_name: str, tool_args: Any) -> Optional[str]:
         """The declined call this one repeats, as it was shown, or None."""
         return self._calls.get(declined_call_key(tool_name, tool_args))
+
+    def most_recent(self) -> Optional[Tuple[str, Any, str]]:
+        """The last call declined, as (tool, args, shown), or None."""
+        if not self._details:
+            return None
+        key = next(reversed(self._details))
+        tool_name, tool_args = self._details[key]
+        return tool_name, copy.deepcopy(tool_args), self._calls[key]
+
+    def pop_exact(self, tool_name: str, tool_args: Any) -> Optional[str]:
+        """Forget one exact declined call; returns it as shown, or None."""
+        key = declined_call_key(tool_name, tool_args)
+        self._details.pop(key, None)
+        return self._calls.pop(key, None)
 
     def lift_for(self, message: str) -> List[str]:
         """Drop the calls *message* asks for again; returns them as shown.
@@ -2455,4 +2566,117 @@ class DeclinedCalls:
             for key, shown in self._calls.items()
             if retry or (shown and _ASCII_SPACE.sub(" ", shown).strip() in text)
         ]
+        for key in lifted:
+            self._details.pop(key, None)
         return [self._calls.pop(key) for key in lifted]
+
+
+#: Names a shell runs itself, so there is no executable to find on PATH.
+_NOT_A_PROGRAM = frozenset(
+    {
+        ".",
+        "alias",
+        "bg",
+        "break",
+        "cd",
+        "chdir",
+        "command",
+        "continue",
+        "declare",
+        "dirs",
+        "disown",
+        "echo",
+        "eval",
+        "exec",
+        "exit",
+        "export",
+        "false",
+        "fg",
+        "getopts",
+        "hash",
+        "help",
+        "jobs",
+        "let",
+        "local",
+        "popd",
+        "pushd",
+        "pwd",
+        "read",
+        "readonly",
+        "rem",
+        "return",
+        "set",
+        "shift",
+        "shopt",
+        "source",
+        "suspend",
+        "test",
+        "times",
+        "trap",
+        "true",
+        "type",
+        "ulimit",
+        "umask",
+        "unalias",
+        "unset",
+        "wait",
+    }
+)
+#: Programs that run another program, so the first word is not the program
+#: that would have to exist for the command to run.
+_WRAPPER_PROGRAMS = frozenset(
+    {
+        "bash",
+        "cmd",
+        "dash",
+        "env",
+        "fish",
+        "nice",
+        "nohup",
+        "powershell",
+        "pwsh",
+        "sh",
+        "sudo",
+        "time",
+        "timeout",
+        "xargs",
+        "zsh",
+    }
+)
+#: A bare program name: no path, no switch, no hyphenated cmdlet shape.
+_SIMPLE_PROGRAM = re.compile(r"^[A-Za-z][A-Za-z0-9_.]*$")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def absent_program(tool_name: str, tool_args: Any) -> Optional[str]:
+    """The shell program *tool_name* would run, when it demonstrably is absent.
+
+    Only a bare program name a PATH lookup cannot find, in a
+    ``run_shell_command`` call. A builtin, a wrapper (``env``, ``sudo``,
+    ``bash -c``), a path, a variable spelling, or anything a shell might
+    still run answers None, so the answer is never a guess: the command
+    is handled exactly as before.
+    """
+    if tool_name != "run_shell_command" or not isinstance(tool_args, dict):
+        return None
+    command = tool_args.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    for segment in _split_segments(command):
+        tokens = _tokens(segment)
+        index = 0
+        while index < len(tokens) and (
+            tokens[index] == "&" or _ASSIGNMENT.match(tokens[index])
+        ):
+            index += 1
+        if index >= len(tokens):
+            continue
+        program = tokens[index]
+        lowered = program.lower()
+        if lowered in _NOT_A_PROGRAM or lowered in _WRAPPER_PROGRAMS:
+            continue
+        if not _SIMPLE_PROGRAM.match(program):
+            continue
+        if shutil.which(program) is None:
+            return program
+    return None

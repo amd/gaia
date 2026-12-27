@@ -80,14 +80,13 @@ gaia chat --show-stats
 - **Single Message Mode**: Non-interactive mode for scripting and automation
 
 **Interactive Commands:**
-- `/clear` - Clear conversation history
-- `/history` - Show conversation history
-- `/system` - Show current system prompt configuration
-- `/model` - Show current model information
-- `/prompt` - Show complete formatted prompt sent to LLM
-- `/stats` - Show performance statistics (tokens/sec, latency, etc.)
+- `/resume [id]`, `/save`, `/sessions` - Resume, save and list saved sessions
+- `/reset` - Clear the conversation and start fresh
+- `/index <path>`, `/watch <dir>`, `/list` - Index, watch and list documents
+- `/status` - Show system status
+- `/chunks`, `/chunk`, `/test`, `/dump`, `/clear-cache`, `/search-debug` - Inspect and debug retrieval (see [Chat Command](/reference/cli#chat-command))
 - `/help` - Show available commands
-- `quit`, `exit`, or `bye` - End the chat session
+- `/quit` - Save the session and exit
 
 **Requirements:** Requires lemonade-server to be running. The chat agent uses the chat model `gaia init` picked for this PC (`default_model`; see [Choosing models](/reference/cli#choosing-models)), else `Gemma-4-E4B-it-GGUF`.
 
@@ -171,7 +170,7 @@ For available applications and setup instructions, see the [Desktop UI](/deploym
 
 GAIA runs models locally through [Lemonade Server](https://lemonade-server.ai), so **any model in the Lemonade catalog is supported** — GGUF models run via llama.cpp on GPU/CPU, and FLM models run on the Ryzen AI NPU (XDNA2). To request support for a new model, contact the [AMD GAIA team](mailto:gaia@amd.com).
 
-The models GAIA agents use by default (pulled by `gaia init --profile <profile>`):
+The models GAIA agents use by default (pulled by `gaia init --profile <profile>`), and the optional ones it offers:
 
 | Model | Format / Backend | Used by |
 | ----- | ---------------- | ------- |
@@ -180,6 +179,7 @@ The models GAIA agents use by default (pulled by `gaia init --profile <profile>`
 | `Qwen3-VL-4B-Instruct-GGUF` | GGUF (llama.cpp) | Alternate vision model |
 | `embeddinggemma-300m-GGUF` | GGUF (llama.cpp) | Embeddings for RAG / document Q&A |
 | `gemma4-it-e4b-FLM` | FLM (NPU) | Chat on Ryzen AI NPU (`--profile npu`) |
+| `qwen4-35b-a3b-FLM` | FLM (NPU) | Optional larger chat model on the NPU (untested: offered only with Experimental backends on; Lemonade 2026.51.5+) |
 | `SDXL-Turbo` | Stable Diffusion | Image generation (also `SDXL-Base-1.0`, `SD-Turbo`, `SD-1.5`) |
 
 ## Installing Additional Models

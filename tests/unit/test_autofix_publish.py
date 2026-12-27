@@ -84,14 +84,12 @@ def write_meta(
     meta: Path,
     title="fix(app): guard a",
     body="Fixes it.\n\nCloses #42",
-    draft="no",
     comment="What was fixed: a.",
 ):
     meta.mkdir(exist_ok=True)
     for name, value in (
         (autofix_publish.TITLE, title),
         (autofix_publish.BODY, body),
-        (autofix_publish.DRAFT, draft),
         (autofix_publish.COMMENT, comment),
     ):
         if value is not None:
@@ -196,10 +194,9 @@ def test_a_branch_with_no_commits_is_refused(agent, tmp_path):
         ({"title": "   "}, "one non-empty line"),
         ({"title": "bell\x07"}, "one non-empty line"),
         ({"title": "t" * 121}, "longer than 120"),
-        ({"draft": "maybe"}, "yes or no"),
         ({"body": ""}, "pr-body.md is empty"),
         ({"comment": "x" * 60001}, "issue-comment.md is longer"),
-        ({"draft": None}, "draft is missing"),
+        ({"comment": None}, "issue-comment.md is missing"),
     ],
 )
 def test_bad_metadata_is_refused(agent, tmp_path, meta, match):

@@ -166,6 +166,8 @@ def gaia_command(prompt: str, model: str, time_limit_s: int) -> List[str]:
         *launcher,
         "-p",
         prompt,
+        "--harness",
+        "gaiacpp",
         "--model",
         model,
         "--output-format",

@@ -9,7 +9,7 @@ import type { ProviderModel } from '../../../types';
 
 const FLASH: ProviderModel = {
     id: 'fireworks.deepseek-v4p1-flash', context_length: null, downloaded: true, labels: [],
-    rank: 1, note: 'best overall, fastest', evidence: '14/14 tasks · quality 4.92/5 · $0.10 per 14-task run',
+    rank: 1, note: 'fastest', evidence: '14/14 tasks · quality 4.92/5 · $0.10 per 14-task run',
 };
 
 function renderRow(model: ProviderModel = FLASH) {
@@ -32,14 +32,14 @@ describe('ModelRow recommendation', () => {
 
     it('shows the rank note and measurement in English', () => {
         renderRow();
-        expect(seen(document.querySelector('.model-badge.is-rank')!)).toBe('#1 best overall, fastest');
+        expect(seen(document.querySelector('.model-badge.is-rank')!)).toBe('#1 fastest');
         expect(screen.getByText(/^Measured:/).textContent).toContain('14/14 tasks · quality 4.92/5 · $0.10 per 14-task run');
     });
 
     it('translates the rank note and measurement in Arabic', () => {
         useChatStore.setState({ locale: 'ar' });
         renderRow();
-        expect(seen(document.querySelector('.model-badge.is-rank')!)).toContain('#1 الأفضل إجمالًا والأسرع');
+        expect(seen(document.querySelector('.model-badge.is-rank')!)).toContain('#1 الأسرع');
         const measured = seen(document.querySelectorAll('.model-row-meta')[0]);
         expect(measured).toContain('القياس: 14/14 مهمة · الجودة 4.92/5 · $0.10 لكل تشغيل من 14 مهمة');
     });
@@ -94,5 +94,63 @@ describe('ModelRow support tag', () => {
     it('adds no tag to a cloud model', () => {
         renderLocal({ ...LOCAL, support: 'untested' }, true);
         expect(screen.queryByText('Untested')).not.toBeInTheDocument();
+    });
+});
+
+describe('ModelRow backend tag', () => {
+    const LOOM: ProviderModel = {
+        id: 'Qwen3-8B-Loom', context_length: null, downloaded: true, labels: ['chat'],
+        rank: null, note: null, evidence: null, recipe: 'loom', support: 'untested', backend_untested: true,
+    };
+    const local = (model: ProviderModel) => {
+        const noop = () => {};
+        return render(
+            <ModelRow model={model} label={model.id} current={false} remote={false} busy={null} onUse={noop} onDownload={noop} onAskRemove={noop} />,
+        );
+    };
+
+    it('shows Untested backend in place of the Untested tag for a model on an untested backend', () => {
+        local(LOOM);
+        expect(screen.getByText('Untested backend')).toHaveClass('is-untested-backend');
+        expect(screen.queryByText('Untested')).not.toBeInTheDocument();
+    });
+
+    it('keeps Verified beside Untested backend: the model is tested, the backend is not', () => {
+        local({ ...LOOM, support: 'verified' });
+        expect(screen.getByText('Verified')).toHaveClass('is-verified');
+        expect(screen.getByText('Untested backend')).toHaveClass('is-untested-backend');
+    });
+
+    it('shows no backend tag on a tested backend', () => {
+        local({ ...LOOM, recipe: 'llamacpp', backend_untested: false });
+        expect(screen.queryByText('Untested backend')).not.toBeInTheDocument();
+    });
+});
+
+describe('ModelRow experimental tag', () => {
+    const QWEN4_LOOM: ProviderModel = {
+        id: 'Qwen4-35B-A3B-Loom', context_length: null, downloaded: true, labels: ['chat', 'vision'],
+        rank: null, note: null, evidence: null, recipe: 'loom', support: 'verified', backend_untested: false, experimental: true,
+    };
+    const local = (model: ProviderModel) => {
+        const noop = () => {};
+        return render(
+            <ModelRow model={model} label={model.id} current={false} remote={false} busy={null} onUse={noop} onDownload={noop} onAskRemove={noop} />,
+        );
+    };
+
+    it('shows Experimental in place of Verified, and says it may crash and what to switch to', () => {
+        local(QWEN4_LOOM);
+        expect(screen.getByText('Experimental')).toHaveClass('is-experimental');
+        expect(screen.queryByText('Verified')).not.toBeInTheDocument();
+        expect(screen.queryByText('Untested backend')).not.toBeInTheDocument();
+        expect(screen.getByRole('note')).toHaveTextContent('Experimental: may crash. If chat stops, switch to Qwen4 35B A3B.');
+    });
+
+    it('shows neither on a model that is not experimental', () => {
+        local({ ...QWEN4_LOOM, id: 'Qwen4-35B-A3B-GGUF', recipe: 'llamacpp', experimental: false });
+        expect(screen.getByText('Verified')).toHaveClass('is-verified');
+        expect(screen.queryByText('Experimental')).not.toBeInTheDocument();
+        expect(screen.queryByRole('note')).not.toBeInTheDocument();
     });
 });

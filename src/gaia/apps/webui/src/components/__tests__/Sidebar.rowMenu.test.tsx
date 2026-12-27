@@ -115,19 +115,19 @@ describe('Sidebar row menu', () => {
         await waitFor(() => expect(mockedApi.pinSession).toHaveBeenLastCalledWith('a', false));
     });
 
-    it('deletes only after a second tap inside the menu', async () => {
+    it('starts the pending delete on one tap inside the menu', () => {
         setPhone(true);
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(more('Trip plan'));
+        expect(within(menu()).getByText(/also removes it from Memory/)).toBeInTheDocument();
         fireEvent.click(within(menu()).getByRole('button', { name: 'Delete' }));
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
-        const confirm = within(menu()).getByRole('button', { name: 'Delete? Tap again' });
-        fireEvent.click(confirm);
-        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('a'));
+        expect(screen.queryByText('Trip plan')).not.toBeInTheDocument();
+        expect(screen.getByText('Chat deleted')).toBeInTheDocument();
         expect(useChatStore.getState().currentSessionId).toBeNull();
     });
 
-    it('keeps the unsent-messages wording on the confirm step', () => {
+    it('keeps unsent messages queued while the menu delete waits on Undo', () => {
         setPhone(true);
         useChatStore.setState({
             messageQueues: { a: [{ id: 'q1', text: 'hi', state: 'queued' }, { id: 'q2', text: 'yo', state: 'queued' }] } as never,
@@ -135,18 +135,36 @@ describe('Sidebar row menu', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(more('Trip plan'));
         fireEvent.click(within(menu()).getByRole('button', { name: 'Delete' }));
-        expect(within(menu()).getByRole('button', { name: 'Delete 2 unsent? Tap again' })).toBeInTheDocument();
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(useChatStore.getState().messageQueues.a).toHaveLength(2);
     });
 
-    it('forgets a half-confirmed delete when the menu closes', () => {
+    it('does not delete when the menu closes without choosing Delete', () => {
         setPhone(true);
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(more('Trip plan'));
-        fireEvent.click(within(menu()).getByRole('button', { name: 'Delete' }));
         fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.getByText('Trip plan')).toBeInTheDocument();
+        expect(screen.queryByText('Chat deleted')).not.toBeInTheDocument();
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it('copies session ID and title from the phone menu', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        setPhone(true);
+        render(<Sidebar onNewChat={vi.fn()} />);
+
         fireEvent.click(more('Trip plan'));
-        expect(within(menu()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+        fireEvent.click(within(menu()).getByRole('button', { name: 'Copy session ID' }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith('a'));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.getByText('Session ID copied')).toBeInTheDocument();
+
+        fireEvent.click(more('Tax questions'));
+        fireEvent.click(within(menu()).getByRole('button', { name: 'Copy title' }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith('Tax questions'));
+        expect(screen.getByText('Title copied')).toBeInTheDocument();
     });
 });
 

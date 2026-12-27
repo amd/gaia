@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from typing import Any, Dict, List, Optional
 
+from gaia.automations.checks import program_on_path
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -21,7 +21,7 @@ def github_token() -> Optional[str]:
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         return token
-    gh = shutil.which("gh")
+    gh = program_on_path("gh")
     if not gh:
         return None
     try:

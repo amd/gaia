@@ -8,7 +8,7 @@ On v0.25.4-rc13 every "Forget that I'm allergic to shellfish" began with
 user saw a failed step quoting text written for the model before the model
 recalled the id and tried again. A description now erases the one memory it
 clearly names; anything less erases nothing and hands back the candidates.
-Runs against a real ``MemoryStore`` and FAISS index with a word-hashing
+Runs against a real ``MemoryStore`` and vector index with a word-hashing
 embedder, so the lookup is the same one ``recall`` runs.
 """
 
@@ -22,13 +22,12 @@ from typing import Any, Dict
 import numpy as np
 import pytest
 
-faiss = pytest.importorskip("faiss")
-
 from gaia.agents.base.memory import MemoryMixin
 from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.tool_outcome import tool_result_failed
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.ui.sse_handler import _summarize_tool_result
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 
 DIM = 256
 SHELLFISH = "User is allergic to shellfish"
@@ -58,8 +57,8 @@ class _Host(MemoryMixin, _ToolBase):
         self._memory_context = "global"
         self._memory_session_id = "s1"
         self._embedding_dim = DIM
-        self._faiss_index = faiss.IndexFlatIP(DIM)
-        self._faiss_id_map = []
+        self._vector_index = FlatIndex(DIM, METRIC_INNER_PRODUCT)
+        self._vector_id_map = []
         self._turn_forgot = False
         self.vectors: Dict[str, np.ndarray] = {}
 
@@ -109,7 +108,7 @@ def test_a_description_with_one_match_erases_it(store):
     assert store.get_item(shellfish) is None
     assert store.get_item(tea) is not None
     assert store.get_item(cat) is not None
-    assert shellfish not in host._faiss_id_map
+    assert shellfish not in host._vector_id_map
 
 
 def test_the_users_own_phrasing_finds_it(store):
@@ -154,9 +153,89 @@ def test_a_valid_id_erases_it(store):
 
     assert result["status"] == "removed"
     assert result["knowledge_id"] == shellfish
-    assert "erased" not in result
+    assert result["erased"] == SHELLFISH
+    assert "sensitive" not in result
     assert store.get_item(shellfish) is None
     assert store.get_item(partners) is not None
+
+
+@pytest.mark.parametrize("by_words", [False, True])
+def test_a_private_memory_is_erased_without_its_text(store, by_words):
+    host = _Host(store)
+    shellfish = host.save(SHELLFISH)
+    store.update(shellfish, sensitive=True)
+
+    with _tools(host) as tools:
+        result = tools["forget"](
+            knowledge_id="allergic to shellfish" if by_words else shellfish
+        )
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert "shellfish" not in repr(result)
+    assert store.get_item(shellfish) is None
+
+
+def _private_copy(store, host):
+    """An unmarked fact and a private copy of it, which forget erases together."""
+    plain = host.save("User sees a therapist every Tuesday")
+    copy = host.save("placeholder fact about gardening tools")
+    store._conn.execute(
+        "UPDATE knowledge SET content = ?, sensitive = 1 WHERE id = ?",
+        ("User sees a therapist on Tuesdays", copy),
+    )
+    store._conn.commit()
+    return plain, "sees a therapist every Tuesday", "therapist"
+
+
+def _private_older_version(store, host):
+    """An unmarked fact whose older version, erased with it, is private."""
+    old = host.save("User takes sertraline 50mg")
+    store.update(old, sensitive=True)
+    new = host.save("User takes sertraline 100mg")
+    store.update(old, superseded_by=new)
+    return new, "takes sertraline", "sertraline"
+
+
+@pytest.mark.parametrize("by_words", [False, True])
+@pytest.mark.parametrize("make", [_private_copy, _private_older_version])
+def test_an_unmarked_memory_erased_with_a_private_one_hides_its_text(
+    store, make, by_words
+):
+    host = _Host(store)
+    kid, words, secret_word = make(store, host)
+
+    with _tools(host) as tools:
+        result = tools["forget"](knowledge_id=words if by_words else kid)
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert secret_word not in repr(result)
+    assert store.get_item(kid) is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Wifi password is correct-horse-battery-staple",
+        "My OpenAI key is sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+    ],
+)
+def test_a_credential_like_memory_is_erased_like_a_private_one(store, content):
+    # Rows from before the save gate refused credentials.
+    kid = store.store(category="fact", content=content, context="global")
+    host = _Host(store)
+
+    with _tools(host) as tools:
+        result = tools["forget"](knowledge_id=kid)
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert "redacted" not in repr(result)
+    assert content.split()[-1] not in repr(result)
 
 
 def test_a_description_matching_nothing_erases_nothing(store):

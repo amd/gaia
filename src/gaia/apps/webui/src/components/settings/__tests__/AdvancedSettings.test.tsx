@@ -58,6 +58,13 @@ beforeEach(() => {
 });
 
 describe('AdvancedSettings', () => {
+    it('lays out its rows while it checks, so the page does not jump', () => {
+        mockedApi.getSystemStatus.mockReturnValue(new Promise(() => {}));
+        const { container } = render(<AdvancedSettings />);
+        expect(screen.getByRole('status')).toHaveTextContent('Checking system');
+        expect(container.querySelectorAll('.status-row')).toHaveLength(3);
+    });
+
     it('offers no local model actions for a cloud model', async () => {
         mockedApi.getSystemStatus.mockResolvedValue(status({ default_model_is_cloud: true }));
         render(<AdvancedSettings />);
@@ -113,7 +120,7 @@ describe('AdvancedSettings', () => {
 
         expect(screen.getByText('Download again')).toBeInTheDocument();
         expect(screen.getByText('Device')).toBeInTheDocument();
-        // Context size lives in Settings › Model, sized to what fits (#5213).
+        // Context size lives in Settings › Models › Model provider, sized to what fits (#5213).
         expect(screen.queryByText('Context Size')).not.toBeInTheDocument();
     });
 
@@ -255,6 +262,53 @@ describe('AdvancedSettings', () => {
         expect(await screen.findByText('Start Lemonade from the tray icon.')).toBeInTheDocument();
         expect(screen.getByText('Not answering')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Set up local models' })).not.toBeInTheDocument();
+    });
+
+    it('words a no-command start hint by its key, in Arabic too (#8080)', async () => {
+        useChatStore.setState({ locale: 'ar' });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: null,
+            start_instruction: "Start Lemonade Server from the Lemonade tray icon, or search for 'Lemonade' in the Start menu.",
+            start_hint_key: 'windows_tray', start_hint_params: {},
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain('شغّل خادم Lemonade من أيقونة Lemonade'));
+    });
+
+    it.each([
+        ['en', 'Run: /usr/bin/lemond', 'Run: /usr/bin/lemond'],
+        ['ar', 'نفّذ:', '/usr/bin/lemond'],
+    ])('words a run-command start hint by its key (%s) (#8080)', async (locale, framing, command) => {
+        useChatStore.setState({ locale });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: '/usr/bin/lemond',
+            start_instruction: 'Run: /usr/bin/lemond',
+            start_hint_key: 'run_command', start_hint_params: { command: '/usr/bin/lemond' },
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain(framing));
+        expect(document.body.textContent).toContain(command);
+    });
+
+    it.each([
+        ['en', 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond'],
+        ['ar', 'شغّل تطبيق Lemonade من مجلد التطبيقات'],
+    ])('words a macOS app-or-command start hint by its key (%s) (#8080)', async (locale, framing) => {
+        useChatStore.setState({ locale });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: '/usr/local/bin/lemond',
+            start_instruction: 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond',
+            start_hint_key: 'macos_app_or_command', start_hint_params: { command: '/usr/local/bin/lemond' },
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain(framing));
+        expect(document.body.textContent).toContain('/usr/local/bin/lemond');
     });
 
     it("GAIA's own server that is not answering says it starts on its own, with no command", async () => {
@@ -421,5 +475,16 @@ describe('AdvancedSettings capabilities', () => {
         render(<AdvancedSettings />);
         const row = await screen.findByText((_, el) => el?.classList.contains('status-value') === true && seen(el.textContent).startsWith('محادثة'));
         expect(seen(row.textContent)).toBe('محادثة، استدعاء الأدوات، mtp (chat, tool calling, mtp)');
+    });
+
+    it('lists every GPU, with memory beside the one it was read for', async () => {
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            gpu_name: 'AMD Radeon RX 7900 XTX', gpu_vram_gb: 24,
+            gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 780M'],
+        }));
+        render(<AdvancedSettings />);
+
+        expect(await screen.findByText('AMD Radeon RX 7900 XTX (24.0 GB)')).toBeInTheDocument();
+        expect(screen.getByText('AMD Radeon 780M')).toBeInTheDocument();
     });
 });

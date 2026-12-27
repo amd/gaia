@@ -54,6 +54,7 @@ from gaia.agents.base.claims import (
     read_claims,
 )
 from gaia.agents.base.completion import WRITE_TOOLS, mentioned_paths
+from gaia.agents.base.egress import arg_strings
 from gaia.agents.base.text_task import instruction_part
 from gaia.agents.base.verification import is_check_execution, observed_text
 
@@ -136,17 +137,6 @@ def _slashed(text: str) -> str:
     return text.replace("\\", "/").lower()
 
 
-def _arg_strings(value: Any) -> Iterable[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for sub in value.values():
-            yield from _arg_strings(sub)
-    elif isinstance(value, (list, tuple)):
-        for sub in value:
-            yield from _arg_strings(sub)
-
-
 #: Arguments that hold code a tool runs: its literals are not findings.
 _CODE_ARGS = ("code", "script", "command", "cmd")
 _CODE_NUMBER = re.compile(
@@ -167,7 +157,7 @@ def evidence_text(record: Dict[str, Any], code_literals: bool = False) -> str:
     """
     text = record.get("observed") or ""
     args = record.get("args") or {}
-    for value in _arg_strings(args):
+    for value in arg_strings(args):
         if not any(ch.isdigit() for ch in value):
             continue
         for quote in ("'", '"', "“"):

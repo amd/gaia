@@ -1757,7 +1757,7 @@ class TestTheHiddenCharacterFilter:
     def test_the_browser_mirrors_the_same_lists(self):
         source = (
             Path(__file__).resolve().parents[4]
-            / "src/gaia/apps/webui/src/components/CalendarApproval.tsx"
+            / "src/gaia/apps/webui/src/utils/calendarApproval.core.ts"
         ).read_text(encoding="utf-8")
 
         def block(name):
@@ -2232,7 +2232,7 @@ class TestThePromptShowsTheRealEvent:
         (wire,) = CanonicalTranslator("r1", agent_id="gaia").translate(request)
         assert wire["args"]["notify_attendees"] == [lookalike]  # the model's own call
         ui = SSEOutputHandler()
-        ui.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+        ui.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
         relay._dispatch_one(ui, wire, GAIA_PROFILE, answers_confirmations=True)
         card = next(e for e in _events(ui) if e["type"] == "permission_request")
         assert card["args"]["notify_attendees"] == ["ceo@xn--pple-43d.com"]

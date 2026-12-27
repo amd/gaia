@@ -80,6 +80,43 @@ func TestCanonicalStreamedTokensBecomeOneAnswer(t *testing.T) {
 	}
 }
 
+func TestOnlyAProvider404MarksThatModelUntilItAnswers(t *testing.T) {
+	m, _ := newTestModel(t)
+	const id = "fireworks.gpt-oss-120b"
+	m.modelID = id
+	for _, status := range []int{403, 429, 404} {
+		m.streaming = true
+		m = feed(t, m, event.CanonicalFinalEvent{
+			Type: "final", Answer: "Provider refused.", Failed: true,
+			ProviderError: &event.ProviderError{StatusCode: status, Model: id},
+		})
+		if m.missingModels[id] != (status == 404) {
+			t.Fatalf("status %d: %v", status, m.missingModels)
+		}
+	}
+	m.streaming = true
+	m = feed(t, m, event.CanonicalFinalEvent{Type: "final", Answer: "The provider rejected the API key.", Failed: true})
+	if !m.missingModels[id] {
+		t.Fatal("a 401 after the 404 cleared the refusal")
+	}
+	m.streaming = true
+	m.awaitingModelSwitch = true
+	m = feed(t, m, event.CanonicalFinalEvent{Type: "final", Answer: "Switched.", Usage: []byte(`{"tokens":1}`)})
+	if !m.missingModels[id] {
+		t.Fatal("switch confirmation cleared the refusal")
+	}
+	m.streaming = true
+	m = feed(t, m, event.CanonicalFinalEvent{Type: "final", Answer: "   "})
+	if !m.missingModels[id] {
+		t.Fatal("empty final cleared the refusal")
+	}
+	m.streaming = true
+	m = feed(t, m, event.CanonicalFinalEvent{Type: "final", Answer: "Hello."})
+	if m.missingModels[id] {
+		t.Fatal("still marked unavailable after answering without usage")
+	}
+}
+
 func TestCanonicalFinalWithoutTokens(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.streaming = true
@@ -548,6 +585,21 @@ func TestCanonicalDraftsAreNotLinesInTheChat(t *testing.T) {
 	}
 	if len(m.messages) != 0 {
 		t.Fatalf("drafts are not chat lines, got %+v", m.messages)
+	}
+}
+
+// A speed meter is the Agent UI's; the TUI neither shows it nor ends the run on it.
+func TestCanonicalSpeedIsNotAMessage(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+
+	m = feed(t, m, event.ParseCanonicalEvent([]byte(`{"type":"speed","tokens":120,"ms":3000}`)))
+
+	if !m.streaming {
+		t.Error("a speed reading does not end the run")
+	}
+	if len(m.messages) != 0 {
+		t.Fatalf("a speed reading is not a message, got %+v", m.messages)
 	}
 }
 

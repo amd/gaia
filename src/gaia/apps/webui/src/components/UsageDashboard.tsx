@@ -8,25 +8,17 @@ import { X } from 'lucide-react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import * as api from '../services/api';
-import { useChatStore } from '../stores/chatStore';
+import { readPref, useChatStore, writePref } from '../stores/chatStore';
 import { displayModelName } from '../stores/modelStore';
 import type { RateCard, UsageReport, UsageSpeedSeries, UsageTimeSplit, UsageTokens } from '../types';
+import { formatTokens, formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import './UsageDashboard.css';
 
+/** The cloud model local work is priced as; empty until the person picks one. */
+const PRICE_KEY = 'gaia-usage-price-as';
+
 export const WINDOWS = [7, 30, 90] as const;
-
-/** "812", "12.4K", "3.1M". */
-export function formatTokens(n: number): string {
-    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-    return String(Math.round(n));
-}
-
-/** Four places for a share of a cent, so it never reads as $0.00; else two. */
-export function formatUsd(n: number): string {
-    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
-}
 
 export interface Savings {
     fresh: number;
@@ -66,6 +58,21 @@ export function runs(dates: string[], all: string[]): string[][] {
         else out.push([date]);
     }
     return out;
+}
+
+/**
+ * Which centred labels of width *width* fit left to right between *from* and *to*
+ * without touching each other: the indices of those to draw.
+ */
+export function spacedLabels(centres: number[], width: number, from: number, to: number, gap = 4): number[] {
+    const keep: number[] = [];
+    let edge = from;
+    centres.forEach((c, i) => {
+        if (c - width / 2 < edge + gap || c + width / 2 > to) return;
+        keep.push(i);
+        edge = c + width / 2;
+    });
+    return keep;
 }
 
 function dayLabel(t: Translate, iso: string): string {
@@ -120,32 +127,40 @@ function TokensChart({ report, t }: { report: UsageReport; t: Translate }) {
     );
 }
 
-function SpeedChart({ report, series, t }: { report: UsageReport; series: UsageSpeedSeries[]; t: Translate }) {
-    const W = 420, H = 200, L = 36, B = 24, T = 18, R = 10;
+/** *wide* when it has the row to itself: a wider drawing, so its labels keep their size. */
+function SpeedChart({ report, series, wide, t }: { report: UsageReport; series: UsageSpeedSeries[]; wide: boolean; t: Translate }) {
+    const W = wide ? 720 : 420, H = 200, L = 36, B = 24, T = 18, R = 10;
     const dates = report.by_day.map((d) => d.date);
     const top = niceMax(Math.max(...series.flatMap((s) => s.days.map((p) => p.tokens_per_second)), 0) * 1.1);
     const x = (date: string) => L + (dates.length === 1 ? 0 : dates.indexOf(date) / (dates.length - 1)) * (W - L - R);
     const y = (v: number) => H - B - (v / top) * (H - B - T);
     const slower = [...new Set(series.flatMap((s) => s.days.filter((p) => p.slower).map((p) => p.date)))];
     const band = Math.max(6, (W - L - R) / Math.max(1, dates.length - 1));
+    const bands = runs(slower, dates).map((run) => ({
+        key: run[0],
+        x0: x(run[0]) - band / 2,
+        x1: x(run[run.length - 1]) + band / 2,
+    }));
+    // Close stretches on a long range would stack their labels, and one at the start would cover the unit.
+    const glyph = 5.6;
+    const unitEnd = L + t('usage.rateUnit').length * glyph;
+    const labelled = new Set(spacedLabels(bands.map((b) => (b.x0 + b.x1) / 2), t('usage.speed.slower').length * glyph, unitEnd, W));
     return (
-        <svg className="usage-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('usage.speed')}>
+        <svg className={`usage-chart${wide ? ' is-wide' : ''}`} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('usage.speed')}>
             {[0, 0.5, 1].map((f) => (
                 <g key={f}>
                     <line className="usage-grid" x1={L} x2={W - R} y1={y(top * f)} y2={y(top * f)} />
                     <text x={L - 6} y={y(top * f) + 3} textAnchor="end">{Math.round(top * f)}</text>
                 </g>
             ))}
-            {runs(slower, dates).map((run) => {
-                const x0 = x(run[0]) - band / 2;
-                const x1 = x(run[run.length - 1]) + band / 2;
-                return (
-                    <g key={run[0]}>
-                        <rect className="usage-slower" x={x0} y={T} width={x1 - x0} height={H - B - T} />
-                        <text className="usage-slower-label" x={(x0 + x1) / 2} y={T - 5} textAnchor="middle">{t('usage.speed.slower')}</text>
-                    </g>
-                );
-            })}
+            {bands.map(({ key, x0, x1 }, i) => (
+                <g key={key}>
+                    <rect className="usage-slower" x={x0} y={T} width={x1 - x0} height={H - B - T}>
+                        <title>{t('usage.speed.slower')}</title>
+                    </rect>
+                    {labelled.has(i) && <text className="usage-slower-label" x={(x0 + x1) / 2} y={T - 5} textAnchor="middle">{t('usage.speed.slower')}</text>}
+                </g>
+            ))}
             {series.map((s, i) => {
                 const tone = SERIES_TONES[i % SERIES_TONES.length];
                 // Days without answers break the line rather than bridging the gap.
@@ -217,7 +232,7 @@ export function UsageDashboard() {
     const [days, setDays] = useState<(typeof WINDOWS)[number]>(30);
     const [report, setReport] = useState<UsageReport | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [cardId, setCardId] = useState<string | null>(null);
+    const [cardId, setCardId] = useState(() => readPref(PRICE_KEY, ''));
     const [confirmClear, setConfirmClear] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState<string | null>(null);
@@ -242,10 +257,11 @@ export function UsageDashboard() {
         return () => { latest.current++; };
     }, [load]);
 
-    const card = useMemo(() => {
-        const cards = report?.rate_cards ?? [];
-        return cards.find((c) => c.model === cardId) ?? cards[0] ?? null;
-    }, [report, cardId]);
+    const card = useMemo(() => report?.rate_cards.find((c) => c.model === cardId) ?? null, [report, cardId]);
+    const priceAs = (model: string) => {
+        setCardId(model);
+        writePref(PRICE_KEY, model);
+    };
 
     const clearHistory = async () => {
         setClearing(true);
@@ -265,6 +281,13 @@ export function UsageDashboard() {
     const totals = report?.totals;
     const answers = totals ? totals.local.answers + totals.cloud.answers : 0;
     const saved = totals && card ? localSavings(totals.local, card) : null;
+    // No dollars anywhere on the page until some work was paid for, or the person asks for a price.
+    const money = !!card || (!!totals && (totals.cloud.usd > 0 || totals.cloud.unpriced > 0));
+    const localTokens = totals ? totals.local.tokens_in + totals.local.tokens_out : 0;
+    const allTokens = totals ? localTokens + totals.cloud.tokens_in + totals.cloud.tokens_out : 0;
+    const uncounted = totals && totals.local.uncounted > 0
+        ? <p className="usage-note">{t.plural('usage.saved.uncounted', totals.local.uncounted)}</p>
+        : null;
     const modelLabel = (m: string | null) => (m ? displayModelName(m) : t('resources.theModel'));
 
     return (
@@ -291,11 +314,12 @@ export function UsageDashboard() {
                         {report && report.rate_cards.length > 0 && (
                             <label className="usage-price-pick">
                                 <span>{t('usage.priceAs')}</span>
-                                <select value={card?.model ?? ''} onChange={(e) => setCardId(e.target.value)}>
+                                <select value={card?.model ?? ''} onChange={(e) => priceAs(e.target.value)}>
+                                    <option value="">{t.bare('usage.noPrice')}</option>
                                     {report.rate_cards.map((c, i) => (
                                         <option key={c.model} value={c.model}>
                                             {/* An option shows plain text, so no English gloss beside the translation. */}
-                                            {i === 0 ? t.bare('usage.lowest', { model: c.model }) : c.model} · {`${LRI}$${c.input.toFixed(2)} / $${c.output.toFixed(2)}${PDI}`}
+                                            {i === 0 ? t.bare('usage.lowest', { model: c.model }) : c.model}{money && ` · ${LRI}$${c.input.toFixed(2)} / $${c.output.toFixed(2)}${PDI}`}
                                         </option>
                                     ))}
                                 </select>
@@ -314,7 +338,7 @@ export function UsageDashboard() {
                         <p className="usage-empty">{t('usage.empty', { n: days })}</p>
                     ) : (
                         <>
-                            <div className="usage-kpis">
+                            <div className={`usage-kpis${money ? '' : ' is-unpriced'}`}>
                                 <div className="usage-kpi">
                                     <span className="usage-kpi-label">{t('usage.kpi.answers')}</span>
                                     <bdi dir="ltr" className="usage-kpi-value">{answers.toLocaleString(dateLocale(t))}</bdi>
@@ -332,20 +356,29 @@ export function UsageDashboard() {
                                         })}
                                     </span>
                                 </div>
-                                <div className="usage-kpi">
+                                {money && <div className="usage-kpi">
                                     <span className="usage-kpi-label">{t('usage.kpi.cloud')}</span>
                                     <bdi dir="ltr" className="usage-kpi-value">{`${totals!.cloud.unpriced > 0 ? '≥ ' : ''}${formatUsd(totals!.cloud.usd)}`}</bdi>
                                     <span className="usage-kpi-sub">
                                         {t.plural('usage.kpi.cloudSub', totals!.cloud.answers)}
                                         {totals!.cloud.unpriced > 0 && ` · ${t.plural('usage.kpi.cloudUnpriced', totals!.cloud.unpriced)}`}
                                     </span>
-                                </div>
-                                <div className="usage-kpi is-saved">
-                                    <span className="usage-kpi-label">{t('usage.kpi.saved')}</span>
-                                    <bdi dir="ltr" className="usage-kpi-value">{saved ? `${totals!.local.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(saved.usd)}` : '–'}</bdi>
-                                    <span className="usage-kpi-sub">{card && t('usage.kpi.savedSub', { model: card.model })}</span>
-                                </div>
+                                </div>}
+                                {saved && card ? (
+                                    <div className="usage-kpi is-saved">
+                                        <span className="usage-kpi-label">{t('usage.kpi.saved')}</span>
+                                        <bdi dir="ltr" className="usage-kpi-value">{`${totals!.local.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(saved.usd)}`}</bdi>
+                                        <span className="usage-kpi-sub">{t('usage.kpi.savedSub', { model: card.model })}</span>
+                                    </div>
+                                ) : (
+                                    <div className="usage-kpi">
+                                        <span className="usage-kpi-label">{t('usage.kpi.localTokens')}</span>
+                                        <bdi dir="ltr" className="usage-kpi-value">{formatTokens(localTokens)}</bdi>
+                                        <span className="usage-kpi-sub">{t('usage.kpi.localTokensSub', { pct: allTokens ? Math.round((localTokens / allTokens) * 100) : 0 })}</span>
+                                    </div>
+                                )}
                             </div>
+                            {!saved && uncounted}
 
                             <section className="usage-panel" aria-labelledby="usage-tokens">
                                 <div className="usage-panel-head">
@@ -369,7 +402,7 @@ export function UsageDashboard() {
                                 <TimeSplit models={report.models.map((m) => ({ label: `${modelLabel(m.model)} · ${t(m.local ? 'usage.table.thisPc' : 'usage.table.cloud')}`, time: m.time }))} t={t} />
                             </section>
 
-                            <div className="usage-two">
+                            <div className={saved ? 'usage-two' : undefined}>
                                 <section className="usage-panel" aria-labelledby="usage-speed">
                                     <div className="usage-panel-head">
                                         <h2 id="usage-speed">{t('usage.speed')}<Info text={t('usage.speed.tip')} label={t('usage.speed')} /></h2>
@@ -383,14 +416,13 @@ export function UsageDashboard() {
                                         </div>
                                     </div>
                                     {report.speed_by_day.length > 0
-                                        ? <SpeedChart report={report} series={report.speed_by_day} t={t} />
+                                        ? <SpeedChart report={report} series={report.speed_by_day} wide={!saved} t={t} />
                                         : <p className="usage-note">{t('usage.speed.none')}</p>}
                                 </section>
-                                <section className="usage-panel" aria-labelledby="usage-saved">
+                                {saved && card && <section className="usage-panel" aria-labelledby="usage-saved">
                                     <div className="usage-panel-head">
                                         <h2 id="usage-saved">{t('usage.saved')}<Info text={t('usage.saved.tip', { source: report.price_source })} label={t('usage.saved')} /></h2>
                                     </div>
-                                    {saved && card && (
                                         <dl className="usage-math">
                                             {([
                                                 ['usage.saved.new', saved.fresh, card.input],
@@ -407,10 +439,9 @@ export function UsageDashboard() {
                                                 <dd><bdi dir="ltr">{formatUsd(saved.usd)}</bdi></dd>
                                             </div>
                                         </dl>
-                                    )}
                                     {totals!.local.tokens_reuse_unknown > 0 && <p className="usage-note">{t('usage.saved.reuseUnknown')}</p>}
-                                    {totals!.local.uncounted > 0 && <p className="usage-note">{t.plural('usage.saved.uncounted', totals!.local.uncounted)}</p>}
-                                </section>
+                                    {uncounted}
+                                </section>}
                             </div>
 
                             <div className="usage-table-wrap">
@@ -424,7 +455,7 @@ export function UsageDashboard() {
                                             <th className="num">{t('usage.table.written')}</th>
                                             <th className="num">{t('usage.table.speed')}</th>
                                             <th className="num">{t('usage.table.first')}</th>
-                                            <th className="num">{t('usage.table.cost')}</th>
+                                            {money && <th className="num">{t('usage.table.cost')}</th>}
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -437,13 +468,13 @@ export function UsageDashboard() {
                                                 <td className="num"><bdi dir="ltr">{formatTokens(m.tokens_out)}</bdi></td>
                                                 <td className="num"><bdi dir="ltr">{m.tokens_per_second != null ? t('usage.rate', { n: m.tokens_per_second.toFixed(1) }) : '–'}</bdi></td>
                                                 <td className="num"><bdi dir="ltr">{m.first_token_seconds != null ? `${m.first_token_seconds.toFixed(1)} s` : '–'}</bdi></td>
-                                                <td className="num">
+                                                {money && <td className="num">
                                                     {m.local
                                                         ? card && t('usage.table.saved', { usd: `${m.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(localSavings(m, card).usd)}` })
                                                         : m.unpriced === m.answers
-                                                            ? t('usage.table.unpriced')
+                                                            ? null
                                                             : <bdi dir="ltr">{`${m.unpriced > 0 ? '≥ ' : ''}${formatUsd(m.usd ?? 0)}`}</bdi>}
-                                                </td>
+                                                </td>}
                                             </tr>
                                         ))}
                                     </tbody>

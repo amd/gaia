@@ -22,6 +22,7 @@ import pytest
 # Test imports
 try:
     from gaia.chat.sdk import AgentConfig, AgentSDK
+    from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
     from gaia.rag.sdk import RAGSDK, RAGConfig, RAGResponse, quick_rag
 
     RAG_AVAILABLE = True
@@ -43,6 +44,15 @@ def _tmp_gaia_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
 
 
+def _lemonade_with_embedder():
+    client = Mock()
+    client.list_models.return_value = {
+        "data": [{"id": DEFAULT_EMBEDDING_MODEL, "downloaded": True}]
+    }
+    client.embeddings.return_value = {"data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]}
+    return client
+
+
 @pytest.fixture
 def mock_dependencies():
     """Mock external dependencies shared across RAG test classes."""
@@ -50,17 +60,14 @@ def mock_dependencies():
         patch("gaia.llm.vlm_client.VLMClient") as mock_vlm_class,
         patch("gaia.llm.lemonade_client.LemonadeClient") as mock_lemonade,
         patch("gaia.rag.sdk.PdfReader") as mock_pdf,
-        patch("gaia.rag.sdk.faiss") as mock_faiss,
+        patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
         patch("gaia.rag.sdk.AgentSDK") as mock_chat,
     ):
         mock_vlm_instance = Mock()
         mock_vlm_instance.check_availability.return_value = False
         mock_vlm_class.return_value = mock_vlm_instance
 
-        mock_lemonade_instance = Mock()
-        mock_lemonade_instance.embeddings.return_value = {
-            "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-        }
+        mock_lemonade_instance = _lemonade_with_embedder()
         mock_lemonade.return_value = mock_lemonade_instance
 
         mock_pdf_instance = Mock()
@@ -76,7 +83,7 @@ def mock_dependencies():
 
         mock_index = Mock()
         mock_index.search.return_value = (np.array([[0.5]]), np.array([[0]]))
-        mock_faiss.IndexFlatL2.return_value = mock_index
+        mock_flat_index.return_value = mock_index
 
         mock_chat_response = Mock()
         mock_chat_response.text = "Mocked LLM response"
@@ -177,7 +184,7 @@ class TestRAGSDK:
             patch("gaia.llm.vlm_client.VLMClient") as mock_vlm_class,
             patch("gaia.llm.lemonade_client.LemonadeClient") as mock_lemonade,
             patch("gaia.rag.sdk.PdfReader") as mock_pdf,
-            patch("gaia.rag.sdk.faiss") as mock_faiss,
+            patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
             patch("gaia.rag.sdk.AgentSDK") as mock_chat,
         ):
 
@@ -186,13 +193,8 @@ class TestRAGSDK:
             mock_vlm_instance.check_availability.return_value = False
             mock_vlm_class.return_value = mock_vlm_instance
 
-            # Mock LemonadeClient for embeddings
-            mock_lemonade_instance = Mock()
+            mock_lemonade_instance = _lemonade_with_embedder()
             mock_lemonade_instance.is_users_server.return_value = False
-            # Return OpenAI-compatible format: {"data": [{"embedding": [...]}]}
-            mock_lemonade_instance.embeddings.return_value = {
-                "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-            }
             mock_lemonade.return_value = mock_lemonade_instance
 
             # Mock PDF reader
@@ -209,10 +211,10 @@ class TestRAGSDK:
 
             # Mock sentence transformer
 
-            # Mock FAISS
+            # Mock the vector index
             mock_index = Mock()
             mock_index.search.return_value = (np.array([[0.5]]), np.array([[0]]))
-            mock_faiss.IndexFlatL2.return_value = mock_index
+            mock_flat_index.return_value = mock_index
 
             # Mock AgentSDK
             mock_chat_response = Mock()
@@ -294,10 +296,7 @@ class TestRAGSDK:
             pytest.skip(f"RAG dependencies not available: {IMPORT_ERROR}")
 
         # Test when dependencies are missing
-        with (
-            patch("gaia.rag.sdk.PdfReader", None),
-            patch("gaia.rag.sdk.faiss", None),
-        ):
+        with (patch("gaia.rag.sdk.PdfReader", None),):
 
             with pytest.raises(ImportError) as exc_info:
                 RAGSDK()
@@ -881,10 +880,7 @@ class TestErrorHandling:
         if not RAG_AVAILABLE:
             pytest.skip(f"RAG dependencies not available: {IMPORT_ERROR}")
 
-        with (
-            patch("gaia.rag.sdk.PdfReader", None),
-            patch("gaia.rag.sdk.faiss", None),
-        ):
+        with (patch("gaia.rag.sdk.PdfReader", None),):
 
             with pytest.raises(ImportError) as exc_info:
                 RAGSDK()._check_dependencies()
@@ -934,17 +930,14 @@ class TestMemoryLimits:
             patch("gaia.llm.vlm_client.VLMClient") as mock_vlm_class,
             patch("gaia.llm.lemonade_client.LemonadeClient") as mock_lemonade,
             patch("gaia.rag.sdk.PdfReader") as mock_pdf,
-            patch("gaia.rag.sdk.faiss") as mock_faiss,
+            patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
             patch("gaia.rag.sdk.AgentSDK") as mock_chat,
         ):
             mock_vlm_instance = Mock()
             mock_vlm_instance.check_availability.return_value = False
             mock_vlm_class.return_value = mock_vlm_instance
 
-            mock_lemonade_instance = Mock()
-            mock_lemonade_instance.embeddings.return_value = {
-                "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-            }
+            mock_lemonade_instance = _lemonade_with_embedder()
             mock_lemonade.return_value = mock_lemonade_instance
 
             mock_pdf_instance = Mock()
@@ -960,7 +953,7 @@ class TestMemoryLimits:
 
             mock_index = Mock()
             mock_index.search.return_value = (np.array([[0.5]]), np.array([[0]]))
-            mock_faiss.IndexFlatL2.return_value = mock_index
+            mock_flat_index.return_value = mock_index
 
             mock_chat_response = Mock()
             mock_chat_response.text = "Mocked LLM response"
@@ -1060,7 +1053,7 @@ class TestMemoryLimits:
 
             with (
                 patch("gaia.rag.sdk.RAGSDK._check_dependencies"),
-                # The mocked faiss index holds no vectors to copy on removal.
+                # The mocked vector index holds no vectors to copy on removal.
                 patch("gaia.rag.sdk.RAGSDK._index_without_rows"),
             ):
                 rag = RAGSDK(config)
@@ -1267,17 +1260,14 @@ class TestCacheSecurity:
             patch("gaia.llm.vlm_client.VLMClient") as mock_vlm_class,
             patch("gaia.llm.lemonade_client.LemonadeClient") as mock_lemonade,
             patch("gaia.rag.sdk.PdfReader") as mock_pdf,
-            patch("gaia.rag.sdk.faiss") as mock_faiss,
+            patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
             patch("gaia.rag.sdk.AgentSDK") as mock_chat,
         ):
             mock_vlm_instance = Mock()
             mock_vlm_instance.check_availability.return_value = False
             mock_vlm_class.return_value = mock_vlm_instance
 
-            mock_lemonade_instance = Mock()
-            mock_lemonade_instance.embeddings.return_value = {
-                "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-            }
+            mock_lemonade_instance = _lemonade_with_embedder()
             mock_lemonade.return_value = mock_lemonade_instance
 
             mock_pdf_instance = Mock()
@@ -1293,7 +1283,7 @@ class TestCacheSecurity:
 
             mock_index = Mock()
             mock_index.search.return_value = (np.array([[0.5]]), np.array([[0]]))
-            mock_faiss.IndexFlatL2.return_value = mock_index
+            mock_flat_index.return_value = mock_index
 
             mock_chat_response = Mock()
             mock_chat_response.text = "Mocked LLM response"

@@ -15,7 +15,7 @@ import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 EMU_PER_INCH = 914400
 EMU_PER_PT = 12700
@@ -373,10 +373,3 @@ def format_number(value, code: Optional[str] = None) -> str:
     text = f"{abs(v):,.{decimals}f}" if thousands else f"{abs(v):.{decimals}f}"
     sign = "-" if v < 0 and round(abs(v), decimals) != 0 else ""
     return f"{sign}{prefix}{text}{'%' if percent and '%' not in suffix else ''}{suffix}"
-
-
-def iter_text(items: Iterable) -> Iterable[str]:
-    for item in items:
-        if item is None:
-            continue
-        yield str(item)

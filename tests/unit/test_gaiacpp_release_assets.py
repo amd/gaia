@@ -27,7 +27,7 @@ import gaiacpp_release_assets as gra  # noqa: E402
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 TAG = "v0.25.4-rc1"
 VERSION = "0.25.4-rc.1"
-LEGS = (("windows", "x64"), ("linux", "x64"), ("darwin", "arm64"))
+LEGS = (("windows", "x64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64"))
 
 
 @pytest.fixture(scope="module")
@@ -44,20 +44,20 @@ def _bundle(pkg, tmp_path: Path, version: str = VERSION, tag: str = TAG) -> Path
     tmp_path.mkdir(parents=True, exist_ok=True)
     pin_files = []
     for os_name, arch in LEGS:
-        build = tmp_path / f"build-{os_name}"
+        build = tmp_path / f"build-{os_name}-{arch}"
         build.mkdir()
         exe = "gaiacpp.exe" if os_name == "windows" else "gaiacpp"
         (build / exe).write_bytes(
-            b"\x7fELF " + os_name.encode() + f" gaiacpp {version}\n\0".encode()
+            f"\x7fELF {os_name}-{arch} gaiacpp {version}\n\0".encode()
         )
-        leg = tmp_path / f"leg-{os_name}"
+        leg = tmp_path / f"leg-{os_name}-{arch}"
         args = ["--build-dir", str(build), "--os", os_name, "--arch", arch]
         assert pkg.main(args + ["--version", tag, "--out", str(leg)]) == 0
         pin_files.append(str(leg / gra.PINS_NAME))
     bundle = tmp_path / "bundle"
     bundle.mkdir()
-    for os_name, _ in LEGS:
-        for archive in (tmp_path / f"leg-{os_name}").glob("gaiacpp-*"):
+    for os_name, arch in LEGS:
+        for archive in (tmp_path / f"leg-{os_name}-{arch}").glob("gaiacpp-*"):
             (bundle / archive.name).write_bytes(archive.read_bytes())
     assert pkg.main(["--out", str(bundle), "--merge", *pin_files]) == 0
     return bundle
@@ -219,6 +219,25 @@ def test_every_release_platform_has_a_build_leg(build_agents):
     built = {f"gaiacpp-{leg['lemonade_os']}-{leg['lemonade_arch']}" for leg in legs}
     promised = {a.split(".")[0] for a in gra.PLATFORMS}
     assert promised <= built
+
+
+def test_every_build_leg_compiles_its_dependencies_release_only(build_agents):
+    triplets = REPO_ROOT / "cpp" / "triplets"
+    steps = "\n".join(s.get("run", "") for s in build_agents["jobs"]["build"]["steps"])
+    # Both vcpkg and CMake must see the overlays, or Windows gets the built-in.
+    assert '--overlay-triplets="${GITHUB_WORKSPACE}/cpp/triplets"' in steps
+    assert '-DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/cpp/triplets"' in steps
+    for leg in build_agents["jobs"]["build"]["strategy"]["matrix"]["include"]:
+        name = leg["triplet"]
+        # cpp/CMakeLists.txt picks the static MSVC runtime off this suffix.
+        assert name.endswith("-static"), name
+        overlay = triplets / f"{name}.cmake"
+        assert overlay.is_file(), f"{name} has no overlay in cpp/triplets"
+        text = overlay.read_text(encoding="utf-8")
+        assert "set(VCPKG_LIBRARY_LINKAGE static)" in text, name
+        assert "set(VCPKG_BUILD_TYPE release)" in text, name
+        crt = "static" if leg["platform"].startswith("win") else "dynamic"
+        assert f"set(VCPKG_CRT_LINKAGE {crt})" in text, name
 
 
 def test_cmake_lets_a_release_set_the_version():

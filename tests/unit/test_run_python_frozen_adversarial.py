@@ -74,7 +74,7 @@ def relay():
         return _REAL_POPEN([_PYTHON, "-c", _DISPATCH, *argv[1:]], *args, **kwargs)
 
     # Python jobs start through Popen so a timeout can kill the whole tree.
-    with patch("gaiapy.python_jobs.subprocess.Popen", side_effect=spawn):
+    with patch("gaia_reference.python_jobs.subprocess.Popen", side_effect=spawn):
         yield seen
 
 
@@ -296,7 +296,7 @@ def test_huge_output_is_truncated_and_still_a_success(
         ["--json-events"],
         ["--json-events", "--dev"],
         ["--dev", "--json-events", "--full-access"],
-        ["--model", "Qwen3.6-35B-A3B-GGUF", "--json-events"],
+        ["--model", "Qwen4-35B-A3B-GGUF", "--json-events"],
         ["--model=x.py"],
         ["--history-file", "C:/Users/me/run me.py", "--json-events"],
         ["--use-claude", "--claude-model", "claude-opus-5"],

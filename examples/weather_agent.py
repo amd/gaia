@@ -53,9 +53,8 @@ class WeatherAgent(Agent, MCPClientMixin):
         # agent only sees the MCP server we attach below.
         self._mcp_manager = MCPClientManager(config=MCPConfig(config_file=None))
 
-        # Use the compact 4B model for faster local inference. Extra kwargs are
-        # forwarded to Agent (e.g. ``max_steps``, ``debug``).
-        kwargs.setdefault("model_id", "Qwen3-4B-Instruct-2507-GGUF")
+        # Extra kwargs are forwarded to Agent (e.g. ``model_id``, ``debug``);
+        # with no ``model_id`` it runs the model ``gaia init`` picked for this PC.
         kwargs.setdefault("max_steps", 10)
         super().__init__(**kwargs)
 

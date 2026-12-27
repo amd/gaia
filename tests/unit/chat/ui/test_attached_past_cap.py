@@ -25,17 +25,9 @@ from gaia.security import PathValidator
 ATTACHED = 150
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 def _index(tmp_path, **config):
     """A real index with fake vectors and a log of the documents it pushed out."""
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
+    pytest.importorskip("pypdf", reason="needs the [rag] extra")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(
@@ -243,7 +235,7 @@ def test_a_search_says_which_attached_documents_it_could_not_reach(library):
 
 
 def test_the_flagship_is_told_every_attached_document_is_attached(library):
-    gaiapy = pytest.importorskip("gaiapy.chat_agent")
+    gaiapy = pytest.importorskip("gaia_reference.chat_agent")
     agent = gaiapy.ChatAgent.__new__(gaiapy.ChatAgent)
     agent.config = gaiapy.ChatAgentConfig()
     agent._rag = library.rag
@@ -262,7 +254,7 @@ def test_the_flagship_is_told_every_attached_document_is_attached(library):
 
 
 def test_a_relayed_flagship_loads_up_to_the_cap_and_evicts_nothing(library):
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
     agent = SimpleNamespace(
         rag=library.rag,
         indexed_files=set(),
@@ -284,7 +276,7 @@ def test_a_relayed_flagship_loads_up_to_the_cap_and_evicts_nothing(library):
 
 
 def test_the_flagship_names_the_passage_limit_for_long_documents(books):
-    gaiapy = pytest.importorskip("gaiapy.chat_agent")
+    gaiapy = pytest.importorskip("gaia_reference.chat_agent")
     agent = gaiapy.ChatAgent.__new__(gaiapy.ChatAgent)
     agent.config = gaiapy.ChatAgentConfig()
     agent._rag = books.rag
@@ -304,7 +296,7 @@ def test_the_flagship_names_the_passage_limit_for_long_documents(books):
 
 
 def test_a_relayed_flagship_names_the_passage_limit_for_long_documents(books):
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
     agent = SimpleNamespace(
         rag=books.rag,
         indexed_files=set(),
@@ -358,7 +350,7 @@ def test_the_last_document_pushing_one_out_is_reported_in_the_agent_ui(books):
 
 
 def test_the_last_document_pushing_one_out_is_reported_by_the_relay(books):
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
     three = books.paths[:3]
     agent = SimpleNamespace(
         rag=books.rag,
@@ -421,7 +413,7 @@ def test_a_stop_right_after_a_push_out_reports_the_pushed_out_document(books):
 
 
 def test_a_relayed_stop_right_after_a_push_out_reports_the_pushed_out_document(books):
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
     four = books.paths[:4]
     cancel = threading.Event()
     agent = SimpleNamespace(

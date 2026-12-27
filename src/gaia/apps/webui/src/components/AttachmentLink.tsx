@@ -8,6 +8,7 @@ import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import { UI_HEADER } from '../services/api';
+import { middleTruncate } from '../utils/format';
 import { markStrayDirection } from './CalendarApproval';
 import './AttachmentLink.css';
 
@@ -95,11 +96,14 @@ function AttachmentPreview({ href, name, onClose }: { href: string; name: string
 export function AttachmentLink({ href, children }: { href: string; children: ReactNode }) {
     const [open, setOpen] = useState(false);
     // The link text is the name the user gave it; the URL holds a stored name.
-    const label = Children.toArray(children).filter((c) => typeof c === 'string').join('').trim();
+    const parts = Children.toArray(children);
+    const label = parts.filter((c) => typeof c === 'string').join('').trim();
     const name = label || fileName(href);
+    // A long name shows shortened, as the composer chip showed it; the whole name stays in the title and the preview.
+    const shown = parts.every((c) => typeof c === 'string') ? middleTruncate(name) : children;
     return (
         <>
-            <button type="button" className="md-link attachment-link" onClick={() => setOpen(true)}>{children}</button>
+            <button type="button" className="md-link attachment-link" title={name} aria-label={shown !== children ? name : undefined} onClick={() => setOpen(true)}>{shown}</button>
             {open && <AttachmentPreview href={href} name={name} onClose={() => setOpen(false)} />}
         </>
     );

@@ -10,7 +10,6 @@ turn runs concurrently on the same agent.
 """
 
 import asyncio
-import sys
 import threading
 import types
 from types import SimpleNamespace
@@ -55,7 +54,7 @@ def runtime():
     db = ChatDatabase(":memory:")
     manager = RunManager()
     state = SimpleNamespace(session_locks={}, turn_queue=TurnQueue())
-    request = SimpleNamespace(app=SimpleNamespace(state=state), headers={})
+    request = SimpleNamespace(app=SimpleNamespace(state=state), headers={}, scope={})
     server = SimpleNamespace(
         _stream_chat_response=helpers._stream_chat_response,
         _get_chat_response=helpers._get_chat_response,
@@ -165,11 +164,12 @@ async def test_timed_out_goal_tick_holds_session_until_worker_exits(
     db.set_setting(agent_loop_mod.GOALS_SESSION_SETTING, sid)
     session = db.get_session(sid)
 
-    # The tick imports GaiaAgent before it checks the cache; a cache hit never uses it.
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = fake_mod.GaiaAgentConfig = object
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("x"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
+    def blocking_relay(handler, prompt, **kwargs):
+        assert kwargs["agent_type"] == "gaia"
+        agent._cancel_event = handler.cancelled
+        return agent.process_query(prompt)
+
+    monkeypatch.setattr(helpers, "relay_one_prompt", blocking_relay)
     (tmp_path / ".gaia" / "chat").mkdir(parents=True)
     (tmp_path / ".gaia" / "chat" / "initialized").touch()
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / ".gaia"))

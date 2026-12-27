@@ -1,17 +1,18 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
-import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
+import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
-import { TOOL_CALL_JSON_SAFETY_RE, carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
+import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, keptAfterFailedResend, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, resendStart, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
-import { replyMood } from '../utils/gaiaEyes';
+import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
@@ -23,12 +24,13 @@ import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
-import { isStarting } from '../services/statusPoll';
+import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
-import { claimView, dispatchNext, idleByPoll, isBusyError, markActivity, requeueRefused, type QueuedSend, type SendOutcome } from '../services/queueDispatch';
+import { backendReady, claimView, dispatchNext, idleByPoll, isBusyError, markActivity, requeueRefused, type QueuedSend, type SendOutcome } from '../services/queueDispatch';
 import { log } from '../utils/logger';
 import { isMediaFile } from '../utils/mediaFiles';
 import { bugReportUrl } from './UnsupportedFeature';
+import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
 import { classifyChatError, isStreamInterrupted, mayStillFinish, MAX_STREAM_RECONNECTS, RECONNECT_DELAYS_MS, RUN_LOST_TEXT } from '../utils/streamErrors';
 import { isAuthRequiredMessage } from './email/EmailConnectCta';
 import { connectCardAccounts, connectCardProviders, hasConnectCard } from './render/ConnectAccountCard';
@@ -37,28 +39,37 @@ import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionI
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
 import './ChatView.css';
-import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
-import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
 import { QueuedMessages } from './QueuedMessages';
 import { ContextMeter, ContextWarning } from './ContextMeter';
 import { SpendMeter } from './SpendMeter';
 import { TranscriptRow } from './TranscriptRow';
+import { UndoBar } from './UndoBar';
 import * as messageQueue from '../utils/messageQueue';
 import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
+import { MoreMenu } from './MoreMenu';
+import { useHeaderFit } from '../hooks/useHeaderFit';
 import { PrivateChatButton } from './PrivateChatButton';
+import { PrivateChip } from './PrivateChip';
+import { useChatInternetItem } from './InternetChip';
+import type { AddItem } from './AddMenu';
+import { flyIntoChat } from '../utils/sendFlight';
 import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
+import { useLiveSpeedStore } from '../stores/liveSpeedStore';
 import { useAttachments } from '../hooks/useAttachments';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
@@ -71,26 +82,32 @@ import { FLAGSHIP_AGENT_ID } from '../utils/newTask';
 import { isPlaceholderTitle, shownTitle } from '../utils/sessionTitle';
 import { laterTurns, lastSentMessage } from '../utils/editLast';
 import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
+import { CHAT_FAILURE_TITLES } from '../utils/documentFailure';
 import { requestErrorParam } from '../utils/requestErrors';
-import { MAX_SESSION_TITLE_CHARS, STARTING_REASON } from '../utils/constants';
+import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
 import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
-import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
+import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
+import { stripToolCallJson } from '../utils/toolCallJson';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
+import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { getT, useT } from '../i18n/useT';
+import { STOP_GRACE_MS } from '../utils/turnEnding.core';
+import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
+import { useTerminalStore } from '../stores/terminalStore';
+import { TerminalPanelPage } from './terminal/terminalPanelPage';
+import { openMessages } from '../services/messagePrefetch';
 
 /** Events that only come after the agent got past a permission prompt. */
 const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);
-const RECONNECTING_PREFIX = 'Connection lost. Reconnecting';
 /** Same as ANSWER_CHECK_PHASE in sse_handler.py: a check's reply replaces the draft answer. */
 const ANSWER_CHECK_PHASE = 'answer_check';
 
-/** How long Stop waits for the server's closing `done` before the client closes the turn itself. */
-export const STOP_GRACE_MS = 15_000;
+export { STOP_GRACE_MS };
 /** How long Try again waits on the status before saying GAIA is still starting. */
 export const RESEND_STATUS_LIMIT_MS = 10_000;
 
@@ -110,6 +127,8 @@ interface ChatViewProps {
 interface SendOptions {
     /** Re-subscribe to a run already in flight server-side. */
     attach?: boolean;
+    /** Ask a question again: this shown message and all after it give way to the new turn, and return if it gets no answer. */
+    replace?: { shownId: number; serverId: number | null };
     /** A message from the queue: already composed, and the composer stays as the user left it. */
     queued?: boolean;
     /** For a queued message: told once whether the server took it. */
@@ -120,20 +139,30 @@ interface SendOptions {
     opening?: boolean;
 }
 
+/** Rows a long chat draws in its first frame; the older ones follow in the next task. */
+const FIRST_ROWS = 24;
+
+/** Run `fn` in a task of its own, after pending input; returns a cancel. A timer would do
+ *  the same, but Chromium slows timers to once a second in a hidden window. */
+function nextTask(fn: () => void): () => void {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => fn();
+    channel.port2.postMessage(null);
+    return () => { channel.port1.onmessage = null; channel.port1.close(); };
+}
+
 /** How long the note about the closed resource strip stays up. */
 export const RESOURCES_NOTE_MS = 12_000;
 
 export function ChatView({ sessionId }: ChatViewProps) {
     const t = useT();
     const researchMode = useResearchMode(sessionId);
-    const localOnly = useChatStore((s) => s.localOnly);
     const {
         sessions, messages, setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
         isStreaming, streamingContent, setStreaming, setStreamContent, clearStreamContent,
         agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps,
         cards, appendCard, clearCards,
         setDocuments, setShowFileBrowser, isLoadingMessages, setLoadingMessages,
-        systemStatus,
     } = useChatStore();
 
     const addNotification = useNotificationStore((s) => s.addNotification);
@@ -144,14 +173,31 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const liveStatus = useChatStore((s) => s.liveStatus);
     const toolStatus = useChatStore(selectToolStatus);
     const awaitingUser = useChatStore((s) => s.awaitingUser);
+    const sentAt = useChatStore((s) => s.turnStarts[sessionId]);
+    // The running turn's start: when it was sent from this window, else (after a reload) when its message was saved.
+    const turnStartedAt = useMemo(() => {
+        const asked = [...messages].reverse().find((m) => m.role === 'user');
+        const askedAt = asked ? Date.parse(asked.created_at) : NaN;
+        const known = [sentAt, Number.isFinite(askedAt) ? askedAt : undefined].filter((at): at is number => at != null);
+        return known.length ? Math.max(...known) : undefined;
+    }, [messages, sentAt]);
     // Other events can arrive while a question waits; it still waits on the user.
     const hasLiveQuestion = useChatStore((s) => Object.values(s.liveQuestions).some((q) => q.sessionId === sessionId));
     // While GAIA waits on a question, the message box answers it instead of queueing a new message.
     const answeringId = useChatStore((s) => waitingQuestionId(s.liveQuestions, sessionId));
     // An unanswered prompt means GAIA is waiting on the user, whatever event arrived last.
     const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
+    const waitingOnUser = isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt);
+    /** How long this turn has waited for the user, which is no part of how long the job took. */
+    const waitedMsRef = useRef(0);
+    useEffect(() => {
+        if (!waitingOnUser) return;
+        const from = Date.now();
+        return () => { waitedMsRef.current += Date.now() - from; };
+    }, [waitingOnUser]);
 
     const session = sessions.find((s) => s.id === sessionId);
+    const sessionKnown = session !== undefined;
     const [input, setInput] = useChatDraft(sessionId, session?.private);
     const inputNowRef = useRef(input);
     inputNowRef.current = input;
@@ -161,7 +207,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const [showScrollBtn, setShowScrollBtn] = useState(false);
     // Store agent steps snapshot for completed messages
     const attach = useAttachments();
-    const [deletingMsgId, setDeletingMsgId] = useState<number | null>(null);
     const { policyToast, showPolicyToast, dismissPolicyToast } = usePolicyToast();
     const [pendingReceiptScroll, setPendingReceiptScroll] = useState<string | null>(null);
     const { exportChat, exportError, clearExportError } = useChatExport(sessionId, session?.title);
@@ -185,6 +230,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const messagesScrollRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
+
+    useTerminalShortcut();
+    const terminalShown = useTerminalStore((s) => s.available && s.open && s.tabs.length > 0);
+    const terminalOutbox = useTerminalStore((s) => s.outbox);
+    // A command's result sent from the terminal becomes an attachment on the next message.
+    useEffect(() => {
+        if (!terminalOutbox) return;
+        useTerminalStore.getState().takeOutbox();
+        attach.addFiles([terminalOutbox.file]);
+        setInput((current) => current.trim()
+            ? current
+            : getT()(terminalOutbox.failed ? 'terminal.prompt.failed' : 'terminal.prompt.ok'));
+        inputRef.current?.focus();
+    }, [terminalOutbox, attach.addFiles, setInput]);
     // Custom-caret tracking removed (was a 10×18 red glowing block that
     // blinked once per second — too distracting for an always-visible
     // text input). Native browser caret is plenty.
@@ -207,6 +266,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const toolOccurredRef = useRef(false);
     const sendMessageRef = useRef<(text?: string, options?: SendOptions) => Promise<boolean>>(async () => false);
     const checkingModelRef = useRef(false);
+    /** A send is waiting on a check; the message is still in the box. */
+    const [preparing, setPreparing] = useState(false);
+    /** Where the text just sent was, until its message is drawn and flies from there. */
+    const sentFromRef = useRef<DOMRect | null>(null);
     const readingSkillsRef = useRef(false);
     // Messages typed while a reply runs, kept per chat in the store, and whether the user stopped that reply.
     const queue = useChatStore((s) => s.messageQueues[sessionId] ?? NO_QUEUE);
@@ -214,7 +277,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
         (fn: (items: QueuedMessage[]) => QueuedMessage[]) => useChatStore.getState().updateQueue(sessionId, fn),
         [sessionId],
     );
-    const userStoppedRef = useRef(false);
+    const stoppedHereRef = useRef<string | null>(null);
+    const queueReturningToDraft = useChatStore((s) => s.queuesReturningToDraft.includes(sessionId));
     /** The running reply said up front that it can't take a message mid-turn. */
     const [followupsUnavailable, setFollowupsUnavailable] = useState(false);
     /** This view saw its chat's last turn end, so the queue need not wait for a poll to say so. */
@@ -265,6 +329,23 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load messages on mount, then poll for external changes (MCP, API)
     const lastMsgCountRef = useRef<number>(0);
+    const { deletedMessage, deletingMsgId, handleDeleteMessage, undoDeleteMessage, flushMessageDelete, hasDeletes, revision: deleteRevision, lastFailure: deleteFailure } =
+        useMessageDeletion(sessionId, isStale, setActionError);
+    // What the running resend took off the screen, until its answer is in.
+    const replacedRef = useRef<{ sessionId: string; rows: Message[]; retryOf?: number } | null>(null);
+    const restoreReplaced = useCallback(() => {
+        const replaced = replacedRef.current;
+        replacedRef.current = null;
+        if (!replaced || replaced.sessionId !== sessionId) return;
+        const shown = useChatStore.getState().messages;
+        const ids = new Set(shown.map((m) => m.id));
+        const rows = replaced.rows.filter((m) => !ids.has(m.id));
+        const asked = shown.map((m) => m.role).lastIndexOf('user');
+        const at = asked < 0 ? shown.length : asked;
+        const after = shown.slice(at);
+        if (asked >= 0) after[0] = { ...after[0], retryOf: after[0].retryOf ?? replaced.retryOf };
+        setMessages([...shown.slice(0, at), ...rows, ...after]);
+    }, [sessionId, setMessages]);
     // True once this chat's history has loaded, so a chat with no messages shows its empty state, not a flash of it.
     const [historyLoaded, setHistoryLoaded] = useState(false);
     // Messages sent from this view; a history load that started before one must not replace it.
@@ -278,7 +359,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let loading = false;
 
         const loadMessages = async (isInitial = false) => {
-            if (cancelled || loading) return;
+            if (cancelled || loading || (!isInitial && hasDeletes())) return;
+            const revision = deleteRevision.current;
             loading = true;
             const sentBefore = sentRef.current;
             try {
@@ -287,8 +369,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const total = await api.getMessageCount(sessionId);
                     if (cancelled || total === lastMsgCountRef.current || useChatStore.getState().isStreaming) return;
                 }
-                const data = await api.getMessages(sessionId);
+                const data = await (isInitial ? openMessages(sessionId) : api.getMessages(sessionId));
                 if (cancelled) return;
+                if (hasDeletes() || revision !== deleteRevision.current) {
+                    // Reconcile even if the count is unchanged once Undo settles.
+                    lastMsgCountRef.current = -1;
+                    if (isInitial) setHistoryLoaded(true);
+                    return;
+                }
                 const msgs = fromApiMessages(data.messages);
                 if (isInitial && sentRef.current !== sentBefore) {
                     // A message went out while this loaded; the turn's refetch, or after an error the next poll, syncs the list.
@@ -326,7 +414,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             cancelled = true;
             stopPoll();
         };
-    }, [sessionId, setMessages, setLoadingMessages]);
+    }, [sessionId, setMessages, setLoadingMessages, hasDeletes, deleteRevision]);
 
     // Load indexed documents on mount (so context bar is always up to date)
     useEffect(() => {
@@ -336,7 +424,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     }, [setDocuments]);
 
     const mountedRef = useRef(true);
-    const initializing = isStarting(systemStatus);
+    const initializing = useChatStore(mayBeStarting);
+    const gaiaReady = useChatStore(backendReady);
     useEffect(() => {
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
@@ -344,7 +433,22 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const { openingRef, openingShown, rows, isUnsent, openingKey } = useOpeningMessage({
         sessionId, pendingPrompt, messages, messageCount: session?.message_count ?? 0,
         isLoadingMessages, initializing, mountedRef, send: sendMessageRef,
+        keep: (text) => setInput((current) => (current.trim() ? `${text}\n\n${current}` : text)),
+        isPrivate: session?.private,
     });
+    // Opening a long chat draws its end first, so the reply the user came for paints at once;
+    // older turns follow in one render on the next task. Each commit costs in proportion
+    // to the whole transcript, so drawing them in batches takes far longer overall.
+    const [shownCount, setShownCount] = useState(FIRST_ROWS);
+    const allRows = shownCount >= rows.length;
+    const allRowsRef = useRef(allRows);
+    allRowsRef.current = allRows;
+    useEffect(() => {
+        if (allRows) return;
+        return nextTask(() => setShownCount(Number.MAX_SAFE_INTEGER));
+    }, [allRows, shownCount]);
+    const firstShown = Math.max(0, rows.length - shownCount);
+    const shownRows = firstShown ? rows.slice(firstShown) : rows;
 
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
@@ -370,16 +474,32 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // Always schedule a trailing scroll so the very last update is caught
         if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
-    }, [messages, streamingContent, agentSteps, isStreaming]);
+    }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
+
+    // A new chat's first message left the box on the start screen, which sits where this one does.
+    useLayoutEffect(() => {
+        if (openingShown) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
+        // Only as the chat opens.
+    }, []);
+    // A message just sent travels from the box to its place in the chat. After the scroll above, so its place is final.
+    const endFlightRef = useRef<() => void>(() => {});
+    useLayoutEffect(() => {
+        const from = sentFromRef.current;
+        const row = from && [...(messagesScrollRef.current?.querySelectorAll('[data-role="user"]') ?? [])].pop();
+        if (!from || !row) return;
+        sentFromRef.current = null;
+        messagesEndRef.current?.scrollIntoView?.({ behavior: 'instant' });
+        endFlightRef.current();
+        endFlightRef.current = flyIntoChat(from, row);
+    }, [rows]);
+    useEffect(() => () => endFlightRef.current(), []);
 
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
-    useEffect(() => { userStoppedRef.current = false; }, [sessionId]);
-
     const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
-        useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext });
+        useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext, settleDeletes: flushMessageDelete });
 
     // Abort active stream and clean up timers when component unmounts / session changes
     useEffect(() => {
@@ -433,8 +553,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const revealPanelSection = useSessionPanelStore((s) => s.reveal);
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
+    const headerTitle = isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session);
+    const { header, fit } = useHeaderFit(`${headerTitle}|${editingTitle}|${session?.private}|${t('chat.more')}`);
     const resourcesToggleRef = useRef<HTMLButtonElement>(null);
-    // Closing with the ✕ hides the strip in every chat; say how it comes back.
+    // Closing with the ✕ hides the strip in every chat; offer it back for a moment.
     const [resourcesClosedNote, setResourcesClosedNote] = useState(false);
     const closeResources = useCallback(() => {
         setShowResources(false);
@@ -467,7 +589,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
         return () => window.clearTimeout(timer);
     }, [resourcesClosedNote, showResources]);
 
-    const jumpToMessage = useJumpToMessage(messagesScrollRef, isNearBottomRef);
+    const jumpToLoaded = useJumpToMessage(messagesScrollRef, isNearBottomRef);
+    const jumpToMessage = useCallback((messageId: number): boolean => {
+        if (jumpToLoaded(messageId)) return true;
+        if (allRowsRef.current) return false;
+        // An older turn not drawn yet: draw the rest now, then jump.
+        flushSync(() => setShownCount(Number.MAX_SAFE_INTEGER));
+        return jumpToLoaded(messageId);
+    }, [jumpToLoaded]);
 
     const scrollToBottom = useCallback(() => {
         isNearBottomRef.current = true;
@@ -481,7 +610,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const handleStop = useCallback(() => {
         if (stopRequestedRef.current) return;
         stopRequestedRef.current = true;
-        userStoppedRef.current = true;
+        stoppedHereRef.current = sessionId;
+        if (!useChatStore.getState().setQueueReturningToDraft(sessionId, true)) {
+            setActionError(t('queue.stopNotSaved'));
+        }
         setStopping(true);
         useNotificationStore.getState().dismissSessionPrompts(sessionId);
         useChatStore.getState().closeSessionQuestions(sessionId);
@@ -504,7 +636,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             );
             closeStoppedTurnLocallyRef.current?.();
         }, STOP_GRACE_MS);
-    }, [sessionId]);
+    }, [sessionId, t]);
 
     // Escape stops the reply. Ctrl+K is App's.
     useEffect(() => {
@@ -524,11 +656,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
      * Resolves false when the message was neither sent nor queued.
      */
     const sendMessage = useCallback(async (givenText?: string, options?: SendOptions): Promise<boolean> => {
-        // attach=true re-subscribes to a run already in flight server-side
-        // (revisiting a backgrounded session, #1580). It reuses the entire
-        // stream-event handling below but skips composing/sending a new turn:
-        // no optimistic user message, no input/attachment handling, and the
-        // controller comes from api.attachToRun instead of api.sendMessageStream.
+        // Reattaching to a background run (#1580) starts no new turn and leaves the draft alone.
+        const failureBefore = deleteFailure.current;
         const reattach = options?.attach === true;
         const fromQueue = options?.queued === true;
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
@@ -541,6 +670,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let leftDuringRead = false;
         if (fromComposer && researchNeedsSkills(text, sessionId)) {
             readingSkillsRef.current = true;
+            setPreparing(true);
             setActionError(null);
             try {
                 await readSkillsForResearch(text, sessionId);
@@ -549,12 +679,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 return false;
             } finally {
                 readingSkillsRef.current = false;
+                setPreparing(false);
             }
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
             if (inputNowRef.current !== input) return false;
             leftDuringRead = isStale();
         }
         const takeDraft = () => {
+            if (browserPaneApi() && hasGaiaBrowserCommand(text)) {
+                useBrowserPaneStore.getState().setOpen(true);
+            }
             if (!fromComposer) return text;
             const composed = attach.compose(withResearch(text, sessionId));
             setInput('');
@@ -562,7 +696,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             inputRef.current?.focus();
             return composed;
         };
-        const queueForLeftChat = () => {
+        const queueForLeftChat = async () => {
+            if (deleteFailure.current !== failureBefore || (hasDeletes() && await flushMessageDelete())) return false;
             const queued = takeDraft();
             if (fromComposer && !session?.private) clearSavedDraft(chatDraftKey(sessionId));
             setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
@@ -574,7 +709,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         isNearBottomRef.current = true;
 
         // The store, not this render's copy: a resend re-reads the status just before it calls.
-        const isInitializing = isStarting(useChatStore.getState().systemStatus);
+        const isInitializing = mayBeStarting(useChatStore.getState());
         const notTaken = (outcome: SendOutcome) => { if (fromQueue) options?.onQueuedOutcome?.(outcome); };
         if (!reattach && retiredAgent) {
             log.chat.warn(`Send blocked: chat ${sessionId} belongs to the retired "${retiredAgent}" agent`);
@@ -583,17 +718,19 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
         // The user opened another chat during the skill read: this chat's queue sends it.
         if (leftDuringRead) return queueForLeftChat();
+        const replace = options?.replace;
+        if (replace && (isStreaming || comparingRef.current)) return false;
         // Waiting messages go first, so a new one joins the end of the line.
-        const waiting = !options?.opening && (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE).length > 0;
+        const waiting = !options?.opening && !replace && (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE).length > 0;
         if (reattach) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
-        } else if (!fromQueue && (text || hasAttachments) && !isInitializing && (isStreaming || comparingRef.current || waiting)) {
+        } else if (!fromQueue && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
             const queued = takeDraft();
-            setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
+            setQueue((q) => (options?.opening ? messageQueue.enqueueFirst(q, queued) : messageQueue.enqueue(q, queued, 'queued')));
             return true;
         } else if ((!text && !hasAttachments) || isStreaming || isInitializing) {
             notTaken({ kind: 'busy' });
@@ -607,13 +744,43 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (!reattach && !fromQueue && !(modelKnownReady('chat') && (!hasImage || modelKnownReady('vision')))) {
             if (checkingModelRef.current) return false;
             checkingModelRef.current = true;
+            setPreparing(fromComposer);
             try {
                 if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) return false;
             } finally {
                 checkingModelRef.current = false;
+                setPreparing(false);
             }
             // The user opened another chat during the check: this chat's queue sends it, out of that chat's view.
-            if (isStale()) return queueForLeftChat();
+            if (isStale()) return replace ? false : queueForLeftChat();
+        }
+
+        // The model reads the chat as the server has it, so a message just deleted goes first.
+        // A delete may have expired and failed during model selection or skill loading.
+        if (!reattach && deleteFailure.current && deleteFailure.current !== failureBefore) {
+            notTaken({ kind: 'failed', error: deleteFailure.current.error });
+            return false;
+        }
+        if (!reattach && hasDeletes()) {
+            if (checkingModelRef.current) {
+                notTaken({ kind: 'busy' });
+                return false;
+            }
+            checkingModelRef.current = true;
+            try {
+                const failure = await flushMessageDelete();
+                if (failure) {
+                    notTaken({ kind: 'failed', error: failure });
+                    return false;
+                }
+                if (fromComposer && inputNowRef.current !== input) return false;
+            } finally {
+                checkingModelRef.current = false;
+            }
+            if (isStale()) {
+                notTaken({ kind: 'busy' });
+                return replace || fromQueue ? false : queueForLeftChat();
+            }
         }
 
         // Build message text with attachment references
@@ -621,11 +788,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let optimisticUser: Message | null = null;
         const page_elements = reattach || fromQueue ? undefined : attach.takeElements();
         if (!reattach) {
+            if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();
 
             log.chat.info(`Sending message to session=${sessionId}`, { length: messageText.length, preview: messageText.slice(0, 80) });
 
             closeForNewTurn();
+
+            const before = useChatStore.getState().messages;
+            const from = replace ? before.findIndex((m) => m.id === replace.shownId) : -1;
+            const kept = from < 0 ? [] : keptAfterFailedResend(before.slice(from), messageText);
+            replacedRef.current = kept.length > 0
+                ? { sessionId, rows: kept, retryOf: kept[0].id === replace?.shownId ? replace.shownId : undefined }
+                : null;
+            if (replace) removeMessagesFrom(replace.shownId);
 
             // Optimistic user message
             const userMsg: Message = {
@@ -640,6 +816,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             addMessage(userMsg);
             optimisticUser = userMsg;
             sentRef.current += 1;
+            useChatStore.getState().setTurnStart(sessionId, Date.now());
+            waitedMsRef.current = 0;
         } else {
             log.chat.info(`Re-attaching to background run for session=${sessionId}${reconnect ? ` (reconnect ${reconnect})` : ''}`);
         }
@@ -656,7 +834,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
         stepIdRef.current = 0;
         toolOccurredRef.current = false;
         if (reconnect) {
-            useChatStore.getState().setLiveStatus(`${RECONNECTING_PREFIX} (attempt ${reconnect} of ${MAX_STREAM_RECONNECTS})…`);
+            useChatStore.getState().setLiveStatus(
+                getT()('live.reconnectingStream', { attempt: reconnect, max: MAX_STREAM_RECONNECTS }),
+                RECONNECTING_PHASE,
+            );
         }
 
         log.stream.info('Starting agent stream...');
@@ -686,7 +867,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             if (titleShown) return;
             titleShown = true;
             api.getSession(sessionId)
-                .then((s) => updateSessionInList(sessionId, { title: s.title }))
+                .then((s) => updateSessionInList(sessionId, { title: s.title, icon: s.icon, icon_hue: s.icon_hue }))
                 .catch((err) => log.chat.warn('Could not refresh the chat title', err));
         };
         streamBufferRef.current = '';
@@ -730,6 +911,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             streamBufferRef.current = '';
             if (isStale()) return;
             const { steps, cards: cardsSnapshot } = snapshotTurn();
+            restoreReplaced();
             addMessage({
                 id: Date.now() + 1,
                 session_id: sessionId,
@@ -751,7 +933,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onConnected: () => {
                 if (isStale()) return;
                 const store = useChatStore.getState();
-                if (store.liveStatus === api.SEND_WAITING_NOTICE_TEXT || store.liveStatus?.startsWith(RECONNECTING_PREFIX)) {
+                if (store.liveStatus === api.SEND_WAITING_NOTICE_TEXT || store.livePhase === RECONNECTING_PHASE) {
                     store.setLiveStatus(null);
                 }
             },
@@ -774,16 +956,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             toolOccurredRef.current = false;
                         }
                         fullContent += content;
-                        // The answer has begun, so the reasoning before it is over.
-                        const steps = useChatStore.getState().agentSteps;
-                        const last = steps[steps.length - 1];
-                        if (last?.type === 'thinking' && last.active) {
-                            updateLastAgentStep({ active: false, latencyMs: Date.now() - last.timestamp });
-                        }
                     }
+                    // The first answer can arrive directly after loading, without a reasoning step.
+                    const store = useChatStore.getState();
+                    const last = store.agentSteps[store.agentSteps.length - 1];
+                    if (last?.active && (last.type === 'thinking' || last.type === 'status')) {
+                        updateLastAgentStep({ active: false, latencyMs: Date.now() - last.timestamp });
+                    }
+                    if (store.livePhase === 'reading') store.setLiveStatus(null);
                     // Safety net: strip any tool-call JSON that leaked past the
-                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_RE).
-                    let cleaned = fullContent.replace(TOOL_CALL_JSON_SAFETY_RE, '').trim();
+                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_SUB_RE).
+                    let cleaned = stripToolCallJson(fullContent).trim();
                     // Strip LLM JSON envelope ({"thought":"...", "answer":"..."} format).
                     // This handles the case where the entire response is wrapped in JSON.
                     cleaned = stripStreamingEnvelope(cleaned);
@@ -842,6 +1025,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (isStale()) return;
                 if (event.type === 'context_usage') {
                     showContextUsage(event as unknown as ContextUsage);
+                    return;
+                }
+                if (event.type === 'speed') {
+                    if (event.tokens != null && event.ms != null) useLiveSpeedStore.getState().take(sessionId, event.tokens, event.ms);
                     return;
                 }
                 // The agent emits nothing while it blocks on the user, so the next event ends the wait.
@@ -928,7 +1115,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     useChatStore.getState().setLiveStatus(null);
                 }
                 if (event.type === 'tool_end') {
-                    updateLastToolStep({ active: false, success: event.success !== false });
+                    updateLastToolStep({ active: false, success: event.success !== false, liveOutput: undefined });
                     return;
                 }
                 if (event.type === 'tool_result') {
@@ -948,6 +1135,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     updateLastToolStep({
                         ...(detail ? { detail } : {}),
                         ...(event.narration ? { narration: event.narration } : {}),
+                        ...(event.model_title ? { modelTitle: true } : {}),
                     });
                     const store = useChatStore.getState();
                     const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
@@ -1073,8 +1261,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // `done` is the run's last event, so it is no longer running.
                 streamEndedAtRef.current = Date.now();
                 observedEndRef.current = true;
-                const store = useChatStore.getState();
-                store.setRunningSessions(store.runningSessionIds.filter((id) => id !== sessionId));
+                useChatStore.getState().endRun(sessionId);
 
                 const content = event.content || fullContent;
                 log.chat.timed(`Agent response complete: ${content.length} chars${stopState ? ` (${stopState})` : ''}`, streamStart);
@@ -1083,9 +1270,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 const { steps: stepsSnapshot, cards: cardsSnapshot } = snapshotTurn();
 
                 const hasPolicyAlert = stepsSnapshot.some((s) => s.type === 'policy_alert');
+                const unreported = event.message_id == null && !content;
+                if (event.failed || event.no_answer || stopState || unreported) restoreReplaced();
+                replacedRef.current = null;
                 if (content || hasPolicyAlert || stopState) {
                     // Update msg count ref so poll doesn't re-fetch what we just added
-                    lastMsgCountRef.current = useChatStore.getState().messages.length + 1;
+                    lastMsgCountRef.current = useChatStore.getState().messages.length + (event.not_saved ? 0 : 1);
                     const assistantMsg: Message = {
                         id: event.message_id || Date.now() + 1,
                         session_id: sessionId,
@@ -1100,13 +1290,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         stopState,
                         historyNotice,
                         libraryNotices: event.library_notices,
+                        notSaved: event.not_saved,
                         failed: event.failed ? true : undefined,
                         failure: event.failed ? event.failure : undefined,
                         agentProgram: event.failed ? event.agent_program : undefined,
+                        retryable: event.failed && typeof event.retryable === 'boolean' ? event.retryable : undefined,
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
-                    if (!event.failed) useChatStore.getState().setGaiaMood(replyMood(cleanToolCallContent(content)));
+                    if (!event.failed) {
+                        const began = useChatStore.getState().turnStarts[sessionId];
+                        // A stopped job was not finished, so it earns no thank-you.
+                        const tookMs = began && !stopState ? Date.now() - began - waitedMsRef.current : 0;
+                        useChatStore.getState().setGaiaMood(endingMood(cleanToolCallContent(content), tookMs));
+                    }
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
                     if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
@@ -1122,15 +1319,21 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // Refocus input so user can immediately type the next message
                 if (inputRef.current) inputRef.current.focus();
 
-                // Refresh messages from DB to replace optimistic IDs with real
-                // DB IDs.  Without this, delete/resend on user messages fails
-                // because the optimistic Date.now() ID doesn't match the DB's
-                // auto-increment ID.
+                // The server has no copy of this reply: a refetch would wipe it off the screen.
+                if (event.not_saved) return;
+
+                // Delete and resend need the server ids in place of the temporary ones.
                 setTimeout(() => {
+                    const revision = deleteRevision.current;
                     api.getMessages(sessionId)
                         .then((data) => {
                             // A queued message may already be streaming; its own end refetches.
                             if (isStale() || useChatStore.getState().isStreaming) return;
+                            if (hasDeletes() || revision !== deleteRevision.current) {
+                                // The next idle poll will replace optimistic ids even after Undo.
+                                lastMsgCountRef.current = -1;
+                                return;
+                            }
                             // Only cards a tool step persisted come back from the
                             // backend; keep the live ones (e.g. confirmations) by
                             // id, else role+content.
@@ -1148,12 +1351,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                     failed: m.failed ?? prevMsgs.find((p) => p.id === m.id)?.failed,
                                     failure: m.failure ?? prevMsgs.find((p) => p.id === m.id)?.failure,
                                     agentProgram: m.agentProgram ?? prevMsgs.find((p) => p.id === m.id)?.agentProgram,
+                                    retryable: m.retryable ?? prevMsgs.find((p) => p.id === m.id)?.retryable,
                                 };
                             });
                             carryMessageKeys(prevMsgs, msgs, messageKeysRef.current);
                             setMessages(msgs);
                             lastMsgCountRef.current = msgs.length;
-                            if (reattach && !content && msgs[msgs.length - 1]?.role === 'user') {
+                            if (reattach && !content && lastTurnMessage(msgs)?.role === 'user') {
                                 addMessage({
                                     id: Date.now() + 2,
                                     session_id: sessionId,
@@ -1174,7 +1378,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (!interrupted) settleDocumentTurn(sessionId);
                 // A queued message the server never took goes back in line, or shows as failed with a retry.
                 // So does a direct send a busy chat refused.
-                const requeued = queuedSettled && !reattach && !interrupted && !!optimisticUser
+                const requeued = queuedSettled && !reattach && !replace && !interrupted && !!optimisticUser
                     && requeueRefused(sessionId, messageText, err);
                 if (!queuedSettled || requeued) {
                     if (interrupted) {
@@ -1214,7 +1418,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const attempt = ++reconnectsRef.current;
                     const delay = RECONNECT_DELAYS_MS[attempt - 1] ?? 0;
                     log.chat.warn(`Stream for session=${sessionId} lost (${err.name}); reconnecting in ${delay}ms (${attempt}/${MAX_STREAM_RECONNECTS})`);
-                    useChatStore.getState().setLiveStatus(`${RECONNECTING_PREFIX} (attempt ${attempt} of ${MAX_STREAM_RECONNECTS})…`);
+                    useChatStore.getState().setLiveStatus(
+                        getT()('live.reconnectingStream', { attempt, max: MAX_STREAM_RECONNECTS }),
+                        RECONNECTING_PHASE,
+                    );
                     const reattach = () => {
                         reconnectTimerRef.current = null;
                         if (!mountedRef.current || isStale() || stopRequestedRef.current) return;
@@ -1242,6 +1449,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
                 if (!interrupted) observedEndRef.current = true;
                 log.chat.error(`Chat error for session=${sessionId}`, err);
+                restoreReplaced();
 
                 // An error while stopping must not wipe the steps the user is auditing.
                 if (wasStopping) {
@@ -1256,7 +1464,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         agentSteps: steps.length > 0 ? steps : undefined,
                         cards: cardsSnapshot.length > 0 ? cardsSnapshot : undefined,
                         stopState: 'stopped',
-                        stopError: err.message || 'Unknown error',
+                        stopError: err.message || getT()('chat.unknownError'),
                     });
                     // The server persisted its own row for this turn; don't let the poll swap ours out.
                     lastMsgCountRef.current = useChatStore.getState().messages.length;
@@ -1282,6 +1490,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     failed: !mayStillFinish(err),
                     stalled: err instanceof api.StreamTimeoutError || undefined,
                     failureText: err.message || undefined,
+                    failure: diskFullRef(err.message) ? DISK_FULL : undefined,
                 };
                 // A send nobody started in time is the clearest sign GAIA is stuck; say so now.
                 if (err instanceof api.StreamTimeoutError && err.endpoint === 'send') {
@@ -1295,14 +1504,25 @@ export function ChatView({ sessionId }: ChatViewProps) {
             },
         };
 
+        if (!reattach) {
+            const bpApi = browserPaneApi();
+            const pane = useBrowserPaneStore.getState().pane;
+            const activeTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId);
+            if (bpApi && activeTab && activeTab.control === 'user') {
+                await bpApi.setControl(activeTab.id, 'shared').catch((err) => {
+                    log.ui.warn('Could not auto-resume paused browser tab before send', err);
+                });
+            }
+        }
+
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)
-            : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements });
+            : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements, replaceFrom: replace?.serverId ?? undefined });
 
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, removeMessage, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -1350,33 +1570,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [isStreaming]);
 
-    // Delete a single message
-    const handleDeleteMessage = useCallback(async (messageId: number) => {
-        if (isStreaming) return;
-        log.chat.info(`Deleting message ${messageId} from session=${sessionId}`);
-        // Animate first, then remove after 250ms
-        setDeletingMsgId(messageId);
-        setTimeout(async () => {
-            removeMessage(messageId);
-            setDeletingMsgId(null);
-            try {
-                await api.deleteMessage(sessionId, messageId);
-            } catch (err) {
-                log.chat.error(`Failed to delete message ${messageId}`, err);
-                // Reload messages on error to restore accurate state
-                api.getMessages(sessionId)
-                    .then((data) => {
-                        if (isStale()) return;
-                        setMessages(fromApiMessages(data.messages));
-                    })
-                    .catch((reloadErr) => log.chat.error(`Could not reload messages for session=${sessionId}`, reloadErr));
-            }
-        }, 250);
-    }, [sessionId, isStreaming, removeMessage, setMessages, isStale]);
-
-    // Resend a user message, or its edited text: delete it and everything below, then send.
+    // Resend a user message, or its edited text. It and everything below stay until the new answer is in.
     const resendingRef = useRef(false);
-    // True once the text went out or waits in the queue; false when nothing was sent and nothing deleted.
+    // True once the text went out; false when nothing was sent.
     const handleResendMessage = useCallback(async (message: Message, failedReply?: Message, editedText?: string): Promise<boolean> => {
         if (isStreaming || message.role !== 'user') return false;
         if (resendingRef.current) {
@@ -1384,6 +1580,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             return false;
         }
         resendingRef.current = true;
+        const failureBefore = deleteFailure.current;
         const text = editedText ?? message.content;
         log.chat.info(`Resending message ${message.id} from session=${sessionId}`, { preview: text.slice(0, 80) });
 
@@ -1401,14 +1598,15 @@ export function ChatView({ sessionId }: ChatViewProps) {
             sessionId,
         });
 
+        let replace: SendOptions['replace'];
         try {
-            // The old turn is deleted below, so first make sure the new one can start.
+            // Refuse here, with the old turn still on screen, when the new one can't start yet.
             if (useBackendStore.getState().lifecycle?.status === 'restarting') {
                 log.chat.info(`Resend of message ${message.id} refused: the desktop app is restarting the backend`);
                 notify(t('chatError.resendStarting'));
                 return false;
             }
-            if (isStarting(useChatStore.getState().systemStatus)) {
+            if (mayBeStarting(useChatStore.getState())) {
                 // Read while a restarted backend booted, the status may be stale.
                 const limit = new AbortController();
                 const timer = setTimeout(() => limit.abort(), RESEND_STATUS_LIMIT_MS);
@@ -1430,7 +1628,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 }
             }
             if (!modelKnownReady('chat') && !(await ensureModel('chat'))) return false;
-            // The shown id may still be the temporary one; delete the server's own row.
+            if (deleteFailure.current !== failureBefore || await flushMessageDelete()) return false;
+            // The shown id may still be the temporary one; the server needs its own row's.
             const data = await api.getMessages(sessionId);
             if (isStale()) return false;
             const server = fromApiMessages(data.messages);
@@ -1442,16 +1641,15 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 lastMsgCountRef.current = server.length;
                 return false;
             }
-            if (row) await api.deleteMessagesFrom(sessionId, row.id);
-            if (isStale()) {
-                // The question is gone from the server; the background dispatcher asks it again,
-                // unless the chat itself was deleted meanwhile.
-                const { sessions, pendingDeleteIds } = useChatStore.getState();
-                if (sessions.some((s) => s.id === sessionId) && !pendingDeleteIds.includes(sessionId)) {
-                    setQueue((q) => messageQueue.enqueue(q, text, 'queued'));
-                }
-                return true;
+            const shown = resendStart(useChatStore.getState().messages, message);
+            if (failedReply && shown !== message && !server.some((m) => m.id === shown.id)) {
+                // The failed try was answered after all, and that answer took the old one's place.
+                setMessages(server);
+                lastMsgCountRef.current = server.length;
+                return false;
             }
+            const target = shown === message ? row : persistedQuestion(server, useChatStore.getState().messages, shown);
+            replace = { shownId: shown.id, serverId: target?.id ?? null };
         } catch (err) {
             log.chat.error(`Could not resend message ${message.id} in session=${sessionId}`, err);
             const cause = err instanceof Error ? classifyChatError(err) : null;
@@ -1462,17 +1660,18 @@ export function ChatView({ sessionId }: ChatViewProps) {
             resendingRef.current = false;
         }
 
-        removeMessagesFrom(message.id);
-        // Its old turn is gone from the server: if it can't go now, it waits in line, never vanishes.
-        let sent = false;
+        const before = useChatStore.getState().messages;
         try {
-            sent = await sendMessageRef.current(text);
+            return await sendMessageRef.current(text, { replace });
         } catch (err) {
-            log.chat.error(`Could not resend message ${message.id} in session=${sessionId}; queued it`, err);
+            log.chat.error(`Could not resend message ${message.id} in session=${sessionId}`, err);
+            replacedRef.current = null;
+            setStreaming(false);
+            setMessages(before);
+            notify(err instanceof Error ? classifyChatError(err).text : t('chat.unknownError'));
+            return false;
         }
-        if (!sent) setQueue((q) => messageQueue.enqueue(q, text, 'queued'));
-        return true;
-    }, [sessionId, isStreaming, removeMessagesFrom, setMessages, setQueue, isStale, addNotification, t]);
+    }, [sessionId, isStreaming, setMessages, setStreaming, isStale, addNotification, flushMessageDelete, deleteFailure, t]);
 
     // This view sends its chat's queue while open; the background dispatcher does it otherwise.
     useEffect(() => claimView(sessionId), [sessionId]);
@@ -1484,22 +1683,55 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Between turns: send the next queued message, or after a Stop hand them all back to the composer.
     const busy = isStreaming || comparing;
     useEffect(() => {
-        if (busy) return;
-        if (userStoppedRef.current) {
-            userStoppedRef.current = false;
-            const texts = queue.map((m) => m.text);
-            if (texts.length) {
-                setQueue(() => []);
-                setInput((prev) => [prev.trim(), ...texts].filter(Boolean).join('\n\n'));
+        if (busy || isStale()) return;
+        if (queueReturningToDraft) {
+            // A session opened before its metadata arrives might be private.
+            if (!sessionKnown) return;
+            const ended = observedEndRef.current || idleHere;
+            if (!ended && stoppedHereRef.current !== sessionId) return;
+            if (queue.some((m) => m.state === 'sending' || m.state === 'starting')) return;
+            if (messageQueue.needsOutcome(queue)) {
+                // A cancelled stream may not have reported what it read before the stop.
+                if (ended) void dispatchNext(sessionId, sendQueued, () => false);
+                return;
             }
+            const texts = queue.filter((m) => m.state === 'queued').map((m) => m.text);
+            if (texts.length) {
+                const draft = [inputNowRef.current.trim(), ...texts].filter(Boolean).join('\n\n');
+                // Preserve the queue until the replacement draft is saved.
+                if (!session?.private && !writeSavedDraft(chatDraftKey(sessionId), draft)) {
+                    setActionError(t('queue.restoreDraftFailed'));
+                    return;
+                }
+                setInput(draft);
+                setQueue((items) => items.filter((m) => m.state !== 'queued'));
+            }
+            stoppedHereRef.current = null;
+            useChatStore.getState().setQueueReturningToDraft(sessionId, false);
             return;
         }
         // The opening message goes first.
-        if (queue.length === 0 || queueHold || modelSwitching || isLoadingMessages || pendingPrompt || openingRef.current || retiredAgent || initializing) return;
+        if (queue.length === 0 || queueHold || modelSwitching || isLoadingMessages || pendingPrompt || openingRef.current || retiredAgent || !gaiaReady) return;
         // Only once this chat's turn is over: seen ending here, or reported idle by a poll since.
-        if (isStale() || (!observedEndRef.current && !idleHere)) return;
-        void dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale() && !useChatStore.getState().isStreaming && !comparingRef.current);
-    }, [busy, queue, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale]);
+        if (!observedEndRef.current && !idleHere) return;
+        const send = () => dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale()
+            && !useChatStore.getState().isStreaming && !comparingRef.current && backendReady(useChatStore.getState()));
+        if (modelKnownReady('chat') || !messageQueue.nextToSend(queue)) {
+            void send();
+            return;
+        }
+        // Not checked when it was typed, as GAIA was still starting.
+        if (checkingModelRef.current) return;
+        checkingModelRef.current = true;
+        void ensureModel('chat').then((ready) => {
+            checkingModelRef.current = false;
+            if (ready) return send();
+            setQueue((q) => {
+                const next = messageQueue.nextToSend(q);
+                return next ? q.map((m) => (m === next ? { ...m, state: 'failed', error: messageQueue.NO_MODEL_ERROR } : m)) : q;
+            });
+        });
+    }, [busy, queue, queueReturningToDraft, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, gaiaReady, sessionId, sendQueued, isStale, setQueue, setInput, sessionKnown, session?.private, t]);
 
     // The meter shows what the next message will carry, so re-measure after each reply.
     const wasBusyRef = useRef(false);
@@ -1520,6 +1752,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 setQueue((q) => messageQueue.steerRefused(q, id));
             });
     }, [queue, isStreaming, sessionId, setQueue]);
+
+    // A waiting message goes back in the box, ahead of anything typed there since.
+    const handleEditQueued = useCallback((id: number) => {
+        const item = (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE)
+            .find((m) => m.id === id && (m.state === 'queued' || m.state === 'failed'));
+        if (!item) return;
+        setQueue((q) => messageQueue.remove(q, id));
+        setInput((current) => (current.trim() ? `${item.text}\n\n${current}` : item.text));
+        inputRef.current?.focus();
+    }, [sessionId, setQueue, setInput]);
+    const lastQueued = queue.filter((m) => m.state === 'queued').pop();
 
     // Attachments can't ride on an answer, so a message with files still queues.
     const answerFromComposer = useCallback(async () => {
@@ -1624,8 +1867,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             setActionError(null);
             try {
                 // Explicit rename — pin against the auto-retitler (#2165).
-                await api.updateSession(sessionId, { title, title_is_custom: true });
-                updateSessionInList(sessionId, { title });
+                const saved = await api.updateSession(sessionId, { title, title_is_custom: true });
+                updateSessionInList(sessionId, { title, icon: saved.icon, icon_hue: saved.icon_hue });
             } catch (err) {
                 log.chat.error(`Could not rename chat ${sessionId}`, err);
                 setActionError(t('chat.renameFailed', { error: requestErrorParam(err) }));
@@ -1647,6 +1890,42 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [sessionId, updateSessionInList, t]);
 
+    const openFolders = useCallback(() => revealPanelSection('environment'), [revealPanelSection]);
+    const researchItem = useResearchItem(sessionId);
+    const internetItem = useChatInternetItem(sessionId, (err) => setActionError(t('composer.internetFailed', { error: requestErrorParam(err) })));
+    const privateItem: AddItem = {
+        key: 'private', Icon: EyeOff, label: t('composer.privateChat'), note: t('composer.privateChatOpenNote'),
+        pressed: !!session?.private, onPick: () => void handleTogglePrivate(),
+    };
+    const foldersItem: AddItem = {
+        key: 'folder', Icon: Folder, label: t('composer.folders'), note: t('composer.foldersNote'), leaves: true, onPick: openFolders,
+    };
+    // Kept between keystrokes: none of these depend on the text, and typing re-renders this component.
+    const isPrivate = !!session?.private;
+    const chips = useMemo(() => (
+        <>
+            <SessionFolderChip sessionId={sessionId} onOpen={openFolders} />
+            <ResearchChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <PrivateChip on={isPrivate} onOff={() => void handleTogglePrivate()} />
+        </>
+    ), [sessionId, openFolders, retiredAgent, isPrivate, handleTogglePrivate]);
+    const status = useMemo(() => (
+        <>
+            <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <RunModeChip />
+            <div className="composer-meters">
+                <ContextMeter
+                    usage={contextUsage}
+                    sessionId={sessionId}
+                    busy={busy}
+                    onUsage={showContextUsage}
+                    onDetails={() => revealPanelSection('context')}
+                />
+                <SpendMeter sessionId={sessionId} busy={busy} />
+            </div>
+        </>
+    ), [sessionId, retiredAgent, contextUsage, busy, showContextUsage, revealPanelSection]);
+
     // Drag & drop: see addDroppedFiles.
     const handleDrop = useCallback(async (e: React.DragEvent) => {
         e.preventDefault();
@@ -1666,12 +1945,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         setActionError(null);
         const failures = await addDroppedFiles(sessionId, documents);
         if (failures.length > 0) {
-            setActionError(failures.map(({ name, stage, error }) => (stage === 'unreadable' || stage === 'server' || stage === 'busy'
-                ? t(stage === 'server' ? 'docsBar.serverTitle' : stage === 'busy' ? 'docsBar.busyTitle' : 'docsBar.failedTitle', { name })
-                : t(
+            setActionError(failures.map(({ name, stage, error }) => (stage === 'attach' || stage === 'upload'
+                ? t(
                     stage === 'attach' ? 'chat.dropAttachFailed' : 'chat.dropUploadFailed',
                     { name, error: requestErrorParam(error) },
-                ))).join(' '));
+                )
+                : t(CHAT_FAILURE_TITLES[stage], { name }))).join(' '));
         }
     }, [sessionId, attach, t]);
 
@@ -1686,7 +1965,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Stale connector-reply cue (#2119): when the newest reply was a connector
     // auth-required error, offer to re-run once the account is connected.
-    const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
+    const lastMessage = lastTurnMessage(messages);
     const lastConnectProviders = useMemo(() => connectCardProviders(lastMessage), [lastMessage]);
     const lastConnectAccounts = useMemo(() => connectCardAccounts(lastMessage), [lastMessage]);
     const lastIsConnectorError = !isStreaming
@@ -1698,10 +1977,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const latencyByMsgId = useMemo(() => answerLatencies(messages), [messages]);
 
     const composerBlocked = retiredAgent
-        ? `This chat used the retired "${retiredAgent}" agent and is read-only. Start a new chat.`
-        : isStarting(systemStatus)
-            ? STARTING_REASON
-            : null;
+        ? t('chat.retiredReadOnly', { agent: retiredAgent })
+        : null;
 
     return (
         <main
@@ -1712,10 +1989,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onDropCapture={() => setIsDragOver(false)}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
-            aria-label={shownTitle(t, session) || 'Chat'}
+            aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
-            <header className="task-header">
+            <header ref={header} className={fit === 'menu' ? 'task-header is-compact' : 'task-header'}>
                 <div className="task-header-left">
                     {editingTitle ? (
                         <input
@@ -1730,12 +2007,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             }}
                             {...CLAIMS_ESCAPE}
                             autoFocus
-                            aria-label="Chat title"
+                            aria-label={t('chat.titleLabel')}
                             dir="auto"
                         />
                     ) : (
                         <button type="button" className="task-title" onClick={startEditTitle} title={t('row.rename')}>
-                            <span>{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session)}</span>
+                            <span dir="auto">{headerTitle}</span>
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
@@ -1751,15 +2028,34 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     >
                         <Activity size={15} aria-hidden="true" />
                     </button>
-                    <PrivateChatButton isPrivate={!!session?.private} onToggle={handleTogglePrivate} />
-                    <button className="btn-icon-sm" onClick={() => setShowFileBrowser(true)} title={t('chat.browseFiles')} aria-label={t('chat.browseFiles')}>
-                        <FolderSearch size={15} />
-                    </button>
-                    <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
-                        <Download size={15} />
-                    </button>
+                    <PrivateChatButton isPrivate={!!session?.private} labelled={fit === 'full'} onToggle={handleTogglePrivate} />
+                    {fit !== 'menu' && (
+                        <>
+                            <button className="btn-icon-sm" onClick={() => setShowFileBrowser(true)} title={t('chat.browseFiles')} aria-label={t('chat.browseFiles')}>
+                                <FolderSearch size={15} />
+                            </button>
+                            <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
+                                <Download size={15} />
+                            </button>
+                        </>
+                    )}
                     <DocumentPaneToggle messages={messages} />
+                    <TerminalToggle />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
+                    <MoreMenu label={t('chat.more')} shown={fit === 'menu'}>
+                        {(close) => (
+                            <>
+                                <button type="button" className="popover-item" onClick={() => { close(); setShowFileBrowser(true); }}>
+                                    <FolderSearch aria-hidden="true" />
+                                    <span>{t('chat.browseFiles')}</span>
+                                </button>
+                                <button type="button" className="popover-item" onClick={() => { close(); void exportChat(); }}>
+                                    <Download aria-hidden="true" />
+                                    <span>{t('chat.exportTitle')}</span>
+                                </button>
+                            </>
+                        )}
+                    </MoreMenu>
                 </div>
             </header>
 
@@ -1777,7 +2073,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
             <div className="messages-scroll" ref={messagesScrollRef} {...followListProps}>
                 <div className="messages-column">
-                    {isLoadingMessages && !openingShown && (
+                    {isLoadingMessages && !openingShown && session?.message_count !== 0 && (
                         <div className="skeleton-messages" aria-label={t('chat.loadingMessages')}>
                             {[0, 1, 2].map((i) => (
                                 <div key={i} className="skeleton-msg">
@@ -1791,14 +2087,15 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         </div>
                     )}
 
-                    {historyLoaded && rows.length === 0 && !isStreaming && !openingShown && !pendingPrompt && (
+                    {historyLoaded && rows.length === 0 && !isStreaming && !openingShown && !pendingPrompt && queue.length === 0 && (
                         <div className="chat-empty">
                             <h2 className="chat-empty-title">{t('chat.empty.title')}</h2>
                             {!retiredAgent && <p className="chat-empty-hint">{t('chat.empty.hint')}</p>}
                         </div>
                     )}
 
-                    {rows.map((msg, idx) => {
+                    {shownRows.map((msg, shownIdx) => {
+                        const idx = shownIdx + firstShown;
                         const rowKey = messageKeysRef.current.get(msg.id) ?? msg.id;
                         const unsent = isUnsent(msg);
                         return (
@@ -1806,11 +2103,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 key={openingKey(msg) ?? rowKey}
                                 message={msg}
                                 className={deletingMsgId === msg.id ? 'msg-deleting' : settledIdsRef.current.has(rowKey) ? 'msg-settled' : undefined}
+                                earlierKept={msg.role === 'assistant' && messages[idx - 1]?.retryOf != null}
                                 notice={msg.role === 'assistant' ? msg.historyNotice ?? historyNotices.get(msg.id) : undefined}
                                 busy={busy}
                                 readOnly={!!retiredAgent}
                                 unsent={unsent}
-                                isLast={idx === messages.length - 1}
+                                isLast={msg === lastMessage}
                                 comparing={!!comparison}
                                 comparison={comparison?.messageId === msg.id ? comparison : null}
                                 laterCount={msg.role === 'user' ? laterTurns(messages, idx) : 0}
@@ -1854,13 +2152,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 cards={isStreaming ? cards : NO_CARDS}
                                 liveStatus={isStreaming ? liveStatus : null}
                                 toolStatus={isStreaming ? toolStatus : null}
-                                awaitingUser={isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt)}
+                                awaitingUser={waitingOnUser}
+                                turnStartedAt={turnStartedAt}
                             />
                         </div>
                     )}
                     <div ref={messagesEndRef} />
                 </div>
             </div>
+
+            {terminalShown && (
+                <Suspense fallback={null}>
+                    <TerminalPanelPage />
+                </Suspense>
+            )}
 
             <SessionPanel
                 sessionId={sessionId}
@@ -1908,30 +2213,26 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     </button>
                 )}
                 <div className="input-column">
+                    {deletedMessage && (
+                        <UndoBar key={deletedMessage.message.id} onUndo={() => { undoDeleteMessage(); inputRef.current?.focus(); }}>{t('msg.deleted')}</UndoBar>
+                    )}
                     <ExportErrorBar message={exportError} onDismiss={clearExportError} dismissLabel={t('chat.dismissExportError')} />
                     <ExportErrorBar message={actionError} onDismiss={() => setActionError(null)} dismissLabel={t('chat.dismissError')} />
                     {lastIsConnectorError && lastMessage && (
                         <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
                     )}
                     <PermissionPrompt sessionId={sessionId} />
-                    <ContextWarning usage={contextUsage} />
+                    <ContextWarning usage={contextUsage} sessionId={sessionId} />
                     <OfflineNotice sessionId={sessionId} />
-                    {pendingPrompt && initializing && (
-                        <ul className="queued-messages" aria-label={t('composer.heldLabel')} aria-live="polite">
-                            <li className="queued-message is-queued">
-                                <Clock size={12} aria-hidden="true" />
-                                <span className="queued-message-text" title={pendingPrompt.text}>{pendingPrompt.text}</span>
-                                <span className="queued-message-state">{t('composer.heldUntilStarted')}</span>
-                            </li>
-                        </ul>
-                    )}
                     <QueuedMessages
                         items={queue}
                         onRemove={(id) => setQueue((q) => messageQueue.remove(q, id))}
+                        onEdit={retiredAgent || queueReturningToDraft ? undefined : handleEditQueued}
                         onRetry={(id) => setQueue((q) => messageQueue.promote(q, id, 'failed', 'queued'))}
-                        onSteer={isStreaming && !stopping && !followupsUnavailable ? handleSteer : undefined}
+                        onSteer={isStreaming && !queueReturningToDraft && !stopping && !followupsUnavailable ? handleSteer : undefined}
                         replying={isStreaming}
                         busyRetry={!!queueHold}
+                        starting={!gaiaReady}
                     />
                     <Composer
                         value={input}
@@ -1943,9 +2244,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         stopping={stopping}
                         queueWhileStreaming
                         disabledReason={composerBlocked}
+                        starting={initializing}
                         attachments={attach}
                         inputRef={inputRef}
-                        onEditLast={!busy && !retiredAgent ? handleEditLast : undefined}
+                        preparing={preparing}
+                        onEditLast={retiredAgent || queueReturningToDraft ? undefined : lastQueued ? () => handleEditQueued(lastQueued.id) : !busy ? handleEditLast : undefined}
                         placeholder={answeringId
                             ? t('composer.answerQuestion')
                             : isStreaming
@@ -1953,22 +2256,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : researchMode
                             ? t('composer.researchPlaceholder')
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
-                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} localOnly={localOnly} compact /></>}
-                        rightControls={(
-                            <>
-                                <ContextMeter
-                                    usage={contextUsage}
-                                    sessionId={sessionId}
-                                    busy={busy}
-                                    onUsage={showContextUsage}
-                                    onDetails={() => revealPanelSection('context')}
-                                />
-                                <SpendMeter sessionId={sessionId} busy={busy} />
-                                <SessionFolderChip sessionId={sessionId} onOpen={() => revealPanelSection('environment')} />
-                                <AgentChip />
-                                <RunModeChip />
-                            </>
-                        )}
+                        addItems={[foldersItem]}
+                        addSwitches={retiredAgent ? undefined : [researchItem, internetItem, privateItem].filter((item) => item !== null)}
+                        chips={chips}
+                        status={status}
                     />
                 </div>
             </div>

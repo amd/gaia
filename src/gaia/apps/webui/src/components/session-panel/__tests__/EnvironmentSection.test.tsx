@@ -400,6 +400,7 @@ describe('rows that show only when they apply', () => {
         render(<EnvironmentSection sessionId={SID} busy={false} />);
         expect(await screen.findByText('On')).toBeInTheDocument();
         expect(screen.queryByRole('switch', { name: 'Internet for this chat' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'About Internet for this chat' })).not.toBeInTheDocument();
         expect(screen.queryByText(/can't be changed from/)).not.toBeInTheDocument();
     });
 
@@ -421,6 +422,15 @@ describe('rows that show only when they apply', () => {
 });
 
 describe('Internet', () => {
+    it('explains the filter and cloud model before changing the switch', async () => {
+        render(<EnvironmentSection sessionId={SID} busy={false} />);
+        const info = await screen.findByRole('button', { name: 'About Internet for this chat' });
+        fireEvent.click(info);
+        expect(info).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByText(/Scripts can still use the network/)).toHaveTextContent(/cloud model.*receives your messages/);
+        expect(mocked.setInternet).not.toHaveBeenCalled();
+    });
+
     it('turns off for the chat and the composer says so, with a way back on', async () => {
         mocked.setInternet.mockImplementation(async (_sid, on) => ({ ...ENV, internet: on }));
         render(
@@ -431,19 +441,19 @@ describe('Internet', () => {
         );
         const toggle = await screen.findByRole('switch', { name: 'Internet for this chat' });
         expect(toggle).toHaveAttribute('aria-checked', 'true');
-        expect(screen.queryByText(/Offline: internet is off/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/GAIA blocks web tools/)).not.toBeInTheDocument();
 
         fireEvent.click(toggle);
         await waitFor(() => expect(mocked.setInternet).toHaveBeenCalledWith(SID, false));
-        expect(await screen.findByText(/Offline: internet is off for this chat/)).toBeInTheDocument();
+        expect(await screen.findByText(/GAIA blocks web tools/)).toHaveTextContent(/scripts can still go online/i);
         expect(toggle).toHaveAttribute('aria-checked', 'false');
-        expect(screen.getByTitle('Web search and pages are blocked')).toHaveTextContent('Internet');
+        expect(screen.getByTitle(/Blocks web tools.*Scripts can still go online/)).toHaveTextContent('Internet');
         // The state is written beside the switch, not left to the knob's colour.
         expect(toggle.parentElement).toHaveTextContent('Off');
 
         fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
         await waitFor(() => expect(mocked.setInternet).toHaveBeenLastCalledWith(SID, true));
-        await waitFor(() => expect(screen.queryByText(/Offline: internet is off/)).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.queryByText(/GAIA blocks web tools/)).not.toBeInTheDocument());
     });
 
     it("keeps the user's change when an earlier read answers after it", async () => {
@@ -478,7 +488,9 @@ describe('Internet', () => {
     it('shows the offline notice for a chat saved with internet off', async () => {
         mocked.getEnvironment.mockResolvedValue({ ...ENV, internet: false });
         render(<OfflineNotice sessionId={SID} />);
-        expect(await screen.findByRole('status')).toHaveTextContent("GAIA won't search the web or open pages");
+        const notice = await screen.findByRole('status');
+        expect(notice).toHaveTextContent(/GAIA blocks web tools/);
+        expect(notice).toHaveTextContent(/scripts can still go online/i);
     });
 });
 
@@ -540,6 +552,59 @@ describe('Permission mode', () => {
         await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
     });
 
+    it('turns on Workspace in one click and tells the chip, with why commands still ask', async () => {
+        mocked.setPermissionMode.mockImplementation(async (_sid, mode) => ({
+            session_id: SID, mode, grants: [], workspace_folders: ['/home/me/proj'], commands_ask: 'unsupported_os',
+        }));
+        render(
+            <>
+                <PermissionModeChip sessionId={SID} />
+                <EnvironmentSection sessionId={SID} busy={false} />
+            </>,
+        );
+        const workspace = await screen.findByRole('radio', { name: /Workspace/ });
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+
+        fireEvent.click(workspace);
+        await waitFor(() => expect(workspace).toHaveAttribute('aria-checked', 'true'));
+        expect(mocked.setPermissionMode).toHaveBeenCalledExactlyOnceWith(SID, 'workspace');
+        expect(screen.getByRole('status')).toHaveTextContent('no sandbox for them on this operating system');
+        expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+    });
+
+    it.each(['chip', 'panel'])('rechecks both controls after Workspace saves from the %s but the agent cannot be told', async (source) => {
+        render(
+            <>
+                <PermissionModeChip sessionId={SID} />
+                <EnvironmentSection sessionId={SID} busy={false} />
+            </>,
+        );
+        const chip = await screen.findByRole('button', { name: 'Permission mode: ask before acting' });
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+        mocked.setPermissionMode.mockRejectedValueOnce(new Error('Workspace is saved, but the agent could not be told.'));
+        mocked.getPermissions.mockResolvedValueOnce({
+            session_id: SID, mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: 'unsupported_os',
+        });
+        const workspace = screen.getByRole('radio', { name: /Workspace/ });
+        if (source === 'chip') {
+            fireEvent.click(chip);
+            fireEvent.click(await screen.findByRole('button', { name: /Workspace/ }));
+        } else fireEvent.click(workspace);
+
+        expect(await screen.findByText(/Workspace is saved/)).toBeVisible();
+        expect(workspace).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+        expect(screen.getAllByText(/no sandbox for them on this operating system/)).toHaveLength(source === 'chip' ? 2 : 1);
+    });
+
+    it('offers Workspace on the native agent without changing permissions on open', async () => {
+        render(<EnvironmentSection sessionId={SID} busy={false} />);
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+        expect(screen.getByRole('radio', { name: /Workspace/ })).toHaveAttribute('aria-checked', 'false');
+        expect(screen.getByRole('radio', { name: /Full access/ })).toHaveAttribute('aria-checked', 'false');
+        expect(mocked.setPermissionMode).not.toHaveBeenCalled();
+    });
+
     it('keeps Ask after a double-click on Full access, until "Turn it on"', async () => {
         mocked.setPermissionMode.mockImplementation(async (_sid, mode) => ({ session_id: SID, mode, grants: [] }));
         render(<EnvironmentSection sessionId={SID} busy={false} />);
@@ -584,7 +649,7 @@ describe('Permission mode', () => {
             );
             const group = await screen.findByRole('radiogroup', { name: /Permission/ });
             const buttons = within(group).getAllByRole('radio');
-            expect(buttons).toHaveLength(2);
+            expect(buttons).toHaveLength(4); // Ask, Auto, Workspace, Full access
             for (const btn of buttons) {
                 expect(getComputedStyle(btn).whiteSpace).toBe('nowrap');
                 const gloss = btn.querySelector('.i18n-gloss');

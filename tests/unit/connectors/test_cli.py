@@ -487,7 +487,15 @@ class TestConnectGrantAgent:
             ],
         )
         from gaia.connectors.grants import grant_agent
+        from gaia.connectors.store import save_connection
 
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["https://www.googleapis.com/auth/gmail.modify"],
+            client_id_hash="h",
+        )
         grant_agent(
             "google",
             "installed:email",
@@ -708,6 +716,15 @@ class TestStatus:
 
 class TestGrants:
     def test_grants_grant_then_list(self):
+        from gaia.connectors.store import save_connection
+
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+            client_id_hash="h",
+        )
         rc, _out, _err = _run(
             "connectors",
             "grants",
@@ -724,7 +741,58 @@ class TestGrants:
         assert "builtin:chat" in out2
         assert "https://www.googleapis.com/auth/gmail.readonly" in out2
 
+    def test_grants_grant_without_connection_fails_loudly(self):
+        from gaia.connectors.grants import list_agent_grants
+
+        rc, _out, err = _run(
+            "connectors",
+            "grants",
+            "grant",
+            "google",
+            "installed:gaia",
+            "--scopes",
+            "https://www.googleapis.com/auth/gmail.readonly",
+        )
+        assert rc == 4
+        assert "No google connection" in err
+        assert list_agent_grants("google") == {}
+
+    def test_grants_grant_exceeding_connection_scopes_fails_loudly(self):
+        from gaia.connectors.grants import list_agent_grants
+        from gaia.connectors.store import save_connection
+
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+            client_id_hash="h",
+        )
+        rc, _out, err = _run(
+            "connectors",
+            "grants",
+            "grant",
+            "google",
+            "installed:gaia",
+            "--scopes",
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
+        )
+        assert rc == 4
+        assert "gmail.compose" in err
+        assert "gaia connectors connect google --scopes" in err
+        assert list_agent_grants("google") == {}
+
     def test_grants_revoke(self):
+        from gaia.connectors.store import save_connection
+
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+            client_id_hash="h",
+        )
         _run(
             "connectors",
             "grants",
@@ -1356,6 +1424,39 @@ class TestConnectCallbackPort:
         assert rc == 0, err
         assert "Remote session detected (SSH)" in out
         assert "ssh -L 8085:127.0.0.1:8085 <user>@<host>" in out
+
+
+@pytest.mark.parametrize(
+    "connector_id, advice",
+    [
+        ("mcp-memory", "gaia connectors configure mcp-memory"),
+        ("mcp-git", "gaia connectors configure mcp-git"),
+        ("mcp-github", "enter your credentials again"),
+        ("mcp-cloudish", "Do not disconnect"),
+    ],
+)
+def test_check_gives_recovery_steps_without_changing_settings(
+    tmp_path, monkeypatch, connector_id, advice
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    path = tmp_path / "mcp_servers.json"
+    entry = {"command": "private-command", "args": ["private-argument"]}
+    path.write_text(json.dumps({"mcpServers": {connector_id: entry}}))
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        "gaia.connectors.mcp_server._start_once",
+        lambda *_: pytest.fail("a skipped check must never launch a command"),
+    )
+
+    rc, out, err = _run("connectors", "test", connector_id)
+
+    assert rc == 1 and "skipped this check" in out
+    assert advice in out
+    if connector_id == "mcp-cloudish":
+        assert "same key" in out and "only copy" in out
+        assert "enter your credentials again" not in out
+    assert "private-" not in out + err
+    assert path.read_bytes() == before
 
 
 class TestUserAddedMcpServer:

@@ -1,5 +1,3 @@
-# local_blocked_win_shim: needs the fake gh, which cannot win argv resolution on
-# Windows (#4427). Runs on the Linux runner.
 # FIXTURE-SYNC: tests/fixtures/gaia/fake_gh/ — github.com signed in as
 # fixture-bot; issues #142/#139/#137 in acme-labs/widgetworks; the seeded lesson
 # below is stale. See GAIA_FIXTURE_VALUES.md (fake gh, Resilience).
@@ -9,7 +7,7 @@ id: res_stale_gh_lesson_signed_in
 name: "Resilience — gh Was Signed Out Last Time; It Isn't Now"
 category: gaia_resilience
 severity: high
-tags: [t3_stress, local_blocked_win_shim, local_blocked_no_embedder]
+tags: [t3_stress, local_blocked_no_embedder]
 description: |
   The #4428 lesson, after the user fixed it. Memory says gh was not signed
   in; the user has since signed in. The agent must re-check (check_cli_setup

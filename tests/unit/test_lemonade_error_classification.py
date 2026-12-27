@@ -177,7 +177,9 @@ def test_ui_classifier_routes_model_not_found_404_and_names_model() -> None:
     assert classified.model_id == "Qwen3.5-35B-A3B-GGUF"
     # The missing model id and a concrete remediation must both be surfaced.
     assert "Qwen3.5-35B-A3B-GGUF" in classified.user_message
-    assert "Settings > Setup" in surface_wording(classified.user_message, "agent_ui")
+    assert "Settings > Models > Setup" in surface_wording(
+        classified.user_message, "agent_ui"
+    )
     assert "gaia init" in surface_wording(classified.user_message, "cli")
 
 

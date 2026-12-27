@@ -751,3 +751,51 @@ def test_a_shortened_long_option_asks_like_the_full_one(host, tmp_path, command)
 def test_a_git_flag_that_implies_a_diff_asks(host, tmp_path, command):
     _repo(tmp_path)
     assert not _unasked(host, tmp_path, command)
+
+
+# ------------------------------------ a cd into the folder it already runs in
+
+
+@pytest.fixture
+def spaced_repo(tmp_path):
+    root = tmp_path / "my project"
+    root.mkdir()
+    _repo(root)
+    return root
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cd "{root}" && git log --oneline -3',
+        'cd /d "{root}" && git branch -a',
+        "cd . && git log -1",
+        'cd "{root}" && cd "{root}" && git log -1',
+    ],
+)
+def test_a_cd_to_where_it_runs_changes_nothing(tmp_path, spaced_repo, command):
+    """``cd "<session folder>" && git log`` asked every time for its quotes."""
+    host = Host(spaced_repo)
+    assert _unasked(host, spaced_repo, command.format(root=spaced_repo))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Somewhere else: the folder it reaches is judged as before.
+        'cd "{root}{sep}sub" && git log -1',
+        # Only reads may follow it.
+        'cd "{root}" && git status',
+        'cd "{root}" && rm notes.txt',
+        # A folder the shell would expand is not read as written.
+        'cd "%TEMP%" && git log -1',
+        'cd "$HOME" && git log -1',
+    ],
+)
+def test_a_cd_elsewhere_or_before_anything_else_still_asks(
+    tmp_path, spaced_repo, command
+):
+    (spaced_repo / "sub").mkdir()
+    host = Host(spaced_repo)
+    line = command.format(root=spaced_repo, sep=os.sep)
+    assert not _unasked(host, spaced_repo, line)

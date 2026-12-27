@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from gaiapy.chat_agent import ChatAgent
+from gaia_reference.chat_agent import ChatAgent
 from test_prompt_prefix_stability import (
     _assert_each_extends_the_last,
     _assert_same_cached_prefix,
@@ -33,6 +33,12 @@ from gaia.eval.mcp_fixture import (
     lexical_embedder,
 )
 from gaia.mcp.mixin import MCP_MENU_HEADER, MCP_MENU_MAX_TOOLS
+
+
+@pytest.fixture(autouse=True)
+def _jump_mode(monkeypatch):
+    """The menu is the jump loader's way to MCP tools; retrieval adds them by score."""
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
 
 
 def _connect(agent, servers: int = 3, tools: int = 5) -> dict:

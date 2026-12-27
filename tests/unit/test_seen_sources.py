@@ -8,15 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from gaia.agents.base.agent import SEEN_SOURCE_MAX_CHARS, SEEN_SOURCES_MAX, Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
+from gaia.agents.base.tools import tool
 
 
 class _Agent(Agent):

@@ -4,8 +4,11 @@
 #include "gaia/hosted_models.h"
 
 #include <set>
+#include <utility>
 
-#include "lower_ascii.h"
+#include "gaia/local_only.h"
+#include "catalog_cloud.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -45,10 +48,12 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
         if (startsWith(modelId, prefix)) return true;
     }
-    return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
+    return !cloudServerName(baseUrl).empty();
 }
 
 std::string modelServiceLabel(const std::string& modelId, const std::string& baseUrl) {
+    const std::string server = cloudServerName(baseUrl);
+    if (!server.empty()) return server == "Fireworks" ? displayName("fireworks") : server;
     const std::string provider = cloudProviderOf(modelId);
     if (!provider.empty()) return displayName(provider);
     if (isHostedModel(modelId, baseUrl)) return displayName("fireworks");
@@ -58,9 +63,11 @@ std::string modelServiceLabel(const std::string& modelId, const std::string& bas
 }
 
 std::vector<std::string> switchableChatModels(const json& catalog) {
-    static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
-                                                  "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d"};
+    // The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
+    static const std::set<std::string> notChat = {"embeddings", "embedding", "image", "reranker", "reranking",
+                                                  "audio", "transcription", "realtime-transcription", "tts", "stt",
+                                                  "audio-generation", "voice-design", "classification", "upscaling",
+                                                  "3d", "video", "image-to-video"};
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
     }
@@ -68,17 +75,19 @@ std::vector<std::string> switchableChatModels(const json& catalog) {
     for (const auto& m : catalog["data"]) {
         if (!m.is_object() || !m.contains("id") || !m["id"].is_string()) continue;
         const std::string id = m["id"].get<std::string>();
-        const bool cloud = !cloudProviderOf(id).empty() || m.value("recipe", "") == "cloud";
+        if (id.empty()) continue;
+        const bool cloud = isHostedModel(id, "") || detail::catalogCloud(m);
         if (!cloud && m.contains("downloaded") && m["downloaded"].is_boolean() && !m["downloaded"].get<bool>()) continue;
         bool chat = true;
         if (m.contains("labels") && m["labels"].is_array()) {
-            bool saysChat = false, saysOther = false;
+            bool saysChat = false, saysOther = false, oneMessageOnly = false;
             for (const auto& l : m["labels"]) {
                 if (!l.is_string()) continue;
                 saysChat = saysChat || l.get<std::string>() == "chat";
                 saysOther = saysOther || notChat.count(l.get<std::string>()) > 0;
+                oneMessageOnly = oneMessageOnly || l.get<std::string>() == "single-turn";
             }
-            chat = saysChat || !saysOther;
+            chat = !oneMessageOnly && (saysChat || !saysOther);
         }
         if (chat) ids.push_back(id);
     }
@@ -90,14 +99,20 @@ void applyProvider(AgentConfig& cfg) {
     if (provider.empty()) return;
     const AgentConfig defaults;
     const std::string named = cloudProviderOf(cfg.modelId);
-
-    if (provider == "lemonade") {
-        if (!named.empty()) {
-            throw std::invalid_argument("provider 'lemonade' is a local model, but modelId '" + cfg.modelId +
-                                        "' runs on " + named + ". Set provider to '" + named + "'.");
-        }
-        return;
+    const std::string server = cloudServerName(cfg.baseUrl);
+    if (provider == "fireworks" && !cfg.baseUrl.empty() && server != "Fireworks" &&
+        (!server.empty() || (!isLoopbackUrl(cfg.baseUrl) && (!cfg.apiKey.empty() || !cfg.apiKeyEnv.empty())))) {
+        throw std::invalid_argument("provider 'fireworks' conflicts with the configured endpoint. "
+                                    "Use the Fireworks endpoint and a key for that service.");
     }
+    if (isHostedModel(cfg.modelId, cfg.baseUrl) && provider == "lemonade") {
+        throw std::invalid_argument("provider 'lemonade' needs a local model and endpoint.");
+    }
+    if (provider == "amd" && (!server.empty() || startsWith(cfg.modelId, "accounts/fireworks/"))) {
+        throw std::invalid_argument("provider 'amd' needs a Lemonade endpoint and an AMD model.");
+    }
+
+    if (provider == "lemonade") return;
     if (provider != "fireworks" && provider != "amd") {
         throw std::invalid_argument("Unknown provider '" + cfg.provider +
                                     "'. Use one of: lemonade, fireworks, amd.");
@@ -110,7 +125,15 @@ void applyProvider(AgentConfig& cfg) {
         throw std::invalid_argument("modelId '" + cfg.modelId + "' names provider '" + named + "', but provider '" +
                                     provider + "' was set. Drop one of them.");
     }
-    if (cfg.contextSize == defaults.contextSize) cfg.contextSize = kHostedContextSize;
+    std::string keyEnv = cfg.apiKeyEnv;
+    if (provider == "fireworks" && cfg.apiKey.empty()) {
+        if (keyEnv.empty()) keyEnv = "FIREWORKS_API_KEY";
+        if (getEnvVar(keyEnv.c_str()).empty()) {
+            throw HostedProviderError("Fireworks AI has no key, so '" + cfg.modelId + "' cannot run. Set " +
+                                      keyEnv + " before starting the agent, or set AgentConfig::apiKey.");
+        }
+    }
+    if (!cfg.contextSizeChosen && cfg.contextSize == defaults.contextSize) cfg.contextSize = kHostedContextSize;
 
     if (provider == "amd") {
         // Lemonade holds the gateway key; the id prefix is what routes the call.
@@ -122,13 +145,7 @@ void applyProvider(AgentConfig& cfg) {
     if (!named.empty()) cfg.modelId = cfg.modelId.substr(cfg.modelId.find('.') + 1);
     cfg.baseUrl = kFireworksBaseUrl;
     if (cfg.nativeToolCalls == NativeToolCalls::Auto) cfg.nativeToolCalls = NativeToolCalls::Always;
-    if (cfg.apiKey.empty()) {
-        if (cfg.apiKeyEnv.empty()) cfg.apiKeyEnv = "FIREWORKS_API_KEY";
-        if (getEnvVar(cfg.apiKeyEnv.c_str()).empty()) {
-            throw HostedProviderError("Fireworks AI has no key, so '" + cfg.modelId + "' cannot run. Set " +
-                                      cfg.apiKeyEnv + " before starting the agent, or set AgentConfig::apiKey.");
-        }
-    }
+    cfg.apiKeyEnv = std::move(keyEnv);
 }
 
 }  // namespace gaia

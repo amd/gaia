@@ -68,6 +68,8 @@ cmake-build-release/
 
 # ---- Testing ----
 Testing/
+# The installed test double; a case-insensitive checkout would match it above.
+!/tests/support/include/gaia/testing/
 CTestResults/
 LastTest.log
 

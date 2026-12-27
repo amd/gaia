@@ -42,6 +42,7 @@ const os = require("os");
 const https = require("https");
 const http = require("http");
 const tls = require("tls");
+const { daemonInstanceFile, gaiaAgentsDir, gaiaHome } = require("./gaia-home.cjs");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -68,9 +69,15 @@ const APPIMAGE_CORE_DONE = ".copied";
 
 const STATE_FILE = path.join(GAIA_HOME, "electron-install-state.json");
 const LOG_FILE = path.join(GAIA_HOME, "electron-install.log");
-// hub/installer.py writes this once the flagship is installed; first-run setup installs it.
-const FLAGSHIP_SENTINEL = path.join(GAIA_HOME, "agents", "gaia", ".installed");
-/** `gaia init --agent-only` kept the installed agent: the hub couldn't be reached. */
+// A native install has no Hub sentinel. Refresh older launcher installs too,
+// and repair an interrupted native install that left only its record.
+function hasInstalledAgent() {
+  const bin = path.join(gaiaHome(), "bin");
+  return fs.existsSync(path.join(bin, process.platform === "win32" ? "gaiacpp.exe" : "gaiacpp")) ||
+    fs.existsSync(path.join(bin, "gaiacpp.install.json")) ||
+    fs.existsSync(path.join(gaiaAgentsDir(), "gaia", ".installed"));
+}
+/** `gaia init --agent-only` reported a recoverable issue and needs a retry. */
 const AGENT_KEPT_EXIT = 5;
 
 // Room for what this installer writes: Python 3.12, uv's wheel cache and the
@@ -121,7 +128,7 @@ const FAILURE_REASONS = Object.freeze({
 const DAEMON_STOP_TIMEOUT_MS = 120 * 1000;
 /** `gaia daemon stop` exit code: the daemon stopped, GAIA's Lemonade Server did not. */
 const DAEMON_STOP_LEMONADE_EXIT = 3;
-const DAEMON_INSTANCE_FILE = path.join(GAIA_HOME, "host", "instance.json");
+const DAEMON_INSTANCE_FILE = daemonInstanceFile();
 
 // Stage an older installer recorded while it ran `gaia init`; the package was
 // already in place by then.
@@ -231,9 +238,16 @@ function openLog({ truncate = false } = {}) {
       // rotating again (preserving the original failure log for bug reports).
       logRotatedThisSession = true;
     }
-    logStream = fs.createWriteStream(LOG_FILE, {
+    const stream = fs.createWriteStream(LOG_FILE, {
       flags: "a",  // always append now (rotation handled above)
     });
+    // The file opens asynchronously, so EPERM arrives here, not in the catch below.
+    stream.on("error", (err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[backend-installer] Could not write log ${LOG_FILE}:`, err.message);
+      if (logStream === stream) logStream = null;
+    });
+    logStream = stream;
     log(`──── backend-installer opened (${new Date().toISOString()}) ────`);
     log(`platform=${process.platform} arch=${process.arch} node=${process.version}`);
   } catch (err) {
@@ -406,7 +420,7 @@ function commandExists(cmd) {
   const [file, args] = IS_WINDOWS
     ? ["where", [cmd]]
     : ["sh", ["-c", 'command -v "$1"', "sh", cmd]];
-  const result = spawnSync(file, args, { stdio: "ignore", shell: false, windowsHide: true });
+  const result = spawnSync(file, args, { stdio: "ignore", shell: false, windowsHide: true }); // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, explicit shell: false
   if (result.error || result.status === null) {
     const reason = result.error ? result.error.message : `killed by ${result.signal}`;
     throw new InstallError(`Could not check whether "${cmd}" is on PATH: running ${file} failed (${reason}).`, {
@@ -431,8 +445,8 @@ function appImageCoreDir() {
 
 /**
  * The shipped `gaia` as the app runs it, or null until it can run. An
- * AppImage's files vanish when the app quits, and the daemon outlives the app,
- * so an AppImage runs a copy under ~/.gaia once ensureBundledCore has made it.
+ * AppImage's files vanish when the app quits, and the daemon outlives the app
+ * for a while (and for good while a scheduled job needs it), so an AppImage runs a copy under ~/.gaia once ensureBundledCore has made it.
  */
 function bundledGaiaBin() {
   const shipped = shippedGaiaBin();
@@ -497,7 +511,7 @@ function runCommand(cmd, args, { env, stageLabel, onLine, signal, timeoutMs } = 
     log(`$ ${cmd} ${args.join(" ")}`);
     let proc;
     try {
-      proc = spawn(cmd, args, {
+      proc = spawn(cmd, args, { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, explicit shell: false
         cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
         env: env || process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -602,7 +616,15 @@ function runCommand(cmd, args, { env, stageLabel, onLine, signal, timeoutMs } = 
 /** End `proc` and what it started: a Windows venv launcher runs Python as a child. */
 function killTree(proc) {
   if (IS_WINDOWS) {
-    const r = spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+    let exe;
+    try {
+      exe = require("./process-tree.cjs").taskkillExe();
+    } catch (e) {
+      logError(`Cannot end the process tree of ${proc.pid}: ${e.message}; ending the direct child only`);
+      proc.kill();
+      return;
+    }
+    const r = spawnSync(exe, ["/PID", String(proc.pid), "/T", "/F"], {
       windowsHide: true,
       timeout: 30 * 1000,
     });
@@ -618,7 +640,7 @@ function killTree(proc) {
   }
 }
 
-/** The pid of the GAIA daemon ~/.gaia/host/instance.json records, when that process is alive. */
+/** The pid of the GAIA daemon its instance.json records, when that process is alive. */
 function liveDaemonPid() {
   let pid;
   try {
@@ -787,7 +809,7 @@ function removeMovedLaunchers() {
 /**
  * Detect a transient network failure in `uv pip install` output so the
  * install stage can retry instead of failing the whole bootstrap. The
- * install stage downloads transitive deps (numpy, faiss, pypdfium2, …) from
+ * install stage downloads transitive deps (numpy, pypdfium2, …) from
  * PyPI; a single mid-stream hiccup ("stream closed because of a broken pipe")
  * otherwise fails the entire backend install — and, in the release pipeline,
  * the whole AppImage smoke test that gates publishing.
@@ -1199,7 +1221,7 @@ async function runPreChecks(opts = {}) {
 // ── uv install ───────────────────────────────────────────────────────────────
 
 class InstallError extends Error {
-  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState } = {}) {
+  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState, stderr } = {}) {
     super(message);
     this.name = "InstallError";
     this.stage = stage || null;
@@ -1208,6 +1230,8 @@ class InstallError extends Error {
     this.reason = reason || null;
     // The files another program held open, for main to find who holds them.
     this.lockedFiles = lockedFiles || null;
+    // What the failed `gaia` wrote, which may name a damaged file (damaged-file.cjs).
+    this.stderr = stderr || null;
     // Nothing was touched, so the recorded state still holds.
     this.keepState = Boolean(keepState);
   }
@@ -1497,7 +1521,7 @@ async function installBackend(opts = {}) {
     GAIA_PYTHON_BIN,
   ];
   // Retry the install on transient PyPI/network failures. The transitive
-  // deps (numpy, faiss, pypdfium2, …) are fetched live from PyPI even
+  // deps (numpy, pypdfium2, …) are fetched live from PyPI even
   // when the gaia wheel itself is local, so a single broken-pipe mid-download
   // would otherwise fail the whole bootstrap (and block a release). File-lock
   // failures (Windows os-error-32) get their own single retry after this loop.
@@ -1727,7 +1751,7 @@ async function installBackend(opts = {}) {
  */
 async function refreshAgent(gaiaBin, opts = {}) {
   const version = resolveBackendVersion(opts);
-  if (!fs.existsSync(FLAGSHIP_SENTINEL)) {
+  if (!hasInstalledAgent()) {
     log("No GAIA agent installed yet — first-run setup installs it");
     // Nothing to refresh: a refresh recorded earlier is done, not pending forever.
     setState(STATES.READY, { version, installedVersion: getInstalledVersion(gaiaBin) });
@@ -1743,15 +1767,15 @@ async function refreshAgent(gaiaBin, opts = {}) {
   });
   const lastLine = `${result.stderr || ""}`.trim().split(/\r?\n/).pop();
   if (result.code === AGENT_KEPT_EXIT) {
-    // Offline: the working agent stays, and the next launch tries the update again.
-    log(`Kept the installed GAIA agent; the update runs again next launch: ${lastLine}`);
+    // Preserve the failure so the next launch retries the update.
+    log(`GAIA agent update incomplete, retrying next launch: ${lastLine}`);
     setState(STATES.PARTIAL, { stage: STAGES.AGENT_REFRESH, version, message: lastLine });
     return;
   }
   if (result.code !== 0) {
     throw new InstallError(
       lastLine ? lastLine.replace(/^Error:\s*/, "") : `The GAIA agent update exited ${result.code}.`,
-      { stage: STAGES.AGENT_REFRESH, code: result.code }
+      { stage: STAGES.AGENT_REFRESH, code: result.code, stderr: result.stderr }
     );
   }
   setState(STATES.READY, { version, installedVersion: getInstalledVersion(gaiaBin) });
@@ -1854,7 +1878,7 @@ function isBackendCurrent() {
     if (!bundledGaiaBin()) return false;
     const prev = getState();
     if (!prev) {
-      if (fs.existsSync(FLAGSHIP_SENTINEL)) return false;
+      if (hasInstalledAgent()) return false;
       // Record this version now, or the agent first-run setup installs reads as an update next launch.
       const version = appVersion();
       setState(STATES.READY, { version, installedVersion: toPep440(version) });
@@ -1888,7 +1912,7 @@ function getInstalledVersion(gaiaBin) {
     return venvPackageVersion();
   }
   try {
-    const result = spawnSync(gaiaBin, ["--version"], {
+    const result = spawnSync(gaiaBin, ["--version"], { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, shell defaults false, resolved binary
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
       windowsHide: true,

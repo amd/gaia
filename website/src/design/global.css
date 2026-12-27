@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved. */
 /* SPDX-License-Identifier: MIT */
 
-/* GAIA global stylesheet — owns the Tailwind directives (astro.config sets
-   applyBaseStyles:false) so the component primitives below land in the
+/* GAIA global stylesheet — owns the Tailwind directives (Tailwind runs through
+   postcss.config.mjs) so the component primitives below land in the
    `components` layer and inline utilities still win over them.
 
    These primitives are the shared vocabulary every page composes from. They

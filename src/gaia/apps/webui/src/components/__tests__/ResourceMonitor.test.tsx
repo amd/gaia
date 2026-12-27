@@ -20,11 +20,14 @@ import {
     placeDevices,
     rateScale,
     rateUnit,
+    activeModelKinds,
 } from '../ResourceMonitor';
 import { RETRY_MS } from '../../hooks/useResourceUsage';
 import { tEn } from '../../i18n/useT';
 import { tileVisible, useResourceMonitorStore } from '../../stores/resourceMonitorStore';
+import { LIVE_FRESH_MS, liveRate, useLiveSpeedStore } from '../../stores/liveSpeedStore';
 import type { ChatPerformance, Message, ResourceUsage, TurnPerformance } from '../../types';
+import STRIP_CSS from '../ResourceMonitor.css?raw';
 
 const GIB = 1024 ** 3;
 
@@ -77,6 +80,7 @@ function stripTurnedOn(): void {
 beforeEach(() => {
     responses = [json(USAGE)];
     chatPerformance = null;
+    useLiveSpeedStore.setState({ reading: null });
     fetchMock.mockClear();
     vi.stubGlobal('fetch', fetchMock);
     stripTurnedOn();
@@ -130,6 +134,7 @@ describe('ResourceMonitor', () => {
         render(<ResourceMonitor onClose={() => {}} />);
         await stripReady();
         expect(tip(tile('CPU'))).toBe('CPU · 20% · 4.70 GHz');
+        // Bytes are shown in binary GB, as Task Manager shows them: 45 GiB stays 45.0 GB.
         expect(tip(tile('Memory'))).toBe('Memory · 45.0/63.6 GB in use (71%)');
         expect(tip(tile('GPU'))).toBe('AMD Radeon(TM) 8060S Graphics · 14% · 30.0 GB in use');
         expect(tip(tile('Ethernet'))).toBe('Ethernet 3 · Realtek Gaming 2.5GbE\nSend 0 Kbps\nReceive 8.0 Kbps');
@@ -204,6 +209,21 @@ describe('ResourceMonitor', () => {
             expect(el.tagName).toBe('BDI');
             expect(el).toHaveAttribute('dir', 'ltr');
         }
+    });
+
+    it('sets every reading in even-width digits inside a fixed-width column, so tiles never shift', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await stripReady();
+        for (const el of document.querySelectorAll('.resource-value, .resource-detail')) {
+            expect(el.parentElement).toHaveClass('resource-reading');
+            expect(el.closest('.resource-text')).not.toBeNull();
+            expect(el.closest('li')!.className).toMatch(/\bkind-\w+/);
+        }
+        const rule = (selector: string) => STRIP_CSS.match(new RegExp(`(^|\\n)${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`))?.[2] ?? '';
+        expect(rule('.resource-reading')).toMatch(/font-variant-numeric:\s*tabular-nums/);
+        // "↑ 99.9 ↓ 99.9 Mbps" needs ~9.9em; the visual suite measures the real fit.
+        const networkMin = Number(rule('.kind-network .resource-text').match(/min-width:\s*([\d.]+)em/)?.[1]);
+        expect(networkMin).toBeGreaterThanOrEqual(10.5);
     });
 
     it('numbers several GPUs from 0, like Task Manager', async () => {
@@ -406,7 +426,7 @@ describe('closing and choosing stats', () => {
         expect(reading(tile('Temp'))).toBe('Temp 147 °F');
     });
 
-    it('shows hardware that becomes busy, and the one-time explanation with it', async () => {
+    it('shows hardware that becomes busy, with no banner explaining it', async () => {
         window.localStorage.clear();
         useResourceMonitorStore.getState().reload();
         useResourceMonitorStore.setState({ visible: true, chosen: true });
@@ -416,11 +436,7 @@ describe('closing and choosing stats', () => {
         await waitFor(() => expect(document.querySelector('.kind-gpu')).not.toBeNull());
         expect(document.querySelector('.kind-cpu')).toBeNull();
         expect(document.querySelector('.kind-npu')).toBeNull();
-        const hint = screen.getByRole('status');
-        expect(hint).toHaveTextContent("Live stats appear here when there's activity.");
-        fireEvent.click(within(hint).getByRole('button', { name: 'Got it' }));
-        expect(screen.queryByText(/Live stats appear here/)).toBeNull();
-        expect(useResourceMonitorStore.getState().hintSeen).toBe(true);
+        expect(document.querySelector('.resource-hidden-note')).toBeNull();
     });
 });
 
@@ -485,6 +501,32 @@ describe('model stats', () => {
         expect(tiles[2].tip).toContain('75% of the last prompt was reused from cache, so only the rest was read.');
     });
 
+    it('keeps the last measured speeds when an answer was too short to time', () => {
+        const short = perf({
+            generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null,
+            unknown: {
+                generation_tokens_per_second: 'The reply was too short to time how fast it was written.',
+                prefill_tokens_per_second: 'Too few new tokens to give a reading speed; the rest came from the cache.',
+            },
+        });
+        const stats = modelStats([turn(1, perf()), turn(2, short), turn(3, short)]);
+        const tiles = buildModelTiles(tEn, stats);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed 48.6 tok/s', 'First word 1.4 s', 'Reading 812 tok/s']);
+        const why = 'This is the speed of an earlier answer.';
+        expect(tiles[0].tip).toEqual(expect.arrayContaining(['The answer was too short to time how fast it was written.', why]));
+        expect(tiles[2].tip).toEqual(expect.arrayContaining([tEn('ctx.tooFewTitle'), why]));
+        expect(buildModelTiles(tEn, modelStats([turn(1, perf())])).flatMap((t) => t.tip)).not.toContain(why);
+    });
+
+    it('shows a dash, never another model\'s speed, when no answer could be timed', () => {
+        const short = perf({ model: 'Gemma', generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null });
+        const stats = modelStats([turn(1, perf()), turn(2, short)]);
+        const tiles = buildModelTiles(tEn, stats);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed – tok/s', 'First word 1.4 s', 'Reading – tok/s']);
+        expect(tiles[0].tip).toContain('The last answer couldn\'t be timed.');
+        expect(activeModelKinds(stats)).toEqual(['speed', 'first', 'reading']);
+    });
+
     it('marks a reading speed measured from GAIA’s first-word time as approximate', () => {
         const tiles = buildModelTiles(tEn, modelStats([turn(1, perf({ prefill_source: 'client' }))]));
         const readingTile = tiles.find((t) => t.kind === 'reading')!;
@@ -536,6 +578,57 @@ describe('model stats', () => {
         const kinds = [...document.querySelectorAll('.resource-tiles > li')].map((li) => li.getAttribute('data-kind') ?? 'break');
         expect(kinds).toEqual(['cpu', 'gpu', 'npu', 'memory', 'network', 'power', 'temp', 'break', 'speed', 'first', 'reading']);
         expect(reading(tile('Speed'))).toBe('Speed 48.6 tok/s');
+    });
+
+    it('shows the speed of the answer being written, after the chat’s last answers', () => {
+        const stats = modelStats([turn(1, perf({ generation_tokens_per_second: 40 })), turn(2, perf())]);
+        const tiles = buildModelTiles(tEn, stats, 37.25);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed 37.3 tok/s', 'First word 1.4 s', 'Reading 812 tok/s']);
+        expect(tiles[0].live).toBe(true);
+        expect(tiles[0].history).toEqual([40, 48.6, 37.25]);
+        expect(tiles[0].tip).toEqual(['How fast the model is writing this answer, right now. Once it ends, the answer\'s measured speed takes its place.']);
+    });
+
+    it('shows a live speed on a chat’s first answer, and never graphs a cloud model’s answers with it', () => {
+        expect(buildModelTiles(tEn, null, 20).map((t) => [t.kind, t.value, t.history])).toEqual([['speed', '20.0 tok/s', [20]]]);
+        const cloud = modelStats([turn(1, perf({ generation_tokens_per_second: 130, cost: { kind: 'estimate', usd: 0.01 } }))]);
+        expect(buildModelTiles(tEn, cloud, 20).find((t) => t.kind === 'speed')!.history).toEqual([20]);
+    });
+
+    it('takes a live reading only for this chat and this answer, while it answers', () => {
+        const at = 1_000_000;
+        const r = { sessionId: 's1', tokens: 150, ms: 3000, at };
+        expect(liveRate(r, 's1', true, at - 50, at + 100)).toBe(50);
+        expect(liveRate(r, 's1', false, at - 50, at + 100)).toBeNull();
+        expect(liveRate(r, 's2', true, at - 50, at + 100)).toBeNull();
+        // A reading from the answer before this one.
+        expect(liveRate(r, 's1', true, at + 10, at + 100)).toBeNull();
+        // The model stopped writing, e.g. to call a tool.
+        expect(liveRate(r, 's1', true, at - 50, at + LIVE_FRESH_MS + 1)).toBeNull();
+        expect(liveRate(null, 's1', true, 0, at)).toBeNull();
+    });
+
+    it('keeps the last reading through a step’s first, too-early half second', () => {
+        const store = useLiveSpeedStore.getState();
+        store.take('s1', 90, 3000);
+        store.take('s1', 3, 400);
+        expect(useLiveSpeedStore.getState().reading).toMatchObject({ tokens: 90, ms: 3000 });
+    });
+
+    it('marks the Speed tile live while the answer is written, then shows the measured one', async () => {
+        chatPerformance = chat([turn(7, perf())]);
+        const { rerender } = render(<ResourceMonitor onClose={() => {}} sessionId="s1" busy />);
+        await stripReady();
+        act(() => useLiveSpeedStore.getState().take('s1', 90, 3000));
+        await waitFor(() => expect(reading(tile('Speed'))).toBe('Speed 30.0 tok/s'));
+        expect(document.querySelector('.kind-speed')!.classList).toContain('is-live');
+        rerender(<ResourceMonitor onClose={() => {}} sessionId="s1" busy={false} />);
+        await waitFor(() => expect(reading(tile('Speed'))).toBe('Speed 48.6 tok/s'));
+        expect(document.querySelector('.kind-speed')!.classList).not.toContain('is-live');
+        // The next answer starts with no live reading of its own yet.
+        rerender(<ResourceMonitor onClose={() => {}} sessionId="s1" busy />);
+        expect(reading(tile('Speed'))).toBe('Speed 48.6 tok/s');
+        expect(document.querySelector('.kind-speed')!.classList).not.toContain('is-live');
     });
 
     it('reads where the newest answer ran from its footer', () => {

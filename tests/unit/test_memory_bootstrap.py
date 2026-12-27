@@ -567,7 +567,7 @@ def test_mixin_wrapper_embeds_every_stored_entry(store, monkeypatch):
         "_embed_text",
         lambda self, text: np.zeros(768, dtype=np.float32),
     )
-    monkeypatch.setattr(type(host), "_faiss_add", lambda self, kid, vec: None)
+    monkeypatch.setattr(type(host), "_vector_add", lambda self, kid, vec: None)
 
     io = ScriptedIO(_ENGINEER_ANSWERS)
     result = host.run_bootstrap_conversation(prompt_fn=io.prompt, output_fn=io.out)

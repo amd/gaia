@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/skill_signing.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -108,7 +109,7 @@ std::string roleFor(const std::string& keyId, const std::string& trustRoot) {
     if (fs::is_regular_file(store, ec)) {
         json data;
         try {
-            data = json::parse(readFile(store));
+            data = parseBoundedJson(readFile(store));
         } catch (const json::parse_error& e) {
             throw SkillError("Trust store " + store.string() + " is not readable JSON: " + e.what() +
                              ". Fix or delete it; GAIA won't silently trust nothing.");
@@ -192,7 +193,7 @@ SkillSignature verifySkillBundle(const std::string& directory, const std::string
 #else
     json rec;
     try {
-        rec = json::parse(readFile(sigPath));
+        rec = parseBoundedJson(readFile(sigPath));
     } catch (const json::parse_error& e) {
         fail(sigPath.string() + " is not readable JSON: " + e.what() + ". Re-download the skill.");
     }

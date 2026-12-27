@@ -78,10 +78,10 @@ def test_a_development_build_has_no_release_and_says_what_to_do():
     assert gaiacpp_fetch.ASSETS_URL_ENV in str(e.value)
 
 
-def test_a_pc_gaiacpp_is_not_built_for_is_told_to_use_the_python_agent():
+def test_a_pc_gaiacpp_is_not_built_for_is_told_how_to_use_a_local_build():
     with pytest.raises(PlatformError) as e:
         gaiacpp_fetch.asset_name("win32-arm64")
-    assert "Python agent" in str(e.value)
+    assert "GAIA_GAIACPP_PATH" in str(e.value)
 
 
 def test_a_plain_http_asset_folder_is_refused(monkeypatch):
@@ -173,7 +173,6 @@ def test_a_cancelled_download_leaves_nothing_behind(release, tmp_path):
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(agent_programs, "_gaiapy_size", lambda: 163381945)
     monkeypatch.setattr(gaiacpp_fetch, "release_tag", lambda core=None: "v0.26.1")
     return TestClient(
         create_app(db_path=":memory:"),
@@ -188,8 +187,8 @@ def _program(body, program_id):
 
 def test_the_listing_gives_each_agents_size_and_whether_it_is_here(client, release):
     body = client.get("/api/agent-programs").json()
-    assert body["current"] == "gaiapy"
-    assert _program(body, "gaiapy")["size_bytes"] == 163381945
+    assert body["current"] == "gaiacpp"
+    assert [row["id"] for row in body["programs"]] == ["gaiacpp"]
     gaiacpp = _program(body, "gaiacpp")
     assert gaiacpp["installed"] is False
     assert gaiacpp["size_bytes"] == len(PAYLOAD)
@@ -235,8 +234,7 @@ def test_the_reason_shown_for_a_release_without_gaiacpp_has_no_address(
     gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
     assert gaiacpp["can_download"] is False
     assert gaiacpp["unavailable_reason"] == (
-        "this GAIA release has no gaiacpp to download. Use the Python agent, "
-        "or update GAIA."
+        "this GAIA release has no gaiacpp to download. Update GAIA or set GAIA_GAIACPP_PATH to a local build."
     )
     assert gaiacpp["unavailable_code"] == "no_release"
 
@@ -280,15 +278,6 @@ def test_the_reason_shown_for_an_unverifiable_release_has_no_address(client, rel
     assert gaiacpp["unavailable_code"] == "unverifiable"
 
 
-def test_a_hub_that_cannot_be_reached_leaves_the_size_unknown(client, monkeypatch):
-    def _down():
-        raise RuntimeError("hub unreachable")
-
-    monkeypatch.setattr(agent_programs, "_gaiapy_size", _down)
-    body = client.get("/api/agent-programs").json()
-    assert _program(body, "gaiapy")["size_bytes"] is None
-
-
 def _wait(client, states, timeout=20.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -304,7 +293,9 @@ def test_downloading_through_the_api_installs_it_and_then_it_can_be_chosen(
 ):
     from gaia.ui.sidecar import daemon_client
 
-    monkeypatch.setattr(daemon_client, "stop_sidecar", lambda agent_id="email": None)
+    monkeypatch.setattr(
+        daemon_client, "stop_sidecar", lambda agent_id="email", switch_to=None: None
+    )
     refused = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert refused.status_code == 422
 
@@ -364,7 +355,7 @@ def test_a_gaiacpp_that_fails_its_check_can_be_downloaded_again(
 def test_only_gaiacpp_is_downloaded_here(client):
     r = client.post("/api/agent-programs/gaiapy/download")
     assert r.status_code == 404
-    assert "setup" in r.json()["detail"]
+    assert "Only gaiacpp" in r.json()["detail"]
 
 
 # ---------------------------------------------------------------- review follow-ups
@@ -414,17 +405,6 @@ def test_a_network_failure_is_asked_again_and_a_missing_build_is_remembered(
     assert len(calls) == 1, "a release that has no build is remembered"
 
 
-def test_the_python_agent_setup_installed_from_the_hub_counts_as_installed(
-    monkeypatch,
-):
-    monkeypatch.setattr(agent_programs.importlib.util, "find_spec", lambda name: None)
-    monkeypatch.setattr(fetch, "installer_placed_flagship", lambda: None)
-    monkeypatch.setattr(fetch, "_hub_installed_binary", lambda cache, key: object())
-    assert agent_programs._gaiapy_installed() is True
-    monkeypatch.setattr(fetch, "_hub_installed_binary", lambda cache, key: None)
-    assert agent_programs._gaiapy_installed() is False
-
-
 def test_a_gaiacpp_from_an_older_release_can_be_downloaded_again(
     client, release, tmp_path
 ):
@@ -440,6 +420,30 @@ def test_a_gaiacpp_from_an_older_release_can_be_downloaded_again(
     assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
     assert _wait(client, {"done", "failed"})["state"] == "done"
     assert target.read_bytes() == PAYLOAD
+
+
+@pytest.mark.parametrize("invalid_utf8", [True, False])
+def test_a_damaged_record_can_be_repaired_in_settings(
+    client, release, tmp_path, invalid_utf8
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, PAYLOAD)
+    record = target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME
+    record.write_bytes(
+        b"\xff"
+        if invalid_utf8
+        else json.dumps(
+            {"version": " ", "sha256": hashlib.sha256(PAYLOAD).hexdigest()}
+        ).encode()
+    )
+    assert gaiacpp_fetch.ready_version() is None
+    listing = client.get("/api/agent-programs").json()
+    program = _program(listing, "gaiacpp")
+    assert program["can_download"] and program["version"] is None
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
+    assert _wait(client, {"done", "failed"})["state"] == "done"
+    assert gaiacpp_fetch.ready_version() == "0.26.1"
 
 
 def test_a_download_cannot_be_started_from_another_computer(release):
@@ -523,16 +527,15 @@ def test_updating_the_agent_in_use_is_refused_while_setup_is_testing(
     assert target.read_bytes() == b"last release"
 
 
-def test_an_update_of_an_agent_not_in_use_goes_ahead_during_a_chat(
+def test_a_chat_blocks_an_update_even_without_an_explicit_choice(
     client, release, tmp_path, monkeypatch
 ):
     from gaia.ui.run_manager import run_manager
 
     target = _older_gaiacpp(tmp_path)
     monkeypatch.setattr(run_manager, "active_sessions", lambda: ["chat-1"])
-    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
-    assert _wait(client, {"done", "failed"})["state"] == "done"
-    assert target.read_bytes() == PAYLOAD
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 409
+    assert target.read_bytes() != PAYLOAD
 
 
 # ------------------------------------------------- recovery: adversarial cases
@@ -940,3 +943,132 @@ def test_a_record_that_cannot_be_put_back_leaves_the_old_copy_refused(
     assert target.read_bytes() == b"the copy in use"
     with pytest.raises(IntegrityError, match="Download gaiacpp again"):
         fetch.verified_native_flagship()
+
+
+# ---------------------------------------------------------------- a custom build
+
+
+class _NoNetwork:
+    """A session that fails the test if anything is fetched."""
+
+    def get(self, *a, **k):
+        raise AssertionError(f"a custom build asked the network: {a}")
+
+    head = get
+
+
+@pytest.fixture
+def from_source(tmp_path, monkeypatch):
+    """GAIA 0.28.1 run from a checkout at *tmp_path/checkout*, with no gaiacpp built yet."""
+    from gaia import version
+
+    root = tmp_path / "checkout"
+    (root / "cpp").mkdir(parents=True)
+    (root / "cpp" / "CMakeLists.txt").write_text("", encoding="utf-8")
+    monkeypatch.delenv(gaiacpp_fetch.ASSETS_URL_ENV, raising=False)
+    monkeypatch.setattr(version, "__version__", "0.28.1")
+    monkeypatch.setattr(version, "runs_from_checkout", lambda: True)
+    monkeypatch.setattr(version, "checkout_root", lambda: root)
+    return root / "cpp" / "build"
+
+
+CUSTOM_BUILD_REASON = (
+    "this is a custom build of GAIA (0.28.1), so there is no gaiacpp to "
+    "download for it. Build gaiacpp from cpp/ and set GAIA_GAIACPP_PATH."
+)
+
+
+@pytest.mark.real_build_origin
+def test_a_source_build_has_no_download_and_never_asks_the_network(from_source):
+    with pytest.raises(PlatformError) as e:
+        gaiacpp_fetch.download_info(_NoNetwork())
+    assert str(e.value) == CUSTOM_BUILD_REASON
+    assert e.value.kind == "custom_build"
+    assert gaiacpp_fetch.release_version() is None
+
+
+@pytest.mark.real_build_origin
+def test_a_source_build_never_downloads_another_releases_gaiacpp(from_source, tmp_path):
+    with pytest.raises(PlatformError, match="custom build"):
+        gaiacpp_fetch.download(session=_NoNetwork())
+    assert not _target(tmp_path).exists()
+
+
+@pytest.mark.real_build_origin
+def test_a_source_build_still_uses_a_folder_it_names(from_source, release):
+    info = gaiacpp_fetch.download_info()
+    assert info.size == len(PAYLOAD)
+
+
+@pytest.mark.real_build_origin
+def test_a_source_build_lists_gaiacpp_as_unavailable_with_its_code(client, from_source):
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["installed"] is False and gaiacpp["can_download"] is False
+    assert gaiacpp["unavailable_code"] == "custom_build"
+    assert gaiacpp["unavailable_reason"] == CUSTOM_BUILD_REASON
+    assert gaiacpp["release_version"] is None
+    assert gaiacpp["from_checkout"] is False
+
+
+@pytest.mark.real_build_origin
+@pytest.mark.parametrize("sub", ["", "Release"])
+def test_a_gaiacpp_built_from_the_checkout_is_used_and_never_out_of_date(
+    client, from_source, sub, monkeypatch
+):
+    built = (from_source / sub if sub else from_source) / (
+        fetch.native_flagship_executable_name()
+    )
+    built.parent.mkdir(parents=True)
+    _place(built, b"my build")
+    monkeypatch.setattr(fetch, "native_flagship_stamp", lambda path: "0.28.0")
+    assert fetch.native_flagship() == built
+    assert gaiacpp_fetch.update_available(built) is False
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["installed"] is True and gaiacpp["from_checkout"] is True
+    assert gaiacpp["can_download"] is False and gaiacpp["update_available"] is False
+    assert gaiacpp["unavailable_reason"] is None
+
+
+@pytest.mark.real_build_origin
+def test_the_checkout_build_comes_before_a_downloaded_copy(from_source, tmp_path):
+    downloaded = _target(tmp_path)
+    downloaded.parent.mkdir(parents=True)
+    _place(downloaded, b"release")
+    built = from_source / fetch.native_flagship_executable_name()
+    built.parent.mkdir(parents=True)
+    _place(built, b"my build")
+    assert fetch.native_flagship() == built
+
+
+def test_a_released_gaia_never_looks_in_a_checkout(monkeypatch):
+    from gaia import version
+
+    monkeypatch.setattr(version, "runs_from_checkout", lambda: False)
+    assert version.checkout_root() is None
+
+
+def test_a_wheel_of_your_own_without_a_release_is_called_a_custom_build(
+    monkeypatch,
+):
+    monkeypatch.delenv(gaiacpp_fetch.ASSETS_URL_ENV, raising=False)
+    monkeypatch.setattr(
+        "gaia.version.build_info",
+        lambda: {"version": "0.28.1", "kind": "local", "rc": None, "commit": None},
+    )
+    with pytest.raises(PlatformError) as e:
+        gaiacpp_fetch.download_info(_Answers(status=404))
+    assert str(e.value) == CUSTOM_BUILD_REASON
+    assert e.value.kind == "custom_build"
+
+
+def test_a_release_without_gaiacpp_keeps_its_own_reason(monkeypatch):
+    monkeypatch.delenv(gaiacpp_fetch.ASSETS_URL_ENV, raising=False)
+    monkeypatch.setattr(
+        "gaia.version.build_info",
+        lambda: {"version": "0.28.1", "kind": "release", "rc": None, "commit": None},
+    )
+    with pytest.raises(PlatformError) as e:
+        gaiacpp_fetch.download_info(_Answers(status=404), core_version="0.28.1")
+    assert "this GAIA release has no gaiacpp" in str(e.value)
+    assert "custom" not in str(e.value)
+    assert e.value.kind == "no_release"

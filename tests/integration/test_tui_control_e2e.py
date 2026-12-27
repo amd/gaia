@@ -96,8 +96,22 @@ def tui_binary(tmp_path_factory):
     return out
 
 
+@pytest.fixture(scope="module")
+def control_engine():
+    """Use the CI build or the local source build, never a stand-in launcher."""
+    engine = Path(
+        os.environ.get("GAIA_TEST_GAIACPP") or REPO_ROOT / "cpp/build/gaiacpp"
+    )
+    if not engine.is_file() or not os.access(engine, os.X_OK):
+        pytest.fail(
+            f"No executable gaiacpp at {engine}. Build cpp/build/gaiacpp or "
+            "set GAIA_TEST_GAIACPP to a source build."
+        )
+    return engine.resolve()
+
+
 @pytest.fixture
-def live_tui(tui_binary, tmp_path, monkeypatch):
+def live_tui(tui_binary, control_engine, tmp_path, monkeypatch):
     """Start the real TUI under a pty and wait until it is discoverable."""
     import fcntl
     import pty
@@ -115,6 +129,10 @@ def live_tui(tui_binary, tmp_path, monkeypatch):
     fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     env = dict(os.environ)
     env[tui_mcp.ENV_TUI_HOME] = str(home)
+    # Pin the binary built from this checkout. The control test must never
+    # discover an installed agent or try to repair the user's installation.
+    env["GAIA_HOME"] = str(tmp_path / ".gaia")
+    env["GAIA_TUI_AGENT"] = str(control_engine)
     # Like a real terminal; CI runners leave TERM unset, so the TUI would render no color.
     env["TERM"] = "xterm-256color"
     # termenv calls any environment with CI set "not a TTY" before it looks at
@@ -244,11 +262,13 @@ def test_keys_and_screen_round_trip(live_tui):
     _ready()
     view = _settled_view()
 
-    # `d` toggles the readiness screen's details pane; in chat it types a
-    # character. Either way the frame changes, which is what proves the key
+    # `d` toggles the readiness screen's details pane and types in chat; the
+    # setup step that asks where chat runs ignores it, so move its cursor
+    # instead. Either way the frame changes, which is what proves the key
     # reached the model rather than being accepted and dropped.
     before = tui_mcp._screen()["screen"]
-    sent = tui_mcp._send_keys(["d"])
+    key = "down" if "where should chat run?" in before else "d"
+    sent = tui_mcp._send_keys([key])
     assert sent.get("status") != "error", sent
     # The contract that makes "send then read" race-free: the call returns only
     # once the key has been handled AND redrawn.

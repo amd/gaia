@@ -22,7 +22,12 @@ import os
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-DEFAULT_HARNESS = "gaiapy"
+#: The GAIA agent when ``flagship_agent`` is unset, on every platform.
+DEFAULT_HARNESS = "gaiacpp"
+#: Legacy spelling accepted by saved configurations and older clients.
+PYTHON_HARNESS = "gaiapy"
+#: Platform keys (``gaia.daemon.sidecars.platform``) each release attaches a gaiacpp for.
+NATIVE_DEFAULT_PLATFORMS = ("win32-x64", "linux-x64", "darwin-arm64", "darwin-x64")
 
 UNPROVEN_HARNESS_ENV = "GAIA_UNPROVEN_HARNESS"
 
@@ -34,24 +39,32 @@ class Harness:
     native: bool
     #: What the apps call it.
     label: str
-    #: "recommended" or "beta".
+    #: "recommended" (the default), "available" or "beta".
     status: str
     runnable: bool
 
 
 HARNESSES: Tuple[Harness, ...] = (
     Harness(
-        "gaiapy",
-        native=False,
-        label="Full-featured",
+        "gaiacpp",
+        native=True,
+        label="Fast and light",
         status="recommended",
         runnable=True,
     ),
-    Harness(
-        "gaiacpp", native=True, label="Fast and light", status="beta", runnable=True
-    ),
     Harness("gaiacode", native=True, label="Coding", status="beta", runnable=False),
 )
+
+
+def default_harness(platform_key: Optional[str] = None) -> str:
+    """Platform availability affects installation, never engine selection."""
+    del platform_key  # Retained for callers that supply a platform by keyword.
+    return DEFAULT_HARNESS
+
+
+def canonical_harness(name: str) -> str:
+    """Read the former Python launcher name as an alias, preserving unknown names."""
+    return DEFAULT_HARNESS if name == PYTHON_HARNESS else name
 
 
 def harness(name: Optional[str]) -> Optional[Harness]:
@@ -72,17 +85,18 @@ def unavailable_reason(name: str) -> str:
     if known is None:
         return (
             f"The GAIA agent is set to run {name!r}, which this version of GAIA "
-            "doesn't know. A newer GAIA may have saved it. Choose another agent "
-            "program in Settings, or update GAIA."
+            "doesn't know. A newer GAIA may have saved it. Run `gaia config set flagship_agent gaiacpp` "
+            "or update GAIA."
         )
     return (
         f"The GAIA agent is set to run {name}, which isn't available in this "
-        "version of GAIA yet. Choose another agent program in Settings."
+        "version of GAIA yet. Run `gaia config set flagship_agent gaiacpp`."
     )
 
 
 def require_runnable(name: str) -> str:
     """``name`` when this version can run it; else raise naming the fix."""
+    name = canonical_harness(name)
     known = harness(name)
     if known is not None and not known.runnable:
         if os.environ.get(UNPROVEN_HARNESS_ENV, "").strip() == name:

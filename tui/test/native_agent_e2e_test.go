@@ -55,9 +55,9 @@ type ownServer struct {
 	version string
 	srv     *httptest.Server
 
-	mu       sync.Mutex
-	models   []string
-	refused  []string
+	mu      sync.Mutex
+	models  []string
+	refused []string
 	writeTo string
 }
 
@@ -245,16 +245,16 @@ func writeGaiaRecord(t *testing.T, s *ownServer) {
 // The real gaiacpp as the terminal UI's agent on an installed GAIA: no address
 // or key in the environment, the model server known only from GAIA's own
 // record. It answers from that server with its key, on the model setup chose,
-// and a write outside the folder raises the folder prompt before anything is
-// written (#8826, #8858).
-func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
+// and a write outside the chat's folders asks once, naming the file, before
+// anything is written (#8826, #8858, #11307).
+func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(t *testing.T) {
 	native := realNativeAgent(t)
 	suffix := ""
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
 	programs := t.TempDir()
-	copyProgram(t, native, filepath.Join(programs, catalog.NativeAgentBinary+suffix))
+	copyNativeProgram(t, native, filepath.Join(programs, catalog.NativeAgentBinary+suffix))
 
 	// Lemonade's standard port, where a gaiacpp that never read GAIA's record looks.
 	var strays []string
@@ -267,6 +267,8 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(func() { standard.Close() })
+	} else if os.Getenv(requireNativeEnv) == "1" {
+		t.Fatalf("cannot check for requests to the default model server on port 13305: %v", err)
 	} else {
 		t.Logf("port 13305 is taken (%v): requests to it are not counted in this run", err)
 	}
@@ -325,30 +327,27 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 	}
 	straysMu.Lock()
 	for _, stray := range strays {
-		// The terminal UI's own probe is Go's client; anything else is the agent.
-		if strings.Contains(stray, "Go-http-client") {
-			t.Logf("gaia-cli itself asked Lemonade's standard port: %s", stray)
-			continue
-		}
-		t.Errorf("gaiacpp asked Lemonade's standard port, which is not GAIA's server: %s", stray)
+		t.Errorf("GAIA contacted the standard port despite a private server record: %s", stray)
 	}
 	straysMu.Unlock()
 
-	// 2. A write outside the folder asks for the folder first; nothing is
-	// written until both the folder and the write are allowed.
+	// 2. A write outside the chat's folders is one prompt that says so;
+	// nothing is written until it is allowed.
 	// The turn's closing line, so the next message is typed into an idle chat.
 	tui.waitFor(map[string]any{"contains": "tokens"})
 	tui.say("write-outside please")
-	tui.waitFor(map[string]any{"contains": "Allow access to this location?"})
-	if _, err := os.Stat(outside); err == nil {
-		t.Fatalf("%s was written before the folder prompt was answered", outside)
-	}
-	tui.keys("y")
 	tui.waitFor(map[string]any{"contains": "Write this file?"})
+	tui.waitFor(map[string]any{"contains": "outside this chat's folders"})
+	if strings.Contains(strings.Join(strings.Fields(tui.screen()), " "), "c always") {
+		t.Fatal("stdio offered a grant only the HTTP sidecar can accept")
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Fatalf("%s was written before the prompt was answered", outside)
+	}
 	tui.keys("y")
 	tui.waitFor(map[string]any{"contains": "The write was tried."})
 	written, err := os.ReadFile(outside)
 	if err != nil || string(written) != "from gaiacpp" {
-		t.Fatalf("after both prompts were allowed, %s holds %q (%v)", outside, written, err)
+		t.Fatalf("after the prompt was allowed, %s holds %q (%v)", outside, written, err)
 	}
 }

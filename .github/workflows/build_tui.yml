@@ -22,9 +22,29 @@ on:
     branches: [ main ]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      # Other repo files the Go tests read to stay in step with their Python, C++ and doc twins.
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
@@ -32,7 +52,11 @@ on:
       - 'util/fetch_ci_gaiacpp.py'
       # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
       - 'util/gaiacpp_release_assets.py'
+      # installer/tui/wait_for_run_job.py imports it to retry gh calls.
+      - 'util/gh_retry.py'
       - 'installer/tui/**'
+      - 'installer/nsis/**'
+      - 'installer/scripts/build-gaia-installer.ps1'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
       - '.github/workflows/windows_setup.yml'
@@ -69,9 +93,28 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
@@ -79,7 +122,11 @@ on:
       - 'util/fetch_ci_gaiacpp.py'
       # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
       - 'util/gaiacpp_release_assets.py'
+      # installer/tui/wait_for_run_job.py imports it to retry gh calls.
+      - 'util/gh_retry.py'
       - 'installer/tui/**'
+      - 'installer/nsis/**'
+      - 'installer/scripts/build-gaia-installer.ps1'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
       - '.github/workflows/windows_setup.yml'
@@ -229,6 +276,10 @@ jobs:
       # streaming, the loopback control API, daemon polling — so this is where
       # its real bugs are.
       - name: Run tests (race)
+        # An inherited override must not mask a test's simulated installation.
+        # Keep incidental state out of the build user's real home too.
+        env:
+          GAIA_HOME: ${{ runner.temp }}/tui-gaia-home
         run: go test ./... -v -count=1 -race -timeout=15m
 
       - name: Vet
@@ -251,7 +302,7 @@ jobs:
       # Config and enabled set live in tui/.golangci.yml. The set was chosen by
       # measuring: every linter in it reports zero findings on the tree today, so
       # this lands green and only fires on new code.
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9
         with:
           version: v2.12.2
           working-directory: tui
@@ -272,11 +323,10 @@ jobs:
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    # Genuinely non-blocking, not just labelled that way. `make cover` runs the
-    # whole suite to produce a profile, so without this a test failure would
-    # paint this job red too — a second, duplicate X for something the `test`
-    # job already reports. Nothing `needs:` this job.
-    continue-on-error: true
+    # Non-blocking on a PR: `make cover` runs the whole suite, so a test failure
+    # would paint this job red too — a duplicate X for what the `test` job
+    # reports. On main it holds the coverage baseline, so a failure must show.
+    continue-on-error: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -285,11 +335,10 @@ jobs:
           go-version-file: tui/go.mod
           cache-dependency-path: tui/go.sum
 
-      # Informational, NOT a gate. A threshold that blocks PRs needs buy-in that
-      # a printed number does not, and the naive per-package figure is actively
-      # misleading here — code exercised by the test/ integration suite reads
-      # as uncovered in its own package. `make cover` uses -coverpkg=./... to
-      # attribute coverage back to the package that owns the code.
+      # The naive per-package figure is misleading here — code exercised by the
+      # test/ integration suite reads as uncovered in its own package. `make
+      # cover` uses -coverpkg=./... to attribute coverage back to the package
+      # that owns the code.
       #
       # pipefail is set explicitly: a bare `make cover | tee` reports TEE's exit
       # status, so a failing test run would read as a pass. Piping (rather than
@@ -325,6 +374,41 @@ jobs:
               echo "_No per-package data — the coverage run did not complete._"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Warn on a PR before the same drop would fail the push to main.
+      - name: Check coverage by area
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py go tui/coverage.out --lang go --out coverage-areas-go.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-go.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-go
+          path: coverage-areas-go.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
+
+  # Opens or updates a bot PR when an area rose past the baseline.
+  coverage-raise:
+    name: Raise the Go coverage baseline
+    needs: coverage
+    if: >-
+      !cancelled() && needs.coverage.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: go
 
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
@@ -458,16 +542,38 @@ jobs:
           echo "resolved terminal-hub version: ${V}"
           echo "version=${V}" >> "$GITHUB_OUTPUT"
 
-  installers:
-    name: Installers
-    # `test` first: three OS runners packaging a binary whose unit tests are
-    # already red is a slow way to learn nothing.
+  # Build the binaries once, then test all three packaging paths independently.
+  # As in publish.yml, a timed-out Intel freeze must not cancel the other hosts.
+  installer-binaries:
+    name: Installer binaries
     needs: [test, installer-version]
     uses: ./.github/workflows/tui_installers.yml
     with:
       version: ${{ needs.installer-version.outputs.version }}
+      installers: false
       sidecar: stub
-      # A PR builds no gaiacpp; the stand-in keeps its packaging under test.
+      gaiacpp: stub
+
+  installers:
+    name: Installers
+    needs: [installer-binaries, installer-version]
+    uses: ./.github/workflows/tui_installers.yml
+    with:
+      version: ${{ needs.installer-version.outputs.version }}
+      platforms: 'darwin-arm64 linux-x64'
+      build_binaries: false
+      sidecar: stub
+      gaiacpp: stub
+
+  installers-intel:
+    name: Intel Mac installers
+    needs: [installer-binaries, installer-version]
+    uses: ./.github/workflows/tui_installers.yml
+    with:
+      version: ${{ needs.installer-version.outputs.version }}
+      platforms: darwin-x64
+      build_binaries: false
+      sidecar: stub
       gaiacpp: stub
 
   # The one Windows setup, on a clean runner, the same workflow the release
@@ -476,8 +582,8 @@ jobs:
   # build-installers.yml's to test. Bump it, and its SHA-256, after each release.
   windows-setup:
     name: Windows setup
-    needs: [installers, installer-version]
-    if: '!cancelled() && needs.installers.outputs.binaries_ok == ''true'''
+    needs: [installer-binaries, installer-version]
+    if: '!cancelled() && needs.installer-binaries.outputs.binaries_ok == ''true'''
     permissions:
       contents: read
       actions: read
@@ -493,7 +599,7 @@ jobs:
   # so this job runs whatever happened and judges each job against the scope.
   tui-result:
     name: TUI Build & Test Result
-    needs: [changes, core-ui, test, lint, build, size-check, installer-version, installers, windows-setup]
+    needs: [changes, core-ui, test, lint, build, size-check, installer-version, installer-binaries, installers, installers-intel, windows-setup]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
@@ -510,7 +616,7 @@ jobs:
             exit 1
           fi
           failed=0
-          for job in core-ui test lint build size-check installer-version installers windows-setup; do
+          for job in core-ui test lint build size-check installer-version installer-binaries installers installers-intel windows-setup; do
             result=$(jq -r --arg j "$job" '.[$j].result' <<<"$NEEDS")
             if [ "$job" = core-ui ]; then
               must_run=$([ "$FULL" = false ] && echo true || echo false)
@@ -524,4 +630,12 @@ jobs:
               failed=1
             fi
           done
+          if [ "$FULL" = true ]; then
+            for job in installers installers-intel; do
+              if ! jq -e --arg j "$job" '.[$j].outputs.installers_ok == "true"' <<<"$NEEDS" > /dev/null; then
+                echo "::error::$job did not complete its installer smoke tests."
+                failed=1
+              fi
+            done
+          fi
           exit "$failed"

@@ -46,7 +46,7 @@ test('settings, general', async ({ page }, info) => {
 
 test('scheduled tasks', async ({ page }, info) => {
     await open(page, themeOf(info.project.name));
-    await page.getByRole('button', { name: 'Scheduled tasks' }).click();
+    await page.getByRole('button', { name: 'Scheduled' }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await expect(page).toHaveScreenshot('scheduled-tasks.png');
 });
@@ -77,7 +77,7 @@ for (const locale of ['en', 'ar']) {
             await box.fill('List every action item in the minutes');
             await box.press('Enter');
             const reply = page.locator('.msg-assistant').last();
-            await expect.poll(() => shownText(reply.locator('.flow-tool.active .flow-tool-label'))).toContain(status[locale as 'en' | 'ar']);
+            await expect.poll(() => shownText(reply.locator('.flow-live-title'))).toContain(status[locale as 'en' | 'ar']);
             await expect(reply).toHaveScreenshot(`tool-status-${status.name}-${locale}.png`);
         });
     }

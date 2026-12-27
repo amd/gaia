@@ -33,7 +33,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.respondToInput.mockResolvedValue({ status: 'ok', request_id: 'req-1' });
     // The agent is still waiting on this question (expiry is in NeedsInputCard.expiry.test).
-    useChatStore.setState({ liveQuestions: { 'req-1': { sessionId: 'session-1', expiresAt: null } }, questionAnswers: {} });
+    useChatStore.setState({ liveQuestions: { 'req-1': { sessionId: 'session-1', openedAt: 0, expiresAt: null } }, questionAnswers: {} });
 });
 
 describe('NeedsInputCard — rendering', () => {
@@ -61,7 +61,7 @@ describe('NeedsInputCard — rendering', () => {
     });
 
     it('says how long GAIA waits when the question has a deadline', () => {
-        useChatStore.setState({ liveQuestions: { 'req-1': { sessionId: 'session-1', expiresAt: Date.now() + 290_000 } } });
+        useChatStore.setState({ liveQuestions: { 'req-1': { sessionId: 'session-1', openedAt: 0, expiresAt: Date.now() + 290_000 } } });
         render(<NeedsInputCard data={basicData} />);
         expect(screen.getByText('GAIA waits 5 min more for an answer.')).toBeInTheDocument();
     });
@@ -163,10 +163,10 @@ describe('answering from the message box', () => {
 
     it('answers the newest question of this chat, never a sensitive one', () => {
         const live = {
-            a: { sessionId: 's1', expiresAt: null },
-            b: { sessionId: 's2', expiresAt: null },
-            c: { sessionId: 's1', expiresAt: null },
-            d: { sessionId: 's1', expiresAt: null, sensitive: true },
+            a: { sessionId: 's1', openedAt: 0, expiresAt: null },
+            b: { sessionId: 's2', openedAt: 0, expiresAt: null },
+            c: { sessionId: 's1', openedAt: 0, expiresAt: null },
+            d: { sessionId: 's1', openedAt: 0, expiresAt: null, sensitive: true },
         };
         expect(waitingQuestionId(live, 's1')).toBe('c');
         expect(waitingQuestionId(live, 's3')).toBeNull();

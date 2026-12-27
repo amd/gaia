@@ -90,7 +90,25 @@ Non-GET requests bypass the cache untouched.
 
 `/docs*` is left uncached — its behaviour is unchanged.
 
-The caching contract is covered by `npm test` (`node --test`, no dependencies),
+## Markdown for AI agents
+
+The website builds a Markdown copy of two pages, `/index.md` and `/hub.md`. A GET or
+HEAD for `/`, `/hub` or `/hub/` gets that copy when its `Accept` header names
+`text/markdown` with a q-value above 0 and no lower than the one HTML gets
+(from `text/html`, else `text/*`, else `*/*`). Claude Code
+sends `text/markdown, text/html, */*` and gets Markdown; a browser, `*/*` and a
+request with no `Accept` get HTML. No other path is negotiated, and `/docs*` already
+does the same on Mintlify.
+
+- The choice is made **before** the cache lookup, and the Markdown form is fetched and
+  cached under its own `.md` URL with the query string dropped. The Cache API ignores
+  `Vary`, so one key for both forms would hand a browser Markdown.
+- Both forms carry `Vary: Accept`; the Markdown one also carries
+  `Content-Location: /index.md` (or `/hub.md`). Nothing from the request is echoed back.
+- A missing `.md` file is returned as the 404 it is, `no-store`. Deploy the website
+  before this Worker so the files exist.
+
+The caching and negotiation contracts are covered by `npm test` (`node --test`, no dependencies),
 which CI runs on every change to this directory (`website_router_ci.yml`).
 
 ## Notes

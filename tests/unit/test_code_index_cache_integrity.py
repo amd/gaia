@@ -8,13 +8,14 @@ count, wrong metadata) while get_status reported the cache as indexed.
 
 import hashlib
 import json
+import os
 import pathlib
 import shutil
+import threading
 
 import pytest
 
 np = pytest.importorskip("numpy")
-pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
 
 from gaia.code_index.sdk import (  # noqa: E402
     CodeIndexCacheError,
@@ -134,23 +135,37 @@ def test_a_crash_between_the_two_renames_is_caught(repo, cache, monkeypatch):
     # Same chunk count, different content: only a fingerprint can tell.
     (repo / "uart.py").write_text("def uart():\n    return 'rs232'\n", "utf-8")
 
-    real_replace = pathlib.Path.replace
+    real_replace = os.replace
     calls = []
 
-    def crash_on_second(self, target):
-        calls.append(self.name)
+    def crash_on_second(source, target):
+        calls.append(pathlib.Path(source).name)
         if len(calls) == 2:
             raise OSError("simulated crash")
-        return real_replace(self, target)
+        return real_replace(source, target)
 
-    monkeypatch.setattr(pathlib.Path, "replace", crash_on_second)
+    monkeypatch.setattr(os, "replace", crash_on_second)
     with pytest.raises(OSError, match="simulated crash"):
         _sdk(repo, cache).index_repository()
-    monkeypatch.setattr(pathlib.Path, "replace", real_replace)
+    monkeypatch.setattr(os, "replace", real_replace)
 
     assert calls[0].endswith(".json"), "metadata must be published first"
     with pytest.raises(CodeIndexCacheError):
         _sdk(repo, cache).search("uart")
+
+
+def test_a_reindex_waits_for_a_search_reading_the_index(repo, cache):
+    """Windows refuses to rename over a file a search has open."""
+    sdk = _built(repo, cache)
+    (repo / "uart.py").write_text("def uart():\n    return 'rs232'\n", "utf-8")
+    # pylint: disable-next=consider-using-with
+    readers = [open(p, "rb") for p in (sdk._meta_path, sdk._index_path)]
+    for reader in readers:
+        threading.Timer(0.2, reader.close).start()
+
+    _sdk(repo, cache).index_repository()
+
+    assert _sdk(repo, cache).search("uart")
 
 
 def test_reindexing_repairs_an_inconsistent_cache(tmp_path, repo, cache):
@@ -170,7 +185,7 @@ def test_reindexing_repairs_an_inconsistent_cache(tmp_path, repo, cache):
     for row, chunk_dict in enumerate(loaded._metadata["chunks"]):
         text = loaded._chunk_to_embed_text(loaded._dict_to_chunk(chunk_dict))
         np.testing.assert_array_equal(
-            loaded._faiss_index.reconstruct(row), np.float32(_vector(text))
+            loaded._vector_index.reconstruct(row), np.float32(_vector(text))
         )
 
 
@@ -208,3 +223,78 @@ def test_status_and_search_agree(repo, cache):
     assert status["indexed"] is False
     with pytest.raises(RuntimeError):
         _sdk(repo, cache).search("uart")
+
+
+@pytest.mark.parametrize("damage", ["one-row", "all-rows", "truncated-vectors"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_reindex_repairs_missing_chunks_from_source(repo, cache, damage, warm):
+    sdk = _built(repo, cache)
+    original = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    if damage == "truncated-vectors":
+        sdk._index_path.write_bytes(sdk._index_path.read_bytes()[:16])
+    else:
+        broken = dict(
+            original, chunks=original["chunks"][1:] if damage == "one-row" else []
+        )
+        sdk._meta_path.write_text(json.dumps(broken), encoding="utf-8")
+
+    with pytest.raises(RuntimeError):
+        _sdk(repo, cache).search("clock divider")
+
+    repair = sdk if warm else _sdk(repo, cache)
+    repair.index_repository()
+    loaded = _sdk(repo, cache)
+    assert loaded._ensure_index_loaded()
+    assert loaded._metadata["chunks"] == original["chunks"]
+    for i, chunk in enumerate(original["chunks"]):
+        text = loaded._chunk_to_embed_text(loaded._dict_to_chunk(chunk))
+        np.testing.assert_array_equal(
+            loaded._vector_index.reconstruct(i), np.float32(_vector(text))
+        )
+
+
+def test_reindex_reuses_rows_from_the_same_generation(repo, cache):
+    warm = _built(repo, cache)
+    (repo / "clock_divider.py").write_text(
+        "def new_clock(): return 100\n", encoding="utf-8"
+    )
+    newer = _built(repo, cache)
+    expected = newer._metadata["chunks"]
+    warm.index_repository()
+    actual = warm._metadata["chunks"]
+    assert sorted(c["content"] for c in actual) == sorted(
+        c["content"] for c in expected
+    )
+    for row, chunk in enumerate(actual):
+        text = warm._chunk_to_embed_text(warm._dict_to_chunk(chunk))
+        np.testing.assert_array_equal(
+            warm._vector_index.reconstruct(row), np.float32(_vector(text))
+        )
+
+
+def test_replacement_between_checksum_and_load_forces_rebuild(repo, cache, monkeypatch):
+    import gaia.code_index.sdk as module
+
+    sdk = _built(repo, cache)
+    replacement = cache / "replacement.npy"
+    np.save(replacement, sdk._vector_index.vectors[::-1])
+    digest = module._file_sha256
+
+    def replace_after_hash(path):
+        result = digest(path)
+        if path == sdk._index_path and replacement.exists():
+            os.replace(replacement, path)
+        return result
+
+    monkeypatch.setattr(module, "_file_sha256", replace_after_hash)
+    embedded = []
+    _sdk(repo, cache, embedded).index_repository()
+    assert not replacement.exists()
+    assert embedded
+    loaded = _sdk(repo, cache)
+    assert loaded._ensure_index_loaded()
+    for row, chunk in enumerate(loaded._metadata["chunks"]):
+        text = loaded._chunk_to_embed_text(loaded._dict_to_chunk(chunk))
+        np.testing.assert_array_equal(
+            loaded._vector_index.reconstruct(row), np.float32(_vector(text))
+        )

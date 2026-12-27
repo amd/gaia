@@ -20,13 +20,14 @@ export default defineConfig({
     reporter: [['list']],
     use: {
         baseURL: `http://127.0.0.1:${PORT}`,
-        viewport: { width: 1280, height: 800 },
-        deviceScaleFactor: 1,
+        // Small and sharp: the docs column is narrow, so a wide shot's text turns unreadable.
+        viewport: { width: 1100, height: 700 },
+        deviceScaleFactor: 2,
         colorScheme: 'light',
         launchOptions: { executablePath: process.env.GAIA_VISUAL_CHROMIUM || undefined },
     },
     webServer: {
-        command: `npx vite preview --port ${PORT} --strictPort --host 127.0.0.1`,
+        command: `npx vite preview --config visual/preview.config.ts --port ${PORT} --strictPort --host 127.0.0.1`,
         cwd: '..',
         url: `http://127.0.0.1:${PORT}`,
         reuseExistingServer: false,

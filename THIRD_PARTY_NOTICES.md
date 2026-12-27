@@ -22,19 +22,3 @@ published upstream release linked below.
 - **Copyright:** Copyright (c) the FFmpeg developers.
 - **Source:** https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.48/third_party/ffmpeg/
 
-## libquadmath (GCC)
-
-- **Ships in:** the Linux agent binaries, vendored by the numpy and faiss-cpu Linux
-  wheels. The vendored copy is stripped, so its exact GCC version is not recorded.
-- **Copyright:** Copyright (C) Free Software Foundation, Inc.
-- **Source:** https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath
-
-## libgfortran (GCC)
-
-- **Ships in:** the Linux agent binaries, vendored by the numpy and faiss-cpu Linux
-  wheels. The vendored copy is stripped, so its exact GCC version is not recorded.
-- **Licence:** GPL-3.0-or-later WITH GCC-exception-3.1. The GCC Runtime Library Exception,
-  in [licenses/GCC-exception-3.1.txt](licenses/GCC-exception-3.1.txt), permits conveying
-  it with GAIA under GAIA's own terms.
-- **Copyright:** Copyright (C) Free Software Foundation, Inc.
-- **Source:** https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran

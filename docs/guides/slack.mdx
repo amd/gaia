@@ -18,9 +18,9 @@ locally the whole time; Slack carries the conversation, not the work.
   tool loop at all — a Slack message reaches the flagship agent's full tool surface.
 
   Shell commands, file writes, and code execution **pause and ask you first**: they arrive
-  in Slack as Allow / Deny buttons, and nothing runs until you press one. **Reading does
-  not ask.** Whoever is on the allowlist can read the files the agent can read — your home
-  directory, by default — and your indexed documents.
+  in Slack as Allow / Deny buttons, and nothing runs until you press one. **Reading in the
+  folder the bridge was started in does not ask.** Whoever is on the allowlist can read the
+  files there and your indexed documents. Any other folder asks first.
 </Warning>
 
 ## Why Socket Mode
@@ -78,10 +78,8 @@ read — along with every "Always allow" they granted.
 |---|---|
 | `chat:write` | Post the reply and edit it as tokens stream in |
 | `im:history` | Read the DMs addressed to the bot |
-| `im:write` | Open a DM to reach you |
 | `files:read` | Download a document or image you share, so the agent can open it |
 | `files:write` | Send back a file the agent produced |
-| `users:read` | Show the allowlist in names rather than raw IDs |
 
 No channel scopes are requested. The app subscribes to `message.im` and nothing else.
 
@@ -91,10 +89,12 @@ Send a direct message. The reply streams in place, and a line underneath names t
 that ran.
 
 - **Share a file** and it is saved to `~/.gaia/slack/inbox/`, and the agent is told where,
-  so it can open or index it before answering.
-- **Ask for a file back** and a file the agent writes — with `write_file`, `edit_file`, or
-  another file-writing tool — under an upload root (your home directory by default) is
+  so it can open or index it before answering. Opening a file you shared does not ask.
+- **Ask for a file back** and a file the agent writes or edits under an upload root (your home directory by default) is
   uploaded to the thread once the write succeeds.
+- **Generated audio, images and screenshots** require approval each time. When the tool is
+  enabled, ask it to save the result inside an upload root. The bridge sends the finished
+  media file up to 25 MB. For dictation it attaches only the audio.
 - **A message sent mid-answer is queued**, not dropped. The agent handles one turn at a
   time, and you are told where you are in line.
 - **A turn that makes no progress for 75 minutes is stopped**, so a stuck answer cannot
@@ -103,8 +103,9 @@ that ran.
   it left off. `GAIA_STREAM_TIMEOUT` (seconds) changes the window, as it does for the
   Agent UI. If the agent does not stop when asked, it is restarted: you are told the
   conversation was reset, and anyone else it was talking to is told on their next answer.
-  After three restarts in a day the bridge stops answering, and each message says how to
-  restart it.
+  If the agent crashes, you are told, and your next message starts it again with a new
+  conversation. After three restarts in a day the bridge stops answering, and each message
+  says to stop the bridge on the PC and start it again.
 - **If the agent asks you a question mid-answer**, the question is posted and that answer
   ends there — the bridge cannot pause for a reply. Answer with a normal message and the
   agent picks up from the same conversation.
@@ -149,7 +150,8 @@ Useful flags on `start`:
 
 - `--deny-gated-tools` — refuse every tool that would ask, instead of offering buttons.
 - `--upload-root PATH` — restrict where a file may be uploaded from (repeatable).
-- `--agent-command` — point at a specific agent build instead of `gaia-agent` on PATH.
+- `--agent-command` — run a command of your own as the agent. By default the bridge runs
+  the same verified `gaiacpp` engine as the apps.
 - `--background` — write a PID file so `gaia slack stop` can find the process.
 
 Tokens can also come from `GAIA_SLACK_BOT_TOKEN` and `GAIA_SLACK_APP_TOKEN`, which take
@@ -164,6 +166,11 @@ in the bot field, the `xapp-` one in the app-level field.
 
 **Nothing happens when I DM the bot** — the bridge answers direct messages only. In a
 channel it stays silent by design.
+
+**"Sending messages to this app has been turned off"** — open your app on api.slack.com →
+**App Home**, turn on the **Messages Tab**, and tick the box under it that lets people
+send messages from that tab. Then restart Slack. Apps created by an older version of
+GAIA, or by hand, may need this.
 
 **The buttons do nothing** — interactivity must be enabled on the app. The generated
 manifest turns it on; an app created by hand may not have it.

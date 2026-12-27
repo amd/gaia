@@ -126,6 +126,21 @@ def pytest_configure(config):
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _never_keep_hardware_facts():
+    """Stop the background hardware read from writing to the GAIA home.
+
+    It saves after its caller has the answer, so the write lands in whichever test
+    runs next, with that test's home. Session-wide, because a per-test patch is
+    already undone by then. ``test_offline_system_info.py`` puts the real one back.
+    """
+    from gaia.llm import hardware_facts
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hardware_facts, "_keep", lambda url, info: None)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fixed_machine_memory(request, monkeypatch):
     """Judge every load and preload as on a roomy 64 GB machine.
@@ -135,9 +150,11 @@ def _fixed_machine_memory(request, monkeypatch):
     pass on a workstation and fail on a 16 GB CI runner. Opt out with
     ``@pytest.mark.real_free_memory``.
     """
-    from gaia.llm import lemonade_client, model_fit
+    from gaia.llm import hardware_facts, lemonade_client, model_fit
 
+    monkeypatch.setattr(hardware_facts, "_REQUESTS", {})
     monkeypatch.setattr(lemonade_client, "_FITTED_CTX_CACHE", {})
+    monkeypatch.setattr(lemonade_client, "_KEPT_RESIDENT_KEYS", set())
     monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})
     if request.node.get_closest_marker("real_free_memory"):
         return
@@ -360,7 +377,6 @@ def api_server():
         str: Base URL of the API server (http://localhost:8080)
     """
     api_url = "http://localhost:8080"
-    server_process = None
 
     # Check if server is already running
     try:
@@ -372,132 +388,53 @@ def api_server():
     except (requests.RequestException, requests.ConnectionError):
         pass  # Server not running, will start it
 
+    from gaia.utils.process_tree import kill_tree, popen_kwargs
+
     # Start API server with --no-lemonade-check to allow tests to run
     # even when Lemonade server is not available. Integration tests that
     # need actual LLM responses should use the require_lemonade fixture.
     print("Starting GAIA API server (with --no-lemonade-check)...")
-    try:
-        server_process = subprocess.Popen(
-            ["gaia", "api", "start", "--no-lemonade-check"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-    except FileNotFoundError:
-        pytest.skip("GAIA CLI not found. Install with: pip install -e .")
+    # A busy server can fill an undrained pipe, and a surviving child can
+    # keep the pipe open after its launcher exits.
+    with tempfile.TemporaryFile() as log:
+        try:
+            server_process = subprocess.Popen(
+                ["gaia", "api", "start", "--no-lemonade-check"],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                **popen_kwargs(),
+            )
+        except FileNotFoundError:
+            pytest.skip("GAIA CLI not found. Install with: pip install -e .")
 
-    # Wait for server to be ready (30 second timeout)
-    start_time = time.time()
+        # Include the Windows launcher's Python child, even on setup failure.
+        try:
+            _wait_for_api_server(server_process, api_url, log)
+            yield api_url
+        finally:
+            kill_tree(server_process)
+
+
+def _wait_for_api_server(server_process, api_url, log):
     timeout = 30
-    server_ready = False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if server_process.poll() is not None:
+            size = log.seek(0, os.SEEK_END)
+            log.seek(max(0, size - 8192))
+            tail = log.read(8192).decode("utf-8", errors="replace")
+            pytest.skip(f"API server process terminated unexpectedly.\n{tail}")
 
-    while time.time() - start_time < timeout:
         try:
             response = requests.get(f"{api_url}/health", timeout=2)
             if response.status_code == 200:
-                health_data = response.json()
-                print(f"API server ready: {health_data}")
-                server_ready = True
-                break
-        except (requests.RequestException, requests.ConnectionError):
+                print(f"API server ready: {response.json()}")
+                return
+        except requests.RequestException:
             pass  # Server not ready yet
-
-        # Check if process crashed
-        if server_process and server_process.poll() is not None:
-            stdout, stderr = server_process.communicate()
-            pytest.skip(
-                f"API server process terminated unexpectedly.\n"
-                f"STDOUT: {stdout}\nSTDERR: {stderr}"
-            )
-
         time.sleep(1)
 
-    if not server_ready:
-        if server_process:
-            server_process.terminate()
-            server_process.wait(timeout=5)
-        pytest.skip(f"API server not ready after {timeout} seconds")
-
-    # Yield to tests
-    yield api_url
-
-    # Cleanup - kill processes on port 8080 directly
-    print("Stopping GAIA API server...")
-
-    import platform
-
-    system = platform.system()
-
-    try:
-        if system == "Windows":
-            # Windows: Find and kill processes on port 8080
-            result = subprocess.run(
-                ["netstat", "-ano"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-
-            pids = set()
-            for line in result.stdout.splitlines():
-                if ":8080" in line and "LISTENING" in line:
-                    parts = line.split()
-                    if parts and parts[-1].isdigit():
-                        pids.add(parts[-1])
-
-            if pids:
-                for pid in pids:
-                    try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/PID", pid],
-                            capture_output=True,
-                            timeout=5,
-                            check=False,
-                        )
-                        print(f"Killed PID {pid}")
-                    except Exception as e:
-                        print(f"Failed to kill PID {pid}: {e}")
-                print("✅ API server stopped")
-            else:
-                print("ℹ️ No server found on port 8080")
-        else:
-            # Linux/Mac: Use lsof to find and kill processes
-            result = subprocess.run(
-                ["lsof", "-ti", ":8080"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-
-            pids = result.stdout.strip().split("\n")
-            pids = [pid for pid in pids if pid]
-
-            if pids:
-                for pid in pids:
-                    try:
-                        import os
-                        import signal
-
-                        os.kill(int(pid), signal.SIGKILL)
-                        print(f"Killed PID {pid}")
-                    except Exception as e:
-                        print(f"Failed to kill PID {pid}: {e}")
-                print("✅ API server stopped")
-            else:
-                print("ℹ️ No server found on port 8080")
-    except Exception as e:
-        print(f"Warning during cleanup: {e}")
-
-    # Also terminate our subprocess if we started it
-    if server_process:
-        try:
-            server_process.kill()
-            server_process.wait(timeout=2)
-            print(f"Server process {server_process.pid} killed")
-        except Exception as e:
-            print(f"Warning: Failed to kill server process: {e}")
+    pytest.skip(f"API server not ready after {timeout} seconds")
 
 
 @pytest.fixture
@@ -506,7 +443,7 @@ def api_client(api_server):
     HTTP client for API testing.
 
     Args:
-        api_server: Session-scoped API server fixture
+        api_server: Function-scoped API server fixture
 
     Returns:
         requests.Session: Configured session for API requests

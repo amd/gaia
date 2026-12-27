@@ -46,13 +46,44 @@ struct GAIA_API HttpResponse {
     std::string body;
     HttpHeaders headers;
 
+    /// True when the body stopped at HttpClientConfig::maxResponseBytes and the rest was not read.
+    bool truncated = false;
+
     bool ok() const { return status >= 200 && status < 300; }
 
     /// Case-insensitive header lookup. Returns `fallback` when absent.
     std::string header(const std::string& name, const std::string& fallback = "") const;
 };
 
+/// Limits on one reply read whole (HttpClient::postWithLimits). 0 leaves a limit off.
+struct GAIA_API HttpReplyLimits {
+    /// Seconds for the whole reply, measured from the start of the request.
+    /// Incoming bytes restart the read timeout. They do not extend this limit,
+    /// which also applies when the server stops sending.
+    int totalTimeoutSec = 0;
+
+    /// Largest reply body kept, in bytes. A larger one is an error, not a shortened reply.
+    std::size_t maxBytes = 0;
+};
+
+/// `url` with its `user:password@` sign-in part shown as `***@`, for messages and logs.
+/// Requests keep the full address: HttpClient sends that part as Basic authorization.
+GAIA_API std::string redactUrlCredentials(const std::string& url);
+
 // ---- Error ----
+
+/// Why a request never got a response, when the transport can say.
+///
+/// Typed so a caller (a status ping, say) can tell a failed connection from a
+/// wrong address or a slow one without parsing what().
+enum class TransportFailure {
+    None,           // a response arrived, or the cause is not a transport one
+    BadAddress,     // the URL could not be parsed, or its address family is unsupported
+    ConnectFailed,  // no connection: refused, unresolved host, no route, or connect timeout
+    Timeout,        // no complete response: a read/write timeout or a mid-request reset
+    Dropped,        // a streamed reply whose connection closed before it was complete
+    EndedEarly,     // a streamed reply that ended cleanly, but before the model said it was finished
+};
 
 /// Thrown for every HTTP failure: connection refused, timeout, TLS
 /// unavailable, or a non-2xx status. There is no silent fallback — the client
@@ -62,7 +93,9 @@ struct GAIA_API HttpResponse {
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "");
+              std::string body = "", bool certificateRejected = false,
+              std::string retryAfter = "",
+              TransportFailure transport = TransportFailure::None);
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -74,10 +107,33 @@ public:
     /// buffer at most 512 bytes of it.
     const std::string& body() const noexcept { return body_; }
 
+    /// True when the server's TLS certificate failed verification (untrusted,
+    /// expired, self-signed, or for another host name). Sending the request
+    /// again can't change that.
+    bool certificateRejected() const noexcept { return certificateRejected_; }
+
+    /// The Retry-After header of the answer, when the server sent one (429,
+    /// 503); empty otherwise. Unparsed: it is seconds or an HTTP-date.
+    const std::string& retryAfter() const noexcept { return retryAfter_; }
+
+    /// Why no response arrived, typed. None when one did, or when the cause is
+    /// not a transport one (TLS, a non-2xx status, cancellation).
+    TransportFailure transport() const noexcept { return transport_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
+    bool        certificateRejected_;
+    std::string retryAfter_;
+    TransportFailure transport_;
+};
+
+/// The caller's cancel check stopped this request before it started or
+/// while waiting for a response. Server and transport failures stay HttpError.
+class GAIA_API HttpCancelledError : public HttpError {
+public:
+    using HttpError::HttpError;
 };
 
 // ---- Config ----
@@ -97,6 +153,11 @@ struct GAIA_API HttpClientConfig {
     /// Sent on every request; per-request headers of the same name win
     /// (matched case-insensitively).
     HttpHeaders defaultHeaders;
+
+    /// Send a base URL's user:password@ as `Authorization: Basic`, unless an
+    /// Authorization header is set. Off when the endpoint key travels in a named
+    /// header, so a request never carries two credentials.
+    bool urlSignIn = true;
 
     /// https only: verify the server certificate.
     bool verifyTls = true;
@@ -126,11 +187,12 @@ struct GAIA_API HttpClientConfig {
     std::map<std::string, std::string> hostAddresses;
 
     /// GET only: stop reading a response body at this many bytes and return what
-    /// arrived, so a huge or endless page can't fill memory. 0 reads it all.
+    /// arrived with HttpResponse::truncated set, so a huge or endless page can't
+    /// fill memory. 0 reads it all.
     std::size_t maxResponseBytes = 0;
 
     /// Asked about ten times a second while a request is in flight. Once it
-    /// returns true the caller gets HttpError at once, so it is never held for a
+    /// returns true the caller gets HttpCancelledError without waiting for a
     /// whole read timeout; the request itself is closed, or left to end alone
     /// where a blocked read can't be interrupted (Windows).
     std::function<bool()> cancelCheck;
@@ -185,6 +247,13 @@ public:
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
 
+    /// Like post(), but stops when the reply takes longer than `limits.totalTimeoutSec`
+    /// or grows larger than `limits.maxBytes`.
+    /// @throws HttpError as post() does, and when a limit is passed (status() is 0)
+    HttpResponse postWithLimits(const std::string& path, const std::string& body,
+                                const HttpReplyLimits& limits, const HttpHeaders& headers = {},
+                                int timeoutSec = 0, int connectTimeoutSec = 0);
+
     /// POST `body` to `path` and hand each response chunk to `onChunk` as it
     /// arrives (SSE and other streamed responses).
     ///
@@ -200,6 +269,10 @@ public:
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
                                int connectTimeoutSec = 0);
 
+    /// Upload a file and bound both the time and size of the response, as in postWithLimits().
+    HttpResponse postMultipartWithLimits(const std::string& path, const std::vector<HttpMultipartPart>& parts,
+                                         const HttpReplyLimits& limits);
+
     HttpResponse postStreaming(const std::string& path, const std::string& body,
                                HttpChunkCallback onChunk,
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
@@ -211,6 +284,8 @@ public:
     /// Add or replace a header sent on every request.
     void setDefaultHeader(const std::string& name, const std::string& value);
     void removeDefaultHeader(const std::string& name);
+    /// See HttpClientConfig::urlSignIn.
+    void setUrlSignIn(bool enabled);
 
     bool debug() const;
     void setDebug(bool enabled);

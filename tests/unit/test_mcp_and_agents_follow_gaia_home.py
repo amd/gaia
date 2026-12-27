@@ -121,15 +121,6 @@ def test_connectors_handler_reads_and_writes_isolated_list(isolated, fake_home):
     )
 
 
-def test_ui_router_reads_isolated_list(isolated):
-    pytest.importorskip("fastapi")
-    from gaia.ui.routers import mcp as mcp_router
-
-    config = mcp_router._load_config()
-    assert config.config_file == isolated / "mcp_servers.json"
-    assert config.get_servers() == {}
-
-
 def test_mcp_init_creates_list_under_gaia_home(isolated, fake_home):
     from gaia.installer.mcp_init import MCPInitCommand
 
@@ -147,7 +138,7 @@ def test_chat_agent_mcp_gate_uses_gaia_home():
     """The chat agent's "is any MCP configured" gate must not probe ``~/.gaia``."""
     src = (
         Path(__file__).resolve().parents[2]
-        / "hub/agents/gaia/python/gaiapy/chat_agent.py"
+        / "hub/agents/gaia/python/gaia_reference/chat_agent.py"
     ).read_text(encoding="utf-8")
     assert '_mcp_config_path = gaia_home() / "mcp_servers.json"' in src
     assert 'Path.home() / ".gaia" / "mcp_servers.json"' not in src

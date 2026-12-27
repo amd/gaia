@@ -141,6 +141,9 @@ class TestRelayOffersAlways:
             "share_engineering_context",
             "append_engineering_context",
             "approve_engineering_code",
+            "start_gaia_fix",
+            "open_engineering_app",
+            "revoke_engineering_context",
             "capture_skill",
         ],
     )
@@ -158,6 +161,53 @@ class TestRelayOffersAlways:
         relay._dispatch_one(handler, event, GAIA_PROFILE, True, True)
 
         assert "always_scope" not in _drain(handler)[0]
+
+
+_RERUN = (
+    "You declined `curl -s https://example.com` earlier in this request. "
+    "My next step contacts example.com another way:\n\n"
+    "fetch_page https://example.com\n\nI stopped instead of running it. "
+    "Allow it once?"
+)
+
+
+class TestRelayedRerunQuestion:
+    """A re-run of a declined call (#9855) asks its question on the card."""
+
+    def test_the_question_reaches_the_card_and_needs_a_person(self):
+        handler = SSEOutputHandler()
+        event = {
+            **_CONFIRM,
+            "action": "fetch_page",
+            "rerun_question": _RERUN,
+            "needs_person": True,
+        }
+        relay._dispatch_one(handler, event, GAIA_PROFILE, True, True)
+
+        [shown] = _drain(handler)
+        assert shown["type"] == "permission_request"
+        assert shown["rerun_question"] == _RERUN
+        assert shown["needs_person"] is True
+
+    def test_a_rerun_is_allowed_once_never_always(self):
+        handler = SSEOutputHandler()
+        event = {**_CONFIRM, "rerun_question": _RERUN, "needs_person": True}
+        relay._dispatch_one(handler, event, GAIA_PROFILE, True, True)
+
+        [shown] = _drain(handler)
+        assert "always_scope" not in shown and "always_label" not in shown
+        assert handler.relay_always_scope("c-1") is None
+
+    @pytest.mark.parametrize("blank", ["", "   ", None, 3])
+    def test_a_blank_question_leaves_an_ordinary_prompt(self, blank):
+        handler = SSEOutputHandler()
+        relay._dispatch_one(
+            handler, {**_CONFIRM, "rerun_question": blank}, GAIA_PROFILE, True, True
+        )
+
+        [shown] = _drain(handler)
+        assert "rerun_question" not in shown
+        assert shown["always_scope"] == "write_file on notes.md"
 
 
 # ── /api/chat/confirm-tool and the permission routes ───────────────────────
@@ -349,6 +399,7 @@ class _WritingAgent:
 
     def __init__(self, **_kwargs):
         self.console = None
+        self.indexed_files: set = set()
         self.conversation_history = []
         self._cancel_event = None
         self._followup_queue = None
@@ -372,9 +423,9 @@ def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
     pytest.importorskip("gaiapy")
     import requests
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 

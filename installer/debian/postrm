@@ -11,9 +11,9 @@ set -e
 remove_desktop_link() {
     # Remove only the link created by postinst. Leave an unrelated file or
     # replacement symlink at this path untouched.
-    if [ -L /usr/bin/gaia-desktop ] &&
-       [ "$(readlink /usr/bin/gaia-desktop)" = "/opt/GAIA/gaia-desktop" ]; then
-        rm -f /usr/bin/gaia-desktop
+    if [ -L /usr/bin/gaia-ui ] &&
+       [ "$(readlink /usr/bin/gaia-ui)" = "/opt/GAIA/gaia-ui" ]; then
+        rm -f /usr/bin/gaia-ui
     fi
 }
 
@@ -42,7 +42,14 @@ case "$1" in
 
         echo 'Per-user data remains in ~/.gaia; delete that folder to remove it.'
         ;;
-    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+    upgrade)
+        # A downgrade to a release whose binary was gaia-desktop removed
+        # /opt/GAIA/gaia-ui, and that release's postinst doesn't know this link.
+        if [ ! -e /usr/bin/gaia-ui ]; then
+            remove_desktop_link
+        fi
+        ;;
+    failed-upgrade|abort-install|abort-upgrade|disappear)
         ;;
     *)
         echo "postrm called with unknown argument \`$1'" >&2

@@ -17,10 +17,12 @@ namespace gaia {
 /// Metadata for a saved session (returned by list()).
 struct GAIA_API SessionInfo {
     std::string id;           ///< Unique session identifier.
-    std::string timestamp;    ///< ISO 8601 creation time.
+    std::string timestamp;    ///< When it was last saved: ISO 8601, UTC, to the microsecond.
     std::string preview;      ///< First user message (truncated to ~100 chars).
     size_t messageCount = 0;  ///< Total messages in session.
     std::string problem;      ///< Why the file could not be read; empty for a readable session.
+    std::string workingDirectory;  ///< The folder the session worked in (UTF-8); empty when not recorded.
+    std::string file;              ///< The session file's path (UTF-8); its stem is the id load() takes.
 };
 
 /// Persistent session store for agent conversation history.
@@ -57,12 +59,27 @@ public:
     /// @throws std::invalid_argument if the session ID contains invalid characters.
     void save(const std::string& id, const std::vector<Message>& history);
 
+    /// save(), also recording the folder the session worked in (UTF-8), which list()
+    /// reports as SessionInfo::workingDirectory.
+    void save(const std::string& id, const std::vector<Message>& history,
+              const std::string& workingDirectory);
+
     /// Load conversation history from a session file.
     /// @param id Session identifier.
     /// @return The persisted conversation messages, preserving ordered text/image parts.
     /// @throws std::runtime_error if the session file doesn't exist or is malformed.
     /// @throws std::invalid_argument if the session ID contains invalid characters.
     std::vector<Message> load(const std::string& id) const;
+
+    /// Read a session for continuation. For a legacy Python text chat, saveId
+    /// receives a fresh id so subsequent native saves leave the original intact.
+    /// Legacy documents, watched paths and permissions are never restored.
+    std::vector<Message> loadForResume(const std::string& id, std::string& saveId) const;
+
+    /// Also return the native session's display folder. It grants no file access.
+    /// Empty for legacy imports and sessions with no recorded folder.
+    std::vector<Message> loadForResume(const std::string& id, std::string& saveId,
+                                       std::string& workingDirectory) const;
 
     /// Check whether a session exists.
     /// @param id Session identifier.

@@ -21,7 +21,7 @@ from gaia.agents.base.agent import (
     resolve_agent_provider,
 )
 from gaia.agents.base.history import SessionHistory
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm import lemonade_client
 from gaia.llm.cloud_keys import CloudKeyError
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
@@ -43,14 +43,6 @@ class _PlainAgent(Agent):
                 limit: How many results to return.
             """
             return {"status": "success", "term": term, "limit": limit}
-
-
-@pytest.fixture(autouse=True)
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
 
 
 def _agent(replies=(), **kwargs):
@@ -739,6 +731,161 @@ def test_a_follow_up_nobody_read_comes_back_in_the_result():
 
     assert result["unread_followups"] == ["too late"]
     assert agent._followup_queue is None
+    assert agent.take_unread_followups() == []
+
+
+@pytest.mark.parametrize("failure", ["turn", "record", "prepare", "cleanup"])
+def test_unread_follow_ups_survive_a_failed_turn_once(failure, monkeypatch):
+    monkeypatch.setattr("gaia.agents.base.history.history_budget", lambda *_: 8192)
+    agent = _agent()
+    history = agent.start_session_history()
+    error = OSError("synthetic failure")
+
+    def impl(*_args, **_kwargs):
+        assert agent.queue_followup("already taken")
+        assert agent._drain_followups([], []) == 1
+        assert agent.queue_followup("one")
+        assert agent.queue_followup("two")
+        if failure == "turn":
+            raise error
+        return {"status": "success", "result": "Done."}
+
+    agent._process_query_impl = impl
+    if failure == "record":
+        history.record = MagicMock(side_effect=error)
+    elif failure == "prepare":
+        # The first prepare precedes the turn. The second refreshes the saved view.
+        history.prepare = MagicMock(side_effect=[None, error])
+    elif failure == "cleanup":
+        agent._run_turn_end_hooks = MagicMock(side_effect=error)
+
+    with pytest.raises(RuntimeError if failure == "record" else OSError) as exc:
+        agent.process_query("question")
+
+    assert (exc.value.__cause__ if failure == "record" else exc.value) is error
+    assert agent._followup_queue is None
+    assert agent.take_unread_followups() == ["one", "two"]
+    assert agent.take_unread_followups() == []
+    agent.close()
+
+
+def test_unread_follow_ups_are_not_replayed_or_replaced_by_later_turns():
+    agent = _agent()
+    messages = iter(["first", "second", "third"])
+
+    def impl(*_args, **_kwargs):
+        assert agent._drain_followups([], []) == 0
+        message = next(messages)
+        assert agent.queue_followup(message)
+        if message != "third":
+            raise RuntimeError("retry")
+        return {"status": "success", "result": "Done."}
+
+    agent._process_query_impl = impl
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="retry"):
+            agent.process_query("question")
+    assert agent.process_query("question")["unread_followups"] == ["third"]
+    assert agent.take_unread_followups() == ["first", "second"]
+    assert agent.take_unread_followups() == []
+
+
+def test_a_send_at_turn_end_is_returned_before_detaching_the_queue():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+
+    agent = _agent()
+    putting = Event()
+    finishing = Event()
+    guard = Lock()
+
+    class ObserveCleanup:
+        def __enter__(self):
+            if putting.is_set():
+                finishing.set()
+            guard.acquire()
+
+        def __exit__(self, *_):
+            guard.release()
+
+    agent._followup_lock = ObserveCleanup()
+
+    def impl(*_args, **_kwargs):
+        pending = agent._followup_queue
+        put = pending.put
+
+        def pause_put(*args, **kwargs):
+            putting.set()
+            assert finishing.wait(timeout=5)
+            return put(*args, **kwargs)
+
+        pending.put = pause_put
+        sends.append(pool.submit(agent.queue_followup, "keep this line"))
+        assert putting.wait(timeout=5)
+        return {"status": "success", "result": "Done."}
+
+    agent._process_query_impl = impl
+    sends = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            result = agent.process_query("go")
+        finally:
+            finishing.set()
+    assert sends[0].result() is True
+    assert result["unread_followups"] == ["keep this line"]
+    assert not agent.queue_followup("next turn")
+
+
+def test_a_full_host_queue_refuses_a_follow_up_without_blocking():
+    import queue
+
+    class NonBlockingOnly(queue.Queue):
+        def put(self, item, block=True, timeout=None):
+            assert not block, "a blocking put would hang on the full host queue"
+            super().put(item, block=block, timeout=timeout)
+
+    agent = _agent()
+    agent._followup_queue = NonBlockingOnly(maxsize=1)
+    assert agent.queue_followup("first")
+    assert not agent.queue_followup("second")
+    assert agent._followup_queue.get_nowait() == "first"
+
+
+def test_a_host_can_attach_an_inbox_before_initializing_the_agent():
+    from gaia.ui import followups
+
+    agent = _PlainAgent.__new__(_PlainAgent)
+    session = "before-agent-init"
+    taken = []
+    inbox = followups.open_inbox(session, agent, taken.append)
+    try:
+        assert followups.deliver(session, "from the host")
+        assert agent.take_unread_followups() == []
+    finally:
+        unread = followups.close_inbox(session, agent, inbox)
+        followups.forget(session)
+    assert unread == ["from the host"]
+    assert taken == []
+    assert not agent.queue_followup("turn over")
+
+
+def test_a_failed_turn_leaves_the_hosts_unread_follow_ups_alone():
+    import queue
+
+    agent = _agent()
+    mine = agent._followup_queue = queue.Queue()
+
+    def impl(*_args, **_kwargs):
+        assert agent.queue_followup("host message")
+        raise RuntimeError("retry")
+
+    agent._process_query_impl = impl
+    with pytest.raises(RuntimeError, match="retry"):
+        agent.process_query("question")
+
+    assert agent.take_unread_followups() == []
+    assert agent._followup_queue is mine
+    assert mine.get_nowait() == "host message"
 
 
 def test_a_hosts_own_follow_up_queue_is_left_in_place():
@@ -816,15 +963,23 @@ def test_any_agent_can_compose_the_system_tools():
     with patch("gaia.agents.base.agent.AgentSDK"):
         agent = _SystemAgent(silent_mode=True, skip_lemonade=True)
 
-    assert {
-        "get_system_info",
+    desktop_tools = {
         "read_clipboard",
         "write_clipboard",
         "notify_desktop",
         "list_windows",
-    } <= set(agent._tools_registry)
-    info = agent._tools_registry["get_system_info"]["function"]()
+    }
+    assert desktop_tools <= set(agent._tools_registry)
+    for name in desktop_tools:
+        assert agent._tool_requires_confirmation(name), name
+    with (
+        patch("gaia.agents.tools.system_tools.get_processor_name", return_value="CPU"),
+        patch.object(lemonade_client, "LemonadeClient") as client,
+    ):
+        client.return_value.get_system_info.return_value = {"devices": {}}
+        info = agent._tools_registry["get_system_info"]["function"]()
     assert info["status"] == "success" and info["os"]
+    assert info["cpu_model"] == "CPU"
     assert KNOWN_TOOLS["system"] == (
         "gaia.agents.tools.system_tools",
         "SystemToolsMixin",
@@ -875,3 +1030,35 @@ def test_a_one_shot_cli_run_closes_without_a_history(monkeypatch):
 
     assert code == 0
     assert calls == ["just this", "close"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_interactive_cli_keeps_earlier_lines_and_an_existing_store(
+    monkeypatch, existing
+):
+    from gaia import cli
+
+    agent = _agent(["A green door.", "Still green."])
+    if existing:
+        agent.start_session_history()
+    lines = iter(["What do you see?", "What color was it?", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(lines))
+    registry = SimpleNamespace(create_agent=lambda *a, **kw: agent)
+    with patch.object(
+        agent, "start_session_history", wraps=agent.start_session_history
+    ) as start:
+        assert cli._run_registered_agent("mine", {}, registry) == 0
+    assert start.call_count == (0 if existing else 1)
+    assert "A green door." in str(agent.sent.call_args_list[1])
+    assert agent._owned_history is None
+
+
+def test_listing_cli_tools_releases_the_agent_even_on_failure():
+    from gaia import cli
+
+    agent = _CliAgent()
+    agent.list_tools = MagicMock(side_effect=ValueError("bad tool"))
+    registry = SimpleNamespace(create_agent=lambda *a, **kw: agent)
+    with pytest.raises(ValueError, match="bad tool"):
+        cli._run_registered_agent("mine", {"list_tools": True}, registry)
+    assert agent.calls == ["close"]

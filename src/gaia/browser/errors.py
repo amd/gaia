@@ -98,6 +98,19 @@ class NavigationBlocked(BrowserError):
         )
 
 
+class NavigationGuardFailed(BrowserError):
+    """The navigation check itself failed, so the page was not loaded."""
+
+    def __init__(self, requested: str, reason: str) -> None:
+        super().__init__(
+            f"Refused to load {requested}: GAIA could not check whether it is "
+            f"safe to open ({reason}), so nothing was loaded.\n"
+            "  Try again. If it keeps failing, report it at "
+            "https://github.com/amd/gaia/issues with the GAIA log "
+            "(gaia diagnostics bundles it)."
+        )
+
+
 class ElementNotFound(BrowserError):
     """A ref no longer resolves to an element on the page."""
 
@@ -165,9 +178,13 @@ class PaneUnreachable(BrowserError):
     def __init__(self, detail: str) -> None:
         super().__init__(
             f"The browser pane in GAIA desktop is not responding: {detail}\n"
-            "  Restart GAIA desktop, then try again. Its log is "
+            "  Restart GAIA desktop to reconnect. Its log is "
             "~/.gaia/electron-main.log."
         )
+
+
+class PaneNoReply(PaneUnreachable):
+    """The pane got the request, or may have, and its reply never came."""
 
 
 class PaneProtocolMismatch(BrowserError):
@@ -251,7 +268,53 @@ def describe_dialog(dialog: dict) -> str:
     )
 
 
-class PageDialogOpen(BrowserError):
+class StepOutcome(BrowserError):
+    """A step's result when there is no page to hand back.
+
+    ``done`` is True when the page got the step, so it must not be sent again.
+    """
+
+    done = False
+
+
+class StepDone(StepOutcome):
+    """The page got the step, and something went wrong afterwards.
+
+    ``did`` says what was done when that is not simply the whole step.
+    """
+
+    done = True
+
+    def __init__(self, after: str, *, did: str = "", missing: bool = False) -> None:
+        self.did = did
+        self.after = after
+        self.missing = missing
+        super().__init__(" ".join(p for p in (did, after, self.advice) if p))
+
+    @property
+    def advice(self) -> str:
+        if self.missing:
+            return (
+                "Only part of the step was done. Don't start it again: read the "
+                "page and do only what is missing."
+            )
+        return "The step is done; don't do it again."
+
+
+class StepUnanswered(StepDone):
+    """The step was sent and nobody said what came of it."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(
+            detail, did="The step was sent but not confirmed, so it may have been done."
+        )
+
+    @property
+    def advice(self) -> str:
+        return "Don't do it again unless the page shows it wasn't done."
+
+
+class PageDialogOpen(StepOutcome):
     """The pane's page is waiting on a box (alert, confirm, leave this page?).
 
     ``done`` is True when the step itself ran and opened the box, False when

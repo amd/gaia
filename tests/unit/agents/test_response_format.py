@@ -123,18 +123,6 @@ class TestMCPMixinPrompt:
     are registered. Action-only agents (``single_tool_per_turn=True``)
     suppress the plain-text escape clause."""
 
-    @pytest.fixture(autouse=True)
-    def _restore_registry(self):
-        """Snapshot ``_TOOL_REGISTRY`` so mutations don't leak into
-        other test files (which depend on the registry's prior state).
-        """
-        from gaia.agents.base.tools import _TOOL_REGISTRY
-
-        before = dict(_TOOL_REGISTRY)
-        yield
-        _TOOL_REGISTRY.clear()
-        _TOOL_REGISTRY.update(before)
-
     def _build_mcp_mixin(self, tool_names, single_tool_per_turn=False):
         """Build a bare MCPClientMixin instance with a stub
         ``_mcp_manager.list_servers()`` and a curated ``_TOOL_REGISTRY``.

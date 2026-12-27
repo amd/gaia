@@ -33,7 +33,7 @@ from gaia.daemon.sidecars.errors import (
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
 )
-from gaia.harnesses import DEFAULT_HARNESS, Harness, harness
+from gaia.harnesses import Harness, harness
 from gaia.llm.failure_record import RECORD_ID_RE, record_note
 
 #: The last output the agent left before it died: the log tail a daemon start
@@ -76,19 +76,27 @@ def _agent_ran(detail: str) -> bool:
 
 
 def _chosen_program(agent_id: str) -> Optional[Harness]:
-    """The flagship program the user chose, when it isn't the default; else ``None``."""
+    """The selected engine for the flagship, or ``None`` for a different agent.
+
+    A terminal's pin wins over the saved choice, as it does when the daemon starts it.
+    """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
     if agent_id != fetch.FLAGSHIP_AGENT_ID:
         return None
-    name = fetch.saved_flagship()
-    return None if name == DEFAULT_HARNESS else harness(name)
+    try:
+        pinned = fetch.pinned_flagship()
+    except SidecarError:
+        # The start failure itself names the unreadable pin; this only names a program.
+        pinned = None
+    return harness(pinned or fetch.saved_flagship())
 
 
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
-    "GAIA is set to use an agent program this version of GAIA can't run. "
-    "Choose another in Settings › Agent & model, then send your message again."
+    "This version of GAIA can't run the selected agent. "
+    "Set flagship_agent to gaiacpp in your GAIA config.json file, then send your message again."
 )
 
 #: What to tell the user when the agent can't start for a reason of GAIA's own,
@@ -175,6 +183,9 @@ class RelayProfile:
     #: Contract version from which ``/sessions/{id}/bypass`` exists, so the
     #: chat's Full access mode can reach the agent. ``None`` means it never does.
     min_full_access_api_version: Optional[Tuple[int, int]] = None
+    #: Contract version from which ``/sessions/{id}/workspace`` exists, so the
+    #: chat's Workspace mode can reach the agent. ``None`` means it never does.
+    min_workspace_api_version: Optional[Tuple[int, int]] = None
     #: Contract version from which ``/query`` takes ``session_id``, so every
     #: turn of a chat reaches the same sidecar agent and what one turn surfaced
     #: (a thread id, an indexed document) is there on the next. ``None`` means
@@ -243,6 +254,9 @@ class RelayProfile:
     #: with their tool calls) and a ``final`` carries ``model_messages``.
     #: ``None`` means the relay sends text ``context`` only.
     min_turns_api_version: Optional[Tuple[int, int]] = None
+    #: Contract version from which ``/query`` takes ``turns_complete``: the
+    #: relay sends the whole chat so the agent can summarize older turns.
+    min_complete_turns_api_version: Optional[Tuple[int, int]] = None
     #: Contract version from which ``/query`` takes ``reasoning`` and streams the
     #: model's reasoning as ``reasoning`` events. ``None`` means the relay never asks.
     min_reasoning_api_version: Optional[Tuple[int, int]] = None
@@ -257,8 +271,8 @@ class RelayProfile:
     #: Shown when the agent itself fails to start (it crashed or never got
     #: healthy). Shown through :meth:`start_failed_text`, which adds the log folder.
     start_failed_message: str = ""
-    #: :attr:`start_failed_message` when the user chose an agent program other
-    #: than the default; ``{program}`` is its name, ``{default}`` the default's.
+    #: :attr:`start_failed_message` when the agent program is not the Python
+    #: one; ``{program}`` is its name.
     program_start_failed_message: str = ""
 
     def stream_ended_text(self) -> str:
@@ -304,12 +318,7 @@ class RelayProfile:
         program = _chosen_program(self.agent_id)
         if program is None or not self.program_start_failed_message:
             return self.start_failed_message
-        default = harness(DEFAULT_HARNESS)
-        if default is None:
-            raise RuntimeError(f"{DEFAULT_HARNESS!r} is missing from gaia.harnesses")
-        return self.program_start_failed_message.format(
-            program=program.label, default=default.label
-        )
+        return self.program_start_failed_message.format(program=program.label)
 
     def _with_log_folder(self, message: str, always: bool = False) -> str:
         # Resolved per call so it names the real folder under the current GAIA home.
@@ -342,7 +351,9 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "download_file",
         "install_skill",
         "install_cli",
+        "sign_in_cli",
         "remove_skill",
+        "run_skill_tool",
         "capture_skill",
         "remember_skill_lesson",
         "add_watch_directory",
@@ -353,10 +364,30 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "clear_code_index",
         "index_document",
         "index_directory",
+        "generate_3d_model",
         "generate_image",
+        "edit_image",
+        "upscale_image",
         "generate_music",
+        "text_to_speech",
+        "dictate_document",
+        "transcribe_media",
+        "refine_transcript",
+        "analyze_transcript",
+        "export_transcript",
+        "browser_login",
+        "browser_click",
+        "browser_type",
+        "browser_upload",
         "generate_sound_effect",
         "write_clipboard",
+        "share_engineering_context",
+        "append_engineering_context",
+        "approve_engineering_code",
+        "open_engineering_app",
+        "revoke_engineering_context",
+        "start_gaia_fix",
+        "notify_desktop",
         "bookmark",
     }
 )
@@ -410,6 +441,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "browser_snapshot": "Looking at the page",
     "browser_click": "Clicking on the page",
     "browser_type": "Typing on the page",
+    "browser_upload": "Uploading files to the page",
     "browser_find": "Searching the page",
     "browser_back": "Going back a page",
     "browser_login": "Waiting for you to sign in",
@@ -434,19 +466,24 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "unload_skill": "Unloading skill",
     "skill_status": "Checking skills",
     "capture_skill": "Saving skill",
+    "run_skill_tool": "Running skill tool",
     "remember_skill_lesson": "Remembering a lesson",
     "check_cli_setup": "Checking a CLI's setup",
     "install_cli": "Installing a CLI",
     "sign_in_cli": "Signing in to a CLI",
     "search_tools": "Searching for a tool",
     "request_user_input": "Asking you a question",
+    "update_plan": "Updating the plan",
     # Media / desktop
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Refining transcript",
     "analyze_transcript": "Analyzing transcript",
     "export_transcript": "Exporting transcript",
     "take_screenshot": "Taking screenshot",
+    "generate_3d_model": "Creating a 3D model",
     "generate_image": "Generating image",
+    "edit_image": "Editing image",
+    "upscale_image": "Upscaling image",
     "generate_music": "Generating music",
     "generate_sound_effect": "Generating sound effect",
     "list_audio_generation_models": "Listing audio models",
@@ -457,6 +494,14 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "text_to_speech": "Speaking",
     "dictate_document": "Dictating",
     "list_windows": "Listing windows",
+    "share_engineering_context": "Sharing an engineering snapshot",
+    "append_engineering_context": "Sharing an update with the coding app",
+    "approve_engineering_code": "Approving code changes in a worktree",
+    "open_engineering_app": "Opening the coding app",
+    "revoke_engineering_context": "Revoking access to the snapshot",
+    "start_gaia_fix": "Starting a GAIA fix",
+    "engineering_status": "Checking the engineering handoff",
+    "gaia_fix_status": "Checking the GAIA fix",
     "notify_desktop": "Sending a notification",
     "read_clipboard": "Reading clipboard",
     "write_clipboard": "Writing clipboard",
@@ -509,7 +554,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {default} in Settings › Agent & model."
+        "it still fails, update or reinstall GAIA."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "
@@ -524,6 +569,8 @@ GAIA_PROFILE = RelayProfile(
     ),
     # 2.14 added /sessions/{id}/bypass.
     min_full_access_api_version=(2, 14),
+    # 2.35 added /sessions/{id}/workspace.
+    min_workspace_api_version=(2, 35),
     readiness_is_blocking=False,
     min_session_id_api_version=(2, 12),
     # 2.14 added /tool_decision. Older binaries refuse a gated tool outright.
@@ -576,6 +623,8 @@ GAIA_PROFILE = RelayProfile(
     ),
     # 2.25 added /query's turns field and final.model_messages.
     min_turns_api_version=(2, 25),
+    # 2.34 added /query's turns_complete.
+    min_complete_turns_api_version=(2, 34),
     # 2.26 added /sessions/{id}/grants.
     min_grants_api_version=(2, 26),
     # 2.27 added GET /sessions/{id}/tools.
@@ -640,6 +689,15 @@ def full_access_supported(profile: RelayProfile, api_version: Optional[str]) -> 
     return floor is not None and api_version_supported(
         replace(profile, min_api_version=floor), api_version
     )
+
+
+def workspace_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
+    """True when the sidecar can be told the chat's Workspace mode.
+
+    Same evidence rule as :func:`api_version_supported`: no version, no claim.
+    """
+    floor = profile.min_workspace_api_version
+    return floor is not None and _meets(api_version, floor)
 
 
 def api_version_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
@@ -777,6 +835,15 @@ def session_id_supported(profile: RelayProfile, api_version: Optional[str]) -> b
     return floor is not None and _meets(api_version, floor)
 
 
+def complete_turns_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
+    """True when *api_version* takes ``/query``'s ``turns_complete`` field.
+
+    Same evidence rule as :func:`api_version_supported`: no version, no claim.
+    """
+    floor = profile.min_complete_turns_api_version
+    return floor is not None and _meets(api_version, floor)
+
+
 def reasoning_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
     """True when *api_version* takes ``/query``'s ``reasoning`` field.
 
@@ -823,6 +890,7 @@ __all__ = [
     "SIDECAR_AGENT_IDS",
     "profile_for",
     "full_access_supported",
+    "workspace_supported",
     "api_version_supported",
     "confirmations_supported",
     "documents_supported",

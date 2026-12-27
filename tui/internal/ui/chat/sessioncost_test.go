@@ -129,11 +129,11 @@ func TestEmptySessionSaysSoRatherThanShowingZeroes(t *testing.T) {
 // asks you to look the numbers up first.
 func TestBuiltinRatesPriceTheModelsWeShip(t *testing.T) {
 	noPriceFile(t)
-	p := lookupPrice("fireworks.accounts/fireworks/routers/glm-5p2-fast")
+	p := lookupPrice("fireworks.accounts/fireworks/routers/glm-5p3-fast")
 	if p == nil {
 		t.Fatal("no built-in rate for the model the TUI's own provider picker offers")
 	}
-	if p.InputPerMTok != 2.10 || p.OutputPerMTok != 6.60 || p.CachedPerMTok == nil || *p.CachedPerMTok != 0.21 {
+	if p.InputPerMTok != 2.10 || p.OutputPerMTok != 6.60 || p.CachedPerMTok == nil || *p.CachedPerMTok != 0.39 {
 		t.Errorf("built-in rate does not match the published card: %+v", p)
 	}
 	if strings.Contains(p.source(), "model-prices.json") {
@@ -141,18 +141,19 @@ func TestBuiltinRatesPriceTheModelsWeShip(t *testing.T) {
 	}
 }
 
-// Every model the live endpoint serves under a GLM name must price exactly as
-// the published card does. The two generations look interchangeable and are
-// not: 5.3 charges nearly double 5.2 for cached input, which is the token
-// class most of a long session is made of.
+// Every model GAIA prices must price exactly as
+// the published card does.
 func TestBuiltinRatesMatchThePublishedCard(t *testing.T) {
 	noPriceFile(t)
 	for _, tc := range []struct {
 		model           string
 		in, cached, out float64
 	}{
-		{"fireworks.accounts/fireworks/routers/glm-5p2-fast", 2.10, 0.21, 6.60},
-		{"fireworks.glm-5p2", 1.40, 0.14, 4.40},
+		{"fireworks.hy4-flash", 0.07, 0.003, 0.281},
+		{"fireworks.kimi-k3", 3.00, 0.30, 15.00},
+		{"fireworks.accounts/fireworks/routers/kimi-k3-fast", 4.50, 0.45, 22.50},
+		{"fireworks.minimax-m3", 0.30, 0.06, 1.20},
+		{"fireworks.qwen3p8-max", 2.00, 0.25, 6.00},
 		{"fireworks.accounts/fireworks/routers/glm-5p3-fast", 2.10, 0.39, 6.60},
 		{"fireworks.glm-5p3", 1.40, 0.26, 4.40},
 		{"fireworks.glm-5p3-flash", 0.15, 0.03, 0.50},
@@ -175,8 +176,7 @@ func TestBuiltinRatesMatchThePublishedCard(t *testing.T) {
 }
 
 // "fireworks.glm-5p3" is a prefix of "fireworks.glm-5p3-flash", and Flash is
-// an order of magnitude cheaper. Whichever way the map iterates, the longer
-// key has to win or every Flash session is billed as full 5.3.
+// an order of magnitude cheaper, so the two must never share a rate.
 func TestFlashIsNotPricedAsTheFullModel(t *testing.T) {
 	noPriceFile(t)
 	flash := lookupPrice("fireworks.glm-5p3-flash")
@@ -193,8 +193,13 @@ func TestFlashIsNotPricedAsTheFullModel(t *testing.T) {
 // A model nobody has priced shows tokens, never a guessed rate.
 func TestAnUnknownModelHasNoPrice(t *testing.T) {
 	noPriceFile(t)
-	if p := lookupPrice("some-model-nobody-has-priced"); p != nil {
-		t.Errorf("invented a rate for an unknown model: %+v", p)
+	for _, model := range []string{
+		"some-model-nobody-has-priced",
+		"fireworks.glm-5p2",
+	} {
+		if p := lookupPrice(model); p != nil {
+			t.Errorf("invented a rate for %s: %+v", model, p)
+		}
 	}
 }
 
@@ -279,22 +284,21 @@ func TestTheLedgerCallsItActiveTimeNotWallTime(t *testing.T) {
 	}
 }
 
-// The rate GAIA recommends first must be priced, and dated by the day it was
-// read rather than the older table date it was added after.
-func TestRecommendedModelIsPricedWithItsOwnDate(t *testing.T) {
+// Every dollar figure carries the day the rates were read.
+func TestABuiltinRateIsDated(t *testing.T) {
 	noPriceFile(t)
 	p := lookupPrice("fireworks.deepseek-v4p1-flash")
 	if p == nil {
 		t.Fatal("fireworks.deepseek-v4p1-flash: no built-in rate")
 	}
-	if got := p.source(); got != "published rates as of 2026-10-22" {
-		t.Errorf("source = %q, want the day the DeepSeek rate was read", got)
+	if got := p.source(); got != "published rates as of "+pricesAsOf {
+		t.Errorf("source = %q, want the table date %q", got, pricesAsOf)
 	}
-	if got := lookupPrice("fireworks.glm-5p3-flash").source(); got != "published rates as of "+pricesAsOf {
-		t.Errorf("GLM source = %q, want the table date", got)
+	if _, err := time.Parse(time.DateOnly, pricesAsOf); err != nil {
+		t.Errorf("pricesAsOf is not a date: %v", err)
 	}
-	if help := costHelp("fireworks.deepseek-v4p1-flash"); !strings.Contains(help, "read on 2026-10-22") {
-		t.Errorf("/cost help quotes the wrong date for DeepSeek:\n%s", help)
+	if help := costHelp("fireworks.deepseek-v4p1-flash"); !strings.Contains(help, "read on "+pricesAsOf) {
+		t.Errorf("/cost help does not date the rates:\n%s", help)
 	}
 }
 
@@ -315,5 +319,17 @@ func TestARelayedSessionPricesTheModelItOpenedOn(t *testing.T) {
 	}
 	if hint := m.sessionSpendHint(); hint != "$1.500 this session" {
 		t.Errorf("status-bar spend = %q, want dollars", hint)
+	}
+}
+
+func TestPriceFileExpandsTildeInGaiaHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	t.Setenv("GAIA_MODEL_PRICES", "")
+	t.Setenv("GAIA_HOME", "~/gaia-elsewhere")
+	if got, want := priceFilePath(), filepath.Join(home, "gaia-elsewhere", "model-prices.json"); got != want {
+		t.Errorf("priceFilePath() = %q, want %q", got, want)
 	}
 }

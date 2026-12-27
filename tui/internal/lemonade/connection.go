@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/amd/gaia/tui/internal/daemon"
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 const DefaultBaseURL = "http://localhost:13305/api/v1"
@@ -70,15 +71,14 @@ func EmbeddedInstalled() bool {
 
 // embeddedDir is <GAIA_HOME>/lemonade, as Python's EmbeddedLemonade lays it out.
 func embeddedDir() (string, bool) {
-	dir := strings.TrimSpace(os.Getenv("GAIA_HOME"))
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", false
-		}
-		dir = filepath.Join(home, ".gaia")
+	if dir := strings.TrimSpace(os.Getenv("GAIA_HOME")); dir != "" {
+		return filepath.Join(gaiahome.ExpandPath(dir), "lemonade"), true
 	}
-	return filepath.Join(dir, "lemonade"), true
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(home, ".gaia", "lemonade"), true
 }
 
 // ResolveBaseURL keeps an explicitly selected endpoint, then the user's choice
@@ -124,6 +124,23 @@ func stoppedOwnPort() int {
 
 // A bare Lemonade origin means its standard API. Preserve an explicitly
 // configured API path, including reverse proxies serving a different prefix.
+// DisplayURL is base with its user:password@ part shown as ***@, for messages.
+func DisplayURL(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.User == nil {
+		return base
+	}
+	u.User = nil
+	return strings.Replace(u.String(), "://", "://***@", 1)
+}
+
+// SignInHidden reports whether base is an address the agent showed with its
+// sign-in part replaced by ***, so it can't be used to make requests.
+func SignInHidden(base string) bool {
+	u, err := url.Parse(base)
+	return err == nil && u.User != nil && u.User.Username() == "***"
+}
+
 func normalizeBaseURL(base string) string {
 	base = strings.TrimRight(base, "/")
 	u, err := url.Parse(base)

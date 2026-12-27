@@ -15,6 +15,7 @@ cannot drift silently.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -29,6 +30,7 @@ from gaia.browser.errors import (
     PageDialogOpen,
     PageOffScope,
     PaneNavigationBlocked,
+    PaneNoReply,
     PaneProtocolMismatch,
     PaneStepFailed,
     PaneUnreachable,
@@ -189,6 +191,12 @@ _STEP_SUMMARIES = {
         "hidden, disabled, or not the right kind of element). Call browser_snapshot() "
         "and try again, or ask the user to do this step."
     ),
+    "window_hidden": (
+        "Nothing was clicked or typed: the GAIA window is hidden or still in the tray, "
+        "so the page never gets the input. Stop here, tell the user this step is not "
+        "done, and ask them to open the GAIA window. Don't try again until they say it "
+        "is open."
+    ),
     "dialog_open": "Nothing was done: the page is showing a box. Answer it with browser-pane/browser_dialog first.",
     "dev_server_failed": "The dev server did not start. Its report and last log lines follow.",
     "port_in_use": "The dev server's port is already taken.",
@@ -216,10 +224,15 @@ ERROR_CODES = frozenset(
         "blocked_url",
         "element_not_found",
         "not_in_desktop",
+        "no_such_run",
+        "secret_prompt",
+        "terminal_busy",
+        "terminal_off",
         "timeout",
         "user_active",
         "private_tab",
         "not_actionable",
+        "window_hidden",
         "dialog_open",
         "dev_server_failed",
         "port_in_use",
@@ -256,8 +269,8 @@ class PaneBridge:
     ) -> Any:
         """POST /v1/<op> with the bearer token, and return the reply.
 
-        A refused connection, a reset or a timeout raises PaneUnreachable and
-        is never retried here. A bridge error reply raises its mapped error.
+        A refused connection raises PaneUnreachable, and a reset or a timeout
+        its subclass PaneNoReply. Neither is retried here. A bridge error reply raises its mapped error.
         """
         req = urllib.request.Request(
             f"http://127.0.0.1:{self._disc.port}/v1/{op}",
@@ -273,9 +286,11 @@ class PaneBridge:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             raise self._reply_error(e) from e
-        except (urllib.error.URLError, OSError) as e:
-            reason = getattr(e, "reason", e)
-            raise PaneUnreachable(f"{op} failed: {reason}") from e
+        except urllib.error.URLError as e:
+            raise PaneUnreachable(f"{op} failed: {e.reason}") from e
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            # urllib wraps a failure to connect or send; this came while waiting for the reply.
+            raise PaneNoReply(f"{op} failed: {e}") from e
 
     @staticmethod
     def _reply_error(e: urllib.error.HTTPError) -> BrowserError:

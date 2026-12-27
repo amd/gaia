@@ -14,7 +14,7 @@ GAIA never writes tokens or API keys to plaintext files. Your OS credential stor
 | Linux | gnome-keyring or kwallet |
 | Windows | Credential Locker |
 
-Keeping one master key in the OS credential store avoids prompting once per saved secret when an unsigned macOS build updates. Existing per-slot OS keyring entries are copied into `vault.enc` on first read; after that GAIA reads them from the vault only. Deleting the last entry in `vault.enc` removes both `vault.enc` and `vault-master-key`.
+Keeping one master key in the OS credential store avoids prompting once per saved secret when an unsigned macOS build updates. Each GAIA process reads the master key once and keeps it in memory while it runs, so after an update macOS asks at most once per GAIA program instead of on every secret lookup. A GAIA process that is already running keeps using the key it read until it restarts. Existing per-slot OS keyring entries are copied into `vault.enc` on first read; after that GAIA reads them from the vault only. Deleting the last entry in `vault.enc` removes both `vault.enc` and `vault-master-key`.
 
 **Transition release.** This release keeps the old per-slot keyring entries you already had, so downgrading GAIA or running an older agent build that reads them directly still finds you connected. When you sign in, save an API key, or set up messaging, GAIA also updates the old entry for that secret, but only if the secret was copied from one and its value changed. Background token refreshes update `vault.enc` only, so they never raise a credential-store prompt; after a downgrade, an account whose token rotated since your last sign-in may ask you to sign in again. A fresh install never creates old-style entries. The next release stops updating them and removes them; downgrading past that point means signing in again.
 
@@ -30,7 +30,7 @@ On macOS, the GAIA daemon reads the keychain for the flagship agent, using a cre
 
 MCP server tokens stay directly in the OS keyring under `gaia.connections:<connector-id>:<secret-name>` so both Python and the native C++ runtime (`gaiacpp`) resolve `$keyring:<slot>` references in `~/.gaia/mcp_servers.json` — the JSON file itself contains no actual secrets.
 
-OAuth refresh tokens, API keys, and messaging tokens are AES-256-GCM encrypted at rest in `vault.enc` under the OS-keyring-protected master key and decrypted in memory only when needed; MCP server API keys are encrypted at rest by the OS keyring.
+OAuth refresh tokens, API keys, and messaging tokens are AES-256-GCM encrypted at rest in `vault.enc` under the OS-keyring-protected master key, which each GAIA process holds in memory once it has read it, and decrypted in memory only when needed; MCP server API keys are encrypted at rest by the OS keyring.
 
 ## Per-agent grant + activation model
 
@@ -52,7 +52,7 @@ An agent that calls `get_credential_sync("google", agent_id=..., required_scopes
 
 Without an activation, an MCP connector's tools never enter the agent's tool list — they don't bloat the system prompt, and the agent cannot select them even if it has a grant.
 
-Grants are stored in `~/.gaia/connectors/grants.json` and activations in `~/.gaia/connectors/activations.json` — both flat files that are **not** secret stores. They contain agent IDs and scope/boolean values, never credentials.
+Grants are stored in `~/.gaia/connectors/grants.json` and activations in `~/.gaia/connectors/activations.json` (under `connectors/` in `GAIA_HOME`, or `GAIA_CONFIG_DIR`, when one is set) — both flat files that are **not** secret stores. They contain agent IDs and scope/boolean values, never credentials.
 
 When a grant is requested during OAuth connect, GAIA records only the
 intersection of the agent's requested scopes and the scopes the token endpoint

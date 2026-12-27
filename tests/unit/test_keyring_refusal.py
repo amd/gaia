@@ -128,7 +128,7 @@ def test_polling_the_saved_key_reports_locked_not_no_key(dismissed):
 def test_the_locked_message_says_where_to_try_again(dismissed):
     with pytest.raises(store.KeyringRefused) as e:
         store.peek_connection("google")
-    assert "Try again under Settings → Agent & model" in str(e.value)
+    assert "Try again under Settings → Models → Model provider" in str(e.value)
 
 
 def test_a_read_that_returned_a_key_is_not_reported_locked():
@@ -220,7 +220,8 @@ def test_an_unlock_elsewhere_lets_reads_through_after_expiry(dismissed):
     assert store.peek_secret("provider:fireworks") == "fw_saved_key_123456"
     assert store.keyring_refusal() is None
     assert store.peek_secret("provider:fireworks") == "fw_saved_key_123456"
-    assert dismissed.reads == 3
+    # The refused read and one read after expiry; the vault key is then reused.
+    assert dismissed.reads == 2
 
 
 def test_concurrent_polls_inside_the_window_never_reach_the_store(dismissed):

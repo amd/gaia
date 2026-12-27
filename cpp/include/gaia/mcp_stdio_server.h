@@ -24,6 +24,8 @@ class Agent;
 /// Every call goes through the agent's ToolRegistry, so tool policy, argument
 /// validation and the confirm callback apply exactly as they do in a chat. A
 /// CONFIRM tool is refused unless the agent has a confirm callback that allows it.
+/// A tool's result and the text of an internal error are masked for credentials
+/// before they are written, as they are before the agent's own model reads them.
 ///
 /// An MCP client launches gaiacpp as:
 /// @code

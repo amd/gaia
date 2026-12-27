@@ -354,7 +354,7 @@ def _refuse(error: Exception) -> KeyringRefused:
     message = (
         "The OS credential store is locked: its unlock prompt was closed "
         f"({error}). GAIA won't ask again for {minutes} minutes; to unlock it "
-        "now, choose Try again under Settings → Agent & model, or connect or test a "
+        "now, choose Try again under Settings → Models → Model provider, or connect or test a "
         "connector."
     )
     with _refusal_lock:
@@ -410,16 +410,6 @@ def _kr_raw_delete(username: str) -> None:
             f"Keyring delete_password failed: {e}. See "
             "docs/security/connections.mdx."
         ) from e
-
-
-def _kr_clear_chunks(username: str, *, for_delete: bool = False) -> None:
-    """Best-effort removal of any leftover chunk slots for ``username``."""
-    idx = 0
-    while (
-        _kr_raw_get(_chunk_username(username, idx), for_delete=for_delete) is not None
-    ):
-        _kr_raw_delete(_chunk_username(username, idx))
-        idx += 1
 
 
 def _parse_manifest(raw: str) -> Optional[tuple[int, Optional[str]]]:

@@ -102,6 +102,13 @@ func TestPermissionDecisionsMatchTheSharedFixture(t *testing.T) {
 	}
 }
 
+func TestStdioRefusesTheHTTPOnlyChangesGrant(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	if err := c.RespondToolPermission("c1", PermissionAlwaysChanges); err == nil || stdin.Len() != 0 {
+		t.Fatalf("unexpected stdio grant: %q, err=%v", stdin.String(), err)
+	}
+}
+
 func TestQuerySentinelsMatchTheSharedFixture(t *testing.T) {
 	f := loadStdioWireFixture(t)
 	if clearConversationQuery != f.Stdin.QuerySentinels.ClearConversation.Query {
@@ -133,6 +140,7 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 		},
 		"full_access":  func(c *SubprocessClient) error { return c.SetFullAccess(true) },
 		"accept_edits": func(c *SubprocessClient) error { return c.SetAcceptEdits(true) },
+		"workspace":    func(c *SubprocessClient) error { return c.SetWorkspace(true) },
 		"cancel":       func(c *SubprocessClient) error { return c.Cancel(context.Background()) },
 	}
 

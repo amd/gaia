@@ -197,7 +197,7 @@ function startBackend(gaiaBin, port, exit = process.exit) {
   console.log(`Starting GAIA backend on port ${port}...`);
 
   const child = spawn(
-    gaiaBin,
+    gaiaBin, // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, shell defaults false, installer-resolved binary
     [
       "chat",
       "--ui",

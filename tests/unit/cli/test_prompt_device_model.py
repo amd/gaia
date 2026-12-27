@@ -12,6 +12,7 @@ import pytest
 
 from gaia import cli
 from gaia.agents.registry import NPU_DEFAULT_MODEL_NAME
+from gaia.llm.lemonade_client import LemonadeClient
 
 GGUF_MODEL = "Gemma-4-E4B-it-GGUF"
 
@@ -75,7 +76,7 @@ def _devices(npu_available=True):
 
 def _run_main(argv, monkeypatch, devices):
     monkeypatch.setattr(sys, "argv", ["gaia", *argv])
-    monkeypatch.setattr(cli.LemonadeClient, "get_system_info", lambda self: devices)
+    monkeypatch.setattr(LemonadeClient, "get_system_info", lambda self: devices)
     try:
         cli.main()
     except SystemExit as exc:
@@ -132,7 +133,7 @@ def test_explicit_model_wins_over_device(gaia_home, monkeypatch):
     assert calls["client"]["model"] == GGUF_MODEL
 
 
-SAVED_DEFAULT = "Qwen3.6-35B-A3B-GGUF"
+SAVED_DEFAULT = "Qwen4-35B-A3B-GGUF"
 
 
 @pytest.fixture
@@ -244,7 +245,7 @@ def _probe_raises(monkeypatch, exc):
     def boom(self):
         raise exc
 
-    monkeypatch.setattr(cli.LemonadeClient, "get_system_info", boom)
+    monkeypatch.setattr(LemonadeClient, "get_system_info", boom)
 
 
 def test_unreachable_server_skips_the_device_check(gaia_home, monkeypatch):

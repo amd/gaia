@@ -141,7 +141,6 @@ def test_page_over_the_tag_cap_is_refused_before_parsing(monkeypatch):
 
 
 def _indexing_sdk(tmp_path):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     config = RAGConfig(
         cache_dir=str(tmp_path / "cache"),
         allowed_paths=[str(tmp_path)],

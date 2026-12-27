@@ -122,6 +122,10 @@ def test_the_rc_report_lists_the_linux_suite_first_and_on_its_own():
         ("release_train_dryrun.yml", ()),
         ("test_npu_agent_chat.yml", (NPU_ROWS[0],)),
         ("test_npu_agent_chat.yml", (NPU_ROWS[1],)),
+        ("test_gaia_init_hw.yml", ()),
+        ("test_sd.yml", ()),
+        ("test_linux_strix_halo.yml", ()),
+        ("test_agent_ui_setup_hw.yml", ()),
     ]
 
 
@@ -130,12 +134,23 @@ def test_the_final_requires_windows_npu_and_only_reports_linux():
     required = [c.jobs for c in crc.FINAL_REQUIRED if c.workflow.startswith("test_npu")]
     advisory = [(c.workflow, c.jobs) for c in crc.FINAL_ADVISORY]
     assert required == [(NPU_ROWS[0],)]
-    assert advisory == [("test_npu_agent_chat.yml", (NPU_ROWS[1],))]
+    assert advisory == [
+        ("test_npu_agent_chat.yml", (NPU_ROWS[1],)),
+        ("test_linux_strix_halo.yml", ()),
+        ("test_agent_ui_setup_hw.yml", ()),
+    ]
+
+
+def test_a_final_requires_cold_setup_and_images_on_real_hardware():
+    required = {c.workflow for c in crc.FINAL_REQUIRED}
+    assert {"test_gaia_init_hw.yml", "test_sd.yml"} <= required
+    # A persistent, shared lab box: reported, never holding the release.
+    assert "test_linux_strix_halo.yml" not in required
 
 
 def test_a_push_run_that_skipped_the_linux_npu_row_does_not_pass_as_it():
     # A main push starts only the Windows row; the Linux row is skipped.
-    (linux,) = crc.FINAL_ADVISORY
+    (linux,) = [c for c in crc.FINAL_ADVISORY if c.workflow.startswith("test_npu")]
     jobs = {1: [job(NPU_ROWS[0]), job(NPU_ROWS[1], "skipped")]}
     v = crc.judge(linux, [run("success")], "amd/gaia", "v1.0.0", _jobs_for(jobs))
     assert v.state == "failed"
@@ -166,33 +181,32 @@ def test_an_advisory_check_is_never_also_required():
 def test_every_test_unit_job_is_reported_on_an_rc():
     # A new job must show up in the RC summary, not be silently dropped.
     # "Select unit tests" only feeds the Linux job: if it fails, that job is
-    # skipped, and the report says so. The result gate and the nightly alert
-    # run no tests of their own.
+    # skipped, and the report says so. The result gate, the nightly alert and
+    # the coverage-baseline raise run no tests of their own.
     rows = [c.jobs for c in crc.RC_REPORTED if c.workflow == "test_unit.yml"]
     named = [n for jobs in rows for n in jobs]
     assert set(_job_names("test_unit.yml")) - set(named) == {
         "Select unit tests",
         "Unit Tests Result",
         "Report the nightly result",
+        "Raise the Python coverage baseline",
     }
     assert len(named) == len(set(named)), "a job is reported twice"
 
 
-def test_in_run_critical_jobs_gate_approve_publish():
-    approve = _workflow("publish.yml")["jobs"]["approve-publish"]
+def test_in_run_critical_jobs_gate_approve_publish_rc():
+    approve = _workflow("publish.yml")["jobs"]["approve-publish-rc"]
+    assert set(approve["needs"]) == {"validate", *crc.RC_IN_RUN_CRITICAL}
     for jid in crc.RC_IN_RUN_CRITICAL:
-        assert jid in approve["needs"], jid
         assert f"needs.{jid}.result == 'success'" in approve["if"], jid
 
 
 def test_the_ci_gate_never_holds_an_rc_in_the_workflow_either():
     # Even if the script itself errors (an API outage), an RC still publishes.
     assert "ci-green" not in crc.RC_IN_RUN_CRITICAL
-    approve = _workflow("publish.yml")["jobs"]["approve-publish"]
-    assert (
-        "(needs.validate.outputs.is_rc == 'true' || "
-        "needs.ci-green.result == 'success')"
-    ) in approve["if"]
+    approve = _workflow("publish.yml")["jobs"]["approve-publish-rc"]
+    assert "ci-green" not in approve["needs"]
+    assert "ci-green" not in approve["if"]
 
 
 def test_the_dry_run_holds_a_final_and_is_never_started_for_it():

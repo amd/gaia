@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,5 +164,52 @@ func TestStartOrAttachSaysWhatToRunWhenTheRestartLeavesItOutOfDate(t *testing.T)
 	var se *StartError
 	if !asError(err, &se) || !strings.Contains(se.Reason, "gaia daemon restart") {
 		t.Fatalf("expected a StartError naming `gaia daemon restart`, got %v", err)
+	}
+}
+
+func TestStartOrAttachShowsADeferredRestartNoticeOncePerWindow(t *testing.T) {
+	f := newFakeDaemon(t)
+	path := versionFile(t, "0.25.2")
+	f.writeInstance(func(i *Instance) { i.GaiaVersion, i.VersionFile = "0.25.1", path })
+
+	notice := "GAIA's background service is out of date (it runs GAIA 0.25.1, and 0.25.2 is installed). " +
+		"It keeps running because 1 Agent UI chat(s) are still answering, and restarts on the next GAIA " +
+		"command once that work is done. Run `gaia daemon restart` to restart it now."
+	var notices []string
+	c := testClient(t, func(o *Options) {
+		o.Noticef = func(format string, args ...any) {
+			notices = append(notices, fmt.Sprintf(format, args...))
+		}
+		o.StartCommand = func(ctx context.Context) (*exec.Cmd, error) {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperProcess$")
+			cmd.Env = append(os.Environ(),
+				"GAIA_TUI_TEST_LAUNCHER=1",
+				"GAIA_TUI_TEST_OUTPUT="+notice,
+				EnvHome+"="+f.dir,
+			)
+			return cmd, nil
+		}
+	})
+	for i := 0; i < 3; i++ {
+		if _, err := c.StartOrAttach(context.Background()); err != nil {
+			t.Fatalf("StartOrAttach #%d: %v", i, err)
+		}
+	}
+	if len(notices) != 1 || notices[0] != notice {
+		t.Fatalf("notices = %q, want the deferred-restart line once", notices)
+	}
+
+	inst, err := c.Attach(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferredMu.Lock()
+	deferredAt[deferredKey(inst)] = time.Now().Add(-2 * deferredRecheck)
+	deferredMu.Unlock()
+	if _, err := c.StartOrAttach(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 2 {
+		t.Errorf("notices = %q, want it shown again after the recheck interval", notices)
 	}
 }

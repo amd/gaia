@@ -20,7 +20,7 @@ import pytest
 
 from gaia.agents.base import agent as agent_module
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.agents.base.verification import VERIFICATION_NOTE_OPENER
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
@@ -59,14 +59,6 @@ class _DummyAgent(Agent):
         return AgentConsole()
 
 
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
 _NOTE = f"{VERIFICATION_NOTE_OPENER} — sentinel."
 
 
@@ -86,7 +78,7 @@ def _make_agent(streaming: bool, model_id=DEFAULT_MODEL_NAME) -> _DummyAgent:
 
 
 @pytest.fixture(params=[False, True], ids=["non-streaming", "streaming"])
-def agent(request, clean_registry):  # pylint: disable=unused-argument
+def agent(request):
     return _make_agent(request.param)
 
 
@@ -189,7 +181,6 @@ def test_repeated_success_answers_from_the_work_done(agent):
     assert len(_scope_lines(result["result"])) == 1
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_json_protocol_model_answers_after_repeats_too():
     """The legacy embedded-JSON path must behave like the native one."""
     agent = _make_agent(streaming=False, model_id=None)
@@ -291,7 +282,6 @@ def test_the_closing_answer_is_printed_not_just_returned(agent):
     assert len(_scope_lines(printed)) == 1
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_the_legacy_path_prints_its_closing_answer_too():
     agent = _make_agent(streaming=False, model_id=None)
     _stub_chat(agent, *([_json_call()] * _CALLS), _answer(_ANSWER))
@@ -379,7 +369,6 @@ def test_failed_repeats_keep_the_research_and_add_the_failure(
     assert result["steps_taken"] == _CALLS + 1
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_failed_repeats_on_the_legacy_path_keep_the_research():
     """The results must come from ``previous_outputs``, not ``step_results``.
 
@@ -515,7 +504,6 @@ def test_the_closing_answer_leaves_the_reasoning_out(agent, reply, retried):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_stop_during_the_closing_reply_cancels_the_turn():
     agent = _make_agent(streaming=True)
     console = MagicMock()
@@ -579,7 +567,6 @@ def test_the_loop_break_answer_is_finalized_exactly_once(agent, tool_result):
     assert result["result"].count("[finalized]") == 1
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_stop_during_the_closing_retry_reports_the_cancel():
     """A Stop pressed between the two closing tries is not a tool-call failure."""
     agent = _make_agent(streaming=False)
@@ -599,7 +586,6 @@ def test_stop_during_the_closing_retry_reports_the_cancel():
     assert tries == [True, False]
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_a_failed_closing_retry_reports_the_first_reason():
     agent = _make_agent(streaming=False)
     first = agent_module._NotAnAnswer("the model asked to run x instead of answering")

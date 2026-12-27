@@ -18,7 +18,7 @@ import pytest
 
 from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 
-MODEL = "Qwen3.6-35B-A3B-GGUF"
+MODEL = "Qwen4-35B-A3B-GGUF"
 NOT_LOADED = (
     "OpenAI APIError from the model server at localhost:13305: "
     f"No model loaded: {MODEL}"

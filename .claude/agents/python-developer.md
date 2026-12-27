@@ -107,7 +107,7 @@ The docstring is the LLM-visible contract.
 ```python
 from gaia.chat.sdk import AgentSDK, AgentConfig
 
-chat = AgentSDK(AgentConfig())     # omit `model=` — inherits DEFAULT_MODEL_NAME (Gemma-4-E4B-it-GGUF)
+chat = AgentSDK(AgentConfig())     # omit `model=` — the saved local default_model, else Gemma-4-E4B-it-GGUF
 response = chat.send("hi")
 ```
 

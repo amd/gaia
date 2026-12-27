@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Trash2, Undo2 } from 'lucide-react';
 import { useT, dateLocale, type Translate } from '../../i18n/useT';
 import { isMessageKey, type MessageKey } from '../../i18n/registry';
 import { ApiError } from '../../services/api';
@@ -14,8 +14,9 @@ import {
     type AutomationList,
 } from '../../services/automationsApi';
 import { useChatStore } from '../../stores/chatStore';
-import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { automationRepeatPhrase } from '../../utils/automationSchedule';
+import { REMOVE_UNDO_MS } from '../../utils/undo';
+import '../ScheduleManager.css';
 
 function errorText(err: unknown): string {
     if (err instanceof ApiError) return err.detail || err.message;
@@ -33,7 +34,7 @@ export function everyPhrase(seconds: number, t: Translate): string | null {
     return t.compose((say) => say('schedules.desc.every', { span: say(key as MessageKey, { n }) }));
 }
 
-function formatWhen(epochSeconds: number, t: Translate): string {
+export function formatWhen(epochSeconds: number, t: Translate): string {
     return new Intl.DateTimeFormat(dateLocale(t), {
         weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
     }).format(new Date(epochSeconds * 1000));
@@ -53,7 +54,7 @@ export function daysPhrase(days: string, t: Translate): string {
     });
 }
 
-function kindLabel(item: Automation, t: Translate): string {
+export function kindLabel(item: Automation, t: Translate): string {
     if (item.heartbeat) return t('settings.automations.kind.heartbeat');
     return t(`settings.automations.kind.${item.kind}` as MessageKey);
 }
@@ -65,7 +66,8 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
     onRemove: () => void;
 }) {
     const t = useT();
-    const when = <bdi>{formatWhen(item.next_at, t)}</bdi>;
+    // 0 is a time GAIA couldn't read, not 1 January 1970.
+    const when = item.next_at > 0 ? <bdi>{formatWhen(item.next_at, t)}</bdi> : null;
     const withDays = item.every_seconds > 0 && item.days ? automationRepeatPhrase(item, t) : null;
     const repeat = withDays ?? (item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null);
     const detail = item.say || item.prompt;
@@ -80,10 +82,10 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
                 {item.every_seconds > 0 ? (
                     <>
                         {repeat && <span>{repeat}</span>}
-                        {!item.paused && <span>{t('settings.automations.next')} {when}</span>}
+                        {!item.paused && when && <span>{t('settings.automations.next')} {when}</span>}
                     </>
                 ) : (
-                    <span>{t('settings.automations.once')} {when}</span>
+                    when && <span>{t('settings.automations.once')} {when}</span>
                 )}
                 {item.quiet && <span>{t('settings.automations.quiet')} <bdi dir="ltr">{item.quiet}</bdi></span>}
                 {item.days && !withDays && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}
@@ -112,7 +114,7 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
     );
 }
 
-/** Settings > Automations: see, pause, resume and remove what GAIA runs on its own. */
+/** Settings > Abilities > Automations: see, pause, resume and remove what GAIA runs on its own. */
 export function AutomationsSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
@@ -120,7 +122,12 @@ export function AutomationsSettings() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-    const [confirm, setConfirm] = useState<Automation | null>(null);
+    // A deleted automation stays on the server until its Undo runs out, as in the Scheduled panel:
+    // the card leaves the list at once, and only the timer (or closing) sends the delete.
+    type PendingDelete = { id: string; name: string };
+    const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+    const pendingDeleteRef = useRef<PendingDelete | null>(null);
+    const deleteTimer = useRef<number | null>(null);
     const latest = useRef(0);
 
     const load = useCallback(() => {
@@ -133,7 +140,7 @@ export function AutomationsSettings() {
 
     useEffect(load, [load]);
 
-    const act = async (id: string, call: () => Promise<unknown>) => {
+    const act = useCallback(async (id: string, call: () => Promise<unknown>) => {
         setBusy((ids) => new Set(ids).add(id));
         setActionError(null);
         try {
@@ -144,17 +151,52 @@ export function AutomationsSettings() {
             setBusy((ids) => { const next = new Set(ids); next.delete(id); return next; });
             load();
         }
-    };
+    }, [load]);
 
-    const remove = (item: Automation) => {
-        setConfirm(null);
-        void act(item.id, () => removeAutomation(item.id));
-    };
+    const commitPendingDelete = useCallback(() => {
+        if (deleteTimer.current !== null) clearTimeout(deleteTimer.current);
+        deleteTimer.current = null;
+        const pending = pendingDeleteRef.current;
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+        if (!pending) return;
+        void act(pending.id, () => removeAutomation(pending.id));
+    }, [act]);
+    const flushOnClose = useRef(commitPendingDelete);
+    flushOnClose.current = commitPendingDelete;
+    // Unmount may not run on a reload or quit, so pagehide commits too.
+    useEffect(() => {
+        const flush = () => flushOnClose.current();
+        window.addEventListener('pagehide', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, []);
+    const askDelete = useCallback((item: Automation) => {
+        commitPendingDelete();
+        const pending: PendingDelete = { id: item.id, name: item.name };
+        pendingDeleteRef.current = pending;
+        setPendingDelete(pending);
+        deleteTimer.current = window.setTimeout(commitPendingDelete, REMOVE_UNDO_MS);
+    }, [commitPendingDelete]);
+    const undoDelete = useCallback(() => {
+        if (deleteTimer.current !== null) clearTimeout(deleteTimer.current);
+        deleteTimer.current = null;
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+    }, []);
+    const shownAutomations = list ? list.automations.filter((a) => pendingDelete?.id !== a.id) : [];
 
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.automations')}</h2>
-            <p className="settings-pane-lede">{t('settings.automations.lede')}</p>
+            <p className="settings-pane-lede">
+                {t('settings.automations.lede')}{' '}
+                <button type="button" className="link-btn" onClick={() => openSettings('messaging')}>
+                    {t('settings.automations.openMessaging')}
+                </button>
+            </p>
             {loadError && (
                 <>
                     <p className="settings-error" role="alert">{t('settings.automations.loadFailed', { error: loadError })}</p>
@@ -164,45 +206,31 @@ export function AutomationsSettings() {
             {!list && !loadError && (
                 <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>
             )}
-            {list && list.delivers === null && list.automations.length > 0 && (
-                <p className="settings-hint automation-unchecked">{t('settings.automations.deliveryUnknown')}</p>
-            )}
-            {list && list.delivers === false && list.automations.length > 0 && (
-                <div className="settings-warning">
-                    <p>{t('settings.automations.noDelivery')}</p>
-                    <button type="button" className="btn-secondary automation-messaging" onClick={() => openSettings('messaging')}>
-                        {t('settings.automations.openMessaging')}
+            {actionError && <p className="settings-error" role="alert">{actionError}</p>}
+            {pendingDelete && (
+                <div className="schedule-removed-notice" role="status">
+                    <Trash2 size={14} />
+                    <span>{t.compose((say) => say('schedules.deleted', { name: pendingDelete.name }))}</span>
+                    <button type="button" className="schedule-undo" onClick={undoDelete} autoFocus>
+                        <Undo2 size={12} /> {t('docs.undo')}
                     </button>
                 </div>
             )}
-            {actionError && <p className="settings-error" role="alert">{actionError}</p>}
-            {list && list.automations.length === 0 && (
+            {list && shownAutomations.length === 0 && !pendingDelete && (
                 <p className="settings-hint automation-empty">{t('settings.automations.empty')}</p>
             )}
-            {list && list.automations.length > 0 && (
+            {list && shownAutomations.length > 0 && (
                 <ul className="automation-list">
-                    {list.automations.map((item) => (
+                    {shownAutomations.map((item) => (
                         <AutomationCard
                             key={item.id}
                             item={item}
                             busy={busy.has(item.id)}
                             onToggle={() => void act(item.id, () => setAutomationPaused(item.id, !item.paused))}
-                            onRemove={() => setConfirm(item)}
+                            onRemove={() => askDelete(item)}
                         />
                     ))}
                 </ul>
-            )}
-            {confirm && (
-                <ConfirmSheet
-                    title={t('settings.automations.removeTitle', { name: confirm.name })}
-                    confirmLabel={t('settings.automations.remove')}
-                    cancelLabel={t('settings.automations.cancel')}
-                    danger
-                    onConfirm={() => remove(confirm)}
-                    onCancel={() => setConfirm(null)}
-                >
-                    <p>{t('settings.automations.removeBody')}</p>
-                </ConfirmSheet>
             )}
         </div>
     );

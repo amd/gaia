@@ -98,6 +98,17 @@ class TestRevokeConnection:
 
 class TestGrants:
     def test_put_grant_then_get_grants(self, ui_api_client):
+        from gaia.connectors.providers import get as get_provider
+        from gaia.connectors.store import save_connection
+
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+            # The server's startup sweep clears a connection made under another client.
+            client_id_hash=get_provider("google").client_id_hash,
+        )
         resp = ui_api_client.put(
             "/api/connectors/google/grants/builtin:chat",
             json={"scopes": ["https://www.googleapis.com/auth/gmail.readonly"]},

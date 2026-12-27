@@ -3,8 +3,8 @@
 """Create and publish a GitHub release with bounded API-rate-limit retries.
 
 The release workflow builds all assets before this script runs.  A draft release
-is created first, assets are uploaded one at a time, and only then is the draft
-published.  That makes a retry safe when GitHub accepts the release creation or
+is created first, the missing assets are uploaded in one ``gh release upload``
+call (gh sends them several at a time), and only then is the draft published.  That makes a retry safe when GitHub accepts the release creation or
 some uploads before returning an installation rate-limit error.
 """
 
@@ -198,10 +198,19 @@ def _create_draft(
     return _run(args)
 
 
-def _upload_asset(repo: str, tag: str, asset: str) -> str:
+# One call carries a whole release, a few GB: allow 1 MB/s on top of the floor.
+_UPLOAD_BYTES_PER_SECOND = 1024 * 1024
+
+
+def _upload_assets(repo: str, tag: str, assets: Sequence[str]) -> str:
     # --clobber replaces a partial (state: starter) asset from an interrupted
     # upload, while remaining idempotent for a completed asset after re-check.
-    return _run(["release", "upload", tag, asset, "--repo", repo, "--clobber"])
+    size = sum(Path(asset).stat().st_size for asset in assets)
+    timeout = _GH_CALL_TIMEOUT_SECONDS + size // _UPLOAD_BYTES_PER_SECOND
+    return _run(
+        ["release", "upload", tag, *assets, "--repo", repo, "--clobber"],
+        timeout=timeout,
+    )
 
 
 def _publish(repo: str, tag: str, notes_file: str, prerelease: bool) -> str:
@@ -270,7 +279,9 @@ def publish_release(
                     break
                 raise
 
-    uploaded: set[str] = set()
+    # Each pass uploads whatever the release still lacks, then reads it again:
+    # after a rate limit or an interrupted call, only the missing files go.
+    attempt = 0
     while True:
         state = _retry("release lookup", lambda: _release_json(repo, tag), deadline)
         uploaded = {
@@ -281,46 +292,32 @@ def publish_release(
         missing = [asset for asset in assets if Path(asset).name not in uploaded]
         if not missing:
             break
-        for asset in missing:
-            while Path(asset).name not in uploaded:
-                if time.monotonic() >= deadline:
-                    raise ReleaseError(
-                        f"asset upload exceeded retry deadline: {Path(asset).name} "
-                        "did not reach the uploaded state"
-                    )
-                try:
-                    _upload_asset(repo, tag, asset)
-                except RateLimited as exc:
-                    delay = _retry_delay(0, deadline)
-                    if delay <= 0:
-                        raise ReleaseError(
-                            f"asset upload exceeded retry deadline: {exc}"
-                        ) from exc
-                    print(
-                        f"::warning::asset upload rate-limited; retrying in {delay}s",
-                        file=sys.stderr,
-                    )
-                    time.sleep(delay)
-                    state = _retry(
-                        "release lookup", lambda: _release_json(repo, tag), deadline
-                    )
-                    uploaded = {
-                        item["name"]
-                        for item in state.get("assets", [])
-                        if item.get("state") == "uploaded"
-                    }
-                    continue
-                except ReleaseError as exc:
-                    if "already exists" not in str(exc).lower():
-                        raise
-                state = _retry(
-                    "release lookup", lambda: _release_json(repo, tag), deadline
-                )
-                uploaded = {
-                    item["name"]
-                    for item in state.get("assets", [])
-                    if item.get("state") == "uploaded"
-                }
+        if time.monotonic() >= deadline:
+            names = ", ".join(Path(asset).name for asset in missing)
+            raise ReleaseError(
+                f"asset upload exceeded retry deadline: {names} did not reach "
+                "the uploaded state"
+            )
+        try:
+            _upload_assets(repo, tag, missing)
+        except RateLimited as exc:
+            delay = _retry_delay(attempt, deadline)
+            if delay <= 0:
+                raise ReleaseError(
+                    f"asset upload exceeded retry deadline: {exc}"
+                ) from exc
+            print(
+                f"::warning::asset upload rate-limited; retrying in {delay}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            attempt += 1
+        except ReleaseError as exc:
+            text = str(exc).lower()
+            # A call that ran out of time may have landed some files: re-read
+            # the release and send the rest, within the same deadline.
+            if "already exists" not in text and "timed out after" not in text:
+                raise
 
     _retry(
         "release publication",

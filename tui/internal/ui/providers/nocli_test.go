@@ -93,3 +93,20 @@ func TestAKeyOnANoCLIInstallConnectsForTheSession(t *testing.T) {
 		t.Errorf("want a session-only note with no `gaia` remedy:\n%s", view)
 	}
 }
+
+// The re-read after an action must not swap that action's note for the
+// no-CLI key note, which the user saw when the picker opened.
+func TestARereadKeepsTheNoteOnWhatJustHappened(t *testing.T) {
+	noCLI := fmt.Errorf("could not reach the GAIA daemon: %w", &daemon.StartError{Reason: "no gaia", NoCLI: true})
+	m := New("", 110, 40)
+	next, _ := m.Update(loadedMsg{restoreErr: noCLI, started: time.Now()})
+	m = next.(Model)
+	if !strings.Contains(m.note, "background service") {
+		t.Fatalf("first read note = %q", m.note)
+	}
+	m.note = "Removed DriveTest 0.6B and its download."
+	next, _ = m.Update(loadedMsg{restoreErr: noCLI, started: time.Now()})
+	if got := next.(Model).note; got != "Removed DriveTest 0.6B and its download." {
+		t.Errorf("the re-read replaced the note with %q", got)
+	}
+}

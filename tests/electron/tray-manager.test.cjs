@@ -42,6 +42,7 @@ function activity(overrides = {}) {
     running: [],
     needsYou: [],
     recent: [],
+    setupRunning: false,
     ...overrides,
   };
 }
@@ -676,6 +677,16 @@ describe("live state on the tray", () => {
     expect(menuLabels(mgr)[0]).toBe("Gemma-4-E4B-it on GPU · idle");
   });
 
+  test("setup starting and ending rebuilds the menu, even with a chat waiting", () => {
+    const { mgr } = liveTray("linux");
+    const waiting = { needsYou: [{ id: "a", title: "A", reason: "approval" }] };
+    mgr.setActivity(activity(waiting));
+    mgr.setActivity(activity({ ...waiting, setupRunning: true }));
+    expect(menuLabels(mgr)).toContain("New chat — finish setup first");
+    mgr.setActivity(activity(waiting));
+    expect(menuLabels(mgr)).toContain("New chat");
+  });
+
   test("tray:set-activity rejects a malformed snapshot and keeps the last good one", async () => {
     const { mgr } = liveTray();
     mgr.setActivity(activity({ running: [{ id: "a", title: "A" }] }));
@@ -745,6 +756,15 @@ describe("live state on the tray", () => {
     win._isDestroyed = true;
     mgr.tray._contextMenu._template.find((i) => i.label === "Show GAIA").click();
     expect(mgr._reopenWindow).toHaveBeenCalledTimes(1);
+  });
+
+  test("it knows whether an answer is being written", () => {
+    const { mgr } = liveTray();
+    expect(mgr.answerRunning).toBe(false);
+    mgr.setActivity(activity({ running: [{ id: "a", title: "A" }] }));
+    expect(mgr.answerRunning).toBe(true);
+    mgr.setActivity(activity());
+    expect(mgr.answerRunning).toBe(false);
   });
 
   test("a closed window's last report no longer shows", () => {
@@ -1211,6 +1231,38 @@ describe("start at login", () => {
       expect(runValues.get("GAIA")).toBe(true);
       expect(mgr.startOnLogin).toBe(false);
     });
+  });
+
+  test("Linux: an entry naming an executable an update renamed is pointed at this one", () => {
+    setPlatform("linux");
+    electronMock.app.isPackaged = true;
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    const prevAppImage = process.env.APPIMAGE;
+    process.env.XDG_CONFIG_HOME = "/home/u/.config";
+    delete process.env.APPIMAGE;
+    const prevGetPath = electronMock.app.getPath;
+    electronMock.app.getPath = jest.fn((name) => (name === "exe" ? "/opt/GAIA/.gaia-ui-bin" : prevGetPath(name)));
+    const stale = '[Desktop Entry]\nType=Application\nExec="/opt/GAIA/.gaia-desktop-bin"\n';
+    fs.readFileSync.mockImplementation((file) => (String(file).endsWith(".desktop") ? stale : "{}"));
+    try {
+      const mgr = newTray(createMockWindow());
+      mgr.syncLoginItem();
+      const entry = fs.writeFileSync.mock.calls.find((c) => String(c[0]).endsWith(".desktop"));
+      expect(entry[1]).toContain('Exec="/opt/GAIA/.gaia-ui-bin"');
+      expect(mgr.startOnLogin).toBe(true);
+
+      fs.writeFileSync.mockClear();
+      fs.readFileSync.mockImplementation((file) => (String(file).endsWith(".desktop") ? entry[1] : "{}"));
+      mgr.syncLoginItem();
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    } finally {
+      delete electronMock.app.isPackaged;
+      electronMock.app.getPath = prevGetPath;
+      fs.readFileSync.mockImplementation(() => "{}");
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+      if (prevAppImage !== undefined) process.env.APPIMAGE = prevAppImage;
+    }
   });
 
   test("Linux writes an XDG autostart entry, and removes it again", async () => {

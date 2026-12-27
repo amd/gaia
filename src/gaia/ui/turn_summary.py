@@ -23,6 +23,7 @@ from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
 from gaia.logger import get_logger
 from gaia.upload_names import display_file_name
+from gaia.utils.markdown_text import strip_markdown_links
 
 logger = get_logger(__name__)
 
@@ -195,12 +196,14 @@ class TurnLedger:
         if not self._calls or self._calls[-1]["done"]:
             return
         call = self._calls[-1]
-        call.update(done=True, success=success, data=_payload(data))
+        call["success"] = success
+        call["data"] = _payload(data)
+        call["done"] = True
 
     # ── Aggregation ─────────────────────────────────────────────────────
 
     def _finished(self) -> Iterable[Dict[str, Any]]:
-        return (c for c in self._calls if c["done"])
+        return (c for c in list(self._calls) if c.get("done"))
 
     def _pages(self) -> List[Dict[str, Any]]:
         read: Dict[str, Dict[str, Any]] = {}
@@ -302,13 +305,30 @@ class TurnLedger:
                 sites.append(host)
         return sites
 
+    def written_files(self) -> List[str]:
+        """Unique absolute paths written by finished tool calls so far in this turn."""
+        return list(dict.fromkeys(self._written()))
+
     def _written(self) -> List[str]:
         paths: List[str] = []
         for call in self._finished():
-            if call["tool"] not in WRITE_TOOLS or not call["success"]:
+            if not call["success"]:
+                continue
+            data = call["data"]
+            if call["tool"] == "generate_3d_model":
+                # Only the saved GLB belongs in Outputs, never the input image.
+                if isinstance(data, dict) and data.get("status") == "success":
+                    model = data.get("model_path")
+                    if (
+                        isinstance(model, str)
+                        and os.path.isabs(model)
+                        and model.lower().endswith(".glb")
+                    ):
+                        paths.append(model)
+                continue
+            if call["tool"] not in WRITE_TOOLS:
                 continue
             path = call["args"].get("file_path")
-            data = call["data"]
             if isinstance(data, dict):
                 resolved = data.get("file_path") or data.get("path")
                 if isinstance(resolved, str):
@@ -324,7 +344,8 @@ class TurnLedger:
         path = data.get("file_path")
         if isinstance(path, str) and os.path.isabs(path):
             chunks = data.get("num_chunks")
-            found[path] = chunks if isinstance(chunks, int) else 0
+            # An "already indexed" retry can omit the count reported on completion.
+            found[path] = chunks if isinstance(chunks, int) else found.get(path, 0)
         TurnLedger._collect_indexed_items(data.get("indexed"), found)
 
     @staticmethod
@@ -387,26 +408,39 @@ class TurnLedger:
             failed[path] = str(reason or "").removeprefix("error: ").strip()
         return list(failed.items())
 
-    def _produced(self) -> List[Dict[str, Any]]:
+    def _produced(self, attached_documents: Iterable[str]) -> List[Dict[str, Any]]:
         """Things the turn made besides files: images, indexed documents,
         memories and schedules, for the session panel's Outputs (#5277)."""
         out: List[Dict[str, Any]] = []
+        # Use the inputs at turn start. The library also attaches new indexes at the end.
+        seen_documents = {Path(os.path.realpath(p)) for p in attached_documents}
+        documents_left = _MAX_FILES
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
             status = data.get("status") if isinstance(data, dict) else None
             if not call["success"] or status in ("error", "skipped"):
                 continue
-            if tool == "generate_image" and isinstance(data, dict):
-                path = data.get("image_path")
-                if isinstance(path, str):
-                    out.append(
-                        {
-                            "kind": "image",
-                            "name": Path(path).name,
-                            "path": path,
-                            "detail": args.get("prompt"),
-                        }
-                    )
+            if tool in ("generate_image", "edit_image", "upscale_image") and isinstance(
+                data, dict
+            ):
+                # The preview names the first result. Outputs lists the entire
+                # batch exactly once, without exposing the user's source file.
+                paths = data.get("image_paths")
+                images = [data.get("image_path")]
+                if isinstance(paths, list):
+                    images.extend(paths)
+                for path in dict.fromkeys(
+                    p for p in images if isinstance(p, str) and p
+                ):
+                    if path != data.get("source_image"):
+                        out.append(
+                            {
+                                "kind": "image",
+                                "name": Path(path).name,
+                                "path": path,
+                                "detail": args.get("prompt"),
+                            }
+                        )
             elif tool in _AUDIO_TOOLS and isinstance(data, dict):
                 kept = data.get("audio_path")
                 saved = data.get("saved_to")
@@ -438,13 +472,23 @@ class TurnLedger:
                     if path != kept and isinstance(kept, str):
                         item["copy_of"] = kept
                     out.append(item)
-            elif tool in _INDEX_TOOLS:
-                path = args.get(_INDEX_TOOLS[tool])
-                if isinstance(path, str) and path:
+            elif tool in _INDEX_TOOLS and status != "in_progress":
+                indexed: Dict[str, int] = {}
+                if tool == "index_document":
+                    self._collect_indexed_result(data, indexed)
+                # The native tool accepts a folder and reports each file it indexed.
+                for path in indexed or (args.get(_INDEX_TOOLS[tool]),):
+                    if not documents_left:
+                        break
+                    if not isinstance(path, str) or not path:
+                        continue
                     path = os.path.expanduser(path)
-                    out.append(
-                        {"kind": "document", "name": Path(path).name, "path": path}
-                    )
+                    key = Path(os.path.realpath(path))
+                    if key in seen_documents:
+                        continue
+                    seen_documents.add(key)
+                    documents_left -= 1
+                    out.append({"kind": "document", "name": key.name, "path": path})
             elif tool == "remember" and isinstance(args.get("fact"), str):
                 out.append(
                     {
@@ -482,7 +526,17 @@ class TurnLedger:
                             "detail": command[:200],
                         }
                     )
-        return out[:_MAX_FILES]
+        # A folder can fill the document allowance in one call. Preserve the
+        # order of the other results and give them their own allowance.
+        other_left = _MAX_FILES
+        kept = []
+        for item in out:
+            if item["kind"] != "document":
+                if not other_left:
+                    continue
+                other_left -= 1
+            kept.append(item)
+        return kept
 
     def live_data(self) -> Dict[str, int]:
         calls = [
@@ -498,6 +552,7 @@ class TurnLedger:
         *,
         location: Optional[InferenceLocation],
         written_files: Iterable[str] = (),
+        attached_documents: Iterable[str] = (),
         display_names: Optional[Mapping[str, str]] = None,
         usage: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -508,6 +563,7 @@ class TurnLedger:
         this PC. ``written_files`` are paths the agent's own completion
         evidence saw written (scripts included); ``display_names`` maps an
         upload copy's file name to the name the user attached it under.
+        ``attached_documents`` are the files the chat had before this turn.
         """
         documents = self._documents(display_names or {})
         files: List[Dict[str, Any]] = []
@@ -530,7 +586,7 @@ class TurnLedger:
             "documents": documents,
             "files": files[:_MAX_FILES],
             "sites": self._sites(),
-            "outputs": self._produced(),
+            "outputs": self._produced(attached_documents),
             "live_data": self.live_data(),
             "cost": _cost(location, usage or {}),
         }
@@ -581,13 +637,16 @@ def upload_display_names(message: str) -> Dict[str, str]:
 
     root = os.path.normcase(str(uploads_dir().resolve())) + os.sep
     names: Dict[str, str] = {}
-    for match in re.finditer(
-        r"\[(?P<label>[^\]\n]+)\]\((?P<target>[^)\s]+)\)", message
-    ):
-        target = match.group("target")
+
+    def remember(label: str, target: str) -> None:
+        # The old pattern required a non-empty, single-line label.
+        if not label or "\n" in label:
+            return
         base = re.split(r"[\\/]", target)[-1]
         # A Windows link may use either slash and any letter case.
         local = os.path.normcase(os.path.normpath(target)).startswith(root)
         if local or target.startswith("/api/files/uploads/"):
-            names[base] = match.group("label").strip()
+            names[base] = label.strip()
+
+    strip_markdown_links(message, target_allows_whitespace=False, on_link=remember)
     return names

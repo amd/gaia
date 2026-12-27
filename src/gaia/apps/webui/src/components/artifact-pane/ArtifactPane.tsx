@@ -18,6 +18,7 @@ import { useChatStore } from '../../stores/chatStore';
 import * as documents from '../../services/artifactApi';
 import * as api from '../../services/api';
 import { ApiError } from '../../services/api';
+import { useSidewaysWheel } from '../../hooks/useSidewaysWheel';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
@@ -31,6 +32,7 @@ import { visibleName } from '../CalendarApproval';
 import { useT, type Translate } from '../../i18n/useT';
 import type { MessageKey, Param } from '../../i18n/registry';
 import type { DocumentContent } from '../../types/artifact';
+import { StatusEyes } from '../StatusEyes';
 import './ArtifactPane.css';
 
 /** How long after the last keystroke an edit is saved. */
@@ -71,7 +73,12 @@ type Loaded =
 type Saving = 'idle' | 'saving' | 'saved' | 'failed';
 
 /** One document: what is on disk, what the user has typed over it, and how the two stand. */
-function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAreaElement | null>) {
+function useDocument(
+    chat: string,
+    path: string,
+    editorRef: RefObject<HTMLTextAreaElement | null>,
+    writing: boolean,
+) {
     const refresh = useArtifactStore((s) => s.refresh);
     const flush = useArtifactStore((s) => s.flush);
     const [loaded, setLoadedState] = useState<Loaded>({ state: 'loading' });
@@ -99,6 +106,8 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
     /** The newest version the watcher reported while a save was in flight. */
     const seenWhileSaving = useRef<string | null>(null);
     const mounted = useRef(true);
+    const writingRef = useRef(writing);
+    writingRef.current = writing;
 
     /** Read the file again. Unsaved text survives unless *discard* says the user gave it up. */
     const load = useCallback((discard = false) => {
@@ -144,6 +153,8 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
     // Open: the file, plus anything typed here earlier that never reached the disk.
     useEffect(() => {
         mounted.current = true;
+        // A live draft is not on disk yet; reading now only 404s until the tool finishes.
+        if (writingRef.current) return;
         let current = true;
         const kept = takeUnsavedDocument(chat, path);
         documents.readDocument(chat, path)
@@ -167,11 +178,11 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
 
     // A tool wrote files, or a turn ended: what is on disk may be newer than what is shown.
     useEffect(() => {
-        if (refresh === 0) return;
+        if (refresh === 0 || writing) return;
         // A read that failed, such as one made before the file existed, starts over without its error.
         if (loadedRef.current.state === 'failed') setLoaded({ state: 'loading' });
         return load();
-    }, [refresh, load]);
+    }, [refresh, writing, load]);
 
     const save = useCallback((baseVersion?: string) => {
         const text = draftRef.current;
@@ -293,8 +304,10 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
 type View = 'preview' | 'edit';
 
 function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
-    if (writing) return { key: 'docPane.status.writing', tone: 'live' };
+    // An append's draft is only the new part, so say it is being added, not that the file is being rewritten.
+    if (writing) return { key: live?.append ? 'docPane.status.appending' : 'docPane.status.writing', tone: 'live' };
     if (live?.status === 'stopped' && doc.loaded.state !== 'ready') return { key: 'docPane.status.stopped', tone: 'warn' };
+    if (live?.status === 'declined' && doc.loaded.state !== 'ready') return { key: 'docPane.status.declined', tone: 'quiet' };
     if (doc.loaded.state === 'deleted') return { key: 'docPane.status.deleted', tone: 'warn' };
     if (doc.conflict) return { key: 'docPane.status.changedOnDisk', tone: 'warn' };
     if (doc.saving === 'failed') return { key: 'docPane.status.notSaved', tone: 'warn' };
@@ -320,18 +333,20 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
         return cur && samePath(cur.path, path) ? cur : undefined;
     });
     const editorRef = useRef<HTMLTextAreaElement>(null);
-    const doc = useDocument(chat, path, editorRef);
+    const writing = live?.status === 'writing';
+    const doc = useDocument(chat, path, editorRef, writing);
     const [view, setView] = useState<View>('preview');
     const [copyState, copy] = useCopyFeedback();
     const [actionError, setActionError] = useState<string | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const stickRef = useRef(true);
 
-    const writing = live?.status === 'writing';
     const kind = doc.doc?.kind ?? (/\.txt$/i.test(path) ? 'text' : 'markdown');
     const readOnlyReason = doc.doc?.read_only_reason ?? null;
     const editable = doc.loaded.state === 'ready' && readOnlyReason === null;
-    const shown: string | null = writing ? live.text : doc.draft ?? doc.doc?.content ?? (doc.loaded.state === 'deleted' ? doc.loaded.doc.content : null);
+    // A draft that never reached the disk is shown as it was left, under its notice.
+    const unsavedDraft = live && !writing && doc.loaded.state !== 'ready' ? live.text : null;
+    const shown: string | null = writing ? live.text : unsavedDraft ?? doc.draft ?? doc.doc?.content ?? (doc.loaded.state === 'deleted' ? doc.loaded.doc.content : null);
     const status = statusOf(doc, writing, live);
     const name = visibleName(documentName(path));
 
@@ -374,13 +389,13 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
         api.openFileOrFolder(path, true).catch((err) => setActionError(t('sp.couldntOpen', { name, error: requestErrorParam(err) })));
     };
 
-    const failed = doc.loaded.state === 'failed' && !writing && !(live?.status === 'stopped');
+    const failed = doc.loaded.state === 'failed' && !writing && live?.status !== 'stopped' && live?.status !== 'declined';
     return (
         <>
             <div className="dp-bar">
                 {status && (
                     <span className={`dp-status is-${status.tone}`}>
-                        {status.tone === 'live' && <span className="dp-dot" aria-hidden="true" />}
+                        {status.tone === 'live' && <StatusEyes act="tool" />}
                         {status.tone === 'ok' && <Check size={12} aria-hidden="true" />}
                         {status.tone === 'warn' && <AlertTriangle size={12} aria-hidden="true" />}
                         {t(status.key)}
@@ -436,6 +451,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
             )}
             {writing && view === 'edit' && <p className="dp-notice" role="status">{t('docPane.paused')}</p>}
             {live?.status === 'stopped' && <p className="dp-notice is-warn" role="status">{t('docPane.stoppedNote')}</p>}
+            {live?.status === 'declined' && <p className="dp-notice" role="status">{t('docPane.declinedNote')}</p>}
             {doc.loaded.state === 'deleted' && <p className="dp-notice is-warn" role="status">{t('docPane.deletedNote')}</p>}
             {readOnlyReason && view === 'preview' && <p className="dp-notice" role="status">{t(`docPane.readOnly.${readOnlyReason}`)}</p>}
             {actionError && <p className="dp-notice is-warn" role="alert">{actionError}</p>}
@@ -487,7 +503,7 @@ function Announcer({ chat }: { chat: string }) {
         if (live?.status === 'writing' && lastRef.current !== live.path) {
             lastRef.current = live.path;
             setMessage(t('docPane.announce.writing', { name: visibleName(documentName(live.path)) }));
-        } else if (live?.status === 'stopped') {
+        } else if (live?.status === 'stopped' || live?.status === 'declined') {
             lastRef.current = null;
         } else if (!live && lastRef.current) {
             setMessage(t('docPane.announce.ready', { name: visibleName(documentName(lastRef.current)) }));
@@ -531,6 +547,21 @@ export function ArtifactPane() {
         return () => { root.style.removeProperty('--browser-pane-inset'); };
     }, [docked, resize.width]);
 
+    const tabsRef = useRef<HTMLDivElement>(null);
+    useSidewaysWheel(tabsRef, open && docs.active !== null);
+    useEffect(() => {
+        const row = tabsRef.current;
+        if (!open || !row) return;
+        const reveal = () => row.querySelector<HTMLElement>('.dp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        reveal();
+        // Tabs settle after fonts load and the pane takes its width; keep the open one in view through that.
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(reveal);
+        observer.observe(row);
+        for (const tab of Array.from(row.children)) observer.observe(tab);
+        return () => observer.disconnect();
+    }, [open, docs.active, docs.tabs.length]);
+
     if (!chat) return null;
     if (!open || docs.active === null) return <Announcer chat={chat} />;
     const active = docs.active;
@@ -547,7 +578,7 @@ export function ArtifactPane() {
             >
                 {!overlay && <div className={`dp-resize${resize.dragging ? ' is-dragging' : ''}`} aria-label={t('docPane.resize')} {...resize.separatorProps} />}
                 <header className="dp-header">
-                    <div className="dp-tabs" role="group" aria-label={t('docPane.tabs')}>
+                    <div ref={tabsRef} className="dp-tabs" role="group" aria-label={t('docPane.tabs')}>
                         {docs.tabs.map((path) => {
                             const selected = samePath(path, active);
                             const name = visibleName(documentName(path));

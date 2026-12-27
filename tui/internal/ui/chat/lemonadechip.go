@@ -24,5 +24,25 @@ func (m ChatModel) renderLemonadeChip() string {
 	if !m.lemonadeKnown || m.lemonadeUp {
 		return ""
 	}
-	return lemonadeDownStyle.Render(" │ lemonade down")
+	return lemonadeDownStyle.Render(" │ " + lemonadeChipText(m.lemonadeStatus))
+}
+
+// lemonadeChipText names the reason the server is unusable, so a mistyped
+// address or a rejected key is not chased as a stopped server. An unknown
+// reason (an older agent) keeps the plain wording.
+func lemonadeChipText(status string) string {
+	switch status {
+	case "bad-address":
+		return "lemonade address invalid"
+	case "unauthorized":
+		return "lemonade key rejected"
+	case "server-error":
+		return "lemonade server error"
+	case "not-running":
+		return "lemonade not running"
+	case "unresponsive":
+		return "lemonade not responding"
+	default:
+		return "lemonade down"
+	}
 }

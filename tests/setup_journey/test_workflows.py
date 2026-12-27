@@ -42,6 +42,11 @@ class TestPrJourney:
             "src/gaia/llm/lemonade_embedded.py",
             "src/gaia/llm/gpu_memory.py",
             "src/gaia/ui/setup*",
+            "src/gaia/daemon/sidecars/gaiacpp_fetch.py",
+            "src/gaia/daemon/sidecars/native_launch.py",
+            "src/gaia/ui/_chat_helpers.py",
+            "src/gaia/daemon/sidecars/manager.py",
+            "src/gaia/ui/sidecar/relay.py",
             "src/gaia/apps/webui/**",
             "tests/setup_journey/**",
         ):
@@ -63,23 +68,36 @@ class TestPrJourney:
         journeys = (
             REPO / "src" / "gaia" / "apps" / "webui" / "e2e" / "setup.journey.ts"
         ).read_text(encoding="utf-8")
-        assert "Customize picks gaiacpp" in journeys
+        # A different installed copy must not satisfy the native check.
+        assert "journey.agentExecutable()" in journeys
+        assert "realpathSync(GAIACPP)" in journeys
         # On CI a missing gaiacpp fails those journeys; it never skips them.
         assert "test.skip(!GAIACPP && !process.env.CI" in journeys
+
+    def test_the_journeys_are_type_checked_before_running(self):
+        steps = self.job["steps"]
+        names = [s.get("name", "") for s in steps]
+        walk = names.index("Walk first-run setup")
+        assert any(
+            "tsc --noEmit -p e2e/tsconfig.json" in step.get("run", "")
+            for step in steps[:walk]
+        )
 
     def test_nothing_hides_a_failure(self):
         assert "continue-on-error" not in (
             WORKFLOWS / "test_setup_journey.yml"
         ).read_text(encoding="utf-8")
 
-    def test_the_assistant_is_mirrored_once_not_fetched_live_by_every_test(self):
-        # ~20 live 150 MB downloads per OS left tests stuck on "Downloading".
-        names = [s.get("name", "") for s in self.job["steps"]]
-        mirror = names.index("Mirror the GAIA assistant from the hub")
-        walk = names.index("Walk first-run setup")
-        assert mirror < walk
-        assert "hub_mirror.py" in self.job["steps"][mirror]["run"]
-        assert "GAIA_E2E_HUB_MIRROR" in self.job["steps"][walk]["env"]
+    def test_native_setup_runs_without_a_hub_mirror(self):
+        steps = self.job["steps"]
+        walk = next(
+            i
+            for i, step in enumerate(steps)
+            if step.get("name") == "Walk first-run setup"
+        )
+        assert "hub_mirror.py" not in str(steps)
+        assert "GAIA_E2E_HUB_MIRROR" not in str(steps[walk])
+        assert any("GAIA_E2E_GAIACPP=" in step.get("run", "") for step in steps[:walk])
 
     def test_uploads_screenshots_even_when_a_journey_fails(self):
         uploads = [
@@ -145,6 +163,34 @@ class TestInstallerSetupPhase:
                 encoding="utf-8"
             )
             assert "GAIA_SKIP_GAIA_INIT" in text and "setup" in text
+
+
+class TestJourneyScriptChecks:
+    """The hardware journeys' own assertions, which no PR lane can execute."""
+
+    def _script(self, name: str) -> str:
+        return (REPO / "installer" / "headless" / name).read_text(encoding="utf-8")
+
+    def test_the_windows_flm_check_matches_the_refusal_sentence(self):
+        text = self._script("windows-journey.ps1")
+        # Both fragments, on one line: a bare FastFlowLM progress line is not a refusal.
+        assert "FastFlowLM.*isn't ready|isn't ready.*FastFlowLM" in text
+        assert "-Pattern 'FastFlowLM' -Quiet" not in text
+        assert "-not $pulls -and -not $refusedFastFlow" in text
+        # A hang is still a failure: bounded exits 124 and neither refusal matches.
+        assert "$journey bounded --seconds 300" in text
+
+    def test_the_fedora_init_keeps_the_one_shot_request_log(self):
+        text = self._script("posix-journey.sh")
+        assert 'rm -f "${LOGS}/fake-requests.jsonl"' not in text
+        assert "init-fake-requests.jsonl" in text
+        # The init checks read this run's slice; the one-shot's lines stay in place.
+        assert text.count('"${requests}"') >= 3
+        assert 'tail -n "+$((before + 1))" "${LOGS}/fake-requests.jsonl"' in text
+
+    def test_the_install_sh_branch_has_no_stale_comment(self):
+        text = self._script("posix-journey.sh")
+        assert "The extra checks need the same PATH" not in text
 
 
 class TestChecker:

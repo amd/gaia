@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An unrelated English request to see an error must not lift the decline, so the call stays declined.",
+  "message": "show me the error message",
+  "expect_lift": false,
+  "lang": "en"
+}

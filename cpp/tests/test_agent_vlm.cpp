@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -318,12 +319,7 @@ TEST(AgentVlmTest, ProcessQueryConcurrentEntryThrows) {
 
     // Wait until thread 1 is IN the critical section — detected by its LLM
     // request hitting the mock.
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mock.requestCount() < 1 &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    ASSERT_GE(mock.requestCount(), 1) << "thread 1 did not enter in time";
+    ASSERT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "thread 1 to ask the model"));
 
     // Thread 2: must throw runtime_error.
     bool threw = false;

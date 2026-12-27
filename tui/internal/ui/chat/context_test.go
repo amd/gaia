@@ -126,6 +126,33 @@ func TestClearResetsTheMeter(t *testing.T) {
 	}
 }
 
+// The service's HTTP agent sends its measurement on `final`, not as an event.
+func TestContextReportArrivesOnTheFinalOfAnHTTPAgent(t *testing.T) {
+	m, now := frameChat(t, 120, 24)
+	startTurn(m, *now, "hi")
+	final := event.ParseCanonicalEvent([]byte(`{"type":"final","answer":"Hello.","context":{` +
+		`"window":65536,"system":3000,"tools":5000,"tool_definitions":5000,"history":1000,` +
+		`"history_used":1000,"history_budget":24000,"categories":[],"tokenizer":{"exact":true}}}`))
+	at(t, m, now, time.Second, final)
+	if h, ok := m.contextHint(); !ok || h.text != "ctx 28%" {
+		t.Errorf("meter after the final is %+v (shown %v), want ctx 28%%", h, ok)
+	}
+	if got := m.contextBreakdown(); !strings.Contains(got, "9.0k of 32.0k tokens") {
+		t.Errorf("/context printed:\n%s", got)
+	}
+}
+
+func TestContextSaysWhyAFinalCameWithoutAReport(t *testing.T) {
+	m, now := frameChat(t, 120, 24)
+	startTurn(m, *now, "hi")
+	at(t, m, now, time.Second, event.ParseCanonicalEvent([]byte(
+		`{"type":"final","answer":"Hello.","context_error":"GAIA couldn't measure this chat's context: it did not finish within 15s."}`)))
+	got := m.contextBreakdown()
+	if !strings.Contains(got, "did not finish within 15s") || strings.Contains(got, "first answer") {
+		t.Errorf("/context printed %q", got)
+	}
+}
+
 func TestFrameContextWarning(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -148,5 +175,78 @@ func TestFrameContextWarning(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Lemonade counted 410K of a 1M window while the estimate saw 100K: the meter
+// shows what the server holds, updated during the turn, thinking included.
+func TestContextMeterShowsTheMeasuredLoad(t *testing.T) {
+	m, now := frameChat(t, 120, 24)
+	startTurn(m, *now, "refactor the solver")
+	r := report(90000, 2000)
+	r.Window = 1_000_000
+	r.Thinking = 120000
+	r.Used = 410000
+	r.Other = 15000
+	r.Measured = &event.ContextMeasured{Source: "lemonade", PromptTokens: 409000, CompletionTokens: 1000, Window: 1_000_000}
+	m.takeContextUsage(r)
+	if h, _ := m.contextHint(); h.text != "ctx 41%" {
+		t.Errorf("measured meter read %q, want ctx 41%%", h.text)
+	}
+	got := m.contextBreakdown()
+	for _, want := range []string{"Model server load: 410.0k of 1000.0k tokens (41%), counted by Lemonade", "thinking sent back", "120.0k", "chat formatting and other", "15.0k"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("breakdown lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// gaiacpp reports the load Lemonade counted, so /context runs there: the
+// breakdown once a report came, and before one, why it may never come.
+func TestContextRunsOnGaiacpp(t *testing.T) {
+	m := nativeChat(t)
+	updated, _ := m.submit("/context")
+	next := updated.(ChatModel)
+	if next.streaming || gateError(next) != "" {
+		t.Fatalf("/context on gaiacpp was refused or sent: streaming=%v, %q", next.streaming, gateError(next))
+	}
+	before := next.messages[len(next.messages)-1].Content
+	if !strings.Contains(before, "from the provider for an online model, from Lemonade for a local one") {
+		t.Errorf("before a report, /context on gaiacpp printed %q", before)
+	}
+
+	r := report(90000, 2000)
+	r.Window = 1_000_000
+	r.Used = 410000
+	r.Measured = &event.ContextMeasured{Source: "lemonade", PromptTokens: 409000, CompletionTokens: 1000, Window: 1_000_000}
+	next.takeContextUsage(r)
+	updated, _ = next.submit("/context")
+	after := updated.(ChatModel).messages
+	if got := after[len(after)-1].Content; !strings.Contains(got, "Model server load: 410.0k of 1000.0k tokens (41%), counted by Lemonade") {
+		t.Errorf("after a report, /context on gaiacpp printed:\n%s", got)
+	}
+}
+
+// An online model is counted by its provider, so /context never credits Lemonade,
+// and gaiacpp's report has no history budget to talk about.
+func TestContextNamesTheOnlineProvider(t *testing.T) {
+	m := nativeChat(t)
+	r := report(0, 0)
+	r.Window = 200_000
+	r.Used = 50_000
+	r.HistoryBudget = 0
+	r.Measured = &event.ContextMeasured{Source: "provider", PromptTokens: 49_000, CompletionTokens: 1000}
+	m.takeContextUsage(r)
+	if h, _ := m.contextHint(); h.text != "ctx 25%" {
+		t.Errorf("meter read %q, want ctx 25%%", h.text)
+	}
+	got := m.contextBreakdown()
+	if !strings.Contains(got, "Context in use: 50.0k of 200.0k tokens (25%), counted by the online provider") {
+		t.Errorf("the provider is not named:\n%s", got)
+	}
+	for _, not := range []string{"Lemonade", "Model server", "Past "} {
+		if strings.Contains(got, not) {
+			t.Errorf("breakdown says %q:\n%s", not, got)
+		}
 	}
 }

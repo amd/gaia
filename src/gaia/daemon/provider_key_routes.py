@@ -39,12 +39,13 @@ def build_provider_key_router(token: str) -> APIRouter:
     )
 
     def _known(provider: str) -> None:
-        from gaia.llm.cloud_keys import PROVIDERS
+        from gaia.llm.cloud_keys import known_providers
 
-        if provider not in PROVIDERS:
+        known = known_providers()
+        if provider not in known:
             raise HTTPException(
                 status_code=404,
-                detail=f"Unknown provider {provider!r}. Known: {', '.join(PROVIDERS)}.",
+                detail=f"Unknown provider {provider!r}. Known: {', '.join(known)}.",
             )
 
     @router.post("/{provider}/key")

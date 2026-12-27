@@ -15,6 +15,9 @@ import type { FeaturedLibrary, LinkAddResult, LinkPreview, LinkSkill } from '../
 function linkErrorText(err: unknown, t: Translate): string {
     if (err instanceof api.ApiError && err.reason === 'link_not_found') {
         const link = err.body?.link;
+        if (typeof link === 'string' && err.body?.hint === 'slashed_branch') {
+            return `${t('settings.skills.link.notFound', { link })} ${t('settings.skills.link.notFoundSlashedBranch', { link })}`;
+        }
         if (typeof link === 'string' && tEn('settings.skills.link.notFound', { link }) === err.detail) {
             return t('settings.skills.link.notFound', { link });
         }

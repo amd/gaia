@@ -65,7 +65,7 @@ from unittest.mock import MagicMock, patch
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
 # Tokenizer proxy — see module docstring for why tiktoken (not Gemma's own).
 TOKENIZER_ENCODING = "cl100k_base"
@@ -101,7 +101,6 @@ FIXED_SUBSET_DEFAULT: Tuple[str, ...] = (
 # ones that are genuinely missing so a minimal CI env can still build the
 # skeleton, mirroring tests/unit/test_chat_system_prompt_budget.py.
 _OPTIONAL_DEPS = (
-    "faiss",
     "numpy",
     "sentence_transformers",
     "pdfplumber",
@@ -114,7 +113,7 @@ def _ensure_optional_deps_stubbed() -> List[str]:
     """Stub missing heavy optional deps so the chat agent can import.
 
     Returns the names this call newly stubbed, so the caller can remove them
-    again — a leaked ``MagicMock`` makes ``import faiss`` *succeed* for later
+    again — a leaked ``MagicMock`` makes ``import pypdf`` *succeed* for later
     tests that probe for the real dep, turning their graceful-skip into a hard
     failure. Modules already present (real or stubbed by someone else) are left
     untouched and not returned.
@@ -194,7 +193,7 @@ def _build_skeleton_tool_loader(
     if not dynamic_tools:
         return None
     import numpy as np
-    from gaiapy.profiles import get_profile_spec
+    from gaia_reference.profiles import get_profile_spec
     from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
 
     from gaia.agents.base.tool_loader import ToolLoader
@@ -251,15 +250,15 @@ def build_doc_agent_skeleton(
     ``_instance_tools``; the global registry is restored on the way out.
 
     Cleans up after itself: any ``MagicMock`` dep stubs this call adds are
-    removed from ``sys.modules`` on exit. Without that, a leaked ``faiss``/
-    ``pypdf`` mock makes ``import faiss`` *succeed* for later tests that probe
+    removed from ``sys.modules`` on exit. Without that, a leaked ``pypdf``
+    mock makes ``import pypdf`` *succeed* for later tests that probe
     for the real dep — turning their graceful-skip into a hard failure. (Only
     the stubs are removed; gaia modules stay cached, since the consumers that
     matter import these deps lazily, so dropping the stub is enough.)
     """
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
         cfg = ChatAgentConfig(
             rag_documents=[],
@@ -344,7 +343,7 @@ def build_full_agent_skeleton(
     """
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+        from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
         cfg = GaiaAgentConfig(
             rag_documents=[], streaming=False, silent_mode=True, debug=False
@@ -968,7 +967,7 @@ def format_mcp_report(
     compete with each other and with the flagship's own tools. The guard runs
     only when *min_recall* or *max_jump_rate* is given.
     """
-    from gaiapy.chat_agent import TOOL_SEARCH_HITS
+    from gaia_reference.chat_agent import TOOL_SEARCH_HITS
 
     from gaia.eval.mcp_fixture import (
         DEFAULT_SERVER_COUNTS,

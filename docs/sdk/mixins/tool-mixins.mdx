@@ -34,7 +34,7 @@ mixin and calling its `register_*_tools()` method. Each row is the exact
 | Tool name | Import | Purpose |
 |-----------|--------|---------|
 | `rag` | `from gaia.agents.tools.rag_tools import RAGToolsMixin` | Document retrieval |
-| `code_index` | `from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin` | Semantic code search (FAISS) |
+| `code_index` | `from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin` | Semantic code search (exact vector search) |
 | `file_search` | `from gaia.agents.tools.file_tools import FileSearchToolsMixin` | Fuzzy/glob file search |
 | `file_io` | `from gaia.agents.tools.file_io_tools import FileIOToolsMixin` | Read/write/edit files |
 | `file_monitor` | `from gaia.agents.tools.file_monitor_tools import FileToolsMixin` | Watch directories for new documents |
@@ -55,6 +55,7 @@ mixin and calling its `register_*_tools()` method. Each row is the exact
 | `audio_generation` | `from gaia.agents.tools.audio_generation_tools import AudioGenerationToolsMixin` | Generate WAV music and sound effects via Lemonade (`init_audio_generation`) |
 | `wait` | `from gaia.agents.tools.wait_tools import WaitToolsMixin` | `sleep` up to 300 s, e.g. until a rate limit resets; ends early on Stop |
 | `app_help` | `from gaia.agents.tools.app_help_tools import AppHelpToolsMixin` | `app_help`: answer a question about the GAIA app from its guides; in the Agent UI, show the matching setting or an Open Settings button |
+| `plan` | `from gaia.agents.tools.plan_tools import PlanToolsMixin` | `update_plan`: list a long task's stages and tick them off; the Agent UI shows them as the turn's checklist. The flagship offers it only with `step_list` on (the Agent UI and `--stdio`), never in a headless `-p` run |
 | `system` | `from gaia.agents.tools.system_tools import SystemToolsMixin` | `get_system_info`, `read_clipboard`, `write_clipboard`, `notify_desktop`, `list_windows` |
 | `user_input` | `from gaia.agents.tools.user_input_tools import UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn, with optional choices; silence is never taken as an answer |
 | `reasoning_effort` | `from gaia.agents.tools.reasoning_tools import ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
@@ -132,7 +133,9 @@ class MyAgent(Agent, ShellToolsMixin):
     def _register_tools(self):
         self.register_shell_tools()
         # Registers:
-        # - run_shell_command(command, working_directory=None, timeout=None)
+        # - run_shell_command(command, working_directory=None, timeout=None,
+        #                     description="")
+        #     description is the step's title in the Agent UI only
         #     timeout=None picks the default for the command's class:
         #     test 900s, build 1800s, network 300s, script 600s,
         #     everything else 30s
@@ -147,28 +150,29 @@ class MyAgent(Agent, ShellToolsMixin):
 **Import:** `from gaia.agents.tools.file_tools import FileSearchToolsMixin`
 **Detailed Spec:** [FileSearchToolsMixin](/spec/file-search-mixin)
 
-`FileSearchToolsMixin` is the general-purpose filesystem toolbox — it's what
-powers `read_file` / `write_file` in the chat agent.
+`FileSearchToolsMixin` registers the same `write_file` and `edit_file` tools as
+[File I/O](/spec/file-io-tools-mixin). Both require a `PathValidator`. An explicit
+`project_dir` resolves relative paths within that project. The validator still
+decides which paths the agent may change.
 
 ```python
+from pathlib import Path
+
 from gaia.agents.base.agent import Agent
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
+from gaia.security import PathValidator
 
 class MyAgent(Agent, FileSearchToolsMixin):
-    """Agent with generic file I/O and search capabilities."""
+    """Search and update files in the current working directory."""
+
+    def _get_system_prompt(self):
+        return "Find and update files in the workspace."
 
     def _register_tools(self):
+        self.path_validator = PathValidator(allowed_paths=[str(Path.cwd())])
         self.register_file_search_tools()
-        # Registers:
-        # - search_file(filename, directory=".")
-        # - search_directory(pattern, directory=".")
-        # - search_file_content(pattern, directory=".", file_pattern="*")
-        # - read_file(file_path, start_line=None, end_line=None)
-        # - write_file(file_path, content, append=False)
-        # - browse_directory(directory_path=None, show_hidden=False, sort_by="name")
-        # - get_file_info(file_path)
-        # - analyze_data_file(file_path, ...)
-        # - list_recent_files(location="all", ...)
+        # Includes write_file(file_path, content, create_dirs=True, project_dir=None)
+        # and edit_file(file_path, old_content, new_content, project_dir=None).
 ```
 
 ---

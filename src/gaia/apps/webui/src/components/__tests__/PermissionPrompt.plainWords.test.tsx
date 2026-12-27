@@ -3,10 +3,11 @@
 
 /** A permission card asks in the user's words: "Run this Python script?", a folder by its name. */
 
-import { render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt, shortScope } from '../PermissionPrompt';
 import { useNotificationStore } from '../../stores/notificationStore';
+import { translator } from '../../i18n/translator';
 import type { GaiaNotification } from '../../types/agent';
 
 const originalRespond = useNotificationStore.getState().respondToPermission;
@@ -24,6 +25,7 @@ beforeEach(() => {
     useNotificationStore.setState({ notifications: [], respondToPermission: vi.fn().mockResolvedValue(undefined) });
 });
 afterEach(() => {
+    localStorage.clear();
     useNotificationStore.setState({ notifications: [], respondToPermission: originalRespond });
 });
 
@@ -46,7 +48,7 @@ describe('plain permission wording', () => {
         expect(always).toHaveAttribute('title', label);
     });
 
-    it('reads the line breaks of a multi-line command on the always button, not as codes', () => {
+    it('says "this exact command" for a multi-line one, with the whole command on hover', () => {
         const command = "python3 - <<'EOF'\nprint(1)\nEOF";
         show({
             tool: 'run_shell_command', toolLabel: 'running a shell command', toolArgs: { command },
@@ -54,8 +56,39 @@ describe('plain permission wording', () => {
         });
 
         const always = screen.getByRole('button', { name: /Always allow running/ });
-        expect(always.textContent).toContain("python3 - <<'EOF' \u21B5 print(1) \u21B5 EOF");
-        expect(always.textContent).not.toContain('[U+000A]');
+        expect(always).toHaveTextContent(/^Always allow running this exact command in this chat$/);
+        expect(always.getAttribute('title')).toContain('print(1)');
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('print(1)');
+        for (const name of ['Allow once', 'Deny', 'Details']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('perm-everywhere'));
+        expect(always).toHaveTextContent(/^Always allow running this exact command in every chat$/);
+    });
+
+    it('never says "this exact command" for a grant that is not the command shown', () => {
+        const command = 'cd repo\ngit status';
+        show({
+            tool: 'run_shell_command', toolLabel: 'running a shell command', toolArgs: { command },
+            alwaysScope: 'bash_execute:exact:cd repo\ngit push',
+        });
+        expect(screen.getByTestId('perm-always')).toHaveTextContent('git push');
+        cleanup();
+        useNotificationStore.setState({ notifications: [] });
+        show({
+            tool: 'run_shell_command', toolLabel: 'running a shell command', toolArgs: { command },
+            alwaysScope: 'bash_execute:cmd:git',
+        });
+        expect(screen.getByTestId('perm-always')).toHaveTextContent('Always allow running git commands in this chat');
+    });
+
+    it.each([
+        ['de', 'In diesem Chat immer erlauben: genau diesen Befehl ausführen'],
+        ['es-419', 'Permitir siempre ejecutar exactamente este comando en este chat'],
+        ['pt-BR', 'Sempre permitir executar exatamente este comando nesta conversa'],
+        ['ar', 'السماح دائمًا بـ تشغيل هذا الأمر بعينه في هذه المحادثة'],
+    ] as const)('says it in %s', (locale, label) => {
+        const t = translator(locale);
+        const said = t.bare('prompt.alwaysAllow', { scope: t.bare('prompt.always.exactCommand') });
+        expect(said.replace(/[\u2066-\u2069]/g, '')).toBe(label);
     });
 
     it('still codes a hidden character inside a command on the always button', () => {
@@ -65,6 +98,12 @@ describe('plain permission wording', () => {
         });
 
         expect(screen.getByRole('button', { name: /Always allow running/ }).textContent).toContain('[U+200B]');
+    });
+
+    it("keeps the path in the Python agent's command grant", () => {
+        show({ tool: 'run_shell_command', toolArgs: { command: 'cat /etc/hosts' }, alwaysScope: 'cat /etc/hosts' });
+
+        expect(screen.getByRole('button', { name: 'Always allow cat /etc/hosts in this chat' })).toBeInTheDocument();
     });
 });
 

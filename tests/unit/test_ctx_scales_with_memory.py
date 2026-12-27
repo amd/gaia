@@ -154,14 +154,17 @@ def test_largest_context_without_kv_cost_keeps_the_floor():
     )
 
 
-def test_gemma_stays_pinned_at_64k_without_asking_for_memory():
-    """Gemma does not opt in; its window must not depend on the machine."""
+def test_a_model_without_memory_figures_stays_at_its_floor_without_asking():
+    """Qwen3 8B declares no native window; its size must not depend on the machine."""
     with patch.object(lc, "machine_capacity") as probe:
-        assert resolve_ctx_size(DEFAULT_MODEL_NAME) == GPU_CTX_SIZE
-        assert context_for_capacity(MODELS["gemma-4-e4b"], _cap(112, "AMD iGPU")) == (
-            GPU_CTX_SIZE
-        )
+        assert resolve_ctx_size("Qwen3-8B-GGUF") == 16384
+        assert context_for_capacity(MODELS["qwen3-8b"], _cap(112, "AMD iGPU")) == 16384
     probe.assert_not_called()
+
+
+def test_gemma_grows_to_its_native_window_where_memory_holds_it():
+    gemma = MODELS["gemma-4-e4b"]
+    assert context_for_capacity(gemma, _cap(112, "AMD iGPU")) == 131072
 
 
 def test_unreadable_capacity_loads_at_the_floor_and_says_so(caplog):
@@ -214,7 +217,7 @@ def _load_bodies():
 @pytest.mark.parametrize(
     "model,system_info,expected",
     [
-        (DEFAULT_MODEL_NAME, _igpu(96, 16), GPU_CTX_SIZE),
+        (DEFAULT_MODEL_NAME, _igpu(96, 16), 131072),
         (SCALED_ID, _igpu(96, 16), 262144),
         (SCALED_ID, _dgpu(32), 90112),
         ("gemma4-it-e2b-FLM", _igpu(96, 16), NPU_CTX_SIZE),

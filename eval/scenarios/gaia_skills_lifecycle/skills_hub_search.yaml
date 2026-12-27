@@ -1,5 +1,5 @@
 # FIXTURE-SYNC: tests/fixtures/gaia/fixture_hub/ catalog (github-triage 2.1.0,
-# rss-digest 1.0.0, experimental-notes 0.0.1, unit-convert 1.0.0,
+# rss-digest 1.0.1, experimental-notes 0.0.1, unit-convert 1.0.0,
 # tampered-notes 1.0.0, power-helper 1.0.0, date-format 1.0.0) served with GAIA_HUB_URL pointing
 # at the fixture server — see GAIA_FIXTURE_VALUES.md.
 id: skills_hub_search

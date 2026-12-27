@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
 _ANSWER = (
@@ -66,16 +66,8 @@ class _DataAgent(Agent):
         return answer
 
 
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
 @pytest.fixture(params=[False, True], ids=["non-streaming", "streaming"])
-def agent(request, clean_registry):  # pylint: disable=unused-argument
+def agent(request):
     with patch("gaia.agents.base.agent.AgentSDK"):
         built = _DataAgent(
             silent_mode=True, skip_lemonade=True, model_id=DEFAULT_MODEL_NAME

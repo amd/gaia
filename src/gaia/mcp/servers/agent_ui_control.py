@@ -25,11 +25,13 @@ import hmac
 import ipaddress
 import json
 import math
+import os
 import re
 import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
@@ -69,9 +71,6 @@ DECISIONS = ("allow_once", "always", "deny")
 _ARG_VALUE_CAP = 500
 _ARG_SUMMARY_CAP = 300
 _STEP_TEXT_CAP = 500
-
-#: The tool summary ``tool_start`` falls back to in the UI.
-_PATH_ACCESS_TOOL = "request_path_access"
 
 
 def err(detail: str, **extra: Any) -> Dict[str, Any]:
@@ -185,7 +184,6 @@ class TurnTracker:
         # A backend terminal event is distinct from a transport disconnect: the
         # backend may still list it briefly, but re-attaching would replay it.
         self.saw_done = False
-        self.stop_requested = False
         self.history_notice: Optional[str] = None
         self.live_status: Optional[str] = None
         self.event_count = 0
@@ -799,6 +797,11 @@ class TurnRegistry:
         if running is None:
             return None, problem
         if not running:
+            if current is None:
+                # The backend answers 404 for a session it doesn't have.
+                body = self._call("GET", f"/sessions/{quote(session_id, safe='')}")
+                if body.get("status") == "error":
+                    return None, body["detail"]
             return current, ""
         with self._lock:
             again = self._turns.get(session_id)
@@ -1073,10 +1076,6 @@ class TurnRegistry:
             if body.get("http_status") == 404:
                 return err("No turn is running in this session.")
             return body
-        tracker = self.get(session_id)
-        if tracker is not None:
-            with tracker.cond:
-                tracker.stop_requested = True
         return {
             "status": "ok",
             "session_id": session_id,
@@ -1096,8 +1095,38 @@ REMOTE_TOKEN_ENV = "GAIA_AGENT_UI_MCP_TOKEN"
 MIN_TOKEN_CHARS = 32
 
 
+#: Per-install token file a loopback bind requires, in GAIA's home folder.
+LOCAL_TOKEN_FILE = "agent-ui-mcp-token"
+
+
 class RemoteBindError(ValueError):
     """A non-loopback bind without the opt-in and token it requires."""
+
+
+def local_bearer_token(env_var: str, file_name: str) -> Tuple[str, str]:
+    """The bearer token a loopback HTTP bind requires, and where it came from.
+
+    Loopback is not access control: any local process can reach the port.
+    *env_var* wins when set; otherwise the token is read from, or created
+    owner-only in, *file_name* under GAIA's home, the way the Agent UI keeps
+    its own token. Returns ``(token, source)`` so the banner can say where a
+    client finds it.
+    """
+    from gaia.home import gaia_home
+    from gaia.ui.api_token import load_or_create_secret_file
+
+    token = os.environ.get(env_var, "").strip()
+    if token:
+        if len(token) < MIN_TOKEN_CHARS:
+            raise RemoteBindError(
+                f"{env_var} must hold at least {MIN_TOKEN_CHARS} characters. "
+                f"Unset it to use the generated token in {gaia_home() / file_name}, "
+                'or generate one with: python -c "import secrets; '
+                'print(secrets.token_urlsafe(32))"'
+            )
+        return token, f"${env_var}"
+    path = gaia_home() / file_name
+    return load_or_create_secret_file(path), str(path)
 
 
 def is_loopback_host(host: str) -> bool:
@@ -1194,6 +1223,25 @@ def transport_security_settings(host: str):
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
         allowed_origins=[],
     )
+
+
+def loopback_app(mcp, host: str):
+    """The streamable-HTTP app for a loopback bind, with the listener guard armed."""
+    return _keep_listening(
+        mcp.streamable_http_app(
+            transport_security=transport_security_settings(host), host=host
+        )
+    )
+
+
+def print_token_hint(source: str) -> None:
+    """Tell the user where an MCP client finds the token, never the token."""
+    print(f"   Auth    : 'Authorization: Bearer <token>', token in {source}")
+
+
+def guarded_loopback_app(mcp, host: str, token: str):
+    """:func:`loopback_app` that also requires the local bearer token."""
+    return BearerTokenMiddleware(loopback_app(mcp, host), token)
 
 
 def remote_app(mcp, host: str, token: str):

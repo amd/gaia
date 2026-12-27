@@ -12,16 +12,29 @@ In order, it
    ``/dev/accel`` node, naming what the machine needs;
 2. runs ``gaia init --profile npu`` from that empty home, which installs
    GAIA's own Lemonade, its NPU backend, the model and the GAIA agent binary;
-3. fails unless that Lemonade says its NPU backend is installed;
+3. fails unless that Lemonade says its NPU backend is installed, and lists
+   each untested NPU model GAIA offers (``NPU_OPTIONAL_CHAT_MODELS``) as an
+   FLM chat model with vision and tool calling. Nothing is downloaded: this
+   catches a Lemonade bump that renames or drops one;
 4. starts the Agent UI backend, makes a chat as the Agent UI does, and sends
    one message. The backend hands the turn to the agent sidecar the daemon
    starts, so the turn crosses the same processes as a user's (#6632);
 5. fails unless the answer is non-empty, no step said the model could not
    be reached, a sidecar log was written, and Lemonade shows *--model*
-   loaded with the ``flm`` recipe;
+   loaded with the ``flm`` recipe, and the Agent UI's model list shows no
+   untested NPU model as anything but Untested;
 6. with ``--also-llm-model``, sends that model one direct ``gaia llm`` prompt;
 7. stops what it started and copies every ``*.log`` under ``GAIA_HOME`` and
-   the backend's output into ``--logs``.
+   the backend's output into ``--logs``;
+8. fails when those logs record a Lemonade HTTP 4xx/5xx or a Python
+   traceback, except the known harmless lines listed in this file (#10121).
+   A turn that answers can still fail here: #10089 shipped a 400 and a
+   traceback on every turn while this check stayed green.
+
+    python util/check_npu_agent_chat.py --check-logs <dir>
+
+runs step 8 alone over every ``*.log`` below *dir*. The other hardware jobs
+that drive a real turn call it that way.
 
 Used by .github/workflows/test_npu_agent_chat.yml; run it the same way by
 hand on an NPU PC to reproduce the job.
@@ -34,12 +47,14 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +73,62 @@ UNREACHABLE_MARKERS = (
     "could not reach",
     "lemonadenetworkerror",
     "cannot reach lemonade",
+)
+
+#: A Lemonade answer that failed: GAIA's httpx logger prints one line per
+#: non-200 response (gaia.logger drops only the 200 OK ones), naming the URL
+#: and status. #10089's 400 arrived this way.
+LEMONADE_HTTP_REQUEST = re.compile(
+    r'HTTP Request: \S+ (?P<url>\S+) "HTTP/\d(?:\.\d)? (?P<status>[45]\d\d)\b'
+)
+#: httpx's raise_for_status() wording, which names the URL even when the
+#: request line itself did not reach the log.
+LEMONADE_HTTP_ERROR = re.compile(
+    r"(?:Client|Server) error '(?P<status>[45]\d\d)\b[^']*' "
+    r"for url '(?P<url>[^']+)'"
+)
+#: Lemonade's own server log, the line that names the status and endpoint.
+LEMONADE_SERVER_ERROR = re.compile(
+    r"\[Error\] \(Server\) (?:Error )?(?P<status>[45]\d\d): "
+    r"(?P<method>[A-Z]+) (?P<path>/\S+)"
+)
+#: Where GAIA's Lemonade listens. Every hardware job runs GAIA's own embedded
+#: server on the machine that writes the logs, so a /api/v1 URL on any other
+#: host belongs to some other service and must not fail the job. A remote
+#: Lemonade is therefore not scanned, which these jobs never use.
+LEMONADE_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+#: The header Python writes before a traceback. Any of these in the run's
+#: logs means a code path raised, whatever the turn answered.
+TRACEBACK_HEADER = "Traceback (most recent call last):"
+
+#: Failures that look real but are known to be harmless, with the reason.
+#: Each entry lists literal fragments that must *all* appear on the line, so a
+#: hole can only open by editing this table; there is no pattern to misread.
+#: A new entry needs a reason saying why the run still proves what it tests.
+#: Anything not listed here is reported, so an unlisted line fails the job
+#: rather than passing unseen.
+HARMLESS_LOG_FAILURES = (
+    (
+        ("[Error] (Server) Error 404: POST /api/v1/unload",),
+        "unload_model(ignore_if_not_loaded=True) treats Lemonade's 404 "
+        "'model not loaded' as nothing to unload; a cold start or an embedder "
+        "refresh hits it. Only Lemonade's own line is listed: the httpx forms "
+        "carry no HTTP method, so a GET 404 would look identical",
+    ),
+)
+
+#: Failures that are harmless only right after a given line, as
+#: ``((previous-line fragments, line fragments), reason)``.
+HARMLESS_AFTER_LOG_LINES = (
+    (
+        (
+            ('"message":"Request cancelled by client"',),
+            ("[Error] (Server) Error 400: POST /api/v1/chat/completions",),
+        ),
+        "a client that hangs up mid-reply (Stop, or a process ending at "
+        "teardown) makes Lemonade log its own cancellation as a 400; the "
+        "server did nothing wrong",
+    ),
 )
 
 #: Sent as the Agent UI sends them, so the backend treats this as the app.
@@ -147,6 +218,59 @@ class TurnResult:
     errors: List[str] = field(default_factory=list)
     statuses: List[str] = field(default_factory=list)
     done: bool = False
+
+
+#: What GAIA's model table promises of an optional NPU model.
+OPTIONAL_NPU_LABELS = ("chat", "vision", "tool-calling")
+
+
+def optional_npu_catalog_problems(models: Dict[str, Any]) -> List[str]:
+    """Why Lemonade's ``/models?show_all=true`` cannot serve an optional NPU model."""
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS, _model_ids_match
+
+    listed = models.get("data") or []
+    problems = []
+    for model_id in NPU_OPTIONAL_CHAT_MODELS:
+        entry = next(
+            (m for m in listed if _model_ids_match(str(m.get("id") or ""), model_id)),
+            None,
+        )
+        if entry is None:
+            problems.append(
+                f"Lemonade does not list {model_id}, which GAIA offers on the NPU. "
+                "This Lemonade renamed or dropped it: update NPU_OPTIONAL_CHAT_MODELS "
+                "in src/gaia/llm/lemonade_client.py and the TUI's recommended_models.json"
+            )
+            continue
+        if entry.get("recipe") != "flm":
+            problems.append(
+                f"{model_id} is listed with recipe {entry.get('recipe')!r}, not 'flm'"
+            )
+        labels = {str(label).lower() for label in entry.get("labels") or []}
+        missing = [label for label in OPTIONAL_NPU_LABELS if label not in labels]
+        if missing:
+            problems.append(
+                f"{model_id} is listed without the {', '.join(missing)} label(s)"
+            )
+    return problems
+
+
+def optional_npu_offer_problems(ui_models: Dict[str, Any]) -> List[str]:
+    """Why the Agent UI's model list shows an optional NPU model as proven."""
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS, _model_ids_match
+
+    problems = []
+    for row in ui_models.get("models") or []:
+        optional = any(
+            _model_ids_match(str(row.get("id") or ""), m)
+            for m in NPU_OPTIONAL_CHAT_MODELS
+        )
+        if optional and row.get("support") != "untested":
+            problems.append(
+                f"the Agent UI lists {row.get('id')} as {row.get('support')!r}, "
+                "not 'untested', though no agent eval has run on it"
+            )
+    return problems
 
 
 def read_turn(lines: Iterable[str]) -> TurnResult:
@@ -244,6 +368,103 @@ def sidecar_request_failures(gaia_home: Path) -> List[str]:
             if "Request failed with status" in line
         ]
     return found
+
+
+def _is_lemonade_path(path: str) -> bool:
+    """Whether *path* is one of Lemonade's endpoints."""
+    return path == "/api/v1" or path.startswith("/api/v1/")
+
+
+def _is_lemonade_url(url: str) -> bool:
+    """Whether *url* is a Lemonade endpoint on this machine."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.hostname in LEMONADE_HOSTS and _is_lemonade_path(parts.path)
+
+
+def _matched_failure(line: str) -> Optional[str]:
+    """Why *line* records a Lemonade error or a traceback; None when it does not."""
+    if TRACEBACK_HEADER in line:
+        return "a Python traceback"
+    match = LEMONADE_HTTP_REQUEST.search(line)
+    if match and _is_lemonade_url(match.group("url")):
+        return f"Lemonade answered HTTP {match.group('status')}"
+    match = LEMONADE_HTTP_ERROR.search(line)
+    if match and _is_lemonade_url(match.group("url")):
+        return f"Lemonade answered HTTP {match.group('status')}"
+    match = LEMONADE_SERVER_ERROR.search(line)
+    if match and _is_lemonade_path(match.group("path")):
+        return (
+            f"Lemonade answered HTTP {match.group('status')} "
+            f"to {match.group('method')} {match.group('path')}"
+        )
+    return None
+
+
+def _allowed_failure(line: str, previous: str = "") -> bool:
+    """Whether *line*, after *previous*, is one of the known harmless failures."""
+    if any(
+        all(fragment in line for fragment in fragments)
+        for fragments, _ in HARMLESS_LOG_FAILURES
+    ):
+        return True
+    return any(
+        all(fragment in previous for fragment in before)
+        and all(fragment in line for fragment in fragments)
+        for (before, fragments), _ in HARMLESS_AFTER_LOG_LINES
+    )
+
+
+def log_failures(root: Path) -> List[str]:
+    """Every Lemonade error and Python traceback in the ``*.log`` files under *root*.
+
+    Returns one ``path:line: what: text`` string per offending line, with
+    :data:`HARMLESS_LOG_FAILURES` and :data:`HARMLESS_AFTER_LOG_LINES` left
+    out. A clean run returns an empty list.
+    """
+    root = Path(root)
+    found: List[str] = []
+    for log in sorted(root.rglob("*.log")):
+        if not log.is_file():
+            continue
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            found.append(f"{_relative(log, root)}: could not be read: {e}")
+            continue
+        previous = ""
+        for number, line in enumerate(text.splitlines(), 1):
+            why = _matched_failure(line)
+            allowed = why is None or _allowed_failure(line, previous)
+            previous = line
+            if allowed:
+                continue
+            found.append(
+                f"{_relative(log, root)}:{number}: {why}: {line.strip()[:500]}"
+            )
+    return found
+
+
+def _relative(path: Path, root: Path) -> str:
+    """*path* below *root*, with forward slashes on every platform."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def check_logs(root: Path) -> List[str]:
+    """What :func:`log_failures` finds, or why there is nothing to read.
+
+    A missing directory or an empty one is itself a failure: the run these
+    logs belong to never wrote them, so a green job would not have looked at
+    anything.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return [f"{root} is not a directory, so there are no logs to check"]
+    if not any(path.is_file() for path in root.rglob("*.log")):
+        return [f"no *.log files under {root}, so there was nothing to check"]
+    return log_failures(root)
 
 
 # ── The run ───────────────────────────────────────────────────────────────
@@ -431,8 +652,17 @@ def _stop(proc: Optional[subprocess.Popen]) -> List[str]:
 
 
 def _collect_logs(gaia_home: Path, logs: Path) -> None:
+    """Copy GAIA_HOME's logs into *logs*, replacing an earlier run's copies.
+
+    Without the removal, a rerun into the same ``--logs`` directory would
+    leave an old run's failing lines for :func:`check_logs` to read as this
+    run's.
+    """
+    collected = logs / "gaia_home"
+    if collected.exists():
+        shutil.rmtree(collected)
     for log in gaia_home.rglob("*.log"):
-        dest = logs / "gaia_home" / log.relative_to(gaia_home)
+        dest = collected / log.relative_to(gaia_home)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(log, dest)
 
@@ -489,6 +719,11 @@ def run(args: argparse.Namespace) -> None:
         problem = flm_backend_problem(_get_json(f"{lemonade}/system-info", auth))
         if problem:
             raise CheckFailed(problem)
+        catalog = optional_npu_catalog_problems(
+            _get_json(f"{lemonade}/models?show_all=true", auth)
+        )
+        if catalog:
+            raise CheckFailed("; ".join(catalog))
 
         url = f"http://127.0.0.1:{args.port}"
         backend_log = open(logs / "backend.log", "wb")  # noqa: SIM115
@@ -513,6 +748,9 @@ def run(args: argparse.Namespace) -> None:
             )
         health = _get_json(f"{lemonade}/health", auth)
         problems += npu_load_problems(health, args.model)
+        problems += optional_npu_offer_problems(
+            _get_json(f"{url}/api/providers/local/models", _ui_headers())
+        )
         if not sidecar_logs(gaia_home):
             problems.append(
                 "no agent sidecar log under GAIA_HOME/agents, so the turn did "
@@ -549,13 +787,22 @@ def run(args: argparse.Namespace) -> None:
         if backend_log is not None:
             backend_log.close()
         _collect_logs(gaia_home, logs)
+        log_problems = check_logs(logs)
         if failure is not None:
             for line in sidecar_request_failures(gaia_home):
                 _say(f"agent sidecar: {line}")
+        for problem in log_problems:
+            _say(f"log: {problem}")
         for t in trouble:
             _say(f"teardown: {t}")
-        if trouble and failure is None:
-            raise CheckFailed(f"teardown failed: {'; '.join(trouble)}")
+        if failure is None:
+            if log_problems:
+                raise CheckFailed(
+                    "the run's logs record failures even though the turn "
+                    "answered: " + "; ".join(log_problems[:5])
+                )
+            if trouble:
+                raise CheckFailed(f"teardown failed: {'; '.join(trouble)}")
 
 
 def _utf8_stdout() -> None:
@@ -564,21 +811,46 @@ def _utf8_stdout() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
+def _check_logs_and_report(root: Path) -> int:
+    """The ``--check-logs`` mode: fail on what the run's own logs recorded."""
+    problems = check_logs(root)
+    if problems:
+        for problem in problems:
+            print(f"::error::log: {problem}", flush=True)
+        return 1
+    _say(f"no Lemonade HTTP errors or Python tracebacks in {root}'s *.log files")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--model", required=True, help="FLM chat model to test")
+    parser.add_argument("--model", help="FLM chat model to test")
     parser.add_argument(
         "--also-llm-model", default="", help="also send this model one gaia llm"
     )
     parser.add_argument("--port", type=int, default=4317, help="backend port")
-    parser.add_argument("--logs", required=True, help="directory for the logs")
+    parser.add_argument("--logs", help="directory for the logs")
     parser.add_argument(
         "--force-models",
         action="store_true",
         help="pass --force-models to gaia init (re-downloads cached models)",
     )
+    parser.add_argument(
+        "--check-logs",
+        metavar="DIR",
+        help="only scan every *.log below DIR for Lemonade HTTP errors and "
+        "Python tracebacks, and exit non-zero when one is found",
+    )
     args = parser.parse_args(argv)
     _utf8_stdout()
+    if args.check_logs is not None:
+        if not args.check_logs.strip():
+            # An unset shell variable expands to "", which Path() reads as
+            # the current directory; never let that mean the repo root.
+            parser.error("--check-logs needs a directory")
+        return _check_logs_and_report(Path(args.check_logs))
+    if not args.model or not args.logs:
+        parser.error("--model and --logs are required unless --check-logs is given")
     try:
         run(args)
     except CheckFailed as e:

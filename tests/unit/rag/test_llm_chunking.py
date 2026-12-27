@@ -38,7 +38,6 @@ class StubLLM:
 
 @pytest.fixture
 def rag(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(

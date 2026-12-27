@@ -22,6 +22,9 @@ inline constexpr int kWaitMaxPollInterval = 60;
 /// One probe is a quick check, not the work.
 inline constexpr int kWaitProbeTimeoutSeconds = 30;
 
+/// A bounded timer that runs no commands and observes the agent's cancellation and turn budget.
+GAIA_API ToolInfo sleepTool(std::function<bool()> cancelled);
+
 /// wait_for_condition, built on `shell` (the agent's bash_execute as registered, so every
 /// approval rule, confinement and grant that covers a shell command covers the probes).
 /// `cancelled` is polled while waiting so Stop ends the wait within a moment.
@@ -30,5 +33,8 @@ GAIA_API ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool
 /// The probe's command as the folder checks must judge it: a relative path in it is read
 /// from `working_directory` when one is given, not from the shell's folder.
 GAIA_API std::string waitCommandAsRun(const json& args);
+
+/// Why this wait can't be polled: its command is approved one run at a time. "" when it can.
+std::string onceOnlyWaitRefusal(const json& args);
 
 }  // namespace gaia

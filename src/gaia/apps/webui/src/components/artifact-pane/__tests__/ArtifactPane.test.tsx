@@ -49,9 +49,13 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 async function openPlan() {
+    const watchesBefore = watch.mock.calls.length;
     render(<ArtifactPane />);
     act(() => useArtifactStore.getState().show(CHAT, PLAN));
     await screen.findByRole('heading', { name: 'Plan' });
+    // The watcher subscribes in an effect once the document is ready. A push
+    // before it does would reach the previous test's callback instead.
+    await waitFor(() => expect(watch.mock.calls.length).toBeGreaterThan(watchesBefore));
 }
 
 async function edit(text: string) {
@@ -221,6 +225,36 @@ describe('ArtifactPane', () => {
         expect(screen.queryByText('Saved')).toBeNull();
         expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByText('GAIA is writing plan.md')).toBeTruthy();
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('says an appending draft is being added to the end, not that the file is rewritten', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: 'more lines', target: PLAN, append: true } as StreamEvent); });
+        expect(await screen.findByText('Adding to the end of the file')).toBeTruthy();
+        expect(screen.queryByText('GAIA is writing')).toBeNull();
+        expect(screen.getByText('more lines')).toBeTruthy();
+    });
+
+    it('does not read a live draft the server says is not there yet', async () => {
+        // #10068/#10067: while GAIA writes the file it is not on disk yet, so
+        // the pane must not read it at all, and never once per 404.
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nWriting no', target: PLAN } as StreamEvent); });
+        await screen.findByRole('heading', { name: 'Plan' });
+        await act(async () => { await Promise.resolve(); });
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('gives up after one 404 instead of reading the document again', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => useArtifactStore.getState().show(CHAT, PLAN));
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        await act(async () => { await Promise.resolve(); });
+        expect(read).toHaveBeenCalledTimes(1);
     });
 
     it('marks a draft the turn never finished, instead of showing it as a document', async () => {
@@ -230,6 +264,27 @@ describe('ArtifactPane', () => {
         act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: false } as StreamEvent); });
         expect(await screen.findByText('Not finished')).toBeTruthy();
         expect(screen.getByText(/stopped before it finished this document/)).toBeTruthy();
+        expect(screen.getByText('Half')).toBeTruthy();
+    });
+
+    it('says a draft the user declined was declined, not stopped', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nAll of it', target: PLAN } as StreamEvent); });
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: false, status: 'denied' } as StreamEvent); });
+        expect(await screen.findByText('Declined')).toBeTruthy();
+        expect(screen.getByText('You declined this write, so the file was not saved.')).toBeTruthy();
+        expect(screen.getByText('All of it')).toBeTruthy();
+        expect(screen.queryByText(/stopped before it finished/)).toBeNull();
+    });
+
+    it('scrolls the tab of a newly opened file into view', async () => {
+        await openPlan();
+        const scrolled = vi.mocked(HTMLElement.prototype.scrollIntoView);
+        scrolled.mockClear();
+        act(() => useArtifactStore.getState().show(CHAT, '/home/me/notes/budget.md'));
+        const tab = screen.getByRole('button', { name: 'budget.md' }).closest('.dp-tab');
+        await waitFor(() => expect(scrolled.mock.contexts).toContain(tab));
     });
 
     it('closes for good in this chat when the user closes it', async () => {
@@ -368,10 +423,10 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
     });
 
     it('goes from the streamed draft to the file without flashing an error', async () => {
-        read.mockRejectedValueOnce(refusal(404, 'not_in_chat'));
         render(<ArtifactPane />);
         act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nWriting', target: PLAN } as StreamEvent); });
         await screen.findByText('GAIA is writing');
+        expect(read).not.toHaveBeenCalled();
         let landRead!: (doc: DocumentContent) => void;
         read.mockImplementationOnce(() => new Promise((resolve) => { landRead = resolve; }));
         act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: true } as StreamEvent); });
@@ -420,5 +475,28 @@ describe('DocumentCards', () => {
         const card = screen.getByRole('button', { name: 'Open plan.md' }) as HTMLButtonElement;
         expect(card.textContent).toContain('Stopped before it finished');
         expect(card.disabled).toBe(true);
+    });
+
+    // gaiapy puts the outcome on the event; a relayed gaiacpp result may carry it only in its data.
+    it.each([
+        ['gaiapy', { type: 'tool_result', tool: 'write_file', success: false, status: 'denied', summary: 'Declined by user' }],
+        ['gaiacpp', { type: 'tool_result', tool: 'write_file', success: false, summary: 'Declined by user', data: { status: 'denied', summary: 'Declined by user' } }],
+    ])('says the user declined a write, never that it stopped (%s)', (_harness, declined) => {
+        render(<DocumentCards live />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan', target: PLAN } as StreamEvent); });
+        act(() => { followDocumentEvent(CHAT, declined as StreamEvent); });
+        const card = screen.getByRole('button', { name: 'Open plan.md' }) as HTMLButtonElement;
+        expect(card.textContent).toContain('You declined this write');
+        expect(card.textContent).not.toContain('Stopped');
+        expect(card.disabled).toBe(true);
+        act(() => { settleDocumentTurn(CHAT); });
+        expect(useArtifactStore.getState().live[CHAT]).toMatchObject({ status: 'declined' });
+    });
+
+    it('still calls a write stopped when its prompt timed out, not declined', () => {
+        render(<DocumentCards live />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan', target: PLAN } as StreamEvent); });
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: false, status: 'denied', timed_out: true } as StreamEvent); });
+        expect(screen.getByRole('button', { name: 'Open plan.md' }).textContent).toContain('Stopped before it finished');
     });
 });

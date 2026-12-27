@@ -12,9 +12,9 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
 
 from gaia.ui import turn_insights  # noqa: E402
 
@@ -27,7 +27,7 @@ class _Agent:
         self.console = None
         self.conversation_history = []
         self._cancel_event = None
-        self.model_id = "Qwen3.6-35B-A3B-GGUF"
+        self.model_id = "Qwen4-35B-A3B-GGUF"
         self.result = result if result is not None else {"answer": "Paris."}
 
     def process_query(self, query, max_steps=None):
@@ -136,7 +136,7 @@ def test_final_carries_the_next_calls_context(built, measured):
     assert final["context"] == {
         "window": 65536,
         "used": 1234,
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
     }
     [call] = measured
     # The pushed turn, then this turn with its answer: what the next push carries.
@@ -341,7 +341,7 @@ def test_a_slow_tail_cannot_take_the_record_or_measurement_with_it(
     assert final["context"] == {
         "window": 65536,
         "used": 1234,
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
     }
     assert "context_error" not in final
     [call] = measured
@@ -406,7 +406,7 @@ def test_a_no_turns_final_does_not_wait_for_the_run_tail(built, measured, monkey
     assert final["context"] == {
         "window": 65536,
         "used": 1234,
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
     }
     assert "model_messages" not in final
     assert "performance" not in final

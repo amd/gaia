@@ -15,52 +15,7 @@ import {
   type EvalScenarioRow,
 } from "../src/evalstats";
 import { listZip, readText } from "../src/zip";
-
-/** Build a real zip (deflate when `deflate`, else stored) so the reader is tested against the actual format. */
-async function makeZip(files: Record<string, string>, deflate = true): Promise<Uint8Array> {
-  const enc = new TextEncoder();
-  const local: Uint8Array[] = [];
-  const central: Uint8Array[] = [];
-  let offset = 0;
-  for (const [name, text] of Object.entries(files)) {
-    const raw = enc.encode(text);
-    const data = deflate
-      ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer())
-      : raw;
-    const nm = enc.encode(name);
-    const lh = new DataView(new ArrayBuffer(30));
-    lh.setUint32(0, 0x04034b50, true);
-    lh.setUint16(8, deflate ? 8 : 0, true);
-    lh.setUint32(18, data.length, true);
-    lh.setUint32(22, raw.length, true);
-    lh.setUint16(26, nm.length, true);
-    const ch = new DataView(new ArrayBuffer(46));
-    ch.setUint32(0, 0x02014b50, true);
-    ch.setUint16(10, deflate ? 8 : 0, true);
-    ch.setUint32(20, data.length, true);
-    ch.setUint32(24, raw.length, true);
-    ch.setUint16(28, nm.length, true);
-    ch.setUint32(42, offset, true);
-    local.push(new Uint8Array(lh.buffer), nm, data);
-    central.push(new Uint8Array(ch.buffer), nm);
-    offset += 30 + nm.length + data.length;
-  }
-  const cdSize = central.reduce((a, b) => a + b.length, 0);
-  const eocd = new DataView(new ArrayBuffer(22));
-  eocd.setUint32(0, 0x06054b50, true);
-  eocd.setUint16(8, Object.keys(files).length, true);
-  eocd.setUint16(10, Object.keys(files).length, true);
-  eocd.setUint32(12, cdSize, true);
-  eocd.setUint32(16, offset, true);
-  const parts = [...local, ...central, new Uint8Array(eocd.buffer)];
-  const out = new Uint8Array(parts.reduce((a, b) => a + b.length, 0));
-  let p = 0;
-  for (const x of parts) {
-    out.set(x, p);
-    p += x.length;
-  }
-  return out;
-}
+import { makeZip } from "./makezip";
 
 const scenario = (over: Record<string, unknown> = {}) => ({
   scenario_id: "files_sandbox_refusal_system",
@@ -68,7 +23,8 @@ const scenario = (over: Record<string, unknown> = {}) => ({
   overall_score: 8.95,
   elapsed_s: 195.9,
   category: "gaia_files",
-  cost_estimate: { turns: 3, estimated_usd: 0.23 },
+  cost_estimate: { turns: 3, estimated_usd: 0.11 },
+  claude_usage: { roles: { driver: { cost_usd: 0.2 }, judge: { cost_usd: 0.03 } } },
   turns: [{}, {}, {}],
   root_cause: null,
   performance_summary: { avg_tokens_per_second: 41.6, avg_time_to_first_token: 2.345, total_input_tokens: 24349, total_output_tokens: 895, total_tool_calls: 5 },
@@ -99,6 +55,27 @@ describe("parseAgentScorecard", () => {
       elapsed_s: 195.9, cost_usd: 0.23, tps: 41.6, ttft_s: 2.345, input_tokens: 24349, output_tokens: 895, tool_calls: 5,
       turns: 3, root_cause: null, kind: "scenario",
     });
+  });
+
+  it("takes the cost the Claude CLI billed, never the driver's own estimate", () => {
+    const [billed] = parseAgentScorecard({ scenarios: [scenario()] }, "gaia_files", null);
+    expect(billed!.cost_usd).toBeCloseTo(0.23);
+    const [none] = parseAgentScorecard({ scenarios: [scenario({ claude_usage: undefined })] }, "gaia_files", null);
+    expect(none!.cost_usd).toBeNull();
+  });
+
+  it("reads real gaiacpp and gaiapy scorecards", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const { dirname, join } = await import("node:path");
+    for (const harness of ["gaiacpp", "gaiapy"]) {
+      const sc = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", `scorecard-${harness}.json`), "utf8"));
+      const z = await makeZip({ "lane-status.json": JSON.stringify({ lane: "conversation", tier: "targeted", agent_model: "Qwen4-35B-A3B-GGUF" }), "adversarial/scorecard.json": JSON.stringify(sc) });
+      const p = await parseArtifact(z);
+      expect(p).toMatchObject({ harness, agentModel: "Qwen4-35B-A3B-GGUF", judgeModel: "claude-sonnet-4-6", tier: "targeted" });
+      expect(p.scenarios.map((r) => [r.category, r.scenario_id, r.root_cause])).toEqual([["adversarial", "empty_file", null], ["adversarial", "large_document", null]]);
+      expect(p.scenarios.every((r) => r.cost_usd != null && r.cost_usd > 0 && r.tps != null && r.turns != null)).toBe(true);
+    }
   });
 
   it("treats a literal \"null\" root cause as no root cause", () => {
@@ -148,6 +125,12 @@ describe("parseArtifact", () => {
     expect(await parseArtifact(z)).toMatchObject({ ref: "refs/tags/v0.25.2-rc1", tier: "smoke", scenarios: [] });
   });
 
+  it("refuses an artifact whose scorecards name two harnesses or two agent models", async () => {
+    const card = (harness: string, agent_model = "Q") => JSON.stringify({ config: { harness, agent_model }, scenarios: [scenario()] });
+    await expect(parseArtifact(await makeZip({ "a/scorecard.json": card("gaiacpp"), "b/scorecard.json": card("gaiapy") }))).rejects.toThrow(/disagree on the harness \(gaiacpp and gaiapy\)/);
+    await expect(parseArtifact(await makeZip({ "lane-status.json": JSON.stringify({ lane: "l", agent_model: "Gemma" }), "a/scorecard.json": card("gaiapy", "Qwen") }))).rejects.toThrow(/agent model/);
+  });
+
   it("names the artifact problem when a scorecard is not valid JSON", async () => {
     const z = await makeZip({ "cat/scorecard.json": "{broken" });
     await expect(parseArtifact(z)).rejects.toThrow();
@@ -156,7 +139,7 @@ describe("parseArtifact", () => {
 
 const run = (id: number, at: string, over: Partial<EvalRunRow> = {}): EvalRunRow => ({
   run_id: id, workflow: "Agent Eval — flagship", event: "schedule", ref: "main", is_tag: 0, sha: "abc" + id, created_at: at,
-  conclusion: "success", tier: "full", agent_model: "Q", judge_model: "claude", minutes: 30, html_url: "u", ...over,
+  conclusion: "success", tier: "full", agent_model: "Q", harness: "gaiapy", judge_model: "claude", minutes: 30, html_url: "u", ...over,
 });
 const row = (runId: number, sid: string, status: string, over: Partial<EvalScenarioRow> = {}): EvalScenarioRow => ({
   run_id: runId, category: "cat", scenario_id: sid, status, score: status === "PASS" ? 9 : 3, elapsed_s: 100, cost_usd: 0.1,
@@ -186,6 +169,11 @@ describe("summarizeRuns", () => {
     const rows = [row(1, "a", "PASS"), row(1, "b", "SKIPPED_NO_MODEL")];
     const [s] = summarizeRuns([run(1, "2026-10-01T00:00:00Z", { tier: null })], rows);
     expect(s).toMatchObject({ passRate: 1, skipped: 1, other: 0, tierLabel: "partial" });
+  });
+
+  it("counts NOT_RUN scenarios as never attempted, like skipped ones", () => {
+    const [s] = summarizeRuns([run(1, "2026-10-01T00:00:00Z")], [row(1, "a", "PASS"), row(1, "b", "FAIL"), row(1, "c", "NOT_RUN")]);
+    expect(s).toMatchObject({ passRate: 0.5, skipped: 1, other: 0 });
   });
 
   it("keeps task-suite results out of a scenario run's pass rate (the v0.25.1-rc2 case)", () => {
@@ -228,6 +216,12 @@ describe("scenarioReliability", () => {
     const runs = [run(1, "2026-10-01T00:00:00Z"), run(2, "2026-10-02T00:00:00Z")];
     const out = scenarioReliability(runs, [row(1, "a", "PASS"), row(2, "a", "FAIL"), row(1, "b", "FAIL"), row(2, "b", "FAIL"), row(1, "c", "PASS"), row(2, "c", "PASS")]);
     expect(out.map((r) => [r.scenario_id, r.passRate, r.flaky, r.lastStatus])).toEqual([["b", 0, false, "FAIL"], ["a", 0.5, true, "FAIL"], ["c", 1, false, "PASS"]]);
+  });
+
+  it("keeps each harness and model apart, so gaiacpp and gaiapy are never pooled", () => {
+    const runs = [run(1, "2026-10-01T00:00:00Z", { harness: "gaiacpp" }), run(2, "2026-10-02T00:00:00Z"), run(3, "2026-10-03T00:00:00Z", { agent_model: "Gemma" })];
+    const out = scenarioReliability(runs, [row(1, "a", "FAIL"), row(2, "a", "PASS"), row(3, "a", "PASS")]);
+    expect(out.map((r) => [r.harness, r.agent_model, r.runs, r.passRate, r.flaky])).toEqual([["gaiacpp", "Q", 1, 0, false], ["gaiapy", "Q", 1, 1, false], ["gaiapy", "Gemma", 1, 1, false]]);
   });
 
   it("does not count infrastructure errors as failures or as flakiness", () => {
@@ -274,6 +268,34 @@ describe("filters", () => {
     const [onlyX] = filterRuns(summarizeRuns(runs, rows, "x"), f);
     expect(onlyX).toMatchObject({ scenarios: 1, passRate: 1 });
   });
+
+  it("filters runs by harness", () => {
+    const runs = [run(1, "2026-10-01T00:00:00Z", { harness: "gaiacpp" }), run(2, "2026-10-02T00:00:00Z")];
+    const rows = [row(1, "a", "PASS"), row(2, "a", "PASS")];
+    expect(filterRuns(summarizeRuns(runs, rows), parseFilter(new URLSearchParams("harness=gaiacpp"))).map((r) => r.run_id)).toEqual([1]);
+    expect(filterRuns(summarizeRuns(runs, rows), parseFilter(new URLSearchParams(""))).map((r) => r.run_id)).toEqual([1, 2]);
+  });
+
+  it("finds a run's baseline by harness and model, and none for an unmapped run", async () => {
+    const { baselineFor } = await import("../src/evalstats");
+    const b = (harness: string, model: string, scorecards: number) => ({ harness, model, dir: "d", scorecards, eval_model: null, source_run: null, commit_sha: null, captured_on: null, checked_at: "t" });
+    const list = [b("gaiapy", "Q", 27), b("gaiacpp", "Q", 0)];
+    const halo = "Agent Eval — flagship";
+    expect(baselineFor({ harness: "gaiacpp", agent_model: "Q", workflow: halo }, list)?.scorecards).toBe(0);
+    expect(baselineFor({ harness: "gaiapy", agent_model: "Q", workflow: halo }, list)?.scorecards).toBe(27);
+    expect(baselineFor({ harness: null, agent_model: "fireworks.x", workflow: halo }, list)).toBeNull();
+    // Same harness and model on Strix Point: the Strix Halo baseline does not apply.
+    expect(baselineFor({ harness: "gaiapy", agent_model: "Q", workflow: "Agent Eval - flagship (Gemma, Strix Point)" }, list)).toBeNull();
+  });
+
+  it("never pools a Strix Point run with a Strix Halo run of the same harness and model", async () => {
+    const { configKey } = await import("../src/evalstats");
+    const stx = { workflow: "Agent Eval - flagship (Gemma, Strix Point)" };
+    const runs = [run(1, "2026-10-01T00:00:00Z", { harness: "gaiapy" }), run(2, "2026-10-02T00:00:00Z", { harness: "gaiapy", ...stx })];
+    expect(configKey(runs[0]!)).not.toBe(configKey(runs[1]!));
+    const out = scenarioReliability(runs, [row(1, "a", "PASS"), row(2, "a", "FAIL")]);
+    expect(out.map((r) => [r.hardware, r.runs, r.flaky])).toEqual([["Strix Point", 1, false], ["Strix Halo", 1, false]]);
+  });
 });
 
 describe("collectEvals against real SQLite", () => {
@@ -282,15 +304,25 @@ describe("collectEvals against real SQLite", () => {
     id, event: "schedule", head_branch: "main", head_sha: "abc" + id, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     status: "completed", conclusion, html_url: "u", name: "Agent Eval — flagship", run_attempt: attempt,
   });
-  async function github(runs: Record<string, ReturnType<typeof ghRun>[]>, zips: Record<number, Uint8Array | "gone">, calls: string[]) {
+  async function github(
+    runs: Record<string, ReturnType<typeof ghRun>[]>,
+    zips: Record<number, Uint8Array | "gone">,
+    calls: string[],
+    extra: Record<number, { id: number; name: string; size_in_bytes: number; expired: boolean }[]> = {},
+  ) {
     return async (url: string) => {
       calls.push(url);
       const wf = Object.keys(runs).find((w) => url.includes(`/workflows/${w}/runs`));
-      if (url.includes("/actions/workflows/")) return new Response(JSON.stringify({ workflow_runs: wf ? runs[wf] : [] }));
+      if (url.includes("/actions/workflows/")) {
+        // GitHub filters by conclusion when `status` names one.
+        const status = new URL(url).searchParams.get("status");
+        return new Response(JSON.stringify({ workflow_runs: (wf ? runs[wf]! : []).filter((r) => r.conclusion === status) }));
+      }
       const art = url.match(/runs\/(\d+)\/artifacts/);
       if (art) {
         const z = zips[Number(art[1])];
-        return new Response(JSON.stringify({ artifacts: z === undefined ? [] : [{ id: Number(art[1]), name: "eval-lane", size_in_bytes: 100, expired: z === "gone" }] }));
+        const own = z === undefined ? [] : [{ id: Number(art[1]), name: "eval-lane", size_in_bytes: 100, expired: z === "gone" }];
+        return new Response(JSON.stringify({ artifacts: [...own, ...(extra[Number(art[1])] ?? [])] }));
       }
       const dl = url.match(/artifacts\/(\d+)\/zip/);
       if (dl) return new Response(zips[Number(dl[1])] as Uint8Array);
@@ -385,6 +417,64 @@ describe("collectEvals against real SQLite", () => {
       collectEvals(evalEnv(db), await github({ "eval_flagship.yml": [ghRun(1, 2)] }, { 1: "gone" }, []), 14, new Date(), true),
     ).rejects.toThrow(/1 run\(s\) could not be read/);
     expect((await db.prepare("SELECT e.status, r.run_attempt FROM eval_scenarios e JOIN eval_runs r USING(run_id)").all()).results).toEqual([{ status: "FAIL", run_attempt: 1 }]);
+  });
+
+  it("lists each result-bearing conclusion on its own, so skipped pull-request runs cannot hit the 1,000-run cap", async () => {
+    const { memoryD1 } = await import("./d1");
+    const { collectEvals } = await import("../src/evals");
+    const db = memoryD1();
+    const calls: string[] = [];
+    await collectEvals(evalEnv(db), await github({ "eval_swebench.yml": [ghRun(1, 1, "skipped"), ghRun(2, 1, "action_required"), ghRun(3, 1, "timed_out")] }, { 3: await zipWith("PASS") }, calls), 14, new Date());
+    const listed = calls.filter((c) => c.includes("/workflows/eval_swebench.yml/runs")).map((c) => new URL(c).searchParams.get("status"));
+    expect(listed).toEqual(["success", "failure", "cancelled", "timed_out"]);
+    expect((await db.prepare("SELECT run_id FROM eval_runs").all()).results).toEqual([{ run_id: 3 }]);
+  });
+
+  it("downloads only eval artifacts, so a release run's large binaries never block its scorecards", async () => {
+    const { memoryD1 } = await import("./d1");
+    const { collectEvals } = await import("../src/evals");
+    const db = memoryD1();
+    const calls: string[] = [];
+    const binaries = [{ id: 901, name: "gaia-agent-win32-x64", size_in_bytes: 151_000_000, expired: false }, { id: 902, name: "terminal-hub-metas", size_in_bytes: 1822, expired: false }];
+    await collectEvals(evalEnv(db), await github({ "release_agent_gaia.yml": [ghRun(4)] }, { 4: await zipWith("PASS") }, calls, { 4: binaries }), 14, new Date());
+    expect(calls.some((c) => /artifacts\/90[12]\/zip/.test(c))).toBe(false);
+    expect((await db.prepare("SELECT status FROM eval_scenarios WHERE run_id = 4").all()).results).toEqual([{ status: "PASS" }]);
+  });
+
+  it("stores the harness each run measured, and refuses a run whose lanes measured two", async () => {
+    const { memoryD1 } = await import("./d1");
+    const { collectEvals } = await import("../src/evals");
+    const db = memoryD1();
+    const lane = (harness: string) =>
+      makeZip({ "lane-status.json": JSON.stringify({ lane: "l", tier: "smoke" }), "cat/scorecard.json": JSON.stringify({ config: { harness, agent_model: "Q" }, scenarios: [scenario()] }) });
+    await collectEvals(evalEnv(db), await github({ "eval_flagship.yml": [ghRun(5)] }, { 5: await lane("gaiacpp") }, []), 14, new Date());
+    expect(await db.prepare("SELECT harness, agent_model FROM eval_runs WHERE run_id = 5").first()).toEqual({ harness: "gaiacpp", agent_model: "Q" });
+    const mixed = await github({ "eval_flagship.yml": [ghRun(6)] }, { 6: await lane("gaiacpp") }, [], { 6: [{ id: 61, name: "eval-other", size_in_bytes: 100, expired: false }] });
+    const zips: Record<number, Uint8Array> = { 6: await lane("gaiacpp"), 61: await lane("gaiapy") };
+    const f = async (url: string) => {
+      const dl = url.match(/artifacts\/(\d+)\/zip/);
+      return dl ? new Response(zips[Number(dl[1])]) : mixed(url);
+    };
+    await expect(collectEvals(evalEnv(db), f as never, 14, new Date())).rejects.toThrow(/Run 6: Scorecards disagree on the harness/);
+    expect(await db.prepare("SELECT run_id FROM eval_runs WHERE run_id = 6").first()).toBeNull();
+  });
+
+  it("names a run by its lanes' agent model when the outcomes tasks ran another (a Gemma dispatch, whose outcomes job pins Qwen4)", async () => {
+    const { memoryD1 } = await import("./d1");
+    const { collectEvals } = await import("../src/evals");
+    const db = memoryD1();
+    const lanes = await makeZip({ "lane-status.json": JSON.stringify({ lane: "conversation", tier: "full", agent_model: "Gemma-4-E4B-it-GGUF" }), "adversarial/scorecard.json": JSON.stringify({ config: { harness: "gaiacpp", agent_model: "Gemma-4-E4B-it-GGUF" }, scenarios: [scenario()] }) });
+    const outcomes = await makeZip({ "core/scorecard.json": JSON.stringify({ suite: "core", model: "Qwen4-35B-A3B-GGUF", tasks: [{ id: "t", passed: true }] }) });
+    const zips: Record<number, Uint8Array> = { 8: lanes, 81: outcomes };
+    const gh = await github({ "eval_flagship.yml": [ghRun(8)] }, { 8: lanes }, [], { 8: [{ id: 81, name: "eval-outcomes", size_in_bytes: 100, expired: false }] });
+    const f = async (url: string) => {
+      const dl = url.match(/artifacts\/(\d+)\/zip/);
+      return dl ? new Response(zips[Number(dl[1])]) : gh(url);
+    };
+    await collectEvals(evalEnv(db), f as never, 14, new Date());
+    expect(await db.prepare("SELECT harness, agent_model FROM eval_runs WHERE run_id = 8").first()).toEqual({ harness: "gaiacpp", agent_model: "Gemma-4-E4B-it-GGUF" });
+    // A task-only run is still named by the model its tasks ran.
+    expect((await parseArtifact(outcomes)).taskModel).toBe("Qwen4-35B-A3B-GGUF");
   });
 
   it("remembers a run with no scorecards so it is not fetched again", async () => {

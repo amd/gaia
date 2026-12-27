@@ -12,13 +12,13 @@ the chat's internet is off.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.agents.base import file_snapshots
+from gaia.automations.checks import program_on_path
 from gaia.logger import get_logger
 
 from .database import ChatDatabase
@@ -35,7 +35,7 @@ class GitActionError(RuntimeError):
 
 
 def _git_exe() -> str:
-    exe = shutil.which("git")
+    exe = program_on_path("git")
     if exe is None:
         raise GitActionError(
             "Git is not installed or not on PATH. Install it from "
@@ -81,9 +81,25 @@ def _run(
     return proc.stdout.rstrip()
 
 
+def _read_git_argv(git: str, *args: str) -> List[str]:
+    """Git read argv with repo hooks and fsmonitor disabled for unasked calls."""
+    return [
+        git,
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        *args,
+    ]
+
+
 def _toplevel(folder: str) -> Optional[str]:
     try:
-        return str(Path(_run([_git_exe(), "rev-parse", "--show-toplevel"], folder)))
+        return str(
+            Path(
+                _run(_read_git_argv(_git_exe(), "rev-parse", "--show-toplevel"), folder)
+            )
+        )
     except GitActionError:
         return None
 
@@ -105,7 +121,8 @@ def _ignored(root: str, rel: List[str]) -> List[str]:
     # check-ignore reads plain names, not pathspecs, and rejects the literal
     # flag. Exit 1 means none of them are ignored.
     out = _run(
-        [_git_exe(), "check-ignore", "-z", "--stdin"],
+        # check-ignore starts the repo's fsmonitor or hooks otherwise; it runs unasked.
+        _read_git_argv(_git_exe(), "check-ignore", "-z", "--stdin"),
         root,
         stdin=_NUL.join(posix) + _NUL,
         ok_codes=(0, 1),
@@ -175,15 +192,22 @@ def _repo_state(root: str) -> Dict[str, Any]:
     git = _git_exe()
     # Names the branch before its first commit too; "HEAD" means detached.
     branch = (
-        _run([git, "symbolic-ref", "--short", "-q", "HEAD"], root, ok_codes=(0, 1))
+        _run(
+            _read_git_argv(git, "symbolic-ref", "--short", "-q", "HEAD"),
+            root,
+            ok_codes=(0, 1),
+        )
         or "HEAD"
     )
-    remotes = _run([git, "remote"], root).split()
+    remotes = _run(_read_git_argv(git, "remote"), root).split()
     default = None
     if "origin" in remotes:
         try:
             ref = _run(
-                [git, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], root
+                _read_git_argv(
+                    git, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"
+                ),
+                root,
             )
             default = ref.split("/", 1)[1] if "/" in ref else ref
         except GitActionError:
@@ -194,13 +218,27 @@ def _repo_state(root: str) -> Dict[str, Any]:
             "origin" if "origin" in remotes else (remotes[0] if remotes else None)
         ),
         "default_branch": default,
-        "gh": shutil.which("gh") is not None,
+        "gh": program_on_path("gh") is not None,
     }
 
 
+#: Why ``uncommitted`` is empty for a repo whose status GAIA did not ask git for.
+STATUS_UNCHECKED = (
+    "This repository's git settings name programs that `git status` would "
+    "run, so GAIA didn't check which of these files are committed."
+)
+
+
 def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
-    """The git repositories holding the chat's changed files, with a draft each."""
-    if shutil.which("git") is None:
+    """The git repositories holding the chat's changed files, with a draft each.
+
+    Runs unasked, whenever the panel loads, so it never runs ``git status`` in
+    a repository whose own config names a program (``core.fsmonitor``, a
+    filter...): that repo gets ``status_unchecked`` instead.
+    """
+    from gaia.agents.tools.shell_tools import _git_repo_config_is_plain
+
+    if program_on_path("git") is None:
         return {"available": False, "repos": [], "reason": "Git is not installed."}
     by_root: Dict[str, List[str]] = {}
     for path in _changed_by_chat(db, session_id):
@@ -215,19 +253,20 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         ignored = _ignored(root, rel)
         files = [f for f, r in zip(files, rel) if r not in ignored]
         rel = [r for r in rel if r not in ignored]
+        status_unchecked = None if _git_repo_config_is_plain(root) else STATUS_UNCHECKED
         dirty = (
             _run(
-                [
+                _read_git_argv(
                     _git_exe(),
                     "status",
                     "--porcelain",
                     "--untracked-files=all",
                     "--",
                     *rel,
-                ],
+                ),
                 root,
             )
-            if rel
+            if rel and status_unchecked is None
             else ""
         )
         pending = [line[3:].strip().strip('"') for line in dirty.splitlines() if line]
@@ -250,6 +289,7 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                 "ignored": [f.replace(os.sep, "/") for f in ignored],
                 "draft": draft_message(db, session_id, files, root),
                 "pr_blocked": pr_blocked,
+                "status_unchecked": status_unchecked,
             }
         )
     return {"available": True, "repos": repos}
@@ -355,6 +395,12 @@ def create_pr(
             f"You're on {state['branch']}. Switch to a new branch to open a pull "
             "request."
         )
+    gh = program_on_path("gh")
+    if gh is None:
+        raise GitActionError(
+            "The GitHub CLI (gh) is not on PATH. Install it from "
+            "https://cli.github.com and run `gh auth login`."
+        )
     _run([_git_exe(), "push", "--set-upstream", state["remote"], "HEAD"], root)
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", suffix=".md", delete=False
@@ -364,7 +410,7 @@ def create_pr(
     try:
         out = _run(
             [
-                shutil.which("gh") or "gh",
+                gh,
                 "pr",
                 "create",
                 "--title",

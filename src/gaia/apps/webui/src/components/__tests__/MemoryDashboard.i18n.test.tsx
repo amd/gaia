@@ -207,7 +207,7 @@ describe('Memory dashboard in Arabic', () => {
         mockedApi.getMemoryStats.mockRejectedValue(new Error('down'));
         render(<MemoryDashboard />);
         tab(/متقدم/);
-        await screen.findByText(/الذاكرة متوقفة\. شغّلها/);
+        await screen.findByText(/تعذّر تحميل بيانات الذاكرة/);
         expect(leftoverEnglish()).toEqual([]);
     });
 

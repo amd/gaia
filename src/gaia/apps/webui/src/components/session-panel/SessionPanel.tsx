@@ -9,12 +9,12 @@
  * rail (#5222) as its first section, so the transcript loses one column's
  * width, not two.
  *
- * Nothing in it polls: sections read on open, on expand, and when a reply
- * ends. A closed panel is unmounted and reads nothing; a section that shows
- * only with content reads it even while collapsed.
+ * Sections read on open, on expand, and when a reply ends. Only the latest
+ * answer's files are rechecked while Outputs is expanded. A closed panel
+ * is unmounted and reads nothing.
  */
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AlertTriangle, PanelRight, X } from 'lucide-react';
 import { useSessionPanelStore, clampWidth, isFreshFocus, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -23,10 +23,12 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { liveDataFailed, railState, ThisAnswer } from '../SideRail';
 import { ContextDetails } from '../ContextPanel';
+import { formatWindow } from '../modelMeta';
+import { ChatContextSize } from './ChatContextSize';
 import { PanelSection } from './PanelSection';
 import { EnvironmentSection } from './EnvironmentSection';
-import { OutputsSection } from './OutputsSection';
-import { ChangesSection } from './ChangesSection';
+import { OutputsSection, useOutputs } from './OutputsSection';
+import { ChangesSection, useChanges } from './ChangesSection';
 import { SlidePreview } from './SlidePreview';
 import { SLIDE_PREVIEW_ENABLED } from '../../stores/slideDraftStore';
 import { BrowserPaneToggle } from '../browser-pane/BrowserPane';
@@ -34,7 +36,7 @@ import { AgentInfoSection } from './AgentInfoSection';
 import { SkillsSection } from './SkillsSection';
 import { SessionInfoSection } from './SessionInfoSection';
 import { CommandsSection, DocumentsSection, FocusBar, PlanSection, ScheduleSection } from './FocusSections';
-import { useSessionFocus } from './sessionFocus';
+import { fileKey, useSessionFocus } from './sessionFocus';
 import { PanelSettled, useSettled } from './appear';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { useBrowserPaneOpen } from '../../stores/browserPaneStore';
@@ -157,6 +159,7 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
                     </button>
                 </header>
                 <PanelBody
+                    key={sessionId}
                     sessionId={sessionId}
                     messages={messages}
                     busy={busy}
@@ -177,6 +180,30 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
     const t = useT();
     const focus = useSessionFocus(sessionId, messages, busy);
     const settled = useSettled(sessionId);
+    const outputs = useOutputs(sessionId, busy);
+    const review = useChanges(sessionId, busy);
+    const latest = railState(messages, busy);
+    const answer = latest?.kind === 'turn' ? latest.turn : undefined;
+    const byPath = useMemo(
+        () => new Map(review.changes?.files.map((f) => [fileKey(f.path), f])),
+        [review.changes],
+    );
+    // If Outputs fails to load, the user can still inspect every tracked change.
+    const outputPaths = useMemo(() => {
+        if (outputs.error) return new Set<string>();
+        if (!outputs.items) return null;
+        return new Set(outputs.items.flatMap((item) => item.path ? [fileKey(item.path)] : []));
+    }, [outputs.error, outputs.items]);
+    const changeSection = (
+        <ChangesSection
+            key="changes"
+            sessionId={sessionId}
+            busy={busy}
+            data={review}
+            outputPaths={outputPaths}
+            onJumpToMessage={onJumpToMessage}
+        />
+    );
     return (
         <PanelSettled.Provider value={settled}>
             <div className="sp-body">
@@ -186,7 +213,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 <PlanSection plan={focus.plan} />
                 <ScheduleSection schedules={focus.schedules} />
                 {/* Coding leads with what changed; other chats with what they read and made. One key, so moving keeps its state. */}
-                {focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
+                {focus.coding && changeSection}
                 <CommandsSection commands={focus.commands} onJumpToMessage={onJumpToMessage} />
                 <DocumentsSection documents={focus.documents} messages={messages} />
                 {focus.showAnswer && (
@@ -194,13 +221,25 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                         <ThisAnswer messages={messages} busy={busy} />
                     </PanelSection>
                 )}
-                <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
-                {!focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
+                <OutputsSection
+                    sessionId={sessionId}
+                    outputs={outputs}
+                    changes={byPath}
+                    latestFiles={answer?.turnSummary?.files}
+                    latestMessageId={answer?.id}
+                    onJumpToMessage={onJumpToMessage}
+                />
+                {!focus.coding && changeSection}
                 <SkillsSection sessionId={sessionId} busy={busy} />
                 <h3 className="sp-group-title">{t('sp.details')}</h3>
-                <PanelSection id="context" title={t('sp.section.context')}>
+                <PanelSection
+                    id="context"
+                    title={t('sp.section.context')}
+                    summary={usage ? <bdi dir="ltr">{formatWindow(usage.window)}</bdi> : undefined}
+                >
                     <div className="sp-context">
-                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
+                        <ChatContextSize sessionId={sessionId} busy={busy} />
+                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} live={usage} />
                     </div>
                 </PanelSection>
                 <AgentInfoSection sessionId={sessionId} busy={busy} />

@@ -7,8 +7,6 @@ Tests safe_open_document() primitives and upload_by_path endpoint protection.
 """
 
 import os
-import shutil
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,12 +22,11 @@ from gaia.ui.utils import (
 
 
 @pytest.fixture
-def home_tmp_dir():
-    """Create a temporary directory under $HOME for tests that need ensure_within_home."""
-    # Unique per test: parallel workers sharing one dir delete each other's files.
-    d = Path(tempfile.mkdtemp(prefix=".gaia_test_toctou_", dir=Path.home()))
-    yield d
-    shutil.rmtree(d, ignore_errors=True)
+def home_tmp_dir(mock_home):
+    """A folder under a per-test fake home, for tests that need ensure_within_home."""
+    d = mock_home / "docs"
+    d.mkdir()
+    return d
 
 
 class TestSafeOpenDocument:

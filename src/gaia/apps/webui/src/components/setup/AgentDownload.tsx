@@ -9,6 +9,7 @@ import * as api from '../../services/api';
 import type { AgentDownload } from '../../types';
 import { formatBytes, ltrIn } from './format';
 import './setup.css';
+import { CopyPre } from './CopyPre';
 
 const POLL_MS = 1000;
 
@@ -150,7 +151,7 @@ export function AgentDownloadRow({ job, name, onRetry, failedNote, interrupted =
                         {job.error && (
                             <details className="dl-details">
                                 <summary>{t('setup.progress.details')}</summary>
-                                <pre dir="ltr">{job.error}</pre>
+                                <CopyPre text={job.error} />
                             </details>
                         )}
                         <div className="setup-row">

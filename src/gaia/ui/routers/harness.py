@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Settings › Features: how much of the agent runs (see :mod:`gaia.harness_modes`).
+"""Settings › Abilities: how much of the agent runs (see :mod:`gaia.harness_modes`).
 
 A change applies from the next message. Cached agents are dropped and the running sidecar
 is stopped, so the next message starts the agent with the new parts; the
@@ -22,7 +22,8 @@ from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_ui_header
+from ..security import require_local_pc, require_ui_header
+from ..utils import refuse_while_busy
 
 logger = get_logger(__name__)
 
@@ -60,13 +61,17 @@ def _display_name(model: Optional[str]) -> Optional[str]:
     return mr.display_name if mr else model
 
 
-def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
+def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
     from gaia.ui.run_manager import run_manager
 
     harness = _harness_in_use()
     cfg = GaiaConfig.load()
     ram = hm.installed_ram_gb()
     model = cfg.default_model
+    # With nothing saved, agents still run a model: name it and its limits.
+    from gaia.llm.lemonade_client import resolve_default_chat_model
+
+    running = model or resolve_default_chat_model()
     cloud = hm.runs_in_the_cloud(cfg.run_mode, cfg.last_model or model)
     recommended, recommended_reason = hm.auto_mode(ram, model, cloud)
     return {
@@ -75,10 +80,10 @@ def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
         "auto_reason": setup.auto_reason,
         "recommended": recommended,
         "recommended_reason": recommended_reason,
-        # Told once: GAIA chose less than everything for this PC.
-        "notice": setup.auto and setup.mode != "full" and not cfg.features_notice_seen,
+        # Told once: GAIA now runs less than the Full an earlier launch ran.
+        "notice": notice,
         "ram_gb": round(ram, 1) if ram is not None else None,
-        "chat_model": _display_name(model),
+        "chat_model": _display_name(running),
         "image_reading_available": bool(
             hm.text_twin(model) or hm.vision_original(model)
         ),
@@ -88,6 +93,8 @@ def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
         "part_ids": list(hm.PARTS),
         "modes": {m: hm.mode_parts(m) for m in hm.MODES},
         "applies_to": {p: list(h) for p, h in hm.APPLIES_TO.items()},
+        # Parts the chat model doesn't get whatever the mode: shown, not hidden.
+        "not_offered": hm.not_offered(running, harness),
         "harness": harness,
         "saved_mb": setup.saved_mb(harness, model),
         "mode_saved_mb": {
@@ -98,28 +105,12 @@ def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
 
 
 def _refuse_while_busy() -> None:
-    from gaia.ui.run_manager import run_manager
-    from gaia.ui.setup_runner import runner as setup_runner
-
-    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "features_setup_busy",
-                "message": "GAIA is still setting up. Change features once setup has finished.",
-            },
-        )
-    if run_manager.active_sessions():
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "features_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and changing features restarts the "
-                    "agent. Let it finish or stop it, then change features."
-                ),
-            },
-        )
+    refuse_while_busy(
+        "features",
+        "GAIA is still setting up. Change features once setup has finished.",
+        "GAIA is answering in a chat, and changing features restarts the "
+        "agent. Let it finish or stop it, then change features.",
+    )
 
 
 def _free(kind: str, why: str, only: Optional[set] = None) -> list:
@@ -278,17 +269,76 @@ def _reload_chat_model(db) -> None:
         warmup.request_warm_up("features change", fresh=True, model=model)
 
 
+# Whether the notice is due for this server process, worked out on the first
+# call and kept: None until then. /api/harness is read by several parts of the
+# app, not only the notice (Settings, the Memory pane, the document library and
+# the search-model check), so the launch is recorded once per process rather
+# than on every read, or whichever screen reads first would use the notice up
+# without showing it. POST /api/harness/notice and a /features change still
+# clear it, through features_notice_seen.
+_launch_due: Optional[bool] = None
+
+
+def _record_launch(setup: hm.HarnessSetup) -> bool:
+    """Record the mode this launch runs; return whether the notice is due.
+
+    The notice tells someone whose features dropped: an earlier launch ran
+    Full, and GAIA now picks less for this PC. A first launch ran nothing
+    earlier, so it is not told; one already below Full counts as told, and
+    one that runs Full keeps the notice for a later drop.
+
+    Runs once per server process, on the first call; later calls return the
+    answer the first one worked out, so the record is written once and GET
+    stays a read.
+    """
+    global _launch_due
+    if _launch_due is None:
+        cfg = GaiaConfig.load()
+        ran_before = cfg.harness_last_mode is not None
+        below_full = setup.mode != "full"
+        _launch_due = (
+            ran_before
+            and cfg.harness_last_mode == "full"
+            and setup.auto
+            and below_full
+            and not cfg.features_notice_seen
+        )
+        save: Dict[str, Any] = {"harness_last_mode": setup.mode}
+        # A first launch already below Full has nothing earlier to have dropped
+        # from, so it counts as told. One that runs Full keeps the notice for a
+        # later drop.
+        if not ran_before and below_full:
+            save["features_notice_seen"] = True
+        GaiaConfig.save_keys(save)
+    return _launch_due
+
+
+def _notice_due(setup: hm.HarnessSetup) -> bool:
+    """Whether this read of /api/harness carries the notice.
+
+    Due for the launch, and not yet cleared by the user. Reading the config
+    here is what lets POST /api/harness/notice and a /features change clear
+    the notice for the next read.
+    """
+    return _record_launch(setup) and not GaiaConfig.load().features_notice_seen
+
+
 @router.get("/api/harness")
 def get_features() -> Dict[str, Any]:
     try:
-        return _view(hm.current())
+        setup = hm.current()
+        return _view(setup, _notice_due(setup))
     except (GaiaConfigError, ValueError) as e:
         raise HTTPException(
             status_code=500, detail={"status": "features_unreadable", "message": str(e)}
         ) from e
 
 
-@router.put("/api/harness", dependencies=[Depends(require_ui_header)])
+# Changes which tools the agent on this PC gets, like feature_tier.
+@router.put(
+    "/api/harness",
+    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+)
 def update_features(
     body: FeaturesUpdate, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -411,7 +461,7 @@ def refuse_documents_when_off() -> None:
         detail={
             "status": "features_documents_off",
             "message": (
-                "The document library is turned off under Settings › Features. "
+                "The document library is turned off under Settings › Abilities. "
                 "Turn Document search on there to add documents."
             ),
         },

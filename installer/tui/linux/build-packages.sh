@@ -31,11 +31,7 @@ readonly DOC_DIR="usr/share/doc/gaia-cli"
 readonly ICON_DIR="usr/share/icons/hicolor/256x256/apps"
 readonly SUMMARY="AMD GAIA Terminal UI - local AI assistant"
 # Not `readonly`: bash 3.2 rejects `readonly name=(...)`.
-PAYLOAD_BINARIES=(gaia-cli gaia-agent)
-# gaiacpp, the native agent a user can switch gaia-cli to, is packaged
-# when the payload holds it. tui_installers.yml stages it wherever one is built,
-# and its smoke test fails a package that should carry it and does not.
-readonly NATIVE_AGENT="gaiacpp"
+SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)
 readonly AGENT_RECORD="gaia-agent.install.json"
 # The frozen `gaia` core (installer/core/freeze.py): an executable and its
 # _internal folder, installed together and linked onto PATH.
@@ -55,7 +51,7 @@ Usage: build-packages.sh --version <x.y.z|x.y.z-rc.N> --payload <dir> --out <dir
               The candidate's packages carry 1.4.0~rc.2, which sorts before 1.4.0.
   --payload   Directory containing the executables gaia-cli and gaia-agent, and
               core/, the frozen gaia (its executable and _internal folder).
-              A gaiacpp there is packaged beside them.
+              Include the matching gaiacpp for this architecture.
   --out       Directory to write the .deb and .rpm into (created if absent).
   --without-core
               Build a package with no gaia core, as releases before it shipped
@@ -69,35 +65,9 @@ installer/tui/linux/README.md.
 EOF
 }
 
-die() {
-    printf 'build-packages.sh: %s\n' "$1" >&2
-    shift
-    for line in "$@"; do
-        printf '  %s\n' "$line" >&2
-    done
-    exit 1
-}
-
-# The record GAIA's daemon verifies gaia-agent against before starting it
-# (gaia.daemon.sidecars.fetch.installer_verified_binary). fetch_gaiapy.py and
-# gaiapy_rc_assets.py write it while staging; a payload without one is a
-# stand-in agent, and its package's daemon refuses that agent.
-check_agent_record() {
-    local record="${PAYLOAD_DIR}/${AGENT_RECORD}" want actual
-    want="$(sed -n 's/.*"sha256": *"\([0-9a-fA-F]\{64\}\)".*/\1/p' "$record" | tr 'A-F' 'a-f')"
-    [ -n "$want" ] || die "${record} names no SHA-256." \
-        "Re-stage gaia-agent with installer/tui/fetch_gaiapy.py, which writes the record."
-    if command -v sha256sum >/dev/null 2>&1; then
-        actual="$(sha256sum "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
-    else
-        actual="$(shasum -a 256 "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
-    fi
-    [ "$actual" = "$want" ] || die \
-        "${PAYLOAD_DIR}/gaia-agent does not match ${record}." \
-        "  recorded ${want}" "  actual   ${actual}" \
-        "GAIA's daemon would refuse to start it. It was changed after staging; re-stage it" \
-        "with installer/tui/fetch_gaiapy.py, which verifies it and writes the record."
-}
+# die and check_agent_record, shared with the other Unix package builder.
+# shellcheck source=installer/tui/lib.sh
+. "${SCRIPT_DIR}/../lib.sh"
 
 # ── Arguments ───────────────────────────────────────────────────────────────
 
@@ -153,21 +123,19 @@ fi
 # ── Inputs ──────────────────────────────────────────────────────────────────
 
 [ -d "$PAYLOAD_DIR" ] || die "--payload directory does not exist: ${PAYLOAD_DIR}" \
-    "Stage the built binaries there first; the directory must contain gaia-cli and gaia-agent."
+    "Stage the built binaries there first; the directory must contain gaia-cli, gaia-agent and gaiacpp."
 
-for binary in "${PAYLOAD_BINARIES[@]}"; do
+# Only the historical headless upgrade fixtures predate both the core and
+# gaiacpp. Rebuild their original payload without manufacturing an engine.
+if [ "$WITHOUT_CORE" -eq 1 ] && [ ! -f "${PAYLOAD_DIR}/gaiacpp" ]; then
+    SHIPPED_BINARIES=(gaia-cli gaia-agent)
+fi
+for binary in "${SHIPPED_BINARIES[@]}"; do
     [ -f "${PAYLOAD_DIR}/${binary}" ] || die \
         "payload is missing '${binary}': ${PAYLOAD_DIR}/${binary} not found." \
-        "The staging directory must contain both gaia-cli and gaia-agent (no extension)." \
+        "The staging directory must contain gaia-cli, gaia-agent and gaiacpp (no extension)." \
         "Check the build step that copies the binaries into ${PAYLOAD_DIR}."
 done
-
-SHIPPED_BINARIES=("${PAYLOAD_BINARIES[@]}")
-if [ -f "${PAYLOAD_DIR}/${NATIVE_AGENT}" ]; then
-    SHIPPED_BINARIES+=("$NATIVE_AGENT")
-else
-    echo "build-packages.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
-fi
 
 if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
     check_agent_record

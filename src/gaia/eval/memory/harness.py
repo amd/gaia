@@ -229,8 +229,8 @@ class BenchHost(MemoryMixin, _AgentStandIn):
     ):
         self.chat = chat
         self._bench_embedder = embedder
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
         self.init_memory(
             db_path=db_path,
             context="global",

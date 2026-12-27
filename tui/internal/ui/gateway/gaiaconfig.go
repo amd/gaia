@@ -24,6 +24,30 @@ func setDefaultModel(modelID string) error {
 		return fmt.Errorf("Local only is on, so GAIA did not make %s the default model. %s",
 			modelID, lemonade.LocalOnlyHint)
 	}
+	return editConfig(func(config map[string]any) bool {
+		config["default_model"] = modelID
+		return true
+	})
+}
+
+// replaceDefaultModel moves `default_model` off a gateway model that was turned
+// off, to the one that took over or to unset ("") when none is left. A default
+// naming any other model is left alone, as `gaia gateway disable` does.
+func replaceDefaultModel(off, next string) error {
+	if lemonade.LocalOnly() {
+		next = ""
+	}
+	return editConfig(func(config map[string]any) bool {
+		if config["default_model"] != off {
+			return false
+		}
+		config["default_model"] = next
+		return true
+	})
+}
+
+// editConfig applies edit to config.json; edit returns false to leave it as is.
+func editConfig(edit func(config map[string]any) bool) error {
 	path, err := gaiaConfigPath()
 	if err != nil {
 		return err
@@ -51,7 +75,9 @@ func setDefaultModel(modelID string) error {
 		return fmt.Errorf("could not read GAIA config at %s: %w", path, err)
 	}
 
-	config["default_model"] = modelID
+	if !edit(config) {
+		return nil
+	}
 	encoded, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("could not encode GAIA config: %w", err)

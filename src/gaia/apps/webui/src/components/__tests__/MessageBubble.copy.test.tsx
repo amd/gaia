@@ -6,7 +6,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
-import type { Message } from '../../types';
+import type { AgentStep, Message } from '../../types';
 
 vi.mock('../../services/api');
 
@@ -14,10 +14,10 @@ const base: Message = {
     id: 2, session_id: 's', role: 'assistant', content: '', created_at: '', rag_sources: null,
 };
 
-function copied(message: Message): string {
+function copied(message: Message, agentSteps?: AgentStep[]): string {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
-    render(<MessageBubble message={message} />);
+    render(<MessageBubble message={message} agentSteps={agentSteps} />);
     fireEvent.click(screen.getByRole('button', { name: 'Copy message' }));
     return writeText.mock.calls[0][0];
 }
@@ -36,5 +36,16 @@ describe('Copy message', () => {
     it('leaves out the model reasoning the bubble hides', () => {
         const text = copied({ ...base, content: '<think>plan</think>Answer **hi**' });
         expect(text).toBe('Answer hi');
+    });
+
+    it('copies what a turn stopped before its answer had written, not "Cancelled."', () => {
+        const steps: AgentStep[] = [
+            { id: 1, type: 'thinking', label: 'Thinking', detail: 'Let me ask.', active: false, timestamp: 0 },
+            { id: 2, type: 'commentary', label: 'Commentary', detail: 'I hit a wall: **Python** was declined.', active: false, timestamp: 1 },
+            { id: 3, type: 'tool', label: 'Ask', tool: 'request_user_input', active: false, timestamp: 2 },
+            { id: 4, type: 'commentary', label: 'Commentary', detail: 'How should I get the prices?', active: false, timestamp: 3 },
+        ];
+        const text = copied({ ...base, content: 'Cancelled.', stopState: 'stopped' }, steps);
+        expect(text).toBe('I hit a wall: Python was declined.\n\nHow should I get the prices?');
     });
 });

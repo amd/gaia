@@ -6,6 +6,7 @@ package root
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
@@ -73,6 +74,25 @@ func (m FlagshipModel) WithLaunchNotice(text string) FlagshipModel {
 	return m
 }
 
+// WithLaunchTime carries process start into the first chat, whose ready
+// line counts from it. WithStartupModel hands it over once and clears it,
+// so an /agents switch does not recount the whole session.
+func (m FlagshipModel) WithLaunchTime(t time.Time) FlagshipModel {
+	m.launchTime = t
+	return m
+}
+
+// restartLaunchClock drops time spent waiting on the user at a prompt that
+// resolves before the first chat exists (a gate pick, the session picker):
+// ready time measures launch work, not deliberation. Work after the answer,
+// downloads included, still counts. A no-op once the first chat has taken
+// the clock (or when none was set).
+func (m *FlagshipModel) restartLaunchClock() {
+	if !m.launchTime.IsZero() {
+		m.launchTime = time.Now()
+	}
+}
+
 // restoring reports the saved choice to restore for agent, if any. Explicit
 // launch flags (--model, --use-claude) and a gate pick win over it.
 func (m FlagshipModel) restoring(agent catalog.Agent) (provider, model string, ok bool) {
@@ -124,7 +144,8 @@ func (m FlagshipModel) pickedAtGate(id string) FlagshipModel {
 // withStartupModel hands the chat its opening /model turn and memory. A gate
 // pick is consumed by the launch that uses it.
 func (m *FlagshipModel) withStartupModel(agent catalog.Agent, c chat.ChatModel, expected string) chat.ChatModel {
-	c = c.WithModelMemory(m.saveModel)
+	c = c.WithModelMemory(m.saveModel).WithLaunchTime(m.launchTime)
+	m.launchTime = time.Time{}
 	launched := m.launchModel(agent)
 	var (
 		kind            chat.StartupModelKind

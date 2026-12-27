@@ -12,14 +12,16 @@ import sys
 import threading
 import time
 from enum import Enum
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.lemonade_client import (
     DEFAULT_CONTEXT_SIZE,
     DEFAULT_MODEL_NAME,
     PROBE_TIMEOUT,
     ContextReloadUnverifiedError,
     InsufficientMemoryError,
+    LemonadeAuthError,
     LemonadeClient,
     LemonadeClientError,
     LemonadeStatus,
@@ -81,7 +83,7 @@ _DEVICE_REMEDY = {
     ),
     "gpu": (
         "No AMD GPU available on this host; run `gaia init` to set up GPU "
-        "acceleration, or choose --device cpu"
+        "acceleration"
     ),
     "cpu": "CPU is unavailable on this host",
 }
@@ -237,6 +239,17 @@ def gpu_display_info(devices) -> Tuple[Optional[str], Optional[float]]:
     return name, _coerce_vram_gb(best.get("vram_gb"))
 
 
+def gpu_names(devices) -> List[str]:
+    """Names of every available GPU in ``get_system_info()``'s ``devices``.
+
+    Ordered like :func:`gpu_display_info` (the discrete card first); nameless
+    entries are left out rather than shown blank.
+    """
+    available = [e for e in _iter_gpu_entries(devices) if _device_is_available(e)]
+    ranked = sorted(available, key=_gpu_rank, reverse=True)
+    return [n for n in (str(e.get("name") or "").strip() for e in ranked) if n]
+
+
 def _format_device_error(
     device: Optional[str], required_min_device: Optional[str], detected
 ) -> str:
@@ -318,6 +331,8 @@ class LemonadeManager:
     # Server confirmed up for a cloud-model caller. Kept apart from
     # ``_initialized`` so a later local-model caller still gets the idle preload.
     _ready_for_cloud = False
+    # What the last ensure_ready said about a server that is up but busy.
+    _busy_notice: Optional[str] = None
     # Models whose skipped tool-calling probe was already reported.
     _probe_skip_reported: set = set()
     _log = get_logger(__name__)
@@ -462,7 +477,7 @@ class LemonadeManager:
                 print("", file=sys.stderr)
             base_url = resolve_lemonade_base_url()
             print(
-                f"The server should be accessible at {base_url}/health",
+                f"The server should be accessible at {redact_url_userinfo(base_url)}/health",
                 file=sys.stderr,
             )
             print("Then try your command again.", file=sys.stderr)
@@ -552,7 +567,7 @@ class LemonadeManager:
         )
         loaded_desc = f"only non-LLM models loaded: {others}" if others else "no models"
         message = (
-            f"Lemonade Server at {base_url} has no LLM loaded ({loaded_desc}), so "
+            f"Lemonade Server at {redact_url_userinfo(base_url)} has no LLM loaded ({loaded_desc}), so "
             f"GAIA cannot confirm the {min_context_size}-token context it needs and "
             f"has no model to answer with.\n"
             f"To fix: run `gaia init` to install and load {_preload_model()}, or "
@@ -575,15 +590,21 @@ class LemonadeManager:
             quiet: Log only; skip the stderr message.
         """
         message = (
-            f"Lemonade Server at {base_url} is busy: it accepted the connection "
+            f"Lemonade Server at {redact_url_userinfo(base_url)} is busy: it accepted the connection "
             f"but did not answer a status check within {PROBE_TIMEOUT[1]:g}s, "
             "usually because it is loading a model for another app. Continuing; "
             "the first request waits until it is free. If it never answers, "
             "check the Lemonade server log."
         )
+        cls._busy_notice = message
         cls._log.warning(message)
         if not quiet:
             print(f"⏳ {message}", file=sys.stderr, flush=True)
+
+    @classmethod
+    def busy_notice(cls) -> Optional[str]:
+        """The busy message from the last ``ensure_ready``, or None if it wasn't busy."""
+        return cls._busy_notice
 
     @classmethod
     def _wait_for_preload(cls, preload_done: threading.Event) -> None:
@@ -610,7 +631,7 @@ class LemonadeManager:
         unchanged so the caller can treat it as "not reachable yet" rather than
         mislabelling a down server as missing hardware.
         """
-        sys_info = client.get_system_info()
+        sys_info = client.get_hardware_info(first_wait=15)
         devices = sys_info.get("devices", {})
         detected = set()
         # devices may be a dict or a list; handle both. A device only counts as
@@ -774,6 +795,7 @@ class LemonadeManager:
         """
         # Callers thread config values through verbatim — an unset (None)
         # floor means the default, never a TypeError at the ctx comparison.
+        cls._busy_notice = None
         requested_ctx = min_context_size
         chat_model = model or resolve_default_chat_model()
         is_cloud = cloud_model_provider(chat_model) is not None
@@ -1128,7 +1150,7 @@ class LemonadeManager:
                     cls._log.info(
                         "Lemonade reachable at %s with no chat model loaded; "
                         "not loading %s (preload disabled by the caller)",
-                        client.base_url,
+                        redact_url_userinfo(client.base_url),
                         chat_model,
                     )
                     return True
@@ -1170,7 +1192,7 @@ class LemonadeManager:
                 cls._context_size = context_size_value
 
                 cls._log.debug(
-                    f"Lemonade ready at {cls._base_url} "
+                    f"Lemonade ready at {redact_url_userinfo(cls._base_url)} "
                     f"(context: {cls._context_size} tokens)"
                 )
 
@@ -1505,7 +1527,8 @@ class LemonadeManager:
         )
 
         cls._log.info(
-            "Lemonade server is not running at %s — starting it", client.base_url
+            "Lemonade server is not running at %s — starting it",
+            redact_url_userinfo(client.base_url),
         )
         if not quiet:
             print(
@@ -1532,7 +1555,7 @@ class LemonadeManager:
 
         if not quiet and result.started:
             print(
-                f"✅ Lemonade Server is up at {result.base_url} "
+                f"✅ Lemonade Server is up at {redact_url_userinfo(result.base_url)} "
                 f"({result.waited_seconds:.0f}s).",
                 flush=True,
             )
@@ -1630,14 +1653,14 @@ class LemonadeManager:
                 prompt=False,
                 auto_download=True,
             )
-        except InsufficientMemoryError:
-            # Already says how much memory is needed; a restart would not help.
+        except (InsufficientMemoryError, LemonadeAuthError):
+            # Each names its own remedy (memory, the server's key); a restart would not help.
             raise
         except Exception as e:
             raise LemonadeClientError(
                 f"Failed to preload Lemonade model {model!r} with "
                 f"ctx_size={requested_ctx} on idle server at "
-                f"{client.base_url}: {e}\n"
+                f"{redact_url_userinfo(client.base_url)}: {e}\n"
                 f"To recover manually: stop the running server, then restart it "
                 f"({describe_start_hint(requested_ctx).instruction}) and "
                 f"re-run your GAIA command.\n"
@@ -1713,6 +1736,21 @@ class LemonadeManager:
             # The window is the incoming model's; its load replaces this one.
             return True
 
+        from gaia.llm.lemonade_choice import is_users_server
+
+        if is_users_server(client.base_url):
+            # "Use mine": the owner picked this window; a reload would evict their load.
+            message = (
+                f"'{model_id}' is loaded on your Lemonade Server at "
+                f"{cls._context_size} tokens; GAIA asks for {min_context_size} "
+                "but does not reload models on your server. Long chats may not "
+                "fit: reload it there with a larger ctx_size if they don't."
+            )
+            cls._log.warning(message)
+            if not quiet:
+                print(f"\n⚠️  {message}", file=sys.stderr, flush=True)
+            return True
+
         # Proactive clamp (#2992): the model is already loaded, so its
         # catalog entry (and often ``status`` itself) already carries its
         # real ceiling — request that instead of relying on Lemonade's
@@ -1785,7 +1823,7 @@ class LemonadeManager:
                 for m in new_status.loaded_models or []
             ):
                 raise LoadedModelMissingError(
-                    f"Lemonade at {client.base_url} accepted the load of "
+                    f"Lemonade at {redact_url_userinfo(client.base_url)} accepted the load of "
                     f"{model_id} at ctx_size={requested_ctx}, but its /health "
                     f"no longer lists {model_id}, so its context window is "
                     f"unknown. Another load may have evicted it. "
@@ -1866,11 +1904,11 @@ class LemonadeManager:
         attempts: int,
     ) -> str:
         return (
-            f"Lemonade at {base_url} was asked to load {model_id} with "
+            f"Lemonade at {redact_url_userinfo(base_url)} was asked to load {model_id} with "
             f"ctx_size={requested_ctx}, but reports a {reported_ctx}-token "
             f"window after {attempts} reload(s); GAIA needs {min_context_size}. "
             "Free memory by closing other models or apps, or lower the context "
-            "size in Settings > Agent & model; GAIA tries the reload again after about "
+            "size in Settings > Models; GAIA tries the reload again after about "
             f"a minute. {lemonade_log_hint(base_url)}"
         )
 
@@ -1917,6 +1955,7 @@ class LemonadeManager:
         with cls._lock:
             cls._initialized = False
             cls._ready_for_cloud = False
+            cls._busy_notice = None
             cls._base_url = None
             cls._follows_gaia_lemonade = False
             cls._context_size = 0

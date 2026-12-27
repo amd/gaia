@@ -156,6 +156,21 @@ describe('AddSkillsFromLink', () => {
             expect(alert).not.toContain('codeload');
             expect(alert).not.toContain('reopen');
         });
+
+        it('translates the slashed-branch hint in Arabic', async () => {
+            setUiLocale('ar');
+            const tree = 'https://github.com/acme/skills/tree/feature/x/skills';
+            mockedApi.previewSkillLink.mockRejectedValue(Object.assign(notFound(), {
+                body: { status: 'link_not_found', link: tree, hint: 'slashed_branch' },
+                detail: `Nothing found at ${tree}. If the branch name contains a '/', try another link.`,
+            }));
+            render(<AddSkillsFromLink onAdded={vi.fn()} />);
+            fireEvent.change(screen.getByRole('textbox'), { target: { value: tree } });
+            fireEvent.click(screen.getByRole('button', { name: /قراءة|Read/ }));
+            const alert = stripIsolates((await screen.findByRole('alert')).textContent ?? '');
+            expect(alert).toContain(`اسم الفرع في ${tree}`);
+            expect(alert).not.toContain('try another link');
+        });
     });
 
     it('leaves the link alone on Escape while it is being read', async () => {

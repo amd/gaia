@@ -114,7 +114,7 @@ class CodeIndexToolsMixin:
     """Mixin providing semantic code-index tools.
 
     Tools provided:
-    - ``index_codebase``: Build a FAISS vector index over a repository
+    - ``index_codebase``: Build a vector index over a repository
     - ``search_code_index``: Semantic search over the index
     - ``get_index_status``: Report current index state
     - ``clear_code_index``: Remove the cached index
@@ -309,7 +309,7 @@ class CodeIndexToolsMixin:
     def register_code_index_tools(self) -> None:
         """Register code-index tools with the agent's tool registry."""
 
-        # Embedding a whole repo into the shared FAISS index can run minutes on a
+        # Embedding a whole repo into the shared vector index can run minutes on a
         # large codebase; opt out of the default per-tool cap so a legitimate
         # index isn't abandoned mid-write.
         @tool(timeout=900)

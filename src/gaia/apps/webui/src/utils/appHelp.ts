@@ -8,14 +8,14 @@ export const APP_HELP_RENDER = 'app_help';
 
 export type AppPage = 'memory' | 'documents' | 'schedules';
 
-/** `provider` is the Agent & model view a setting is on; without it the jump can miss. */
+/** `provider` is the Model provider tab a setting is on; without it the jump can miss. */
 export type AppPlace = { section: SettingsSection; target?: string; provider?: ProviderId } | { page: AppPage };
 
 // A Python test reads these ids from this file: keep one entry per line.
 export const APP_PLACES: Record<string, AppPlace> = {
     'settings.general': { section: 'general' },
     'settings.setup': { section: 'setup' },
-    'settings.mode': { section: 'mode' },
+    'settings.agent': { section: 'agent' },
     'settings.model': { section: 'model' },
     'settings.features': { section: 'features' },
     'settings.images': { section: 'images' },
@@ -23,8 +23,10 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.skills': { section: 'skills' },
     'settings.connectors': { section: 'connectors' },
     'settings.messaging': { section: 'messaging' },
+    'settings.devices': { section: 'devices' },
     'settings.automations': { section: 'automations' },
     'settings.memory': { section: 'memory' },
+    'settings.browser': { section: 'browser' },
     'settings.privacy': { section: 'privacy' },
     'settings.notifications': { section: 'notifications' },
     'settings.voice': { section: 'voice' },

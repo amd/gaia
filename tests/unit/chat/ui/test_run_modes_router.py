@@ -23,7 +23,13 @@ from gaia.ui.routers import providers, run_modes
 from . import test_providers_router as _providers_tests
 
 # The providers tests' Lemonade, credential store and database, reused as they are.
-_CATALOG = _providers_tests._CATALOG
+_CATALOG = _providers_tests._CATALOG + [
+    {
+        "id": "fireworks.accounts/fireworks/models/hy4-flash",
+        "recipe": "cloud",
+        "labels": [],
+    }
+]
 _fresh_restore = _providers_tests._fresh_restore
 _no_fireworks_env = _providers_tests._no_fireworks_env
 db = _providers_tests.db
@@ -33,9 +39,9 @@ reach = _providers_tests.reach
 
 QWEN = "Qwen3-4B-GGUF"
 GLM = "fireworks.glm-5p3-flash"
-DEEPSEEK = RECOMMENDED_MODELS[0].id
+CLOUD_DEFAULT = RECOMMENDED_MODELS[0].id
 #: The same model as this Fireworks key lists it.
-DEEPSEEK_LISTED = "fireworks.accounts/fireworks/models/deepseek-v4p1-flash"
+CLOUD_DEFAULT_LISTED = "fireworks.accounts/fireworks/models/hy4-flash"
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +96,7 @@ def test_a_fresh_install_is_local_on_the_default_model(client):
     assert local["active"] and not cloud["active"]
     assert local["chat"]["model"] == DEFAULT_MODEL_NAME
     assert local["chat"]["customized"] is False
-    assert cloud["chat"]["model"] == DEEPSEEK
+    assert cloud["chat"]["model"] == CLOUD_DEFAULT
     assert cloud["chat"]["provider"] == "fireworks"
     assert cloud["chat"]["provider_name"] == "Fireworks AI"
     assert cloud["chat"]["customized"] is False
@@ -170,14 +176,14 @@ def test_switching_to_cloud_runs_its_model_and_saves_it(client, db, keys, lemona
     assert resp.status_code == 200, resp.text
     assert resp.json()["active"] == "cloud"
     # Named as this key lists it, or Lemonade would not find the model.
-    assert db.get_setting("custom_model") == DEEPSEEK_LISTED
+    assert db.get_setting("custom_model") == CLOUD_DEFAULT_LISTED
     # The key was checked against Lemonade before anything was saved.
     assert keys["ensure"] == ["fireworks"]
     assert "models?show_all=true" in lemonade.paths("GET")
     assert _config() == {
         "full_access": True,
         "last_provider": "fireworks",
-        "last_model": DEEPSEEK_LISTED,
+        "last_model": CLOUD_DEFAULT_LISTED,
         "run_mode": "cloud",
         # Local remembers the model it was on, so switching back reopens on it.
         "run_profiles": {"local": {"chat": QWEN}},
@@ -284,7 +290,7 @@ def test_quick_pick_refuses_a_model_from_the_other_place(client, db):
 def test_an_unknown_mode_is_404(client):
     resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
     assert resp.status_code == 404
-    assert "local, cloud" in resp.json()["detail"]
+    assert "local, gateway, cloud" in resp.json()["detail"]
 
 
 def test_mutations_need_the_ui_header(db, lemonade, keys):
@@ -313,7 +319,7 @@ def test_customizing_the_mode_not_in_use_saves_without_switching(client, db):
 
 
 def test_customizing_the_mode_in_use_switches_the_model_now(client, db):
-    db.set_setting("custom_model", DEEPSEEK)
+    db.set_setting("custom_model", CLOUD_DEFAULT)
     resp = client.put("/api/run-modes/cloud", json={"chat": GLM})
     assert resp.status_code == 200, resp.text
     assert db.get_setting("custom_model") == GLM
@@ -341,7 +347,9 @@ def test_reset_puts_the_mode_not_in_use_back_on_its_default(client, db):
     resp = client.post("/api/run-modes/cloud/reset")
     assert resp.status_code == 200
     cloud = _mode(resp.json(), "cloud")
-    assert cloud["chat"]["model"] == DEEPSEEK and cloud["chat"]["customized"] is False
+    assert (
+        cloud["chat"]["model"] == CLOUD_DEFAULT and cloud["chat"]["customized"] is False
+    )
     assert "run_profiles" not in _config()
     assert db.get_setting("custom_model") == QWEN
 
@@ -350,8 +358,8 @@ def test_reset_of_the_mode_in_use_switches_to_its_default(client, db):
     db.set_setting("custom_model", GLM)
     resp = client.post("/api/run-modes/cloud/reset")
     assert resp.status_code == 200, resp.text
-    assert db.get_setting("custom_model") == DEEPSEEK_LISTED
-    assert _config()["last_model"] == DEEPSEEK_LISTED
+    assert db.get_setting("custom_model") == CLOUD_DEFAULT_LISTED
+    assert _config()["last_model"] == CLOUD_DEFAULT_LISTED
     assert "run_profiles" not in _config()
 
 
@@ -430,3 +438,80 @@ def test_a_pick_is_not_refused_when_the_model_being_left_cannot_be_checked(
     assert resp.status_code == 200, resp.text
     assert _config()["last_model"] == QWEN
     assert _config()["run_mode"] == "local"
+
+
+# ── The AMD LLM Gateway, its own mode beside Cloud ─────────────────────────
+
+GATEWAY = "amd.gpt-oss"
+
+
+def test_a_gateway_model_reads_as_the_gateway_not_cloud(client, db):
+    db.set_setting("custom_model", GATEWAY)
+    view = client.get("/api/run-modes").json()
+    assert [m["id"] for m in view["modes"]] == ["local", "gateway", "cloud"]
+    assert view["active"] == "gateway"
+    gateway, cloud = _mode(view, "gateway"), _mode(view, "cloud")
+    assert gateway["chat"]["model"] == GATEWAY
+    assert gateway["chat"]["provider_name"] == "AMD LLM Gateway"
+    # Cloud never offers a gateway model as its own.
+    assert cloud["chat"]["model"] == CLOUD_DEFAULT and not cloud["active"]
+
+
+def test_switching_between_gateway_and_cloud_keeps_each_model(client, db):
+    db.set_setting("custom_model", QWEN)
+    assert (
+        client.post(
+            "/api/run-modes/select", json={"mode": "cloud", "chat": GLM}
+        ).status_code
+        == 200
+    )
+    resp = client.post(
+        "/api/run-modes/select", json={"mode": "gateway", "chat": GATEWAY}
+    )
+    assert resp.status_code == 200, resp.text
+    assert db.get_setting("custom_model") == GATEWAY
+    # On disk it is still the cloud run mode, as the TUI and older GAIA read it.
+    assert _config()["run_mode"] == "cloud"
+    assert _config()["remote_profiles"] == {"cloud": {"chat": GLM}}
+    back = client.post("/api/run-modes/select", json={"mode": "cloud"}).json()
+    assert back["active"] == "cloud"
+    assert db.get_setting("custom_model") == GLM
+    assert _mode(back, "gateway")["chat"]["model"] == GATEWAY
+    again = client.post("/api/run-modes/select", json={"mode": "gateway"}).json()
+    assert again["active"] == "gateway"
+    assert db.get_setting("custom_model") == GATEWAY
+    assert _mode(again, "cloud")["chat"]["model"] == GLM
+
+
+def test_going_local_keeps_both_remote_models(client, db):
+    db.set_setting("custom_model", QWEN)
+    client.post("/api/providers/select", json={"model": GLM})
+    client.post("/api/run-modes/select", json={"mode": "gateway", "chat": GATEWAY})
+    view = client.post(
+        "/api/run-modes/select", json={"mode": "local", "chat": QWEN}
+    ).json()
+    assert view["active"] == "local"
+    assert _mode(view, "gateway")["chat"]["model"] == GATEWAY
+    assert _mode(view, "cloud")["chat"]["model"] == GLM
+
+
+def test_each_remote_mode_refuses_the_others_models(client, db):
+    db.set_setting("custom_model", QWEN)
+    resp = client.put("/api/run-modes/cloud", json={"chat": GATEWAY})
+    assert resp.status_code == 422
+    assert "Set it under AMD LLM Gateway instead" in resp.json()["detail"]
+    resp = client.put("/api/run-modes/gateway", json={"chat": GLM})
+    assert resp.status_code == 422
+    assert "Set it under Cloud instead" in resp.json()["detail"]
+
+
+def test_customizing_and_resetting_the_gateway_not_in_use(client, db):
+    db.set_setting("custom_model", GLM)
+    resp = client.put("/api/run-modes/gateway", json={"chat": GATEWAY})
+    assert resp.status_code == 200, resp.text
+    assert db.get_setting("custom_model") == GLM
+    assert _mode(resp.json(), "gateway")["chat"]["customized"] is True
+    assert _config()["remote_profiles"] == {"gateway": {"chat": GATEWAY}}
+    reset = client.post("/api/run-modes/gateway/reset").json()
+    assert _mode(reset, "gateway")["chat"]["customized"] is False
+    assert "remote_profiles" not in _config()

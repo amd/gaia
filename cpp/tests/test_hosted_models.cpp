@@ -8,33 +8,13 @@
 #include <gaia/hosted_models.h>
 #include <gaia/types.h>
 
-#include <cstdlib>
+#include "support/env.h"
+
 #include <string>
 
 using namespace gaia;
 
 namespace {
-
-void setEnv(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value ? value : "");
-#else
-    if (value) setenv(name, value, 1);
-    else unsetenv(name);
-#endif
-}
-
-struct EnvGuard {
-    std::string name, saved;
-    bool had;
-    EnvGuard(const char* n, const char* value) : name(n) {
-        const char* old = std::getenv(n);
-        had = old != nullptr;
-        if (had) saved = old;
-        setEnv(n, value);
-    }
-    ~EnvGuard() { setEnv(name.c_str(), had ? saved.c_str() : nullptr); }
-};
 
 AgentConfig hosted(const std::string& provider, const std::string& model) {
     AgentConfig cfg;
@@ -61,6 +41,12 @@ TEST(HostedModels, ADirectFireworksEndpointIsHostedToo) {
     EXPECT_FALSE(isHostedModel("Gemma-4-E4B-it-GGUF", "http://localhost:13305/api/v1"));
 }
 
+TEST(HostedModels, TheEndpointIsIdentifiedByItsHost) {
+    EXPECT_TRUE(isHostedModel("claude-test", "https://api.anthropic.com/v1"));
+    EXPECT_EQ(modelServiceLabel("claude-test", "https://api.anthropic.com/v1"), "Anthropic");
+    EXPECT_FALSE(isHostedModel("local", "http://localhost:13305/api/v1?provider=api.fireworks.ai"));
+}
+
 TEST(HostedModels, TheServiceLabelNamesTheProviderOrTheServer) {
     EXPECT_EQ(modelServiceLabel("fireworks.glm-4p6", "http://localhost:13305/api/v1"), "Fireworks AI");
     EXPECT_EQ(modelServiceLabel("amd.Llama-3.3-70B", "http://localhost:13305/api/v1"), "AMD LLM Gateway");
@@ -84,11 +70,25 @@ TEST(HostedModels, SwitchableModelsAreDownloadedChatModelsAndCloudOnes) {
         {"id":"unlabelled-GGUF","downloaded":true},
         {"id":"fireworks.glm-4p6","downloaded":false,"labels":["chat"]},
         {"id":"custom.x","recipe":"cloud","downloaded":false},
+        {"id":"no-conversation","labels":["chat","single-turn"]},
+        {"id":"encoder","labels":["embedding"]},
+        {"id":"clip","labels":["image-to-video"]},
+        {"id":"","labels":["chat"]},
         {"not":"a model"}
     ]})");
     const std::vector<std::string> expected = {"Gemma-4-E4B-it-GGUF", "omni", "unlabelled-GGUF", "fireworks.glm-4p6",
                                                "custom.x"};
     EXPECT_EQ(switchableChatModels(catalog), expected);
+}
+
+TEST(HostedModels, CloudLabelsAndProviderMetadataDoNotNeedALocalDownload) {
+    const auto catalog = json::parse(R"({"data":[
+        {"id":"remote","labels":["cloud","chat"],"downloaded":false},
+        {"id":"other","cloud_provider":"partner","downloaded":false},
+        {"id":"offline","cloud_provider":"","labels":["chat"],"downloaded":false},
+        {"id":"not-chat","labels":["cloud","embedding"],"downloaded":false}
+    ]})");
+    EXPECT_EQ(switchableChatModels(catalog), (std::vector<std::string>{"remote", "other"}));
 }
 
 TEST(HostedModels, ACatalogWithoutDataIsAnError) {
@@ -103,8 +103,32 @@ TEST(ApplyProvider, NoProviderChangesNothing) {
     EXPECT_EQ(cfg.toJson().dump(), before);
 }
 
+TEST(ApplyProvider, ConflictingServicesDoNotChangeTheRouteOrMoveAnExistingKey) {
+    for (const auto* url : {"https://api.anthropic.com/v1", "https://api.openai.com/v1", "https://models.example/v1"}) {
+        auto cfg = hosted("fireworks", "fireworks.model");
+        cfg.baseUrl = url;
+        cfg.apiKey = "fixture";
+        const auto before = cfg.toJson();
+        EXPECT_THROW(applyProvider(cfg), std::invalid_argument);
+        EXPECT_EQ(cfg.toJson(), before);
+        EXPECT_EQ(cfg.apiKey, "fixture");
+    }
+}
+
+TEST(ApplyProvider, MissingKeyLeavesAnExplicitProviderAndRouteUntouched) {
+    testsupport::EnvGuard key("GAIA_TEST_UNUSED_PROVIDER_KEY");
+    key.clear();
+    auto cfg = hosted("fireworks", "fireworks.model");
+    cfg.apiKeyEnv = "GAIA_TEST_UNUSED_PROVIDER_KEY";
+    cfg.baseUrl = "http://localhost:13305/api/v1";
+    const auto before = cfg.toJson();
+    EXPECT_THROW(applyProvider(cfg), HostedProviderError);
+    EXPECT_EQ(cfg.toJson(), before);
+}
+
 TEST(ApplyProvider, FireworksSetsTheEndpointKeyVariableWindowAndToolProtocol) {
-    EnvGuard key("FIREWORKS_API_KEY", "fw_test");
+    testsupport::EnvGuard key("FIREWORKS_API_KEY");
+    key.set("fw_test");
     AgentConfig cfg = hosted("fireworks", "accounts/fireworks/models/glm-4p6");
     applyProvider(cfg);
     EXPECT_EQ(cfg.baseUrl, kFireworksBaseUrl);
@@ -115,14 +139,16 @@ TEST(ApplyProvider, FireworksSetsTheEndpointKeyVariableWindowAndToolProtocol) {
 }
 
 TEST(ApplyProvider, FireworksTakesTheBarePathNotLemonadesPrefixedId) {
-    EnvGuard key("FIREWORKS_API_KEY", "fw_test");
+    testsupport::EnvGuard key("FIREWORKS_API_KEY");
+    key.set("fw_test");
     AgentConfig cfg = hosted("Fireworks", "fireworks.accounts/fireworks/models/glm-4p6");
     applyProvider(cfg);
     EXPECT_EQ(cfg.modelId, "accounts/fireworks/models/glm-4p6");
 }
 
 TEST(ApplyProvider, FireworksWithoutAKeyThrowsNamingTheVariable) {
-    EnvGuard key("FIREWORKS_API_KEY", nullptr);
+    testsupport::EnvGuard key("FIREWORKS_API_KEY");
+    key.clear();
     AgentConfig cfg = hosted("fireworks", "accounts/fireworks/models/glm-4p6");
     try {
         applyProvider(cfg);
@@ -134,7 +160,8 @@ TEST(ApplyProvider, FireworksWithoutAKeyThrowsNamingTheVariable) {
 }
 
 TEST(ApplyProvider, AConfiguredKeyOrWindowIsKept) {
-    EnvGuard key("FIREWORKS_API_KEY", nullptr);
+    testsupport::EnvGuard key("FIREWORKS_API_KEY");
+    key.clear();
     AgentConfig cfg = hosted("fireworks", "accounts/fireworks/models/glm-4p6");
     cfg.apiKey = "fw_inline";
     cfg.contextSize = 32768;
@@ -185,6 +212,10 @@ TEST(AgentConfigProvider, RoundTripsThroughJson) {
     AgentConfig cfg = hosted("amd", "amd.Llama-3.3-70B");
     EXPECT_EQ(AgentConfig::fromJson(cfg.toJson()).provider, "amd");
     EXPECT_TRUE(AgentConfig::fromJson(json::object()).provider.empty());
+    cfg.toolDocsOnInvalidCall = true;
+    EXPECT_TRUE(AgentConfig::fromJson(cfg.toJson()).toolDocsOnInvalidCall);
+    EXPECT_THROW(AgentConfig::fromJson(json{{"toolDocsOnInvalidCall", "yes"}}), std::invalid_argument);
+    EXPECT_THROW(AgentConfig::fromJson(json{{"provider", 1}}), std::invalid_argument);
 }
 
 TEST(AgentConfigDefaults, TheDefaultModelIsTheOneGaiaInstalls) {

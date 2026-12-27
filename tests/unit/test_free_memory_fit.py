@@ -12,12 +12,14 @@ window asked for, the load refused or sent), never a real load.
 from __future__ import annotations
 
 import re
+import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from gaia.llm import lemonade_client as lc
-from gaia.llm import model_fit
+from gaia.llm import model_fit, windows_commit, windows_gpu
 from gaia.llm.model_fit import FreeMemory, GpuMemoryUse, OsMemory
 from gaia.version import LEMONADE_VERSION
 
@@ -149,9 +151,9 @@ class TestWindow:
         machine(CPU_16, _ram(16, 10.5))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 49152
 
-    def test_64gb_box_keeps_the_64k_eval_window(self, machine):
+    def test_64gb_box_grows_gemma_to_its_native_window(self, machine):
         machine(CPU_64, _ram(64, 40))
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_total_memory_alone_does_not_decide(self, machine):
         """Same 64 GB box; another app holds all but 9 GB of it."""
@@ -220,6 +222,140 @@ class TestWindow:
         first = lc.resolve_ctx_size(GEMMA, base_url=URL)
         machine(CPU_16, _ram(16, 15))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == first
+
+    def test_a_new_process_keeps_the_window_setup_loaded(self, machine):
+        """Setup loaded Qwen with less free; the first chat must not reload it (#9990)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 524288
+
+    def test_a_resident_window_at_the_floor_is_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: lc.GPU_CTX_SIZE})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.GPU_CTX_SIZE
+
+    @pytest.mark.parametrize("window", [4096, 32768, lc.GPU_CTX_SIZE - 1])
+    def test_a_resident_window_below_the_floor_still_reloads(self, machine, window):
+        """Another client's small load is not the window GAIA guarantees."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: window})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_resident_window_with_no_ctx_reported_is_not_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 0})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_another_models_window_is_not_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={GEMMA: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_resident_window_larger_than_asked_is_left_alone(self, machine):
+        """Gemma never grows past its native 128K; a bigger load already serves it."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
+
+    def test_a_kept_window_does_not_reload_on_the_next_turn(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 524288},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+
+    def test_a_reload_asked_for_in_settings_grows_a_kept_window(self, machine):
+        """Automatic chosen in Settings reloads at the automatic size (#10271)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        assert lc.resolve_ctx_size(QWEN, base_url=URL, keep_resident=False) == 1048576
+        # The cached answer is replaced, so the next turn doesn't shrink it back.
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_window_grown_by_another_process_replaces_the_kept_one(
+        self, machine, client
+    ):
+        """A sidecar sees the Agent UI's Settings reload and sizes history from it."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 1048576},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_larger_load_does_not_drop_a_window_that_was_measured(
+        self, machine, client, monkeypatch
+    ):
+        """Only a kept window is re-measured, so a measured one costs no probe a turn."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": GEMMA,
+                    "model_name": GEMMA,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 262144},
+                }
+            ],
+        )
+        probes = []
+        monkeypatch.setattr(
+            lc, "_free_memory_for", lambda *a: probes.append(a) or (None, {})
+        )
+        client._ensure_model_loaded_locked(GEMMA)
+        assert client.sent == []
+        assert probes == []
+
+    def test_a_reload_asked_for_in_settings_still_fits_free_memory(self, machine):
+        machine(CPU_16, _ram(16, 10.5))
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL, keep_resident=False) == 49152
+
+    def test_a_settings_reload_sends_the_automatic_window(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 65536},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN, force=True, resize=True)
+        assert [d["ctx_size"] for d in client.sent] == [1048576]
+
+    def test_a_size_chosen_in_settings_is_not_kept_back(self, machine):
+        """A chosen size skips the free-memory fit, so the keep rule never applies."""
+        from gaia import config as config_mod
+
+        config_mod.GAIA_CONFIG_FILE.write_text(
+            '{"context_sizes": {"%s": 131072}}' % QWEN, encoding="utf-8"
+        )
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 131072
 
     def test_gaia_ctx_size_still_pins_the_window(self, machine, monkeypatch):
         machine(CPU_16, _ram(16, 6))
@@ -341,10 +477,21 @@ class TestStrixHaloUnchanged:
         assert model_fit.free_memory(info, _ram(32, 6)) is None
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
 
+    def test_a_program_holding_gpu_memory_shrinks_the_window(self, machine):
+        ram = replace(_ram(32, 8), windows_gpu_used=(("AMD Radeon", 60.0),))
+        machine(STRIX_HALO_128, ram)
+        qwen = lc.resolve_ctx_size(QWEN, base_url=URL)
+        assert model_fit.MIN_CONTEXT_TOKENS <= qwen < 1048576
+
+    def test_a_full_windows_memory_limit_shrinks_the_window(self, machine):
+        machine(STRIX_HALO_128, replace(_ram(64, 40), commit_room_gb=62.0))
+        window = lc.resolve_ctx_size(QWEN, base_url=URL)
+        assert model_fit.MIN_CONTEXT_TOKENS < window < 1048576
+
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 262144
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_linux_strix_halo_128_with_qwen_resident(self, machine):
         card = GpuMemoryUse(
@@ -355,6 +502,7 @@ class TestStrixHaloUnchanged:
             _ram(32, 25, gpus=[card]),
             loaded={QWEN: 262144, EMBEDDER: 2048},
         )
+        # Loaded above its floor, so it keeps its window instead of reloading.
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 262144
 
     def test_default_model_is_still_qwen(self, machine):
@@ -365,15 +513,16 @@ class TestStrixHaloUnchanged:
                 return STRIX_HALO_128
 
             def health_check(self):
-                return {"version": "2026.40.0"}
+                return {"version": "2026.50.3"}
 
         model_id, _, _ = lc.recommend_default_chat_model(FakeClient())
         assert model_id == QWEN
 
 
-MAC_48 = {
+# 48 GB of the 64 GB unified memory for the GPU: room for Qwen4's ~42 GB.
+MAC_64 = {
     "devices": {
-        "metal": {"available": True, "name": "Apple M4 Pro", "vram_gb": 36.0},
+        "metal": {"available": True, "name": "Apple M4 Max", "vram_gb": 48.0},
     },
     "model_storage": {"free_bytes": 900e9},
 }
@@ -391,7 +540,7 @@ class TestDefaultPickedByFreeMemory:
                 lc.LemonadeClient,
                 "health_check",
                 lambda self, timeout=None: {
-                    "version": "2026.40.0",
+                    "version": "2026.50.3",
                     "all_models_loaded": [],
                 },
             )
@@ -422,17 +571,17 @@ class TestDefaultPickedByFreeMemory:
         assert model_id == GEMMA
 
     def test_a_mac_that_holds_qwen_but_has_little_free_gets_gemma(self, recommend):
-        model_id, skipped = recommend(MAC_48, _ram(48, 20.4))
+        model_id, skipped = recommend(MAC_64, _ram(64, 30))
         assert model_id == GEMMA
-        assert "free memory" in skipped[QWEN] and "20.4 GB" in skipped[QWEN]
+        assert "free memory" in skipped[QWEN] and "30.0 GB" in skipped[QWEN]
         assert "model settings" in skipped[QWEN]
 
     def test_the_same_mac_with_room_free_gets_qwen(self, recommend):
-        assert recommend(MAC_48, _ram(48, 40))[0] == QWEN
+        assert recommend(MAC_64, _ram(64, 60))[0] == QWEN
 
     def test_the_pick_agrees_with_the_load_guard(self, recommend, client):
         """Whatever is skipped for free memory, the load refuses too."""
-        recommend(MAC_48, _ram(48, 20.4))
+        recommend(MAC_64, _ram(64, 30))
         with pytest.raises(lc.InsufficientMemoryError):
             client.load_model(QWEN, ctx_size=model_fit.MIN_CONTEXT_TOKENS)
 
@@ -443,14 +592,14 @@ class TestDefaultPickedByFreeMemory:
             raise model_fit.ModelFitError("no memory reported")
 
         monkeypatch.setattr(lc, "_free_memory_snapshot", unreadable)
-        model_id, skipped = recommend(MAC_48, _ram(48, 40))
+        model_id, skipped = recommend(MAC_64, _ram(64, 60))
         assert model_id == GEMMA
         assert "no memory reported" in skipped[QWEN]
 
 
 class TestFinishedSetupKeepsItsPick:
     """A pick forced by free memory must outlive that moment, or the next launch
-    expects the larger model and sends a working user back to a 23 GB download."""
+    expects the larger model and sends a working user back to a 37 GB download."""
 
     @pytest.fixture
     def on(self, machine, monkeypatch, tmp_path):
@@ -462,7 +611,7 @@ class TestFinishedSetupKeepsItsPick:
                 lc.LemonadeClient,
                 "health_check",
                 lambda self, timeout=None: {
-                    "version": "2026.40.0",
+                    "version": "2026.50.3",
                     "all_models_loaded": [],
                 },
             )
@@ -485,10 +634,10 @@ class TestFinishedSetupKeepsItsPick:
         from gaia.config import GaiaConfig
         from gaia.installer.init_command import resolve_init_chat_model
 
-        assert self._finish_setup(on(MAC_48, _ram(48, 20.4))) == GEMMA
+        assert self._finish_setup(on(MAC_64, _ram(64, 30))) == GEMMA
         assert GaiaConfig.load().default_model == GEMMA
 
-        later = on(MAC_48, _ram(48, 40))
+        later = on(MAC_64, _ram(64, 60))
         chosen = resolve_init_chat_model(later, reset_corrupt=False, enforce_fit=False)
         assert chosen.model_id == GEMMA
 
@@ -524,7 +673,7 @@ class TestFinishedSetupKeepsItsPick:
         from gaia.installer.init_command import InitCommand
 
         cmd = InitCommand(profile="gaia", yes=True)
-        cmd._chat_model(on(MAC_48, _ram(48, 20.4)))
+        cmd._chat_model(on(MAC_64, _ram(64, 30)))
         cmd._chat_model_ready, cmd._setup_verified = True, False
         GaiaConfig.update(cmd._record_chat_choice)
         assert not GaiaConfig.load().default_model
@@ -532,7 +681,7 @@ class TestFinishedSetupKeepsItsPick:
     def test_a_pick_that_was_not_forced_is_not_pinned(self, on):
         from gaia.config import GaiaConfig
 
-        assert self._finish_setup(on(MAC_48, _ram(48, 40))) == QWEN
+        assert self._finish_setup(on(MAC_64, _ram(64, 60))) == QWEN
         assert GaiaConfig.load().default_model == QWEN
 
 
@@ -554,10 +703,10 @@ class TestLoadGuard:
         client._ensure_model_loaded(GEMMA)
         assert [d["ctx_size"] for d in client.sent] == [49152]
 
-    def test_64gb_box_loads_at_64k(self, machine, client):
+    def test_64gb_box_loads_at_its_native_window(self, machine, client):
         machine(CPU_64, _ram(64, 40))
         client._ensure_model_loaded(GEMMA)
-        assert [d["ctx_size"] for d in client.sent] == [lc.GPU_CTX_SIZE]
+        assert [d["ctx_size"] for d in client.sent] == [131072]
 
     def test_free_swap_avoids_a_refusal_but_not_a_smaller_window(self, machine, client):
         # 6 GB of RAM is too little for a window above the floor, but with 4 GB
@@ -655,9 +804,137 @@ class TestFreeMemory:
         free = model_fit.free_memory(LINUX_IGPU_16, _ram(16, 3, gpus=[card]))
         assert free.free_gb == pytest.approx(3.5)
 
-    def test_windows_igpu_is_carve_out_plus_available_ram(self):
+    def test_windows_igpu_is_carve_out_plus_its_shared_part_of_available_ram(self):
         free = model_fit.free_memory(STRIX_HALO_128, _ram(32, 20))
-        assert free.free_gb == pytest.approx(116)
+        assert free.free_gb == pytest.approx(96 + 15.8)
+        free = model_fit.free_memory(STRIX_HALO_128, _ram(32, 10))
+        assert free.free_gb == pytest.approx(96 + 10)
+
+    GPU = "AMD Radeon(TM) 8060S Graphics"
+
+    def test_windows_igpu_memory_another_program_holds_is_not_free(self):
+        in_use = replace(_ram(32, 20), windows_gpu_used=((self.GPU, 26.0),))
+        free = model_fit.free_memory(STRIX_HALO_128, in_use)
+        assert free.free_gb == pytest.approx(96 + 15.8 - 26)
+
+    def test_windows_registry_igpu_memory_in_use_is_not_free(self, monkeypatch):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
+        info = self._windows_registry_igpu("32 GB")
+        other = ("NVIDIA GeForce RTX 5060", 3.0)
+        in_use = replace(_ram(24, 10), windows_gpu_used=(other, (self.GPU, 6.0)))
+        assert model_fit.free_memory(info, in_use).free_gb == pytest.approx(2.0 + 10)
+
+    def test_two_windows_gpus_with_one_name_are_not_guessed_between(self, monkeypatch):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
+        info = self._windows_registry_igpu("32 GB")
+        twins = ((self.GPU, 6.0), (self.GPU, 1.0))
+        in_use = replace(_ram(24, 10), windows_gpu_used=twins)
+        assert model_fit.free_memory(info, in_use).free_gb == pytest.approx(18)
+
+    def test_unreadable_windows_gpu_counters_are_logged(self, monkeypatch, caplog):
+        def no_counters():
+            raise windows_gpu.PdhStatusError("PdhAddEnglishCounter", 0xC0000BB8)
+
+        monkeypatch.setattr(model_fit.sys, "platform", "win32")
+        monkeypatch.setattr(windows_gpu, "gpu_memory_in_use", no_counters)
+        with caplog.at_level("WARNING"):
+            assert model_fit._windows_gpu_used() == ()
+        assert "0xc0000bb8" in caplog.text
+
+    def test_memory_in_use_is_summed_per_gpu_and_skips_the_npu(self):
+        adapters = [
+            windows_gpu.Adapter("0x00000000_0x0000a1b2", self.GPU, "gpu"),
+            windows_gpu.Adapter("0x00000000_0x0000c3d4", "NPU Compute", "npu"),
+        ]
+        readings = [
+            ("luid_0x00000000_0x0000A1B2_phys_0", 2 * 1024**3),
+            ("luid_0x00000000_0x0000A1B2_phys_1", 1024**3),
+            ("luid_0x00000000_0x0000C3D4_phys_0", 1024**3),
+        ]
+        in_use = windows_gpu.in_use_per_gpu(adapters, readings)
+        assert in_use == ((self.GPU, pytest.approx(3.0)),)
+
+    def test_windows_overall_limit_caps_the_window_but_not_the_refusal(self):
+        """Graphics memory counts against it, so free graphics memory alone lies."""
+        free = model_fit.free_memory(
+            STRIX_HALO_128, replace(_ram(64, 40, swap=8), commit_room_gb=50.0)
+        )
+        assert free == FreeMemory(50.0 - 10, 96 + 15.8, kept_gb=10.0)
+        assert free.total_free_gb == 50.0, "what a person is shown is what is free"
+
+    def test_windows_overall_limit_caps_an_npu_model_too(self):
+        free = model_fit.npu_free_memory({}, replace(_ram(32, 20), commit_room_gb=19.0))
+        assert free == FreeMemory(19.0 - 10, 20.0, kept_gb=10.0)
+
+    def test_room_to_spare_changes_nothing(self):
+        roomy = replace(_ram(64, 40), commit_room_gb=500.0)
+        free = model_fit.free_memory(STRIX_HALO_128, roomy)
+        assert free.free_gb == free.total_free_gb == pytest.approx(96 + 15.8)
+
+    @pytest.mark.parametrize(
+        "max_gb, drive_gb, free_gb, expected",
+        [
+            (None, 2000, 500, 10 + 192 - 8),  # grows to 3x RAM
+            (None, 400, 300, 10 + 50 - 8),  # but not past an eighth of the drive
+            (None, 2000, 30, 10 + 20),  # nor into the disk's last 10 GB
+            (None, 2000, 1, 10),  # a full disk: no growth
+            (8, 2000, 500, 10),  # a fixed size stays where it is
+        ],
+    )
+    def test_room_counts_how_far_the_paging_file_can_grow(
+        self, max_gb, drive_gb, free_gb, expected
+    ):
+        gib = 1024**3
+        file = windows_commit.PagingFile(
+            None if max_gb is None else max_gb * gib, drive_gb * gib, free_gb * gib
+        )
+        room = windows_commit.room_left(
+            ram_bytes=64 * gib,
+            limit_bytes=72 * gib,
+            used_bytes=62 * gib,
+            paging_files=[file],
+        )
+        assert room == expected * gib
+
+    def test_with_no_paging_file_ram_is_the_limit(self):
+        room = windows_commit.room_left(
+            ram_bytes=64, limit_bytes=64, used_bytes=60, paging_files=[]
+        )
+        assert room == 4
+
+    @pytest.mark.parametrize(
+        "setting, expected",
+        [
+            (r"?:\pagefile.sys", None),
+            (r"c:\pagefile.sys 0 0", None),
+            (r"c:\pagefile.sys 1024 4096", 4096 * 1024**2),
+        ],
+    )
+    def test_the_configured_maximum_is_read(self, setting, expected):
+        assert windows_commit.configured_maximum(setting) == expected
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows registry")
+    def test_a_pc_without_a_paging_file_is_still_capped(self, monkeypatch):
+        import winreg
+
+        def missing(key, name):
+            raise FileNotFoundError(name)
+
+        monkeypatch.setattr(winreg, "QueryValueEx", missing)
+        assert windows_commit._paging_files() == ()
+        assert windows_commit.commit_room_gb() > 0
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows memory limit")
+    def test_this_pcs_overall_limit_reads(self):
+        assert windows_commit.commit_room_gb() > 0
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows counters")
+    def test_this_pcs_gpu_memory_reads(self):
+        try:
+            readings = windows_gpu.gpu_memory_in_use()
+        except windows_gpu.ResourceProbeError as e:
+            pytest.skip(f"no GPU counters here: {e}")
+        assert all(name and used >= 0 for name, used in readings)
 
     @staticmethod
     def _windows_registry_igpu(physical):
@@ -752,8 +1029,9 @@ def test_gemma_size_and_kv_cache_match_its_architecture():
     assert gemma.size_gb == pytest.approx(4.98 + 0.99, abs=0.01)
     # 4 full-attention layers own KV: 2 KV heads x 512 dims x K+V x f16.
     assert gemma.kv_bytes_per_token == 4 * 2 * 512 * 2 * 2
-    # It never grows past the 64K the eval baseline was captured at.
-    assert not gemma.scales_with_memory and gemma.min_ctx_size == lc.GPU_CTX_SIZE
+    # From a 64K floor up to its native 128K, as memory allows.
+    assert gemma.scales_with_memory and gemma.min_ctx_size == lc.GPU_CTX_SIZE
+    assert gemma.max_ctx_size == 131072
 
 
 # ── First launch ──────────────────────────────────────────────────────────
@@ -807,3 +1085,85 @@ def test_gaia_init_verifies_the_window_this_pc_can_hold(machine, monkeypatch):
         cmd._verify_setup()
 
     assert ensure_ready.call_args.kwargs["min_context_size"] == 49152
+
+
+# ── Graphics memory another program holds (#11016) ─────────────────────────
+
+
+class TestGraphicsMemoryAnotherProgramHolds:
+    """A Strix Halo with a 64 GB carve-out, where the GPU may use the carve-out
+    plus Windows' 32 GB shared budget of RAM, never all of free RAM."""
+
+    GPU = "AMD Radeon(TM) 8060S Graphics"
+    INFO = {
+        "Physical Memory": "128 GB",
+        "devices": {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "name": GPU,
+                    "vram_gb": 64.0,
+                    "virtual_mem_gb": 32.0,
+                }
+            ]
+        },
+    }
+
+    def _held(self, dedicated, shared=0.0, available=50.0):
+        return replace(
+            _ram(64, available),
+            windows_gpu_used=((self.GPU, dedicated),),
+            windows_gpu_shared_used=((self.GPU, shared),),
+        )
+
+    def test_free_ram_beyond_the_shared_budget_is_not_graphics_memory(self):
+        free = model_fit.free_memory(self.INFO, self._held(60.0))
+        assert free == FreeMemory(4.0 + 32.0, 4.0 + 32.0, gpu_in_use_gb=60.0)
+
+    def test_shared_memory_another_program_holds_is_not_free(self):
+        free = model_fit.free_memory(self.INFO, self._held(0.0, shared=30.0))
+        assert free.limit_gb == pytest.approx(64.0 + 2.0)
+        assert free.gpu_in_use_gb == pytest.approx(30.0)
+
+    def test_the_driver_reported_carve_out_has_its_shared_use_counted(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 64.0)
+        info = {
+            "Physical Memory": "128 GB",
+            "devices": {
+                "amd_gpu": [{"available": True, "integrated": True, "name": self.GPU}]
+            },
+        }
+        free = model_fit.free_memory(info, self._held(10.0, shared=12.0))
+        assert free.limit_gb == pytest.approx(54.0 + 20.0)
+
+    @pytest.mark.parametrize("model", [QWEN, lc.LOOM_DEFAULT_MODEL_NAME])
+    def test_a_load_that_no_longer_fits_is_refused_naming_graphics_memory(
+        self, machine, model
+    ):
+        machine(self.INFO, self._held(60.0))
+        requirement = lc.find_model_requirement(model)
+        verdict = lc.free_memory_verdict(URL, requirement, requirement.min_ctx_size)
+        assert not verdict.fits
+        assert "60.0 GB of graphics memory is already in use" in verdict.reason
+
+    def test_the_load_guard_refuses_before_sending_the_load(self, machine, client):
+        machine(self.INFO, self._held(60.0))
+        with pytest.raises(lc.InsufficientMemoryError) as err:
+            client._check_free_memory(QWEN, None)
+        assert "60.0 GB of graphics memory is already in use" in str(err.value)
+
+    def test_the_same_pc_with_its_graphics_memory_free_still_loads(self, machine):
+        machine(self.INFO, self._held(0.5))
+        requirement = lc.find_model_requirement(QWEN)
+        verdict = lc.free_memory_verdict(URL, requirement, requirement.min_ctx_size)
+        assert verdict.fits
+
+    def test_a_reading_for_another_gpu_is_not_charged_and_is_logged(self, caplog):
+        os_memory = replace(_ram(64, 50), windows_gpu_used=(("Other GPU", 60.0),))
+        with caplog.at_level("WARNING"):
+            free = model_fit.free_memory(self.INFO, os_memory)
+        assert free.limit_gb == pytest.approx(64.0 + 32.0)
+        assert "Other GPU" in caplog.text

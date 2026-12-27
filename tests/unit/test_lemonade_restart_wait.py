@@ -13,7 +13,9 @@ daemon's ``/lemonade/ensure``), the port probe, and the clock. The state file is
 the real one GAIA reads, and the daemon client is the real one.
 """
 
+import io
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -369,15 +371,31 @@ class TestANewSessionWaitsToo:
         for post in startup.daemon_posts:
             _assert_ensure_shape(post)
 
-    def test_a_session_whose_server_never_returns_fails_loudly(self, startup, capsys):
+    def test_a_session_whose_server_never_returns_fails_loudly(
+        self, startup, capsys, monkeypatch
+    ):
         startup.daemon_answers = [startup.not_answering]
+        # A stale handler can emit a logging-error dump containing the original
+        # app hint. Assert on the CLI's own line, not all of stderr (#8543).
+        stale_stream = io.StringIO()
+        stale_handler = logging.StreamHandler(stale_stream)
+        LemonadeManager._log.addHandler(stale_handler)
+        stale_stream.close()
+        monkeypatch.setattr(logging, "raiseExceptions", True)
+        try:
+            assert not LemonadeManager.ensure_ready(quiet=False, preload=False)
+        finally:
+            LemonadeManager._log.removeHandler(stale_handler)
 
-        assert not LemonadeManager.ensure_ready(quiet=False, preload=False)
-
-        err = capsys.readouterr().err
-        assert "was not back within" in err
-        assert CLI_RESTART_HINT in err
-        assert APP_RESTART_HINT not in err
+        cli_lines = [
+            line
+            for line in capsys.readouterr().err.splitlines()
+            if line.startswith("❌ ")
+        ]
+        assert len(cli_lines) == 1
+        assert "was not back within" in cli_lines[0]
+        assert CLI_RESTART_HINT in cli_lines[0]
+        assert APP_RESTART_HINT not in cli_lines[0]
         assert startup.now == pytest.approx(lc.GAIA_LEMONADE_RECONNECT_SECONDS)
 
     def test_a_failed_start_is_still_reported_at_once(self, startup, capsys):

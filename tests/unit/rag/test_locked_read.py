@@ -18,12 +18,9 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.utils import file_lock
 from gaia.utils.file_lock import held_by_another_program
-
-pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
-
-from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
 
 
 def _eacces(filename=None):
@@ -120,7 +117,7 @@ def test_a_cache_write_refused_is_not_reported_as_the_document_locked(
             "_create_vector_index",
             return_value=(object(), None, np.zeros((1, 4), dtype="float32")),
         ),
-        patch.object(rag, "_create_faiss_index", return_value=object()),
+        patch.object(rag, "_create_flat_index", return_value=object()),
         patch.object(rag, "_save_cache", side_effect=refused),
     ):
         result = rag.index_document(str(doc))
@@ -408,7 +405,10 @@ def _setup_json(rag, path, monkeypatch):
 
 def _setup_xlsx(rag, path, monkeypatch):
     openpyxl = pytest.importorskip("openpyxl")
-    path.write_bytes(b"PK placeholder")
+    # A real workbook, so the size check reads it before the lock hits openpyxl.
+    book = openpyxl.Workbook()
+    book.active.append(["a", 1])
+    book.save(path)
 
     def _locked(*args, **kwargs):
         raise _eacces()

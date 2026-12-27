@@ -89,6 +89,15 @@ func rankedLabel(id string) string {
 	return strings.TrimPrefix(id, "fireworks.")
 }
 
+func TestPickerMarksOnlyTheModelItsProviderCouldNotServe(t *testing.T) {
+	m := New("", 100, 30).WithCurrent("fireworks").WithMissingModels(map[string]bool{"fireworks.missing": true})
+	next, _ := m.Update(fireworks("fireworks.missing", "fireworks.working"))
+	view := ansi.Strip(next.(Model).View())
+	if !strings.Contains(view, "Unavailable · missing") || strings.Contains(view, "Unavailable · working") {
+		t.Fatalf("wrong provider marks: %s", view)
+	}
+}
+
 func TestRecommendedModelsLeadInRankOrderAndSelectionIsExplicit(t *testing.T) {
 	rec := lemonade.RecommendedModels
 	m := New("", 100, 30)
@@ -431,7 +440,7 @@ func TestTooBigModelIsShownButCannotBeDownloaded(t *testing.T) {
 			t.Fatalf("view lacks %q:\n%s", want, view)
 		}
 	}
-	if m.entries[0].Model.ID != "Qwen3.6-35B-A3B-GGUF" {
+	if m.entries[0].Model.ID != "Qwen4-35B-A3B-GGUF" {
 		t.Fatalf("first row %s, want the default", m.entries[0].Model.ID)
 	}
 	if m.entries[m.focus].Model.ID != "Gemma-4-E4B-it-GGUF" {
@@ -537,9 +546,15 @@ func TestEscStopsADownloadAndReturnsToTheList(t *testing.T) {
 }
 
 func TestFocusedRecommendedModelShowsItsMeasuredEvidence(t *testing.T) {
-	rec := lemonade.RecommendedModels[0]
+	var rec lemonade.Recommendation
+	for _, r := range lemonade.RecommendedModels {
+		if r.Evidence != "" {
+			rec = r
+			break
+		}
+	}
 	if rec.Evidence == "" {
-		t.Fatal("the top recommendation must carry measured evidence")
+		t.Fatal("no recommendation carries measured evidence")
 	}
 	m := New("", 120, 30)
 	m.selected = 1

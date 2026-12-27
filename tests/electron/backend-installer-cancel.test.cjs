@@ -10,6 +10,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const childProcess = require("child_process");
 
 const servicesDir = path.resolve(__dirname, "../../src/gaia/apps/webui/services");
@@ -93,6 +94,7 @@ function load() {
     process: { platform: "linux", arch: "x64", env: { PATH: process.env.PATH } },
     setTimeout, clearTimeout, queueMicrotask, URL,
     require: (n) => {
+      if (n === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), n), context);
       if (n === "fs") return fakeFs;
       if (n === "path") return path.posix;
       if (n === "os") return { ...require("os"), homedir: () => "/fixture" };

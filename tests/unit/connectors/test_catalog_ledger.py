@@ -33,12 +33,14 @@ KEPT_IDS = frozenset(
         # Re-added in #1002 on the maintained slack-mcp-server, pinned and
         # covered by test_slack_mcp_connector.py.
         "mcp-slack",
-        # Added in #1003: pinned mcp-discord, covered by
-        # test_discord_mcp_connector.py.
+        # Added in #1003, on @pasympa/discord-mcp since #9475, pinned and
+        # covered by test_discord_mcp_connector.py.
         "mcp-discord",
         # Launch-checked by tests/integration/test_mcp_catalog_launch.py.
         "mcp-notion",
         "mcp-brave-search",
+        # cloudish-mcp stdio server.
+        "mcp-cloudish",
     }
 )
 

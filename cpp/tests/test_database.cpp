@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 #include <gaia/database.h>
 #include <gtest/gtest.h>
 
@@ -703,9 +704,7 @@ TEST_F(DatabaseTest, MigrateSkipsAStepAnotherConnectionAppliedMeanwhile) {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         txn.commit();
     });
-    while (!firstHoldsLock) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return firstHoldsLock.load(); }, "the first connection to take the lock"));
 
     EXPECT_NO_THROW(second.migrate(steps));
     firstThread.join();
@@ -794,9 +793,7 @@ TEST_F(DatabaseTest, BusyTimeoutLetsAConcurrentWriterThrough) {
         holderDone = true;
     });
 
-    while (!holderReady) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return holderReady.load(); }, "the holder to take the write lock"));
 
     // This write cannot proceed until the holder commits. With busy_timeout it
     // blocks and then succeeds; without it, SQLite returns SQLITE_BUSY at once.

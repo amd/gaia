@@ -49,11 +49,17 @@ class MockBrowserWindow extends EventEmitter {
   }
 
   show() {
+    this._isHidden = false;
     this.emit('show');
   }
 
   hide() {
+    this._isHidden = true;
     this.emit('hide');
+  }
+
+  isVisible() {
+    return !this._isHidden;
   }
 
   close() {
@@ -248,6 +254,7 @@ class MockWebContents extends EventEmitter {
       clear: jest.fn(),
       getAllEntries: jest.fn(() => (this._url ? [{ url: this._url, title: this._url }] : [])),
       getActiveIndex: jest.fn(() => 0),
+      getEntryAtIndex: jest.fn((index) => this.navigationHistory.getAllEntries()[index] ?? null),
       restore: jest.fn(({ entries, index }) => {
         this._url = entries[index].url;
         return Promise.resolve();
@@ -269,6 +276,9 @@ class MockWebContents extends EventEmitter {
     this.isDevToolsOpened = jest.fn(() => this._devTools);
     this.capturePage = jest.fn(() => Promise.resolve({ toDataURL: () => 'data:image/png;base64,frame' }));
     this.isLoading = jest.fn(() => false);
+    this.isCrashed = jest.fn(() => false);
+    this.invalidate = jest.fn();
+    this.setBackgroundThrottling = jest.fn();
     this.focus = jest.fn();
     // webContents.debugger: attach, sendCommand, and 'message' events a test can emit.
     const dbg = new EventEmitter();

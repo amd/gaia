@@ -10,22 +10,34 @@ import (
 	"github.com/amd/gaia/tui/internal/catalog"
 )
 
-// The notice is due only while GAIA chose less than Full and nobody was told.
+// The notice is due only when an earlier launch ran Full, GAIA now picks less,
+// and nobody was told. A first launch is recorded and not told.
 func TestFeaturesNoticeDue(t *testing.T) {
 	for _, c := range []struct {
 		ram, config string
 		due         bool
 		mode        string
 	}{
-		{"16", ``, true, "light"},
-		{"16", `{}`, true, "light"},
-		{"24", `{"features_notice_seen":false}`, true, "balanced"},
-		{"16", `{"features_notice_seen":null}`, true, "light"},
-		{"16", `{"run_mode":"cloud"}`, true, "balanced"},
-		{"16", `{"harness_parts":{"memory":true}}`, true, "light"},
-		{"16", `{"features_notice_seen":true}`, false, "light"},
+		// A first launch: nothing earlier ran, so there is no drop to tell.
+		{"16", ``, false, "light"},
+		{"16", `{}`, false, "light"},
+		{"24", `{"features_notice_seen":false}`, false, "balanced"},
+		{"16", `{"features_notice_seen":null}`, false, "light"},
+		{"16", `{"run_mode":"cloud"}`, false, "balanced"},
+		{"16", `{"harness_parts":{"memory":true}}`, false, "light"},
+		{"16", `{"harness_last_mode":null}`, false, "light"},
 		{"64", `{}`, false, "full"},
-		{"16", `{"harness_mode":"light"}`, false, "light"},
+		// An earlier launch ran Full and GAIA now picks less for this PC.
+		{"16", `{"harness_last_mode":"full"}`, true, "light"},
+		{"24", `{"harness_last_mode":"full"}`, true, "balanced"},
+		{"16", `{"harness_last_mode":"full","features_notice_seen":false}`, true, "light"},
+		{"16", `{"harness_last_mode":"full","run_mode":"cloud"}`, true, "balanced"},
+		// Already told, no drop, or the user chose the mode.
+		{"16", `{"harness_last_mode":"full","features_notice_seen":true}`, false, "light"},
+		{"16", `{"harness_last_mode":"light"}`, false, "light"},
+		{"16", `{"harness_last_mode":"balanced"}`, false, "light"},
+		{"64", `{"harness_last_mode":"full"}`, false, "full"},
+		{"16", `{"harness_last_mode":"full","harness_mode":"light"}`, false, "light"},
 		{"16", `{"harness_mode":"full"}`, false, "full"},
 	} {
 		harnessConfig(t, c.config)
@@ -78,7 +90,8 @@ func TestEveryFeaturesWriteAnswersTheNotice(t *testing.T) {
 		"part":  func() (catalog.HarnessSetup, string, error) { return WriteHarnessPart("memory", true) },
 		"reset": ResetHarnessParts,
 	} {
-		path := harnessConfig(t, `{"full_access":true}`)
+		// An earlier launch ran Full, so the drop to Light is told once.
+		path := harnessConfig(t, `{"full_access":true,"harness_last_mode":"full"}`)
 		if _, due, err := FeaturesNoticeDue(); err != nil || !due {
 			t.Fatalf("%s: test setup: due=%v err=%v", name, due, err)
 		}

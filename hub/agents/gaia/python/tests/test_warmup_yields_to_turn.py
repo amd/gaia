@@ -17,16 +17,16 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-import gaiapy.session_registry as registry_mod  # noqa: E402
+import gaia_reference.session_registry as registry_mod  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
 
 import gaia.llm.lemonade_client as lc  # noqa: E402
 import gaia.ui.warmup as ui_warmup  # noqa: E402
 from gaia.chat.sdk import LLMCallCancelled  # noqa: E402
 
-LOCAL = "Qwen3.6-35B-A3B-GGUF"
+LOCAL = "Qwen4-35B-A3B-GGUF"
 CLOUD = "fireworks.deepseek-v4p1-flash"
 WAIT_S = 10
 

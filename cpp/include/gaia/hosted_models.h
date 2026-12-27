@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "gaia/export.h"
+#include "gaia/lemonade_client.h"
 #include "gaia/types.h"
 
 namespace gaia {
@@ -20,17 +21,17 @@ namespace gaia {
 inline constexpr const char* kFireworksBaseUrl = "https://api.fireworks.ai/inference/v1";
 
 /// The context window a hosted model is given when none was configured.
-inline constexpr int kHostedContextSize = 131072;
+inline constexpr int kHostedContextSize = kHostedDefaultWindow;
 
 /// The cloud provider a Lemonade model id names ("fireworks", "amd"), or "".
 /// Lemonade routes `<provider>.<model>` upstream.
 GAIA_API std::string cloudProviderOf(const std::string& modelId);
 
 /// True when chat with this model leaves the machine: a Lemonade cloud id, a
-/// bare Fireworks account path, or the Fireworks endpoint itself.
+/// bare Fireworks account path, or a known hosted endpoint.
 GAIA_API bool isHostedModel(const std::string& modelId, const std::string& baseUrl);
 
-/// Who serves this model, for a failed turn's message: "Fireworks AI", "AMD
+/// Who serves this model, for a failed turn's message: "Fireworks AI", "Anthropic", "AMD
 /// LLM Gateway", "Lemonade on this machine" for the default local address, or
 /// "The model server at host:port" for an address the caller chose.
 GAIA_API std::string modelServiceLabel(const std::string& modelId, const std::string& baseUrl);
@@ -57,8 +58,8 @@ public:
 ///               and a hosted window; Lemonade holds the key
 ///
 /// Throws std::invalid_argument for an unknown provider, a missing model or a
-/// model id naming another provider, and HostedProviderError when Fireworks
-/// has no key. Never falls back to a local model.
+/// conflicting model or endpoint, and HostedProviderError when Fireworks
+/// has no key. A rejected selection leaves the config unchanged.
 GAIA_API void applyProvider(AgentConfig& cfg);
 
 }  // namespace gaia

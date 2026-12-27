@@ -49,9 +49,7 @@ func TestAgentProgramFlagOverridesTheEnvironment(t *testing.T) {
 	if f == nil {
 		t.Fatal("--agent-program is not registered")
 	}
-	for _, must := range []string{catalog.NativeAgentBinary, catalog.PythonAgentBinary, catalog.AgentEnv,
-		"/agent", preflight.FlagshipAgentKey, catalog.HarnessLabel(catalog.NativeAgentBinary),
-		catalog.HarnessLabel(catalog.PythonAgentChoice)} {
+	for _, must := range []string{catalog.NativeAgentBinary, catalog.AgentEnv, preflight.FlagshipAgentKey} {
 		if !strings.Contains(f.Usage, must) {
 			t.Errorf("--agent-program help text does not mention %q: %q", must, f.Usage)
 		}
@@ -60,8 +58,10 @@ func TestAgentProgramFlagOverridesTheEnvironment(t *testing.T) {
 	cleanAgentChoice(t)
 	savedAgentConfig(t, "")
 
-	if got := mustChoice(t); got != (ui.AgentChoice{}) {
-		t.Errorf("with nothing set the choice is %+v, want the catalog's own pick", got)
+	// Nothing set runs the default program, unpinned, so a missing gaiacpp opens recovery.
+	want := ui.AgentChoice{Program: preflight.FlagshipAgentProgram(catalog.DefaultFlagshipChoice())}
+	if got := mustChoice(t); got != want {
+		t.Errorf("with nothing set the choice is %+v, want the default %+v", got, want)
 	}
 	t.Setenv(catalog.AgentEnv, catalog.PythonAgentBinary)
 	if got := mustChoice(t); got.Program != catalog.PythonAgentBinary || got.Pin != catalog.AgentEnv {
@@ -81,7 +81,7 @@ func TestSavedAgentProgramSitsBelowTheFlagAndTheVariable(t *testing.T) {
 	cleanAgentChoice(t)
 
 	for saved, program := range map[string]string{
-		preflight.FlagshipAgentPython: catalog.PythonAgentBinary,
+		preflight.FlagshipAgentPython: catalog.NativeAgentBinary,
 		preflight.FlagshipAgentNative: catalog.NativeAgentBinary,
 	} {
 		savedAgentConfig(t, `{"flagship_agent": "`+saved+`"}`)
@@ -111,7 +111,7 @@ func TestUnknownSavedAgentProgramIsAnErrorNotAGuess(t *testing.T) {
 	if err == nil {
 		t.Fatalf("an unknown saved value was read as %+v", got)
 	}
-	for _, want := range []string{path, preflight.FlagshipAgentKey, "gaiapy", "gaiacpp", "--agent-program"} {
+	for _, want := range []string{path, preflight.FlagshipAgentKey, "gaiacpp", "--agent-program"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error does not name %q:\n%v", want, err)
 		}

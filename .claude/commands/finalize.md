@@ -1,26 +1,28 @@
 ---
-description: Finalizes the current branch — rebases onto main, runs the claude.yml-equivalent code review (Opus), then loops on lint + review + tests (+ agent eval for LLM-affecting changes) until all gates pass. Stops short of pushing.
+description: Finalizes the current branch — merges latest main in, runs the claude.yml-equivalent code review (Opus), then loops on lint + review + tests (+ agent eval for LLM-affecting changes) until all gates pass. Stops short of pushing.
 ---
 
 You are finalizing the current branch's implementation. Work through the following steps in order. Be thorough and methodical — fix every issue you find before moving on.
 
 ---
 
-## Step 1: Rebase onto Latest Main
+## Step 1: Merge Latest Main
 
 1. Record the current branch: `git rev-parse --abbrev-ref HEAD`
 2. Verify the working tree is clean: `git status --porcelain`
-   - If dirty: stop and tell the user to commit or stash their changes first.
+   - If dirty: stop and tell the user to commit their changes first. Never `git stash` —
+     every worktree shares one stash list, so a pop can apply another session's work.
 3. Fetch latest: `git fetch origin main`
-4. Rebase onto main: `git rebase origin/main`
-   - If conflicts arise, resolve them per-commit. Prefer the feature branch intent unless main has clearly superseded it. After resolving each conflict: `git add <files>` then `git rebase --continue`.
-   - If the rebase becomes intractable, run `git rebase --abort` and fall back to `git merge origin/main` with a warning to the user.
-5. Confirm success: `git log --oneline origin/main..HEAD` should show only feature commits, no merge commits.
-6. **Do NOT push.** CLAUDE.md prohibits pushing and force-pushing without explicit user
-   instruction, and a post-rebase push is always a force-push. Report the branch as
-   *rebased and ready to push*, and give the user the exact command to run:
+4. Merge main in: `git merge origin/main`
+   - If conflicts arise, resolve them. Prefer the feature branch intent unless main has clearly superseded it. Then `git add <files>` and `git commit`.
+   - Don't rebase unless the user asks for it: a rebased branch needs a force-push, which
+     CLAUDE.md prohibits without explicit instruction.
+5. Confirm success: `git log --oneline origin/main..HEAD` shows the feature commits plus the merge commit.
+6. **Do NOT push.** CLAUDE.md prohibits pushing without explicit user instruction. Report
+   the branch as *up to date with main and ready to push*, and give the user the exact
+   command to run:
    - No remote tracking branch yet → `git push -u origin <branch>`
-   - Remote branch exists → `git push --force-with-lease`
+   - Remote branch exists → `git push`
 
    Only run it yourself if the user asks in this session, in so many words.
 
@@ -164,9 +166,9 @@ with one plain sentence on where the branch stands and what the user does next, 
 gate results underneath. Don't narrate the loop.
 
 ```
-Branch <name> is rebased on main and green — ready for you to push.
+Branch <name> is up to date with main and green — ready for you to push.
 
-  git push --force-with-lease
+  git push
 
 - Lint: passing
 - Code review: no Critical or Important issues

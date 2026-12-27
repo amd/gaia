@@ -63,7 +63,7 @@ def kill_env(monkeypatch):
             "gaia.llm.lemonade_client.configured_lemonade_url", lambda: configured
         )
         monkeypatch.setattr(
-            "gaia.cli.resolve_lemonade_base_url",
+            "gaia.llm.lemonade_client.resolve_lemonade_base_url",
             lambda base_url=None: configured or url,
         )
         monkeypatch.setattr("gaia.llm.lemonade_embedded.EmbeddedLemonade", lambda: own)
@@ -263,7 +263,7 @@ def test_gaia_kill_lemonade_spares_a_dev_server_on_the_configured_port(
         lambda: "http://localhost:8000/api/v1",
     )
     monkeypatch.setattr(
-        "gaia.cli.resolve_lemonade_base_url",
+        "gaia.llm.lemonade_client.resolve_lemonade_base_url",
         lambda base_url=None: "http://localhost:8000/api/v1",
     )
     monkeypatch.setattr(sys, "argv", ["gaia", "kill", "--lemonade"])

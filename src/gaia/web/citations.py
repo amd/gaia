@@ -20,9 +20,12 @@ FETCH_TOOLS = frozenset({"fetch_page", "WebFetch", "fetch_url", "browse_url"})
 #: Tools that search the web, in either harness.
 SEARCH_TOOLS = frozenset({"search_web", "WebSearch", "web_search"})
 
-#: A Markdown link: ``[text](url)``; the URL may hold one level of parentheses
+#: A Markdown link: ``[text](url)``; the label may hold one level of brackets,
+#: and the URL may hold one level of parentheses
 #: (``.../Python_(programming_language)``).
-_MD_LINK = re.compile(r"\[([^\]\n]*)\]\((https?://(?:[^\s()<>]|\([^\s()<>]*\))+)\)")
+_MD_LINK = re.compile(
+    r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]\((https?://(?:[^\s()<>]|\([^\s()<>]*\))+)\)"
+)
 _BARE_URL = re.compile(r"https?://[^\s<>\"'`\])]+(?:\([^\s()<>]*\)[^\s<>\"'`\])]*)?")
 #: Trailing punctuation that ends a sentence, not a URL.
 _URL_TAIL = ".,;:!?*_"

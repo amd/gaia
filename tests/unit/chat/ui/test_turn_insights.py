@@ -9,6 +9,7 @@ model time plus GAIA time is the turn's wall time — are checked here.
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -95,7 +96,8 @@ def test_tokens_cache_and_speeds_come_from_the_server():
     assert perf["tokens_out"] == 200
     assert perf["last_prompt_tokens"] == 9200
     assert perf["first_token_seconds"] == 0.5
-    assert perf["prefill_tokens_per_second"] == round(1200 / 0.75, 1)
+    # The second call read only 200 new tokens, too few to time.
+    assert perf["prefill_tokens_per_second"] == round(1000 / 0.5, 1)
     # Weighted by tokens: 200 tokens over 40/40 + 160/20 seconds.
     assert perf["generation_tokens_per_second"] == round(200 / 9.0, 1)
     assert perf["tool_calls"] == 2
@@ -532,6 +534,8 @@ def test_tools_loaded_only_when_needed_are_listed_apart():
 
 
 class _Resp:
+    status_code = 200
+
     def __init__(self, body):
         self._body = body
         self.text = json.dumps(body)
@@ -548,7 +552,7 @@ class _FakeClient:
 
     sent = []
 
-    def __init__(self, timeout, headers):
+    def __init__(self, timeout, headers, verify):
         pass
 
     def post(self, url, json):
@@ -610,6 +614,90 @@ def test_a_cloud_model_is_an_estimate(window, lemonade):
     )
     assert usage["tokenizer"]["exact"] is False
     assert _FakeClient.sent == []
+
+
+# ── A backend with no tokenizer (FastFlowLM on the NPU, #10089) ───────────
+
+NPU_MODEL = "gemma4-it-e4b-FLM"
+NPU_BODY = {
+    "error": {
+        "message": "Tokenization not supported by npu",
+        "type": "unsupported_operation",
+    }
+}
+
+
+@pytest.fixture
+def lemonade_http(monkeypatch):
+    """A real ``httpx.Client`` whose ``/tokenize`` answers come from *answer*."""
+    import httpx
+
+    real_client = httpx.Client
+    state = {"sent": [], "answer": lambda: httpx.Response(400, json=NPU_BODY)}
+
+    def handler(request):
+        state["sent"].append(request)
+        return state["answer"]()
+
+    def client(**kwargs):
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(
+        turn_insights, "_lemonade", lambda: ("http://npu-test:13305/api/v1", {})
+    )
+    monkeypatch.setattr(turn_insights, "_loaded_chat_model", lambda *_: NPU_MODEL)
+    monkeypatch.setattr(turn_insights, "_NO_TOKENIZER", set())
+    return state
+
+
+def test_a_backend_without_a_tokenizer_is_an_estimate_asked_once(window, lemonade_http):
+    first = turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert first["tokenizer"]["exact"] is False
+    assert "no tokenizer" in first["tokenizer"]["reason"]
+    assert first["used"] == history.context_usage(_agent(), TURNS)["used"]
+    request = lemonade_http["sent"][0]
+    assert request.method == "POST"
+    assert str(request.url) == "http://npu-test:13305/api/v1/tokenize"
+    assert set(json.loads(request.content)) == {"content"}
+    asked = len(lemonade_http["sent"])
+
+    second = turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert second["tokenizer"] == first["tokenizer"]
+    assert len(lemonade_http["sent"]) == asked  # not retried every turn
+
+
+def test_other_tokenize_errors_still_surface_and_are_retried(window, lemonade_http):
+    import httpx
+
+    lemonade_http["answer"] = lambda: httpx.Response(
+        400, json={"error": {"message": "bad input", "type": "invalid_request"}}
+    )
+    usage = turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert usage["tokenizer"]["exact"] is False
+    assert "could not tokenize" in usage["tokenizer"]["reason"]
+    assert "400" in usage["tokenizer"]["reason"]
+    assert turn_insights._NO_TOKENIZER == set()
+    asked = len(lemonade_http["sent"])
+    turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert len(lemonade_http["sent"]) > asked
+
+
+def test_the_panel_measures_a_real_agent_that_summarized_nothing(window, lemonade_http):
+    from gaia.agents.base.agent import Agent
+
+    agent = _agent(_history_summary_state=None)
+    agent.context_state = lambda: Agent.context_state(agent)
+    usage = turn_insights.panel_context(agent, TURNS, NPU_MODEL)
+    assert usage["context_state"] == {"put_away": None, "summarized": None}
+
+
+def test_agent_context_state_reports_what_it_summarized():
+    from gaia.agents.base.agent import Agent
+
+    folded = {"turns": 2, "tokens": 900, "summary_tokens": 80}
+    agent = SimpleNamespace(_history_summary_state=folded)
+    assert Agent.context_state(agent) == {"put_away": None, "summarized": folded}
 
 
 # ── Endpoint ───────────────────────────────────────────────────────────────
@@ -860,6 +948,159 @@ def test_unknown_values_carry_the_reason():
     assert "new" in perf["unknown"]["prefill_tokens_per_second"]
     assert perf["unknown"]["generation_tokens_per_second"]
     assert perf["unknown"]["tokens_cached"]
+
+
+def _cloud_turn(*calls):
+    """A cloud turn whose calls each wrote *tokens* at *rate*, reading *new* tokens."""
+    return {
+        "timing_summary": {"llm_seconds": 2.0, "tool_seconds": 0.0},
+        "conversation": [
+            _step(
+                i,
+                {
+                    "prompt_tokens": new + 6000,
+                    "completion_tokens": tokens,
+                    "cached_tokens": 6000,
+                },
+                llm_calls=1,
+                ttft_seconds=0.8,
+                output_tok_per_s=rate,
+            )
+            for i, (tokens, rate, new) in enumerate(calls, 1)
+        ],
+    }
+
+
+def _perf(*calls):
+    return turn_insights.summarize_turn(
+        _cloud_turn(*calls), wall_seconds=3.0, model_id=CLOUD
+    )
+
+
+@pytest.mark.parametrize(
+    "tokens, rate",
+    [
+        (4, 3000.0),  # v0.28.2-rc9: a one-word answer in one burst
+        (3, 459.0),
+        (400, 20000.0),  # many tokens, still one burst
+        (10, 20.0),  # long enough, but too few tokens
+    ],
+)
+def test_a_reply_too_short_to_time_has_no_writing_speed(tokens, rate):
+    perf = _perf((tokens, rate, 5000))
+    assert perf["generation_tokens_per_second"] is None
+    assert perf["generation_source"] is None
+    assert (
+        perf["unknown"]["generation_tokens_per_second"]
+        == turn_insights.TOO_SHORT_TO_TIME
+    )
+
+
+def test_a_one_token_reply_says_it_was_too_short():
+    perf = _perf((1, None, 5000))
+    assert (
+        perf["unknown"]["generation_tokens_per_second"]
+        == turn_insights.TOO_SHORT_TO_TIME
+    )
+
+
+def test_the_app_knows_both_reasons_by_their_exact_text():
+    source = Path(turn_insights.__file__).parents[1] / "apps/webui/src/utils"
+    text = (source / "liveStatus.ts").read_text(encoding="utf-8")
+    assert f"'{turn_insights.TOO_SHORT_TO_TIME}'" in text
+    assert f"'{turn_insights.TOO_FEW_TO_READ}'" in text
+
+
+def test_a_short_real_reply_keeps_its_writing_speed():
+    perf = _perf((20, 60.0, 5000))
+    assert perf["generation_tokens_per_second"] == 60.0
+    assert "generation_tokens_per_second" not in perf["unknown"]
+
+
+def test_a_burst_does_not_change_the_speed_of_the_turns_other_calls():
+    assert _perf((100, 120.0, 5000), (400, 20000.0, 5000))[
+        "generation_tokens_per_second"
+    ] == pytest.approx(120.0)
+
+
+def test_the_servers_own_rate_needs_enough_tokens_too():
+    result = {
+        "timing_summary": {"llm_seconds": 1.0, "tool_seconds": 0.0},
+        "conversation": [
+            _stats(1, {"completion_tokens": 2, "tokens_per_second": 900.0})
+        ],
+    }
+    perf = turn_insights.summarize_turn(result, wall_seconds=1.0, model_id="M-GGUF")
+    assert perf["generation_tokens_per_second"] is None
+
+
+def test_reading_a_few_new_tokens_gives_no_reading_speed():
+    perf = _perf((100, 120.0, 40), (100, 120.0, 230))
+    assert perf["prefill_tokens_per_second"] is None
+    assert perf["prefill_source"] is None
+    assert perf["unknown"]["prefill_tokens_per_second"] == turn_insights.TOO_FEW_TO_READ
+    assert _perf((100, 120.0, 40), (100, 120.0, 4000))[
+        "prefill_tokens_per_second"
+    ] == round(4000 / 0.8, 1)
+
+
+def test_saved_answers_lose_only_the_speeds_too_short_to_time():
+    old = {
+        "tokens_per_second": 1581.0,
+        "output_tokens": 4,
+        "performance": {
+            "tokens_out": 4,
+            "tokens_new": 12,
+            "generation_tokens_per_second": 1581.0,
+            "generation_source": "client",
+            "prefill_tokens_per_second": 15.0,
+            "prefill_source": "client",
+            "unknown": {"tokens_cached": "why"},
+        },
+    }
+    before = json.dumps(old)
+    seen = turn_insights.with_timed_speeds(old)
+    assert json.dumps(old) == before
+    assert "tokens_per_second" not in seen
+    perf = seen["performance"]
+    assert perf["generation_tokens_per_second"] is None
+    assert perf["generation_source"] is None
+    assert perf["prefill_tokens_per_second"] is None
+    assert perf["unknown"] == {
+        "tokens_cached": "why",
+        "generation_tokens_per_second": turn_insights.TOO_SHORT_TO_TIME,
+        "prefill_tokens_per_second": turn_insights.TOO_FEW_TO_READ,
+    }
+    good = {
+        "tokens_per_second": 48.0,
+        "output_tokens": 400,
+        "performance": {
+            "tokens_out": 400,
+            "tokens_new": 5000,
+            "generation_tokens_per_second": 48.0,
+            "prefill_tokens_per_second": 800.0,
+        },
+    }
+    assert turn_insights.with_timed_speeds(good) == good
+    assert turn_insights.with_timed_speeds({"seconds": 2.0}) == {"seconds": 2.0}
+
+
+def test_a_saved_burst_reads_as_unknown_everywhere_the_chat_is_shown(db):
+    chat = db.create_session(title="t")["id"]
+    db.add_message(
+        chat,
+        "assistant",
+        "Yes",
+        inference_stats={
+            "tokens_per_second": 1174.0,
+            "output_tokens": 3,
+            "measured_model": "M",
+            "performance": {"tokens_out": 3, "generation_tokens_per_second": 1174.0},
+        },
+    )
+    assert db.turn_performance(chat)[0]["generation_tokens_per_second"] is None
+    assert "tokens_per_second" not in db.get_messages(chat)[-1]["inference_stats"]
+    assert "tokens_per_second" not in db.recent_inference_stats()[0]
 
 
 def test_tool_time_outside_a_recorded_step_is_shown_not_dropped():

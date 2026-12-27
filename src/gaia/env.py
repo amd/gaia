@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional
 
 import dotenv
 
@@ -144,6 +144,66 @@ def load_env() -> bool:
     return found
 
 
+# Settings that turn a guard off or widen it. Set, each is named at startup so
+# one left in a .env doesn't weaken GAIA unnoticed. Flags count when truthy,
+# lists and paths when non-empty.
+GUARD_WEAKENING_SWITCHES: Dict[str, str] = {
+    "GAIA_AUTO_APPROVE_TOOLS": "flag",
+    "GAIA_BROWSER_ALLOW_PRIVATE": "flag",
+    "GAIA_AUTONOMOUS_ALLOW_TUNNEL": "flag",
+    "GAIA_SIDECAR_ALLOW_NO_TOKEN": "flag",
+    "GAIA_WEB_ALLOWED_HOSTS": "value",
+    "GAIA_UI_ALLOWED_HOSTS": "value",
+    "GAIA_UI_ALLOWED_ORIGINS": "value",
+    "GAIA_MCP_ALLOWED_ORIGINS": "value",
+    "GAIA_POLICY_FILE": "value",
+    "GAIA_ALWAYS_ALLOW_FILE": "value",
+}
+
+
+def guard_weakening_switches() -> List[str]:
+    """The :data:`GUARD_WEAKENING_SWITCHES` set now, each marked if a ``.env`` set it.
+
+    ``GAIA_AUTO_APPROVE_TOOLS`` is only honored from the real environment, so
+    only that value counts for it.
+    """
+    import gaia  # pylint: disable=import-outside-toplevel
+
+    found = []
+    for name, kind in GUARD_WEAKENING_SWITCHES.items():
+        if name == "GAIA_AUTO_APPROVE_TOOLS":
+            value = gaia.pre_dotenv_env(name)
+        else:
+            value = os.environ.get(name)
+        value = (value or "").strip()
+        on = value.lower() in _TRUTHY if kind == "flag" else bool(value)
+        if not on:
+            continue
+        from_dotenv = gaia.pre_dotenv_env(name) != os.environ.get(name)
+        found.append(f"{name} (from a .env file)" if from_dotenv else name)
+    return found
+
+
+def report_guard_weakening_switches() -> Optional[str]:
+    """Log one warning naming each guard-weakening switch that is set.
+
+    Returns the logged line, or None when none is set.
+    """
+    found = guard_weakening_switches()
+    if not found:
+        return None
+    from gaia.logger import get_logger  # pylint: disable=import-outside-toplevel
+
+    line = (
+        "Security settings loosened by environment: "
+        + ", ".join(found)
+        + ". Unset them unless you meant to; see "
+        "https://amd-gaia.ai/docs/sdk/security#settings-that-loosen-a-guard."
+    )
+    get_logger(__name__).warning(line)
+    return line
+
+
 def credential(name: str) -> Optional[str]:
     """*name* from the environment, else from a working-directory ``.env``.
 
@@ -264,6 +324,38 @@ def _reuse_this_bundle(env: Dict[str, str]) -> Dict[str, str]:
 def _starts_with_bundle(path: str) -> bool:
     bundle = getattr(sys, "_MEIPASS", None)
     return bool(bundle) and path.split(":")[0] == bundle
+
+
+#: Set by git for hooks it runs; inherited, they would point every command
+#: here, and every attempt's, at the caller's real repository.
+_GIT_LOCAL_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+)
+
+
+def without_git_overrides(base: Mapping[str, str]) -> Dict[str, str]:
+    """Keep Git commands in a child workspace independent of the caller's repo."""
+    return {
+        name: value
+        for name, value in base.items()
+        if name.upper() not in _GIT_LOCAL_ENV
+        and not name.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
 
 
 def child_env(

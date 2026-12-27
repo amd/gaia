@@ -149,6 +149,10 @@ type CatalogEntry struct {
 	GaiaModel bool `json:"gaia_model"`
 	// Support is SupportVerified or SupportUntested; nil for an optional model.
 	Support *string `json:"support"`
+	// BackendUntested: it runs on a Lemonade engine GAIA hasn't tested.
+	BackendUntested bool `json:"backend_untested"`
+	// Experimental: offered, but it may crash; never setup's own pick.
+	Experimental bool `json:"experimental"`
 	// ReadsImages: GAIA reads images with this model itself, so no second
 	// model loads.
 	ReadsImages bool   `json:"reads_images"`

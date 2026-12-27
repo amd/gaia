@@ -6,13 +6,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemorySettings } from '../MemorySettings';
 import * as api from '../../../services/api';
 import * as memoryApi from '../../../services/memoryApi';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 
 vi.mock('../../../services/memoryApi');
 vi.mock('../../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../services/api')>()),
     getHarness: vi.fn(),
+    // The chat summary card has its own tests.
+    getSettings: vi.fn(() => new Promise(() => {})),
 }));
 
 const mockedApi = vi.mocked(memoryApi);
@@ -24,7 +25,6 @@ function memory(enabled: boolean): memoryApi.MemorySettings {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ settingsSection: null });
     mockedApi.getMemorySettings.mockResolvedValue(memory(true));
     mockedApi.updateMemorySettings.mockResolvedValue(memory(false));
@@ -89,17 +89,22 @@ describe('MemorySettings', () => {
         expect(mockedApi.updateMemorySettings).toHaveBeenCalledExactlyOnceWith({ memory_enabled: false });
     });
 
-    it('explains Fast and light separate memory, omits the embedder card, and links to Agent & model', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
+    it('describes keyword memory without offering another agent', async () => {
         render(<MemorySettings />);
         const notice = screen.getByRole('status');
-        expect(notice.textContent).toMatch(/Fast and light/i);
-        expect(notice.textContent).toMatch(/Full-featured/i);
-        expect(mockedApi.getEmbedder).not.toHaveBeenCalled();
-        expect(screen.queryByRole('region', { name: 'Embedding model' })).toBeNull();
+        expect(notice).toHaveTextContent('GAIA searches chat memory by words.');
+        expect(notice.textContent).not.toMatch(/separate memory/i);
+        expect(screen.queryByText(/gaiapy|Full-featured/)).toBeNull();
         expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
-        fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
+    it('exposes native chat summaries and the document embedding device separately from memory', async () => {
+        render(<MemorySettings />);
+        expect(mockedApi.getEmbedder).toHaveBeenCalledOnce();
+        expect(api.getSettings).toHaveBeenCalledOnce();
+        expect(screen.getByText('Summarize long chats')).toBeInTheDocument();
+        expect(screen.getByRole('region', { name: 'Embedding model' })).toBeInTheDocument();
+        expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
     });
 
     it('with memory off under Features, says so, keeps the switch but disables it, and opens Features', async () => {

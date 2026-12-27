@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: MIT
 """SystemToolsMixin — read-only facts about this PC, the clipboard, and desktop notices.
 
-Nothing here needs a model, a network or agent state, so any agent can compose it.
+Device discovery queries the configured model server. The other tools use the desktop.
 """
 
 import platform
 
 from gaia.agents.base.errors import exit_error
 from gaia.agents.install_hints import missing_package_hint
+from gaia.device import get_processor_name
 from gaia.env import child_env
+from gaia.llm.lemonade_client import resolve_lemonade_base_url
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -37,7 +39,7 @@ class SystemToolsMixin:
     Mixin providing system and desktop tools.
 
     Tools provided:
-    - get_system_info: OS, CPU, memory and disk
+    - get_system_info: OS, CPU, GPU/NPU, memory and disk
     - read_clipboard / write_clipboard: the system clipboard
     - notify_desktop: a desktop notification
     - list_windows: titles and processes of open windows
@@ -49,21 +51,72 @@ class SystemToolsMixin:
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            processor = get_processor_name()
+            # Linux with no "model name" line (some ARM boards) still reports its family.
+            if not processor and platform.system() == "Linux":
+                processor = platform.processor()
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 

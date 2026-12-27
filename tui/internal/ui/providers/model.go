@@ -126,13 +126,16 @@ type Model struct {
 	addInput  textinput.Model
 	addReport *gaiamodel.Report
 	addQuant  string
-	removing  *lemonade.Entry
+	// addNeedsGAIA: no `gaia` command to check links with, so enter opens the install page.
+	addNeedsGAIA bool
+	removing     *lemonade.Entry
 	// focusID is the model to focus once the list next loads; afterRefresh
 	// the note to show then.
 	focusID      string
 	afterRefresh string
 	// currentModel is the model chat runs on, which can't be removed.
-	currentModel string
+	currentModel  string
+	missingModels map[string]bool
 	// gatewayChecked is set once a reachability check of the AMD gateway has
 	// answered; gatewayErr is what it found (nil: the host answered).
 	gatewayChecked bool
@@ -192,6 +195,9 @@ func (m Model) WithSetupStep(n int) Model { m.setupStep = n; return m }
 
 // WithCurrentModel names the model chat runs on, so it is not removed from under it.
 func (m Model) WithCurrentModel(id string) Model { m.currentModel = id; return m }
+
+// WithMissingModels marks models this provider still lists after answering 404.
+func (m Model) WithMissingModels(ids map[string]bool) Model { m.missingModels = ids; return m }
 
 // WithCurrent opens the panel on the provider chat runs on now, so enter
 // continues with it; an unknown name leaves Local first.
@@ -357,6 +363,10 @@ func (m Model) fetchModels() tea.Cmd {
 	return func() tea.Msg { return loadCatalog(ctx, c, p) }
 }
 
+func modelMemoryLine(c lemonade.Capacity) string {
+	return fmt.Sprintf("This PC: %.1f GB for models (%s)", c.WithAppHeadroom().DecimalMemoryGB(), c.MemorySource)
+}
+
 // loadCatalog lists provider's models. For local ones it first reads what this
 // PC can hold; when that fails every download is refused rather than guessed.
 func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) modelsMsg {
@@ -368,7 +378,7 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 		if capErr != nil {
 			line = "Downloads disabled: could not read this PC's memory from Lemonade (" + capErr.Error() + ")"
 		} else {
-			line = fmt.Sprintf("This PC: %.0f GB for models (%s)", capacity.MemoryGB, capacity.MemorySource)
+			line = modelMemoryLine(capacity)
 			if capacity.DiskFreeGB >= 0 {
 				line += fmt.Sprintf(" · %.0f GB disk free", capacity.DiskFreeGB)
 			}
@@ -382,36 +392,66 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 			note = "Your added models aren't listed: " + err.Error()
 		}
 	}
-	var npu lemonade.NPUVerdict
+	var plan setupapi.Plan
 	if provider == "local" {
-		npu = readNPUVerdict(ctx)
+		plan = readSetupPlan(ctx, newSetupAPI())
 	}
-	entries, err := c.Catalog(ctx, provider, capacity, capErr, npu, added...)
+	entries, err := c.Catalog(ctx, provider, capacity, capErr, npuVerdict(plan), added...)
 	if provider == "local" && err == nil {
+		applyFloorFit(entries, plan)
 		chosen, cerr := readChosenModels()
 		if cerr != nil {
 			note = "The model you chose last isn't listed: " + cerr.Error()
 		}
 		entries = lemonade.OnlyProvenNPU(entries, chosen)
+		entries = lemonade.OnlyTestedEngines(entries, chosen, readExperimental())
 	}
 	return modelsMsg{source: c, entries: entries, capacity: line, err: err, note: note}
 }
 
 // newSetupAPI and planTimeout are hooks so tests reach no daemon.
 var (
-	newSetupAPI    = func() setupapi.API { return setupapi.NewAttachedDaemon() }
-	planTimeout    = 10 * time.Second
-	readNPUVerdict = func(ctx context.Context) lemonade.NPUVerdict { return readNPUVerdictFrom(ctx, newSetupAPI()) }
+	newSetupAPI = func() setupapi.API { return setupapi.NewAttachedDaemon() }
+	planTimeout = 10 * time.Second
 )
 
-// readNPUVerdictFrom asks the daemon what it knows about this PC's NPU. A plan
-// that cannot be read is unknown, never "no NPU": the memory rule decides, and
-// only a known verdict may claim absence or unreadiness.
-func readNPUVerdictFrom(ctx context.Context, api setupapi.API) lemonade.NPUVerdict {
+// The local picker already reads setup for the NPU. The same plan knows the
+// model server's configuration and whether document search shares its memory.
+func readSetupPlan(ctx context.Context, api setupapi.API) setupapi.Plan {
 	ctx, cancel := context.WithTimeout(ctx, planTimeout)
 	defer cancel()
 	plan, err := api.Plan(ctx)
-	if err != nil || plan.NPU == nil {
+	if err != nil {
+		return setupapi.Plan{}
+	}
+	return plan
+}
+
+// Only tighten the local estimate. The plan's memory check cannot override a
+// disk failure, an unavailable engine or an unknown model size.
+func applyFloorFit(entries []lemonade.Entry, plan setupapi.Plan) {
+	for i := range entries {
+		e := &entries[i]
+		if e.Recommended == nil || !e.Recommended.Floor || !e.Fits || e.FitUnknown || e.Unavailable() {
+			continue
+		}
+		for _, row := range plan.Catalog {
+			if row.Fits == nil || !lemonade.SameLocalID(row.ID, e.Model.ID) {
+				continue
+			}
+			if *row.Fits {
+				e.Tight = e.Tight || row.Tight
+			} else if row.FitCode != nil && *row.FitCode == "memory" && row.FitReason != nil {
+				e.Fits, e.Tight, e.Reason = false, false, *row.FitReason
+			}
+			break
+		}
+	}
+}
+
+// A plan that cannot be read is unknown, never "no NPU".
+func npuVerdict(plan setupapi.Plan) lemonade.NPUVerdict {
+	if plan.NPU == nil {
 		return lemonade.NPUVerdict{}
 	}
 	reasons := make([]string, 0, len(plan.NPU.Problems))
@@ -478,6 +518,10 @@ func entryStatus(e lemonade.Entry) string {
 		return "unavailable"
 	case e.Model.Cloud():
 		return ""
+	case e.Model.Downloaded && e.Tight:
+		return "downloaded · tight"
+	case e.Model.Downloaded && !e.Fits && !e.FitUnknown:
+		return "downloaded · may not fit"
 	case e.Model.Downloaded:
 		return "downloaded"
 	case e.FitUnknown:
@@ -589,7 +633,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case v.err != nil:
 			m = m.explain(v.err)
-		case v.restoreErr != nil:
+		case v.restoreErr != nil && (m.note == "" || wasWaiting):
+			// Shown when the picker opens; a re-read keeps the note on what just happened.
 			m = m.withDetail(restoreNote(v.restoreErr))
 		case wasWaiting:
 			m.note = ""
@@ -1083,8 +1128,18 @@ func (m Model) View() string {
 				marker = "› "
 			}
 			label := entryName(e, m.chosen())
+			if m.missingModels[e.Model.ID] {
+				label = "Unavailable · " + label
+			}
 			if e.Featured() && !e.Recommended.Custom {
 				label = "★ " + label
+			}
+			// Plain text: the whole row takes one style below.
+			if e.BackendUntested() {
+				label += " · " + lemonade.UntestedBackendTag
+			}
+			if e.Experimental() {
+				label += " · " + lemonade.ExperimentalTag
 			}
 			if rank, note, ok := lemonade.Rank(e.Model.ID); ok {
 				label += fmt.Sprintf(" · #%d %s", rank, note)
@@ -1128,6 +1183,9 @@ func (m Model) View() string {
 			if len(details) > 0 {
 				lines = append(lines, strings.Join(details, " · "))
 			}
+			if selected.Experimental() {
+				lines = append(lines, lipgloss.NewStyle().Foreground(theme.Warning).Render(lemonade.ExperimentalWarning))
+			}
 			if selected.Recommended != nil && selected.Recommended.Note != "" && selected.Selectable() {
 				lines = append(lines, dim.Render(selected.Recommended.Note))
 			}
@@ -1136,6 +1194,8 @@ func (m Model) View() string {
 			}
 			if selected.Selectable() && selected.Tight {
 				lines = append(lines, dim.Render(lemonade.TightNote))
+			} else if selected.Selectable() && !selected.Fits && selected.Reason != "" {
+				lines = append(lines, dim.Render(selected.Reason))
 			}
 			if evidence := lemonade.Evidence(selected.Model.ID); evidence != "" {
 				lines = append(lines, "Measured: "+evidence)
@@ -1155,7 +1215,9 @@ func (m Model) View() string {
 			hint = "type to search · enter select · ctrl+a add from link · " + m.removeOrRefreshHint() + " · esc back"
 		}
 	}
-	if m.stage == "add" {
+	if m.stage == "add" && m.addNeedsGAIA {
+		hint = "enter open install page · esc back"
+	} else if m.stage == "add" {
 		hint = "enter check · esc back"
 		if m.addReport != nil && m.addReport.OK {
 			hint = "enter add · esc back"

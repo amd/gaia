@@ -330,7 +330,7 @@ class TestHeldCallsReportProgress:
         )
         events = _feed_ticking(handler, clock, _pieces(envelope, 40))
         messages = [e["message"] for e in _status(events)]
-        assert any(m.startswith("Reasoning — ") for m in messages), messages
+        assert any(m.startswith("Thinking it through — ") for m in messages), messages
         assert any(m.startswith("Writing a file — ") for m in messages), messages
         assert not any("clause 7" in m or "row,issue" in m for m in messages)
         assert _shown(events) == ""

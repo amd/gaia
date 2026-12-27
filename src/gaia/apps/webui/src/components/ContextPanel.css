@@ -35,7 +35,7 @@
 .cp-header h2 {
     margin: 0;
     font-size: 15px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .cp-icon {
@@ -69,11 +69,25 @@
 
 .cp-body h3 {
     margin: 0 0 10px;
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: var(--fw-title);
+    color: var(--text-primary);
+}
+
+/* The same parts docked in the session panel: one heading size, a line between them. */
+.sp-context h3 {
+    font-size: 13px;
+    font-weight: var(--fw-title);
+}
+
+.sp-context section > h3 {
+    margin-block-end: 6px;
+}
+
+.sp-context section + section {
+    margin-block-start: 14px;
+    padding-block-start: 14px;
+    border-block-start: 1px solid var(--border-light);
 }
 
 .cp-section-head {
@@ -107,9 +121,6 @@
 .cp-chip {
     display: inline-block;
     margin-inline-start: 6px;
-    padding: 0 6px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-full);
     color: var(--text-muted);
     font-size: 11px;
     cursor: help;
@@ -183,7 +194,6 @@
 .cp-warning {
     margin: 8px 0;
     padding: 8px 10px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     line-height: 1.4;
 }
@@ -214,8 +224,8 @@
 
 .cp-tools li {
     padding: 1px 6px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-secondary);
@@ -255,6 +265,8 @@
 .cp-cat-documents { background: var(--accent-blue); }
 .cp-cat-messages { background: var(--accent-green); }
 .cp-cat-query { background: var(--text-secondary); }
+.cp-cat-thinking { background: var(--accent-cyan); }
+.cp-cat-other { background: var(--border); }
 .cp-cat-free { background: var(--bg-tertiary); border: 1px solid var(--border); }
 
 /* Where the time went. */

@@ -73,6 +73,7 @@ func TestCloudPreflightNeedsAuthenticatedLemonadeRouter(t *testing.T) {
 func isolateHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)        // os.UserHomeDir on POSIX
 	t.Setenv("USERPROFILE", home) // ... and on Windows
 	return home
@@ -842,7 +843,7 @@ func exitStub(t *testing.T, code int) string {
 // and cannot be focused. Withholding the setup key here left the screen with
 // nothing to press and a command the user had to go type somewhere else.
 func TestADownLemonadeOffersTheOneKeySetup(t *testing.T) {
-	t.Setenv(lemonadeBaseURLEnv, "http://127.0.0.1:9/api/v1")
+	downLemonadeOn(t, fakeHostFor("linux", nil, nil, map[string]string{}))
 
 	row := localRunner{}.checkLemonade(context.Background(), localCfg())
 	if row.State != StateFailed {
@@ -923,9 +924,9 @@ func TestARemoteLemonadeOffersNoSetupKey(t *testing.T) {
 	}
 }
 
-// Starting a local server cannot make one on another machine answer, so a
-// remote LEMONADE_BASE_URL must never trigger the auto-start — while a loopback
-// one still must.
+// Starting a local server cannot make one on another machine, or on another
+// local port, answer, so only a LEMONADE_BASE_URL on this machine and on
+// Lemonade's own port may trigger the auto-start.
 func TestAutoStartOnlyTargetsThisMachine(t *testing.T) {
 	cases := []struct {
 		base      string
@@ -936,6 +937,8 @@ func TestAutoStartOnlyTargetsThisMachine(t *testing.T) {
 		{"http://localhost:13305/api/v1", true},
 		{"http://127.0.0.1:13305/api/v1", true},
 		{"http://[::1]:13305/api/v1", true},
+		{"http://127.0.0.1:1/api/v1", false},
+		{"http://localhost:8000/api/v1", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.base, func(t *testing.T) {
@@ -962,10 +965,10 @@ func TestAutoStartOnlyTargetsThisMachine(t *testing.T) {
 				return
 			}
 			if !strings.Contains(row.Line, tc.base) || !strings.Contains(row.Remedy.Action, tc.base) {
-				t.Errorf("row does not name the remote server: line=%q action=%q", row.Line, row.Remedy.Action)
+				t.Errorf("row does not name the chosen server: line=%q action=%q", row.Line, row.Remedy.Action)
 			}
 			if row.Remedy.Command != "" || row.Fix != FixNone {
-				t.Errorf("a remote server got a local start: command=%q fix=%v", row.Remedy.Command, row.Fix)
+				t.Errorf("a chosen server got a local start: command=%q fix=%v", row.Remedy.Command, row.Fix)
 			}
 		})
 	}

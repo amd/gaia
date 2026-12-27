@@ -174,6 +174,27 @@ describe('the expanded view finds name-like args by their key shape', () => {
         expect(shown).toContain('"file_path": null');
         expect(shown).toContain('"recursive": true');
     });
+
+    it('prints a plain payload exactly as JSON does', () => {
+        const args = {
+            path: 'a.txt', n: 1.5, empty: {}, none: [], deep: { list: [1, 'two', { ok: false }], q: 'say "hi"' },
+        };
+        expect(expanded(args)).toBe(JSON.stringify(args, null, 2));
+    });
+
+    it('opens a payload nested deeper than JSON.stringify can go, still coding its names', () => {
+        const args: Record<string, unknown> = {};
+        let at = args;
+        for (let i = 0; i < 5000; i++) {
+            const next: Record<string, unknown> = {};
+            at.nested = next;
+            at = next;
+        }
+        at.path = 'inv‍oice.txt';
+        const shown = expanded(args);
+        expect(shown).toContain('"path": "inv[U+200D]oice.txt"');
+        expect(shown.length).toBeLessThan(5000 * 400);
+    });
 });
 
 describe("a card's risk line shows characters that reorder or hide its text", () => {

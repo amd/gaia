@@ -49,7 +49,7 @@ def test_a_scripted_decline_beats_auto_approve():
 
     assert approved is False
     assert handler.confirmation_denied_reason("run_shell_command") == (
-        "Tool 'run_shell_command' was denied by the user."
+        "Tool 'run_shell_command' was declined by the user, so it did not run."
     )
     assert any(e["type"] == "tool_confirm_denied" for e in _events(handler))
 

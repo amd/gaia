@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/gaiadiscord"
 	"github.com/amd/gaia/tui/internal/gaiainit"
 	"github.com/amd/gaia/tui/internal/gaiaslack"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
@@ -138,6 +139,7 @@ func isolateGaiaHome(t *testing.T) {
 	t.Helper()
 	buildBinaries(t)
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	// GOMODCACHE/GOCACHE default to $HOME on Linux. Pin them to where they
@@ -195,10 +197,9 @@ func stubSetupCheck(t *testing.T, code int) {
 // setupCheckPath is what the setup-check hook runs.
 var setupCheckPath atomic.Pointer[string]
 
-// Both hooks are installed once, before any test: a check or probe started by
-// an earlier test's UI can still be reading them. The Slack probe must not run
-// the real `gaia` CLI either: that interpreter outlives a short test and, on
-// Windows, holds the isolated home's gaia.log open while t.TempDir removes it.
+// Install the hooks once before any test. A probe from an earlier UI can
+// still be reading them. Running Slack or Discord against the installed CLI
+// can leave Python holding gaia.log when Windows removes the test home.
 func init() {
 	gaiainit.Binary = func() (string, error) {
 		if p := setupCheckPath.Load(); p != nil {
@@ -206,9 +207,11 @@ func init() {
 		}
 		return "", errors.New("gaia CLI stubbed out by the test harness")
 	}
-	gaiaslack.Binary = func() (string, error) {
+	unavailable := func() (string, error) {
 		return "", errors.New("gaia CLI stubbed out by the test harness")
 	}
+	gaiaslack.Binary = unavailable
+	gaiadiscord.Binary = unavailable
 }
 
 func writeStub(t *testing.T, path, body string) {

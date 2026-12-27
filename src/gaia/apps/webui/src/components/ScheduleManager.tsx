@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useState, useCallback, useRef, useId } from 'react';
-import { X, Plus, Clock, Play, Pause, Trash2, ChevronDown, ChevronUp, MessageSquare, Zap, Pencil } from 'lucide-react';
+import { X, Plus, Clock, Play, Pause, Trash2, ChevronDown, ChevronUp, MessageSquare, Zap, Pencil, Bot, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { log } from '../utils/logger';
@@ -14,7 +14,10 @@ import { dateLocale, translator, useT } from '../i18n/useT';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
-import { ConfirmSheet } from './setup/ConfirmSheet';
+import { everyPhrase, kindLabel } from './settings/AutomationsSettings';
+import { automationRepeatPhrase } from '../utils/automationSchedule';
+import type { Automation } from '../services/automationsApi';
+import { REMOVE_UNDO_MS } from '../utils/undo';
 import './ScheduleManager.css';
 
 const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
@@ -23,8 +26,9 @@ const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
     cancelled: 'schedules.status.cancelled',
 };
 
-import { describeSchedule, formatClock, formatNextRun, formatTime, formatTimeOfDay, isCountdownRange } from '../utils/scheduleText';
+import { describeSchedule, formatClock, formatNextRun, formatTime, formatTimeOfDay, isCountdownRange, nextRunLine } from '../utils/scheduleText';
 import { setVisibleInterval } from '../utils/visibleInterval';
+import { StatusEyes } from './StatusEyes';
 
 // The session panel words a schedule the same way, without loading this dialog.
 export { describeSchedule, formatNextRun };
@@ -58,13 +62,12 @@ export function scheduleInputText(schedule: Schedule): string {
     return schedule.description;
 }
 
-function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (schedule: Schedule) => void }) {
+function ScheduleCard({ schedule, onEdit, onDelete }: { schedule: Schedule; onEdit: (schedule: Schedule) => void; onDelete: (schedule: Schedule) => void }) {
     const t = useT();
-    const { selectedSchedule, selectSchedule, updateScheduleStatus, runScheduleNow, deleteSchedule, results, resultsLoading, loadSchedules, loadResults } = useScheduleStore();
+    const { selectedSchedule, selectSchedule, updateScheduleStatus, runScheduleNow, results, resultsLoading, loadSchedules, loadResults } = useScheduleStore();
     const { setCurrentSession, setShowSchedules } = useChatStore();
     const isSelected = selectedSchedule === schedule.name;
     const described = describeSchedule(schedule.description_parts, t);
-    const [askingDelete, setAskingDelete] = useState(false);
 
     // Live countdown: tick every second when next_run_at is < 60s away
     const [now, setNow] = useState(() => new Date());
@@ -119,14 +122,8 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
 
     const handleDelete = useCallback((e: React.MouseEvent) => {
         e.stopPropagation();
-        setAskingDelete(true);
-    }, []);
-
-    const confirmDelete = useCallback(() => {
-        setAskingDelete(false);
-        log.ui.info(`Deleting schedule "${schedule.name}"`);
-        void deleteSchedule(schedule.name);
-    }, [schedule.name, deleteSchedule]);
+        onDelete(schedule);
+    }, [onDelete, schedule]);
 
     const handleEdit = useCallback((e: React.MouseEvent) => {
         e.stopPropagation();
@@ -150,10 +147,10 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
     return (
         <div
             className={`schedule-card ${isSelected ? 'selected' : ''} ${justRan ? 'just-ran' : ''}`}
-            // A click in the delete dialog reaches here through its portal; it isn't a card click.
-            onClick={(e) => { if (e.currentTarget.contains(e.target as Node)) selectSchedule(isSelected ? null : schedule.name); }}
+            onClick={() => selectSchedule(isSelected ? null : schedule.name)}
         >
             <div className="schedule-card-header">
+                {schedule.running && <StatusEyes act="tool" />}
                 <span className="schedule-card-name" dir="auto" title={schedule.name}>{schedule.name}</span>
                 <span className={`schedule-card-status ${schedule.status}`}>{t(STATUS_LABEL[schedule.status])}</span>
             </div>
@@ -163,7 +160,7 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
                 <span>{t('schedules.card.runs', { n: schedule.run_count })}</span>
                 {schedule.error_count > 0 && <span>{t('schedules.card.errors', { n: schedule.error_count })}</span>}
                 <span>{t.compose((say, code) => say('schedules.card.last', { when: formatTime(schedule.last_run_at, say, undefined, dateLocale(translator(code))) }))}</span>
-                <span>{t.compose((say, code) => say('schedules.card.next', { when: schedule.status === 'paused' ? say('schedules.status.paused') : formatNextRun(schedule.next_run_at, now, say, dateLocale(translator(code))) }))}</span>
+                <span>{t.compose((say, code) => schedule.status === 'paused' ? say('schedules.card.next', { when: say('schedules.status.paused') }) : nextRunLine(schedule.next_run_at, now, say, dateLocale(translator(code))))}</span>
             </div>
             {schedule.last_error && !(isSelected && !resultsLoading && results.some((r) => r.error)) && (
                 <div className="schedule-card-error">{t('schedules.card.lastFailed', { error: schedule.last_error })}</div>
@@ -197,21 +194,6 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
                     {isSelected ? <ChevronUp size={11} /> : <ChevronDown size={11} />} {t('schedules.card.pastRuns')}
                 </button>
             </div>
-            {askingDelete && (
-                <ConfirmSheet
-                    title={t('schedules.delete.ask', { name: schedule.name })}
-                    confirmLabel={t('schedules.delete.confirm')}
-                    cancelLabel={t('schedules.delete.cancel')}
-                    onConfirm={confirmDelete}
-                    onCancel={() => setAskingDelete(false)}
-                    danger
-                >
-                    <p>{t('schedules.delete.what')}</p>
-                    {schedule.session_id && <p>{t('schedules.delete.chatStays')}</p>}
-                    {schedule.running && <p>{t('schedules.delete.runStops')}</p>}
-                </ConfirmSheet>
-            )}
-
             {isSelected && (
                 <div className="schedule-results">
                     <h4>{t('schedules.history')}</h4>
@@ -239,10 +221,57 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
     );
 }
 
+/** The store's epoch seconds as the ISO string the schedule formatters read; null for never. */
+function epochIso(seconds: number): string | null {
+    return seconds > 0 ? new Date(seconds * 1000).toISOString() : null;
+}
+
+/** Something GAIA set up when asked in chat: the automations store, shown here so every schedule is in one place. */
+function AutomationCard({ item, onDelete }: { item: Automation; onDelete: (item: Automation) => void }) {
+    const t = useT();
+    const { setAutomationPaused } = useScheduleStore();
+    const repeat = item.every_seconds > 0
+        ? (item.days ? automationRepeatPhrase(item, t) : null) ?? everyPhrase(item.every_seconds, t)
+        : null;
+    const detail = item.say || item.prompt;
+    const status = item.paused ? 'paused' : 'active';
+    return (
+        <div className="schedule-card automation" data-automation={item.id}>
+            <div className="schedule-card-header">
+                <span className="schedule-card-name" dir="auto" title={item.name}>{item.name}</span>
+                <span className="schedule-card-origin" title={t.bare('schedules.fromChat')}>
+                    <Bot size={11} aria-hidden="true" /> {kindLabel(item, t)}
+                </span>
+                <span className={`schedule-card-status ${status}`}>{t(STATUS_LABEL[status])}</span>
+            </div>
+            {detail && <div className="schedule-card-prompt" dir="auto" title={detail}>{detail}</div>}
+            <div className="schedule-card-meta">
+                {repeat && <span title={repeat}><Clock size={11} /> {repeat}</span>}
+                <span>{t('schedules.card.runs', { n: item.runs })}</span>
+                <span>{t.compose((say, code) => say('schedules.card.last', { when: formatTime(epochIso(item.last_run_at), say, undefined, dateLocale(translator(code))) }))}</span>
+                <span>{t.compose((say, code) => item.paused ? say('schedules.card.next', { when: say('schedules.status.paused') }) : nextRunLine(epochIso(item.next_at), undefined, say, dateLocale(translator(code))))}</span>
+            </div>
+            {item.failures > 0 && (
+                <div className="schedule-card-error">{t.plural('settings.automations.failing', item.failures)}</div>
+            )}
+            <div className="schedule-card-actions">
+                <button className="btn-sm" onClick={() => void setAutomationPaused(item.id, !item.paused)} title={t(item.paused ? 'schedules.card.resume' : 'schedules.card.pause')}>
+                    {item.paused
+                        ? <><Play size={11} /> {t('schedules.card.resume')}</>
+                        : <><Pause size={11} /> {t('schedules.card.pause')}</>}
+                </button>
+                <button className="btn-sm danger" onClick={() => onDelete(item)} title={t('schedules.card.delete')}>
+                    <Trash2 size={11} /> {t('schedules.card.delete')}
+                </button>
+            </div>
+        </div>
+    );
+}
+
 export function ScheduleManager() {
     const t = useT();
     const { setShowSchedules } = useChatStore();
-    const { schedules, loading, error, actionError, loadSchedules, createSchedule, editSchedule, dismissActionError } = useScheduleStore();
+    const { schedules, automations, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, deleteSchedule, removeAutomation, dismissActionError } = useScheduleStore();
     const close = useCallback(() => setShowSchedules(false), [setShowSchedules]);
     useEscapeToClose(true, close);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -269,6 +298,7 @@ export function ScheduleManager() {
     const scheduleHintId = `${fieldId}-when-hint`;
     const nameFieldId = `${fieldId}-name`;
     const nameErrorId = `${fieldId}-name-error`;
+    const nameHintId = `${fieldId}-name-hint`;
     const promptFieldId = `${fieldId}-prompt`;
     const scheduleRejected = !parsing && parsed !== null && !parsed.valid;
     // The parser's reason is English; with no English in the input, the hint says what to fix.
@@ -307,13 +337,14 @@ export function ScheduleManager() {
     // Load on mount + poll every 5s so we see updates when tasks fire
     useEffect(() => {
         log.ui.info('Schedule Manager opened');
-        loadSchedules();
-        const stop = setVisibleInterval(() => loadSchedules(), 5000);
+        const load = () => { void loadSchedules(); void loadAutomations(); };
+        load();
+        const stop = setVisibleInterval(load, 5000);
         return () => {
             stop();
             dismissActionError();
         };
-    }, [loadSchedules, dismissActionError]);
+    }, [loadSchedules, loadAutomations, dismissActionError]);
 
     // Allow creation if all 3 fields are filled. parsed?.valid is a bonus
     // (shows preview) but not a hard gate — the backend validates on create.
@@ -370,6 +401,48 @@ export function ScheduleManager() {
         }
     }, [canCreate, editing, scheduleName, nlInput, schedulePrompt, createSchedule, editSchedule, closeForm, t]);
 
+    // A deleted task stays on the server until its Undo runs out, as in the document library:
+    // the card leaves the list at once, and only the timer (or closing) sends the delete.
+    type PendingDelete = { kind: 'schedule'; name: string } | { kind: 'automation'; id: string; name: string };
+    const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+    const pendingDeleteRef = useRef<PendingDelete | null>(null);
+    const deleteTimer = useRef<number | null>(null);
+    const commitPendingDelete = useCallback(() => {
+        if (deleteTimer.current !== null) clearTimeout(deleteTimer.current);
+        deleteTimer.current = null;
+        const pending = pendingDeleteRef.current;
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+        if (!pending) return;
+        if (pending.kind === 'schedule') void deleteSchedule(pending.name);
+        else void removeAutomation(pending.id);
+    }, [deleteSchedule, removeAutomation]);
+    const flushOnClose = useRef(commitPendingDelete);
+    flushOnClose.current = commitPendingDelete;
+    // Unmount may not run on a reload or quit, so pagehide commits too.
+    useEffect(() => {
+        const flush = () => flushOnClose.current();
+        window.addEventListener('pagehide', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, []);
+    const askDelete = useCallback((pending: PendingDelete) => {
+        commitPendingDelete();
+        pendingDeleteRef.current = pending;
+        setPendingDelete(pending);
+        deleteTimer.current = window.setTimeout(commitPendingDelete, REMOVE_UNDO_MS);
+    }, [commitPendingDelete]);
+    const undoDelete = useCallback(() => {
+        if (deleteTimer.current !== null) clearTimeout(deleteTimer.current);
+        deleteTimer.current = null;
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+    }, []);
+    const shownSchedules = schedules.filter((sk) => pendingDelete?.kind !== 'schedule' || sk.name !== pendingDelete.name);
+    const shownAutomations = automations.filter((a) => pendingDelete?.kind !== 'automation' || a.id !== pendingDelete.id);
+
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowSchedules(false)} role="dialog" aria-modal="true" aria-label={t('schedules.title')}>
             <div className="modal-panel schedule-modal" onClick={(e) => e.stopPropagation()}>
@@ -381,12 +454,24 @@ export function ScheduleManager() {
                 </div>
 
                 <div className="modal-body">
+                    {pendingDelete && (
+                        <div className="schedule-removed-notice" role="status">
+                            <Trash2 size={14} />
+                            <span>{t.compose((say) => say('schedules.deleted', { name: pendingDelete.name }))}</span>
+                            <button type="button" className="schedule-undo" onClick={undoDelete} autoFocus>
+                                <Undo2 size={12} /> {t('docs.undo')}
+                            </button>
+                        </div>
+                    )}
                     {/* Create new schedule */}
                     <section className="schedule-section">
                         {!showCreate ? (
-                            <button className="btn-primary" onClick={() => setShowCreate(true)}>
-                                <Plus size={14} /> {t('schedules.new')}
-                            </button>
+                            <div className="schedule-lead">
+                                <p>{t('schedules.purpose')}</p>
+                                <button className="btn-primary" onClick={() => setShowCreate(true)}>
+                                    <Plus size={14} /> {t('schedules.new')}
+                                </button>
+                            </div>
                         ) : (
                             <div className="schedule-create-form" ref={formRef}>
                                 {editing && <h4 className="schedule-form-title">{t('schedules.editingTitle', { name: editing })}</h4>}
@@ -482,9 +567,10 @@ export function ScheduleManager() {
                                             readOnly={editing !== null}
                                             className={!scheduleName.trim() && nlInput.trim() ? 'schedule-field-missing' : ''}
                                             aria-invalid={nameTaken}
-                                            aria-describedby={nameTaken ? nameErrorId : undefined}
+                                            aria-describedby={nameTaken ? nameErrorId : editing ? nameHintId : undefined}
                                         />
                                     </div>
+                                    {editing && <div id={nameHintId} className="schedule-field-hint">{t('schedules.nameLocked')}</div>}
                                     {nameTaken && <p id={nameErrorId} className="schedule-form-error" role="alert">{t('schedules.nameTaken')}</p>}
                                 </div>
                                 <div className="schedule-field">
@@ -496,7 +582,6 @@ export function ScheduleManager() {
                                         value={schedulePrompt}
                                         onChange={(e) => setSchedulePrompt(e.target.value)}
                                     />
-                                    <div className="schedule-prompt-hint">{t('schedules.promptHint')}</div>
                                 </div>
 
                                 {formError && <p className="schedule-form-error"><bdi>{formError}</bdi></p>}
@@ -519,22 +604,27 @@ export function ScheduleManager() {
                         <h4>{t('schedules.list')}</h4>
                         {actionError && (
                             <div className="schedule-action-error" role="alert">
-                                <span><bdi>{actionError}</bdi></span>
+                                <span><bdi>{typeof actionError === 'string' ? actionError : t(actionError.ref, actionError.params)}</bdi></span>
                                 <button className="btn-icon" onClick={dismissActionError} aria-label={t('schedules.dismissError')}>
                                     <X size={14} />
                                 </button>
                             </div>
                         )}
+                        {automationsError && <p className="schedule-form-error" role="alert">{t('settings.automations.loadFailed', { error: typeof automationsError === 'string' ? automationsError : t(automationsError.ref, automationsError.params) })}</p>}
                         {loading ? (
                             <p className="schedule-empty">{t('schedules.loading')}</p>
-                        ) : error ? (
+                        ) : error && automations.length === 0 ? (
                             <p className="schedule-empty">{t('schedules.loadFailed')}</p>
-                        ) : schedules.length === 0 ? (
+                        ) : shownSchedules.length === 0 && shownAutomations.length === 0 ? (
                             <p className="schedule-empty">{t('schedules.empty')}</p>
                         ) : (
                             <div className="schedule-list">
-                                {schedules.map((s) => (
-                                    <ScheduleCard key={s.id} schedule={s} onEdit={startEdit} />
+                                {error && <p className="schedule-form-error">{t('schedules.loadFailed')}</p>}
+                                {shownSchedules.map((sk) => (
+                                    <ScheduleCard key={sk.id} schedule={sk} onEdit={startEdit} onDelete={(one) => askDelete({ kind: 'schedule', name: one.name })} />
+                                ))}
+                                {shownAutomations.map((a) => (
+                                    <AutomationCard key={`automation-${a.id}`} item={a} onDelete={(one) => askDelete({ kind: 'automation', id: one.id, name: one.name })} />
                                 ))}
                             </div>
                         )}

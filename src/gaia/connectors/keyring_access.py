@@ -10,11 +10,14 @@ weak backend they go ahead and log a warning telling the user to switch.
 calls ``keyring.get_password`` / ``set_password`` / ``delete_password`` directly.
 
 Keyring's own exceptions pass through unchanged (``keyring_access.errors``); a
-refused backend raises ``ConnectorsError`` before keyring is touched.
+refused backend raises ``ConnectorsError`` before keyring is touched. Windows'
+"no logon session" error, which keyring doesn't wrap, is raised as
+``NoLogonSessionError``, a ``keyring.errors.KeyringError``.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Optional
 
@@ -29,6 +32,39 @@ DOCS_URL = "https://amd-gaia.ai/docs/security/connections"
 
 # One warning per distinct refusal per process, not one per deleted slot.
 _warned: set = set()
+
+#: ERROR_NO_SUCH_LOGON_SESSION: Credential Manager has no store in this session.
+_ERROR_NO_SUCH_LOGON_SESSION = 1312
+
+
+class NoLogonSessionError(keyring.errors.KeyringError):
+    """Windows has no credential store in this session (service, SSH, task)."""
+
+
+def _translate_windows_errors(fn):
+    """Raise Windows' "no logon session" error as a ``KeyringError``.
+
+    keyring's Windows backend lets pywin32's ``pywintypes.error`` through, so
+    without this a headless session dies with a raw traceback.
+    """
+
+    @functools.wraps(fn)
+    def inner(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001 - only error 1312 is translated
+            if getattr(e, "winerror", None) != _ERROR_NO_SUCH_LOGON_SESSION:
+                raise
+            raise NoLogonSessionError(
+                "Windows has no credential store in this session (error 1312: "
+                "a specified logon session does not exist). This happens when "
+                "GAIA runs as a service, over SSH, or from a scheduled task "
+                "that doesn't load the user's profile. Run it from a signed-in "
+                "desktop session, or set the scheduled task to run only when "
+                f"the user is logged on. See {DOCS_URL}"
+            ) from e
+
+    return inner
 
 
 def _verify() -> None:
@@ -62,12 +98,14 @@ def check_delete() -> None:
         )
 
 
+@_translate_windows_errors
 def read(service: str, username: str) -> Optional[str]:
     """``keyring.get_password`` after the backend check."""
     _verify()
     return keyring.get_password(service, username)
 
 
+@_translate_windows_errors
 def read_for_delete(service: str, username: str) -> Optional[str]:
     """Read only to find what a delete must also remove, such as chunk slots.
 
@@ -78,12 +116,14 @@ def read_for_delete(service: str, username: str) -> Optional[str]:
     return keyring.get_password(service, username)
 
 
+@_translate_windows_errors
 def write(service: str, username: str, value: str) -> None:
     """``keyring.set_password`` after the backend check."""
     _verify()
     keyring.set_password(service, username, value)
 
 
+@_translate_windows_errors
 def delete(service: str, username: str) -> None:
     """``keyring.delete_password`` after :func:`check_delete`.
 

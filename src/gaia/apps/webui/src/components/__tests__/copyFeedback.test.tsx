@@ -36,9 +36,9 @@ afterEach(() => {
     Reflect.deleteProperty(document, 'execCommand');
 });
 
-function openCommandOutput(): void {
-    render(<AgentActivity steps={steps} isActive={false} />);
-    fireEvent.click(screen.getByRole('button', { name: /Ran command, wrote file/ }));
+function openCommandOutput(shown: AgentStep[] = steps): void {
+    render(<AgentActivity steps={shown} isActive={false} />);
+    fireEvent.click(screen.getByRole('button', { name: /Ran 1 command, wrote 1 file/ }));
     fireEvent.click(screen.getByRole('button', { name: /Ran command$/ }));
 }
 
@@ -99,6 +99,17 @@ describe('Copy code', () => {
 });
 
 describe('Copy command output', () => {
+    it('copies the errors along with the output', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        setClipboard(writeText);
+        const [command, ...rest] = steps;
+        openCommandOutput([{ ...command, commandOutput: { command: 'make', stdout: 'built a.o', stderr: 'b.c: error', returnCode: 0 } }, ...rest]);
+        fireEvent.click(screen.getByRole('button', { name: 'Copy command output' }));
+
+        expect(await screen.findByRole('button', { name: 'Copied to clipboard' })).toBeInTheDocument();
+        expect(writeText).toHaveBeenCalledWith('built a.o\nb.c: error');
+    });
+
     it('says Copied when execCommand works after the Clipboard API refuses', async () => {
         setClipboard(vi.fn().mockRejectedValue(new Error('denied')));
         setExecCommand(true);

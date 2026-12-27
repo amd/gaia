@@ -84,7 +84,7 @@ func NewQuestionModel(requestID, question string, options []QuestionOption, allo
 	// stacked chevrons read as a rendering bug.
 	ti.Prompt = ""
 	ti.Placeholder = "type your answer"
-	ti.CharLimit = 2048
+	ti.CharLimit = 0 // an answer is never cut
 	if sensitive {
 		ti.EchoMode = textinput.EchoPassword
 	}

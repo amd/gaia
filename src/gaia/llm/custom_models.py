@@ -14,7 +14,8 @@ shows up in the others.
 
 The architecture check reads the architecture table of the exact llama.cpp
 release Lemonade reports in ``/system-info``, so it answers for the build that
-will load the model, not for llama.cpp in general.
+will load the model, not for llama.cpp in general. The tables of the pinned
+Lemonade ship in ``lemonade_model_support``, so checking needs no GitHub.
 
 A FastFlowLM NPU repo (``.q4nx`` weights) is no registration: only models in the
 FastFlowLM release Lemonade runs can load, and Lemonade already names each one.
@@ -24,6 +25,7 @@ that built-in, pulled by name like any other.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -325,10 +327,23 @@ def _arch_cache_path(tag: str) -> Path:
     return gaia_home() / "cache" / "llamacpp-arch" / f"{tag}.json"
 
 
+def parse_architectures(source: str) -> set:
+    """The architecture names in llama.cpp's ``llama-arch.cpp``."""
+    return {n for n in _ARCH_ENTRY_RE.findall(source) if n != "(unknown)"}
+
+
 def supported_architectures(tag: str) -> frozenset:
-    """Architecture names llama.cpp release *tag* can load, cached per release."""
+    """Architecture names llama.cpp release *tag* can load.
+
+    GAIA ships the list for the Lemonade it pins. Another release's list is read
+    from llama.cpp's source on GitHub, once.
+    """
     import requests
 
+    from gaia.llm.lemonade_model_support import LLAMACPP_ARCHITECTURES
+
+    if tag in LLAMACPP_ARCHITECTURES:
+        return frozenset(LLAMACPP_ARCHITECTURES[tag])
     cache = _arch_cache_path(tag)
     if cache.is_file():
         try:
@@ -353,7 +368,7 @@ def supported_architectures(tag: str) -> frozenset:
             f"architecture list ({url}), so GAIA cannot check this model will "
             "load. Try again later."
         )
-    names = {n for n in _ARCH_ENTRY_RE.findall(resp.text) if n != "(unknown)"}
+    names = parse_architectures(resp.text)
     if not names:
         raise CustomModelError(
             f"llama.cpp {tag}'s source at {url} lists no architectures; its "
@@ -437,9 +452,14 @@ def _flm_cache_path(tag: str) -> Path:
 
 
 def flm_builds(tag: str) -> List[Dict[str, Any]]:
-    """The models FastFlowLM release *tag* runs, cached per release."""
+    """The models FastFlowLM release *tag* runs: shipped for the pinned Lemonade,
+    else read from GitHub once."""
     import requests
 
+    from gaia.llm.lemonade_model_support import FLM_BUILDS
+
+    if tag in FLM_BUILDS:
+        return copy.deepcopy(FLM_BUILDS[tag])
     cache = _flm_cache_path(tag)
     if cache.is_file():
         try:
@@ -773,7 +793,8 @@ def _inspect_npu_repo(
 ) -> Dict[str, Any]:
     """:func:`inspect_link` for a FastFlowLM repo, which resolves to a built-in."""
     from gaia.llm.lemonade_client import (
-        NPU_MODEL_LADDER,
+        NPU_OFFERED_MODELS,
+        NPU_OPTIONAL_CHAT_MODELS,
         _model_ids_match,
         find_model_requirement,
     )
@@ -782,6 +803,7 @@ def _inspect_npu_repo(
         ModelFitError,
         capacity_from_system_info,
         check_fit,
+        kv_cache_gb,
         npu_capacity,
     )
 
@@ -845,6 +867,13 @@ def _inspect_npu_repo(
             "https://github.com/amd/gaia/issues.",
         )
     tool_calling = "tool-calling" in build["labels"]
+    offered = next(
+        (m for m in NPU_OFFERED_MODELS if _model_ids_match(m, build["model_id"])), None
+    )
+    # GAIA's own figure counts what the model reads from disk as well.
+    known = find_model_requirement(offered) if offered else None
+    size = (known.size_gb if known else None) or size
+    kv = kv_cache_gb(known.kv_bytes_per_token, known.min_ctx_size) if known else 0.0
     report.update(
         {
             "model_id": build["model_id"],
@@ -863,7 +892,7 @@ def _inspect_npu_repo(
             "context_length": build["context_length"],
         }
     )
-    fit = check_fit(size, npu)
+    fit = check_fit(size, npu, kv)
     if not fit.fits:
         return fail("fit", "Fits this PC", f"{size} GB {fit.reason}.")
     _check(checks, "fit", "Fits this PC", True, f"{size} GB, in system RAM")
@@ -879,9 +908,6 @@ def _inspect_npu_repo(
             "tools can fill on their own, so its answers may fail or cut off."
         )
 
-    offered = next(
-        (m for m in NPU_MODEL_LADDER if _model_ids_match(m, build["model_id"])), None
-    )
     name = (
         find_model_requirement(offered).display_name
         if offered
@@ -896,6 +922,17 @@ def _inspect_npu_repo(
                 "Not already listed",
                 f"{name} is already downloaded. Pick it from your model list.",
             )
+    if offered in NPU_OPTIONAL_CHAT_MODELS:
+        # The list shows it only where this PC and its Lemonade can run it.
+        return fail(
+            "new",
+            "Not already listed",
+            f"{name} is one of GAIA's own models, so it is not added from a link. "
+            "GAIA hasn't tested it, so your model list shows it only with "
+            "Experimental backends on (Settings → Advanced → Model server), when "
+            "this PC's NPU memory holds it and its Lemonade lists it; download it "
+            "from there.",
+        )
     if offered:
         return fail(
             "new",

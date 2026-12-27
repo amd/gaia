@@ -6,7 +6,7 @@
  *
  * Copies agents bundled with the installer (placed at
  * `<resourcesPath>/agents/` by electron-builder's extraResources rule) into
- * the user's per-agent home directory at `~/.gaia/agents/<agent-id>/`. A
+ * the user's per-agent home directory at `<gaia_home>/agents/<agent-id>/`. A
  * `.seeded` sentinel file is written after a successful copy so subsequent
  * launches skip the agent.
  *
@@ -15,11 +15,12 @@
  *              - Windows: <install>\resources\agents\<id>\
  *              - macOS:   <Bundle>.app/Contents/Resources/agents/<id>/
  *              - Linux:   /opt/<AppName>/resources/agents/<id>/
- *   - Target:  path.join(os.homedir(), ".gaia", "agents", "<id>")
+ *   - Target:  <gaia_home>/agents/<id>, where gaia_home is GAIA_HOME,
+ *              else GAIA_CONFIG_DIR, else ~/.gaia (gaia-home.cjs)
  *   - Sentinel: <target>/.seeded  (this copy completed)
- *   - Marker:  ~/.gaia/seeder/<id>.seeded  ("this machine seeded <id> once";
+ *   - Marker:  <gaia_home>/seeder/<id>.seeded  ("this home seeded <id> once";
  *     EXISTENCE is the signal — content is informational, never parsed for
- *     decisions. Lives outside ~/.gaia/agents/ so deleting an agent, or the
+ *     decisions. Lives outside <gaia_home>/agents/ so deleting an agent, or the
  *     whole agents dir, never resurrects it.)
  *
  * Write protocol (atomic-ish, crash-safe):
@@ -39,10 +40,10 @@
  *   4. No marker, no target → seed via the write protocol above.
  *
  * Recovery: to get a deleted bundled agent back, remove
- * `~/.gaia/seeder/<id>.seeded` and relaunch.
+ * `<gaia_home>/seeder/<id>.seeded` and relaunch.
  *
  * Legacy cleanup: the retired `zoo-agent` and `example-agent` demos are
- * removed from ~/.gaia/agents/ when provably an unmodified seeded copy —
+ * removed from <gaia_home>/agents/ when provably an unmodified seeded copy —
  * sentinel present, no file newer than its seededAt (+5s slack), never
  * through a symlink, and never while this build still bundles that id.
  * Removed ids are reported via the additive `cleaned` array.
@@ -54,7 +55,7 @@
  *   - Per-agent failures are isolated: they go into `errors[]` but do not
  *     stop the next agent from being seeded.
  *
- * Pure CommonJS. Only Node stdlib (fs / path / os). No Electron imports so
+ * Pure CommonJS: Node stdlib and gaia-home.cjs. No Electron imports so
  * the module is testable without spinning up Electron.
  */
 
@@ -63,23 +64,22 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const { gaiaAgentsDir, gaiaHome } = require("./gaia-home.cjs");
 
 // ── Path helpers ─────────────────────────────────────────────────────────
 
-function gaiaHome() {
-  return path.join(os.homedir(), ".gaia");
-}
-
 function agentsTargetRoot() {
-  return path.join(gaiaHome(), "agents");
+  return gaiaAgentsDir();
 }
 
+// Beside the agents it records, so a different GAIA_HOME is seeded afresh.
 function seederMarkersDir() {
   return path.join(gaiaHome(), "seeder");
 }
 
+// The app's own log, with the others `gaia diagnostics` reads from ~/.gaia.
 function logsDir() {
-  return path.join(gaiaHome(), "logs");
+  return path.join(os.homedir(), ".gaia", "logs");
 }
 
 function logFilePath() {
@@ -117,7 +117,7 @@ function copyDirRecursive(src, dest) {
     // dereference: true flattens symlinks into their targets rather than
     // copying the symlink itself. This prevents a malicious or accidentally
     // symlinked installer bundle from planting out-of-tree references in
-    // ~/.gaia/agents/<id>/.
+    // <gaia_home>/agents/<id>/.
     fs.cpSync(src, dest, { recursive: true, errorOnExist: false, force: true, dereference: true });
     return;
   }
@@ -336,7 +336,7 @@ function listFilesRecursive(dir) {
 
 /**
  * Remove retired seeded demo agents (LEGACY_CLEANUP_IDS) from
- * ~/.gaia/agents/. Deletes ONLY when the dir is provably an unmodified
+ * <gaia_home>/agents/. Deletes ONLY when the dir is provably an unmodified
  * seeded copy; anything ambiguous is left in place. An id the current
  * installer still bundles is skipped: deleting it would leave a marker
  * that blocks the re-seed, so the bundled agent would vanish for good. Failures are logged

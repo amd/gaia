@@ -3,15 +3,16 @@
 
 /** A markdown answer as the plain text a person sees, for the clipboard. */
 
+import { stripInlineLinks } from './inlineLinks';
+
 const FENCE = /(^|\n)[ \t]*```[^\n]*\n([\s\S]*?)(?:(?:(?<=\n)|\n)[ \t]*```[ \t]*(?=\n|$)|$)/g;
 
 function proseToPlain(prose: string): string {
     const code: string[] = [];
-    const plain = prose
+    const escaped = prose
         .replace(/`([^`\n]+)`/g, (_, text: string) => `\u0000${code.push(text) - 1}\u0000`)
-        .replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, (_, ch: string) => `\u0000${code.push(ch) - 1}\u0000`)
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_, text: string, url: string) => (text === url || !url ? text : `${text} (${url})`))
+        .replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, (_, ch: string) => `\u0000${code.push(ch) - 1}\u0000`);
+    const plain = stripInlineLinks(escaped)
         .replace(/^[ \t]*([-*_][ \t]*){3,}$/gm, '')
         .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
         .replace(/^([ \t]*)>[ \t]?/gm, '$1')

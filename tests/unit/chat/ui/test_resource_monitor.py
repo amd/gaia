@@ -241,7 +241,8 @@ def test_a_repeating_failure_logs_its_traceback_once(caplog):
     for _ in range(3):
         with pytest.raises(rm.ResourceProbeError):
             sampler.snapshot()
-    tracebacks = [r for r in caplog.records if r.exc_info]
+    ours = [r for r in caplog.records if r.name == rm.logger.name]
+    tracebacks = [r for r in ours if r.exc_info]
     assert len(tracebacks) == 1
     assert sum("again" in r.getMessage() for r in caplog.records) == 2
 
@@ -280,9 +281,11 @@ def test_a_sample_with_no_data_is_skipped_and_logged_once_quietly(caplog):
     # One probe throughout: the history was never thrown away and restarted.
     assert 3.0 not in history and 6.0 not in history
     assert {1.0, 2.0, 4.0, 5.0, 7.0} <= set(history)
-    assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]
-    assert not [r for r in caplog.records if r.exc_info]
-    assert sum("no data" in r.getMessage() for r in caplog.records) == 1
+    # Leftover threads from other tests can log through caplog too.
+    ours = [r for r in caplog.records if r.name == rm.logger.name]
+    assert not [r for r in ours if r.levelname in ("ERROR", "WARNING")]
+    assert not [r for r in ours if r.exc_info]
+    assert sum("no data" in r.getMessage() for r in ours) == 1
 
 
 def test_a_counter_that_keeps_returning_no_data_is_reported(caplog):
@@ -575,6 +578,29 @@ def test_an_optional_part_reopens_after_one_failed_read(caplog):
     assert opened == [0, 1]  # reopened on the next poll
     [retry] = [r for r in caplog.records if "retrying" in r.getMessage()]
     assert "0xc0000bba" in retry.getMessage()
+
+
+def test_a_reopened_rate_counter_waits_for_the_next_poll():
+    opened = []
+    reads = []
+
+    def start():
+        opened.append(len(opened))
+        return opened[-1]
+
+    def read(state):
+        reads.append(state)
+        if len(reads) == 2:
+            raise rm.ResourceProbeError("counter unavailable")
+        return [rm.DeviceSample(GPU, "Radeon", "gpu", 42.0)]
+
+    part = rm.OptionalPart("GPU and NPU", start, skip_reopened_read=True)
+    assert part.read(read)[0].percent == 42.0  # Initial query was primed at start.
+    assert part.read(read) == []  # Failed read closes the query.
+    assert part.read(read) == []  # Reopen primes it; no misleading 0% sample.
+    assert opened == [0, 1] and reads == [0, 0]
+    assert part.read(read)[0].percent == 42.0
+    assert reads == [0, 0, 1] and part.error is None
 
 
 def test_an_optional_part_gives_up_only_after_failures_in_a_row(caplog):

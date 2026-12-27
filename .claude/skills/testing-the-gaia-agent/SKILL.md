@@ -5,6 +5,10 @@ description: Test the flagship GAIA agent end-to-end through the Go TUI — laun
 
 # Testing the flagship GAIA agent through the TUI
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Companion to `driving-the-tui` (which covers the control API mechanics). This one
 covers **what to test and how to know it actually worked** — written from a full
 session of driving the live agent, including every trap that cost an hour.
@@ -175,7 +179,7 @@ composer. That produced a fake bug report once.
 For a single-turn check that needs no TUI — one tool path, one model —
 `gaia -p "<prompt>" --model <id> --output-format json` runs the flagship once,
 headless, and reports steps and tool calls. It has no conversation history and
-denies gated tools unless `--dangerously-skip-permissions`, so it replaces neither
+runs with full access on gaiacpp (every tool, any path, no prompts; `--allow-dir` and `--accept-edits` narrow it; the Python agent denies gated tools unless `--dangerously-skip-permissions`), so it replaces neither
 the follow-up canary nor the permission-gate checks. Set `GAIA_MEMORY_DB` for it
 too: it writes to the memory store like any other turn.
 
@@ -448,12 +452,14 @@ grep "out=4096" <lemonade log>
 grep "Inference completed" <lemonade log>    # compare in= across turns
 ```
 
-Run each case on both default models. Qwen3.6 reasons before every answer and
-Gemma does not, so a bug often shows up on only one of them. In the Agent UI,
+Run each case on Qwen4-35B-A3B, GAIA's local test model (see CLAUDE.md, "Local model
+testing uses Qwen4"). When the change concerns smaller PCs, run it on Gemma-4-E4B too:
+Qwen4 reasons before every answer and Gemma does not, so a bug often shows up on only
+one of them. In the Agent UI,
 answer every permission prompt within its countdown: a prompt that times out is a
 denial, and the turn that follows tests the denial path, not the feature.
 
-## Known-good baselines (Gemma-4-E4B, GPU, quiet box)
+## Known-good baselines (Gemma-4-E4B, GPU, quiet box; none recorded yet for Qwen4)
 
 | operation | time |
 |---|---|
@@ -477,7 +483,7 @@ and `lemonade.exe` is the *client* and rejects `serve`:
 ```bash
 powershell.exe -NoProfile -Command "Start-Process 'C:\Users\<you>\AppData\Local\lemonade_server\bin\LemonadeServer.exe' -WindowStyle Minimized"
 curl -s -X POST http://127.0.0.1:13305/api/v1/load -H "Content-Type: application/json" \
-     -d '{"model_name":"Gemma-4-E4B-it-GGUF"}'      # pre-warm, or turn 1 pays ~3.5 min
+     -d '{"model_name":"Qwen4-35B-A3B-GGUF"}'       # pre-warm, or turn 1 pays the model load
 ```
 
 A cold first turn is **~240s** (ttft ~228s) while both the LLM and the embedding model

@@ -405,9 +405,8 @@ func TestSupportsMemoryNeedsNoProbe(t *testing.T) {
 	}
 }
 
-// The too-old notice must not tell the user to reinstall: `gaia hub install`
-// fetches the PUBLISHED artifact, so when the floor is newer than the latest
-// release the same build comes back and the advice sends them in a circle.
+// The too-old notice must not promise that updating fixes it: setup fetches the
+// PUBLISHED build, which may still predate the floor.
 func TestMemoryTooOldNoticeDoesNotPromiseAReinstallFixesIt(t *testing.T) {
 	msg := noticeForMissingMemory("gaia", "2.12")
 	for _, want := range []string{"gaia", "2.12", "2.13"} {
@@ -415,7 +414,7 @@ func TestMemoryTooOldNoticeDoesNotPromiseAReinstallFixesIt(t *testing.T) {
 			t.Errorf("notice does not name %q: %s", want, msg)
 		}
 	}
-	if strings.Contains(msg, updateCommand("uninstall", "gaia")) {
+	if strings.Contains(msg, "uninstall") || strings.Contains(msg, "gaia hub") {
 		t.Errorf("notice still recommends an uninstall/reinstall cycle that changes nothing: %s", msg)
 	}
 }

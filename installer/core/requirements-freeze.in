@@ -1,0 +1,11 @@
+# Inputs for the frozen core build (build_core.yml). Compile with:
+#   python util/freeze_lock.py
+# Every extra a listed command needs (FREEZE_EXTRAS in freeze.py): the frozen
+# app has no pip to add one later.
+.[ui,mcp,talk,notify,slack]
+# Older Linux wheels vendor libgfortran/libquadmath, which check_bundle_licenses.py forbids.
+numpy>=2.5.5
+opentelemetry-api<1.46
+pyinstaller
+# The checkout is built with --no-build-isolation, so its build backend is hashed too.
+setuptools>=70.0

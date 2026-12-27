@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from gaia.env import child_env
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.tool_cancellation import ToolCancelled, current_cancel_event
 from gaia.utils.archive import ArchiveError, safe_extract
@@ -39,7 +40,7 @@ log = get_logger(__name__)
 DOCS_URL = "https://amd-gaia.ai/docs/guides/transcription"
 
 #: Where the models live once fetched.
-MODEL_DIR = Path.home() / ".gaia" / "models" / "diarization"
+MODEL_DIR = gaia_home() / "models" / "diarization"
 
 _SEGMENTATION_ARCHIVE = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
@@ -103,7 +104,7 @@ def ensure_ready(progress: Optional[Callable[[str], None]] = None) -> None:
     _say = progress or (lambda _m: None)
     _ensure_package(_say)
     if getattr(sys, "frozen", False):
-        # Frozen builds diarize in-process anyway; fail before the model download.
+        # The engine is bundled, so a broken one fails before the model download.
         load_engine()
     _ensure_models(_say)
 
@@ -149,8 +150,6 @@ def diarize(
         DiarizationError: components or a system library missing, or the audio
             is the wrong shape.
     """
-    import numpy as np
-
     sherpa_onnx = load_engine()
 
     path = Path(wav_path).expanduser()
@@ -164,6 +163,26 @@ def diarize(
             f"{REQUIRED_SAMPLE_RATE} Hz mono. Decode it with "
             "gaia.audio.media.to_wav16k_mono() first."
         )
+
+    return _cluster_samples(
+        sherpa_onnx, samples, num_speakers, cluster_threshold, progress
+    )
+
+
+def diarize_pcm(stream, num_speakers: Optional[int] = None) -> List[SpeakerSpan]:
+    """Identify voices across a complete seekable 16 kHz mono s16le recording."""
+    import numpy as np
+
+    stream.seek(0)
+    samples = np.fromfile(stream, dtype="<i2").astype(np.float32)
+    samples /= 32768.0
+    return _cluster_samples(
+        load_engine(), samples, num_speakers, DEFAULT_CLUSTER_THRESHOLD, None
+    )
+
+
+def _cluster_samples(sherpa_onnx, samples, num_speakers, cluster_threshold, progress):
+    import numpy as np
 
     clustering = (
         sherpa_onnx.FastClusteringConfig(num_clusters=int(num_speakers))
@@ -215,15 +234,12 @@ def diarize_in_child(
 
     sherpa-onnx holds the GIL for its whole run: in the Agent UI server that
     froze every request, keepalives included, for minutes on a long recording.
+    A frozen binary is its own interpreter: its entry runs ``-m gaia.*``.
 
     Raises:
         DiarizationError: the child failed; its message says why.
         ToolCancelled: the agent stopped waiting.
     """
-    if getattr(sys, "frozen", False):
-        # A frozen binary has no interpreter to start a child with.
-        return diarize(wav_path, num_speakers, cluster_threshold)
-
     with tempfile.TemporaryDirectory(prefix="gaia-diarize-") as scratch:
         spans_file = Path(scratch) / "spans.json"
         errors_file = Path(scratch) / "errors.txt"
@@ -244,16 +260,20 @@ def diarize_in_child(
                 env=_child_env_with_this_gaia(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            cancel = current_cancel_event()
-            while True:
-                try:
-                    child.wait(timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancel is not None and cancel.is_set():
-                        child.kill()
-                        child.wait()
-                        raise ToolCancelled() from None
+            try:
+                cancel = current_cancel_event()
+                while True:
+                    try:
+                        child.wait(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if cancel is not None and cancel.is_set():
+                            raise ToolCancelled() from None
+            finally:
+                # Any way out of the wait (Stop, Ctrl-C, an error) ends the child.
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
         if child.returncode != 0:
             said = errors_file.read_text(encoding="utf-8", errors="replace").strip()
             raise DiarizationError(
@@ -275,6 +295,9 @@ def diarize_in_child(
 
 def _child_env_with_this_gaia() -> dict:
     """The child must import this copy of GAIA, not another install."""
+    if getattr(sys, "frozen", False):
+        # The binary's -m runner puts PYTHONPATH ahead of its own bundle.
+        return child_env(relaunch_self=True, extra={"PYTHONPATH": ""})
     here = str(Path(__file__).resolve().parents[2])
     inherited = os.environ.get("PYTHONPATH")
     return child_env(

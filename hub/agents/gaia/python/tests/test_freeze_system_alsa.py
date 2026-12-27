@@ -365,5 +365,11 @@ def test_every_distro_proves_both_states():
 
 
 def test_the_linux_freeze_installs_patchelf():
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert '$([ "$RUNNER_OS" = "Linux" ] && echo patchelf)' in text
+    lock = PACKAGING / "requirements-freeze.txt"
+    assert '-r "${PACKAGING}/requirements-freeze.txt"' in WORKFLOW.read_text(
+        encoding="utf-8"
+    )
+    assert "patchelf; sys_platform == 'linux'" in (
+        PACKAGING / "requirements-freeze.in"
+    ).read_text(encoding="utf-8")
+    assert "\npatchelf==" in lock.read_text(encoding="utf-8")

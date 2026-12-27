@@ -46,6 +46,10 @@ type Release struct {
 type Asset struct {
 	Name string
 	URL  string
+	// Sums is the checksum file that named this file, or "" when nothing did.
+	// A release merges the files named by several checksum files, and which
+	// one vouched for a file decides whether it can be verified.
+	Sums string
 }
 
 // RemoteError is a failure on GitHub's side or on the way to it, as opposed to
@@ -68,6 +72,18 @@ func (r Release) Date() string {
 func (r Release) Asset(name string) (Asset, bool) {
 	for _, a := range r.Assets {
 		if a.Name == name {
+			return a, true
+		}
+	}
+	return Asset{}, false
+}
+
+// AssetFrom returns the attached file called name that sumsFile named. A file
+// another checksum file named does not count: it is not verifiable against
+// the one that will be read before it runs.
+func (r Release) AssetFrom(sumsFile, name string) (Asset, bool) {
+	for _, a := range r.Assets {
+		if a.Name == name && a.Sums == sumsFile {
 			return a, true
 		}
 	}
@@ -255,7 +271,7 @@ func releaseFiles(ctx context.Context, tag, sumsFile string) ([]Asset, error) {
 	}
 	assets := []Asset{{Name: sumsFile, URL: base + sumsFile}}
 	for _, name := range names {
-		assets = append(assets, Asset{Name: name, URL: base + name})
+		assets = append(assets, Asset{Name: name, URL: base + name, Sums: sumsFile})
 	}
 	return assets, nil
 }

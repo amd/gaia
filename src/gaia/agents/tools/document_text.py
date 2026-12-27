@@ -8,17 +8,20 @@ the model's tool-result budget and says where the next one starts, so a long
 document is read completely instead of being silently cut.
 """
 
+import importlib.util
 import math
 import os
 import re
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.agents.base.surfaces import in_app
 from gaia.agents.install_hints import missing_package_hint
 from gaia.utils.document_formats import (
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
+from gaia.utils.parsing import password_protected_message
 
 #: Extensions read_file extracts text from, and the file_type it reports.
 READABLE_DOCUMENTS = {
@@ -111,6 +114,25 @@ def skill_tools_for(host: Any, path: str) -> List[str]:
     return sorted(found)[:_MAX_SKILL_TOOLS]
 
 
+#: Libraries that read a range of spreadsheet rows, and how to call each.
+_ROW_READERS = (
+    ("pandas", "pandas.read_excel(path, sheet_name=..., skiprows=..., nrows=...)"),
+    (
+        "openpyxl",
+        "openpyxl in read_only mode with iter_rows(min_row=..., max_row=...)",
+    ),
+)
+
+
+def _row_readers() -> List[str]:
+    """How to read rows with each library run_python can import.
+
+    run_python runs this interpreter, so a library missing here is missing
+    there: naming pandas when it isn't installed cost a failed run.
+    """
+    return [how for module, how in _ROW_READERS if importlib.util.find_spec(module)]
+
+
 def other_routes(host: Any, path: str, ranges: bool = False) -> str:
     """Other ways to read *path*, best first: a loaded skill's tool, then
     (with *ranges*) code that reads a range of rows, then retrieval.
@@ -127,11 +149,10 @@ def other_routes(host: Any, path: str, ranges: bool = False) -> str:
             f"A loaded skill has a tool for {ext} files; use it first: "
             f"{', '.join(tools)}."
         )
-    if ranges and registry is not None and "run_python" in registry:
+    readers = _row_readers() if ranges else []
+    if readers and registry is not None and "run_python" in registry:
         routes.append(
-            "To read a range of rows, use run_python: pandas.read_excel(path, "
-            "sheet_name=..., skiprows=..., nrows=...), or openpyxl in "
-            "read_only mode with iter_rows(min_row=..., max_row=...)."
+            f"To read a range of rows, use run_python: {' or '.join(readers)}."
         )
     if registry is None or "index_document" in registry:
         routes.append(
@@ -321,8 +342,7 @@ def _pdf_text(path: str) -> Tuple[str, Dict[str, Any]]:
         )
     except ImportError as e:
         raise ImportError(
-            "Reading PDF text requires pypdf. Install it with: "
-            'uv pip install -e ".[rag]"'
+            "Reading PDF text requires pypdf. " + missing_package_hint("pypdf")
         ) from e
     from gaia.rag.pdf_utils import (  # pylint: disable=import-outside-toplevel
         pdf_parse_limits,
@@ -352,9 +372,7 @@ def _read_pdf_pages(path: str) -> Tuple[str, Dict[str, Any]]:
             "a PDF; re-download or re-export it."
         ) from e
     if reader.is_encrypted and not reader.decrypt(""):
-        raise ValueError(
-            f"{name} is password-protected. Ask the user for an unlocked copy."
-        )
+        raise ValueError(password_protected_message(name))
 
     pages, size, has_text = [], 0, False
     for number, page in enumerate(reader.pages, 1):
@@ -378,8 +396,7 @@ def _xlsx_text(path: str) -> Tuple[str, Dict[str, Any]]:
         import openpyxl  # pylint: disable=import-outside-toplevel
     except ImportError as e:
         raise ImportError(
-            "Reading Excel text requires openpyxl. Install it with: "
-            'uv pip install -e ".[rag]"'
+            "Reading Excel text requires openpyxl. " + missing_package_hint("openpyxl")
         ) from e
 
     def load(data_only: bool):
@@ -471,6 +488,15 @@ def cached_document_text(host: Any, path: str) -> Tuple[str, Dict[str, Any]]:
     if entry is None:
         try:
             entry = extract_document_text(real)
+        except ImportError as e:
+            kind = document_type(real)
+            if not kind or not in_app(host):
+                raise
+            export = "CSV" if kind == "xlsx" else "plain text"
+            raise ImportError(
+                f"GAIA couldn't load the {kind.upper()} reader. "
+                f"Save a copy as {export} and attach it to this chat."
+            ) from e
         except DocumentTooLong as too_long:
             # Kept too: finding out again means parsing a million characters.
             entry = too_long
@@ -567,7 +593,16 @@ def read_html_text(
         try:
             text = html_page_text(real)
         except (ImportError, ValueError) as e:
-            return {"status": "error", "file_path": path, "error": f"{e} {how_raw}"}
+            reason = (
+                "GAIA couldn't load the HTML reader."
+                if isinstance(e, ImportError) and in_app(host)
+                else str(e)
+            )
+            return {
+                "status": "error",
+                "file_path": path,
+                "error": f"{reason} {how_raw}",
+            }
     cache[key] = text
     while len(cache) > _CACHE_ENTRIES:
         cache.pop(next(iter(cache)))

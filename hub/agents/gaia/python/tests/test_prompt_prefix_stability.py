@@ -22,9 +22,9 @@ import time
 
 import numpy as np
 import pytest
-from gaiapy import stdio
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy.chat_agent import ChatAgent
+from gaia_reference import stdio
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.chat_agent import ChatAgent
 from registry_isolation import isolated_registry
 
 from gaia.agents.base import project_map
@@ -44,6 +44,13 @@ from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT
 from gaia.skills.manager import SkillManager
+
+
+@pytest.fixture(autouse=True)
+def _jump_mode(monkeypatch):
+    """These pin the jump loader: one move to the whole registry, primed ahead."""
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
+
 
 _DIM = 768
 
@@ -118,6 +125,8 @@ def test_each_request_extends_the_previous_one(flagship):
     agent, model, doc = flagship
     # The fake embedder's word overlap is not a score a jump should act on.
     agent.tool_loader._threshold = 2.0
+    # On the list from the start, as a session that indexes documents has it.
+    agent.tool_loader.admit_tools(["index_document"], agent._tools_registry)
 
     _turn(agent, model, "Hi, I'm Sam and I work on the safety team.", ["Hi Sam."])
     # What background extraction does after a turn.

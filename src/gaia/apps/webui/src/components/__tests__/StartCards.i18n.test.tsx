@@ -3,7 +3,8 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StartCards, cardPrompt, cardText } from '../StartCards';
+import { StartCards } from '../StartCards';
+import { cardPrompt, cardText } from '../startCardText';
 import { stripIsolates } from '../../i18n/registry';
 import { translator } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';

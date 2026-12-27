@@ -3,18 +3,8 @@
 
 /** Pure helpers ChatView uses to turn the chat stream into messages. */
 
-import type { AgentStep, Message, RenderCardData, StreamEvent } from '../types';
-import { addCard } from './connectCards';
-
-/**
- * Safety-net regex to strip raw tool-call JSON from streaming content.
- *
- * Primary filtering happens server-side in sse_handler.py (see _TOOL_CALL_JSON_RE).
- * This frontend regex is a secondary safety net in case any tool-call JSON leaks
- * through the SSE stream. The canonical pattern is defined in sse_handler.py;
- * keep this in sync if the server-side pattern changes.
- */
-export const TOOL_CALL_JSON_SAFETY_RE = /\s*\{\s*"?(?:tool|thought|goal)"?\s*:\s*"[^"]*"[^}]*(?:"?tool_args"?\s*:\s*\{[^}]*\})?\s*\}/g;
+import type { AgentStep, Message, StreamEvent } from '../types';
+import { cardsFromSteps } from './renderCards.core';
 
 /**
  * Strip the LLM JSON envelope from streamed/accumulated content.
@@ -66,18 +56,30 @@ export function isEchoOfFailedTool(event: StreamEvent, steps: AgentStep[]): bool
     return last.success === false || (!!last.active && last.success == null);
 }
 
-/** The cards a reloaded answer drew, from the steps that persisted them. */
-function cardsFromSteps(steps: AgentStep[] | undefined): RenderCardData[] | undefined {
-    const cards = (steps || [])
-        .filter((s) => typeof s.render === 'string' && s.render.length > 0)
-        .reduce<RenderCardData[]>((acc, s) => addCard(acc, { render: s.render as string, data: s.data }), []);
-    return cards.length > 0 ? cards : undefined;
+/** A saved step's command output is stored under the stream's names (`return_code`). */
+function stepFromApi(step: any): AgentStep {
+    const saved = step?.commandOutput;
+    if (!saved || 'returnCode' in saved) return step;
+    return {
+        ...step,
+        commandOutput: {
+            command: saved.command,
+            stdout: saved.stdout,
+            stderr: saved.stderr,
+            returnCode: saved.return_code,
+            expectedExit: saved.expected_exit,
+            cwd: saved.cwd,
+            durationSeconds: saved.duration_seconds,
+            truncated: saved.truncated,
+        },
+    };
 }
 
 /** Messages as the API sends them, with steps and stats under the names the view reads. */
 export function fromApiMessages(raw: unknown[] | undefined): Message[] {
     return (raw || []).map((m: any) => {
-        const agentSteps = m.agentSteps || m.agent_steps || undefined;
+        const steps = m.agentSteps || m.agent_steps || undefined;
+        const agentSteps = Array.isArray(steps) ? steps.map(stepFromApi) : steps;
         return {
             ...m,
             agentSteps,
@@ -87,6 +89,9 @@ export function fromApiMessages(raw: unknown[] | undefined): Message[] {
             libraryNotices: m.libraryNotices || m.library_notices || undefined,
             stopState: m.stopState ?? (m.stopped ? 'stopped' : undefined),
             agentProgram: m.agentProgram || m.agent_program || undefined,
+            retryable: typeof m.retryable === 'boolean' ? m.retryable : undefined,
+            retryOf: m.retryOf ?? m.retry_of ?? undefined,
+            noAnswer: m.noAnswer || m.no_answer || undefined,
         };
     });
 }
@@ -115,6 +120,42 @@ export function persistedQuestion(server: Message[], local: Message[], target: M
     return saved[next]?.content === target.content ? saved[next] : null;
 }
 
+/** The chat's last message that belongs to a turn: a reminder after an answer doesn't replace it. */
+export function lastTurnMessage(messages: readonly Message[]): Message | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) if (!messages[i].automation) return messages[i];
+    return undefined;
+}
+
+/**
+ * The question a resend of *question* replaces from. A try that got no answer
+ * stands for the one it repeated, unless the chat has gone on since.
+ */
+export function resendStart(messages: readonly Message[], question: Message): Message {
+    const original = question.retryOf == null ? undefined
+        : messages.find((m) => m.id === question.retryOf && m.role === 'user');
+    const goneOn = messages.slice(messages.findIndex((m) => m.id === question.id) + 1).some((m) => m.role === 'user');
+    return original && !goneOn ? original : question;
+}
+
+/**
+ * What stays of the *replaced* turns when asking *text* again got no answer: all
+ * but its own earlier tries that got none either. The server applies the same rule
+ * (`_without_empty_tries` in database.py).
+ */
+export function keptAfterFailedResend(replaced: readonly Message[], text: string): Message[] {
+    const dropped = new Set<Message>();
+    replaced.forEach((asked, i) => {
+        const reply = replaced[i + 1];
+        if (asked.role === 'user' && reply?.role === 'assistant'
+            && (reply.noAnswer || reply.failureText)
+            && (asked.retryOf != null || asked.content === text)
+            && !reply.agentSteps?.some((s) => s.type === 'tool' || s.type === 'policy_alert')) {
+            dropped.add(asked).add(reply);
+        }
+    });
+    return replaced.filter((m) => !dropped.has(m));
+}
+
 /** Whether *row* is the server's saved copy of the failure *reply* stands in for. */
 export function isSavedFailure(row: Message | undefined, reply: Message): boolean {
     return !!row && row.role === 'assistant' && !!reply.failureText
@@ -128,7 +169,7 @@ export function isSavedFailure(row: Message | undefined, reply: Message): boolea
  * window, or a run that finished after the view lost it).
  */
 export function onlyFailureAfter(server: Message[], question: Message, reply: Message): boolean {
-    const after = server.slice(server.findIndex((m) => m.id === question.id) + 1);
+    const after = server.slice(server.findIndex((m) => m.id === question.id) + 1).filter((m) => !m.automation);
     return after.length === 0
         || (after.length === 1 && (after[0].id === reply.id || isSavedFailure(after[0], reply)));
 }

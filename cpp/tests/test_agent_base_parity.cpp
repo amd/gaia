@@ -12,7 +12,7 @@
 #include <gaia/hosted_models.h>
 #include <gaia/session.h>
 
-#include <cstdlib>
+#include <fstream>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
 
@@ -27,15 +28,6 @@ using namespace gaia;
 namespace fs = std::filesystem;
 
 namespace {
-
-void setEnv(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value ? value : "");
-#else
-    if (value) setenv(name, value, 1);
-    else unsetenv(name);
-#endif
-}
 
 class PlainAgent : public Agent {
 public:
@@ -95,13 +87,13 @@ struct TempDir {
 // ---- provider ----
 
 TEST(AgentProvider, AHostedProviderIsAppliedWhenTheAgentIsBuilt) {
-    setEnv("FIREWORKS_API_KEY", "fw_test");
+    testsupport::EnvGuard key("FIREWORKS_API_KEY");
+    key.set("fw_test");
     AgentConfig cfg;
     cfg.silentMode = true;
     cfg.provider = "fireworks";
     cfg.modelId = "accounts/fireworks/models/glm-4p6";
     PlainAgent agent(cfg);
-    setEnv("FIREWORKS_API_KEY", nullptr);
 
     const AgentConfig applied = agent.config();
     EXPECT_EQ(applied.baseUrl, kFireworksBaseUrl);
@@ -111,7 +103,8 @@ TEST(AgentProvider, AHostedProviderIsAppliedWhenTheAgentIsBuilt) {
 }
 
 TEST(AgentProvider, AnUnusableProviderStopsConstruction) {
-    setEnv("FIREWORKS_API_KEY", nullptr);
+    testsupport::EnvGuard key("FIREWORKS_API_KEY");
+    key.clear();
     AgentConfig cfg;
     cfg.silentMode = true;
     cfg.provider = "fireworks";
@@ -151,6 +144,33 @@ TEST(AgentFailureLabel, ASubclassCanLeaveTheMessageUnlabelled) {
 }
 
 // ---- switchModel ----
+
+TEST(AgentProvider, ALocalPinChecksTheCatalogBeforeTheFirstTurn) {
+    for (const auto* catalog : {R"({"data":[{"id":"mock-model","labels":["cloud","chat"]}]})",
+                                R"({"data":[{"id":"mock-model","cloud_provider":"partner"}]})",
+                                R"({"data":[]})"}) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(catalog);
+        auto cfg = cfgFor(mock);
+        cfg.provider = "lemonade";
+        PlainAgent agent(cfg);
+        EXPECT_THROW(agent.processQuery("stay on the selected server"), std::runtime_error);
+        EXPECT_TRUE(mock.receivedBodies().empty());
+    }
+}
+
+TEST(AgentSwitchModel, ACloudLabelAloneCannotSwitchALocalAgent) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat"],"downloaded":true},
+                                   {"id":"remote","labels":["cloud","chat"],"downloaded":false}]})");
+    auto cfg = cfgFor(mock);
+    cfg.provider = "lemonade";
+    PlainAgent agent(cfg);
+    EXPECT_THROW(agent.switchModel("remote"), std::runtime_error);
+    EXPECT_EQ(agent.config().modelId, "mock-model");
+    mock.pushResponse(answer("Still local."));
+    EXPECT_EQ(agent.processQuery("Where?").at("result"), "Still local.");
+}
 
 TEST(AgentSwitchModel, SwitchesToAListedModelAndKeepsTheConversation) {
     bench::MockLlmServer mock;
@@ -203,8 +223,22 @@ TEST(AgentSwitchModel, AServerThatCannotListModelsIsNamed) {
         FAIL() << "expected a refusal";
     } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find("did not list its models"), std::string::npos) << e.what();
-        EXPECT_NE(std::string(e.what()).find(mock.baseUrl()), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("127.0.0.1:" + std::to_string(mock.port())), std::string::npos) << e.what();
     }
+    EXPECT_EQ(agent.config().modelId, "mock-model");
+}
+
+TEST(AgentSwitchModel, ACloudRecipeIsRefusedUnderLocalOnlyEvenWithoutAProviderPrefix) {
+    TempDir dir("gaia_agent_switch_local");
+    fs::create_directories(dir.path);
+    testsupport::EnvGuard policy("GAIA_POLICY_FILE");
+    const auto file = dir.path / "policy.json";
+    std::ofstream(file) << R"({"network_policy":"local_ai_only"})";
+    policy.set(file.u8string());
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"another","recipe":"cloud","downloaded":false}]})");
+    PlainAgent agent(cfgFor(mock));
+    EXPECT_THROW(agent.switchModel("another"), std::runtime_error);
     EXPECT_EQ(agent.config().modelId, "mock-model");
 }
 
@@ -232,6 +266,103 @@ TEST(AgentSessionHistory, EveryTurnIsSavedAndANewAgentResumesIt) {
     EXPECT_NE(sent.find("Capital of France?"), std::string::npos);
     EXPECT_NE(sent.find("Paris."), std::string::npos);
     EXPECT_GE(store->load("chat-1").size(), 4u);
+}
+
+TEST(AgentSessionHistory, AResumeKeepsTheFolderLabelOnlyOnThatSession) {
+    TempDir dir("gaia_agent_folder");
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    const auto before = fs::current_path();
+    const auto label = (dir.path / "a project").u8string();
+    store->save("project", {}, label);
+    agent.startSessionHistory(store, "project");
+    mock.pushResponse(answer("First reply."));
+    agent.processQuery("first");
+    agent.startSessionHistory(store, "new");
+    mock.pushResponse(answer("Second reply."));
+    agent.processQuery("second");
+    EXPECT_EQ(fs::current_path(), before);
+    const auto sessions = store->list();
+    ASSERT_EQ(sessions.size(), 2u);
+    for (const auto& item : sessions) {
+        EXPECT_EQ(item.workingDirectory, item.id == "project" ? label : "") << item.id;
+    }
+}
+
+TEST(AgentSessionHistory, ImportKeepsTheOriginalAndOnlySavesPublicMessages) {
+    TempDir dir("gaia_agent_import");
+    fs::create_directories(dir.path);
+    const auto original = dir.path / "original.json";
+    const std::string source =
+        R"({"chat_history":[{"role":"user","content":"Paris?"}],"working_directory":"old-folder","metadata":{"extra":"retain me"}})";
+    std::ofstream(original, std::ios::binary) << source;
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.resendReasoning = cfg.resendReasoningAcrossRequests = true;
+    PlainAgent agent(cfg);
+    const auto saved = agent.startSessionHistory(store, "original");
+    ASSERT_NE(saved, "original");
+    json response = json::parse(answer("France."));
+    response["choices"][0]["message"]["reasoning_content"] = "private test field";
+    mock.pushResponse(response.dump());
+    ASSERT_EQ(agent.processQuery("Which country?").at("result"), "France.");
+    ASSERT_TRUE(store->exists(saved));
+    std::ifstream in(original, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), source);
+    std::ifstream out(dir.path / (saved + ".json"), std::ios::binary);
+    const std::string raw(std::istreambuf_iterator<char>(out), {});
+    EXPECT_EQ(raw.find("private test field"), std::string::npos);
+    EXPECT_EQ(raw.find("retain me"), std::string::npos);
+    EXPECT_EQ(raw.find("old-folder"), std::string::npos);
+    EXPECT_NE(raw.find("France."), std::string::npos);
+    EXPECT_NE(raw.find("Paris?"), std::string::npos);
+    for (const auto& msg : agent.history()) EXPECT_FALSE(msg.reasoning.has_value());
+}
+
+TEST(AgentSessionHistory, AnUnreadableReplacementLeavesThePreviousSessionActive) {
+    TempDir dir("gaia_agent_switch");
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    ASSERT_EQ(agent.startSessionHistory(store, "one"), "one");
+    mock.pushResponse(answer("Only in the first."));
+    agent.processQuery("first");
+    std::ofstream(dir.path / "bad.json") << "broken";
+    EXPECT_THROW(agent.startSessionHistory(store, "bad"), std::runtime_error);
+    const auto before = store->load("one");
+    EXPECT_EQ(agent.history().size(), before.size());
+    mock.pushResponse(answer("Still in the first."));
+    agent.processQuery("another");
+    EXPECT_GT(store->load("one").size(), before.size());
+    ASSERT_EQ(agent.startSessionHistory(store, "two"), "two");
+    ASSERT_TRUE(agent.history().empty());
+    mock.pushResponse(answer("Another chat."));
+    agent.processQuery("start");
+    EXPECT_EQ(mock.receivedBodies().back().find("Only in the first."), std::string::npos);
+    ASSERT_FALSE(store->load("two").empty());
+    EXPECT_EQ(store->load("one").back().content, "Still in the first.");
+}
+
+TEST(AgentSessionHistory, AnUnwritableSaveReportsTheCompletedTurn) {
+    TempDir dir("gaia_agent_unsaved");
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    agent.startSessionHistory(store, "chat");
+    // A directory at the target is never replaceable, even by a privileged CI worker.
+    fs::create_directories(dir.path / "chat.json");
+    mock.pushResponse(answer("Done."));
+    try {
+        agent.processQuery("go");
+        FAIL() << "expected save failure";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("could not be saved to session 'chat'"), std::string::npos);
+    }
+    ASSERT_FALSE(agent.history().empty());
+    EXPECT_EQ(agent.history().back().content, "Done.");
+    EXPECT_TRUE(fs::is_directory(dir.path / "chat.json"));
 }
 
 TEST(AgentSessionHistory, TwoSessionsStayApart) {
@@ -319,7 +450,11 @@ TEST(AgentCancel, ACancelCanCarryTheTurnsLastWord) {
     mock.pushResponse(toolCall("stop_here", json::object()));
     mock.pushResponse(answer("never sent"));
     PlainAgent agent(cfgFor(mock));
+    TempDir dir("gaia_agent_stopped");
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    agent.startSessionHistory(store, "interrupted");
     agent.tools().registerTool("stop_here", "Stops the turn", [&](const json&) -> json {
+        EXPECT_THROW(agent.stopSessionHistory(), std::runtime_error);
         agent.requestCancel("Stopped at your request.");
         return json{{"ok", true}};
     });
@@ -327,6 +462,9 @@ TEST(AgentCancel, ACancelCanCarryTheTurnsLastWord) {
     const json r = agent.processQuery("go");
 
     EXPECT_EQ(r["result"], "Stopped at your request.");
+    const auto history = store->load("interrupted");
+    ASSERT_FALSE(history.empty());
+    EXPECT_NE(history.back().content.find("stopped this reply"), std::string::npos);
     EXPECT_EQ(mock.requestCount(), 1);
 }
 
@@ -376,10 +514,51 @@ TEST(AgentUserInput, SilenceIsNeverReturnedAsAnAnswer) {
     agent.setUserInputCallback(
         [](const std::string&, const std::vector<std::string>&) { return std::optional<std::string>(); });
 
-    const json result = agent.tools().executeTool("request_user_input", json{{"message", "Delete them?"}});
+    const json result = agent.tools().executeTool(
+        "request_user_input", json{{"message", "Delete them?"}, {"default_if_no_response", "keep"}});
 
-    ASSERT_TRUE(result.is_string());
-    EXPECT_EQ(result.get<std::string>().rfind("__NO_RESPONSE__", 0), 0u);
+    ASSERT_EQ(result.value("status", ""), "unanswered");
+    EXPECT_EQ(result.value("result", "").rfind("__NO_RESPONSE__", 0), 0u);
+    EXPECT_EQ(result.value("unconfirmed_suggestion", ""), "keep");
+}
+
+TEST(AgentUserInput, InvalidChoicesDoNotReachTheUserAndInvalidAnswersStayOutOfHistory) {
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    int asked = 0;
+    agent.setUserInputCallback([&](const auto&, const auto&) -> std::optional<std::string> {
+        ++asked;
+        return std::string(8193, 'a');
+    });
+    const json bad = {{"message", "Choose"}, {"choices", json::array({"a", "b", "c", "d", "e"})}};
+    EXPECT_EQ(agent.tools().executeTool("request_user_input", bad).value("status", ""), "error");
+    EXPECT_EQ(asked, 0);
+    const auto reply = agent.tools().executeTool("request_user_input", json{{"message", "Color?"}});
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(reply.value("status", ""), "error");
+    EXPECT_EQ(reply.dump().find("aaaaa"), std::string::npos);
+}
+
+TEST(AgentUserInput, AStopDuringTheQuestionKeepsTheCallersLastWord) {
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    agent.setUserInputCallback([&](const auto&, const auto&) -> std::optional<std::string> {
+        agent.requestCancel("The window closed.");
+        return "late answer";
+    });
+    mock.pushResponse(toolCall("request_user_input", {{"message", "Color?"}, {"continue_if_no_response", false}}));
+    EXPECT_EQ(agent.processQuery("ask")["result"], "The window closed.");
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
+}
+
+TEST(AgentUserInput, AnInvalidResponseAlsoRespectsTheStopOption) {
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    agent.setUserInputCallback([](const auto&, const auto&) { return std::optional<std::string>("  "); });
+    mock.pushResponse(toolCall("request_user_input", {{"message", "Color?"}, {"continue_if_no_response", false}}));
+    const auto reply = agent.processQuery("ask").at("result").get<std::string>();
+    EXPECT_EQ(reply.rfind("[Cancelled after", 0), 0u);
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
 }
 
 TEST(AgentUserInput, AnAgentWithoutACallbackHasNoSuchTool) {
@@ -405,6 +584,36 @@ TEST(AgentToolScope, OnlyToolsInScopeRunOrAreOffered) {
     EXPECT_EQ(prompt.find("Add two numbers"), std::string::npos);
 }
 
+TEST(AgentToolScope, NewToolsCannotBroadenThisOrAnEmptyScope) {
+    for (const bool empty : {false, true}) {
+        bench::MockLlmServer mock;
+        PlainAgent agent(cfgFor(mock));
+        agent.setToolScope(empty ? std::vector<std::string>{} : std::vector<std::string>{"echo"});
+        int runs = 0;
+        agent.tools().registerTool("later", "A later tool", [&](const json&) -> json { return ++runs; });
+        EXPECT_FALSE(agent.tools().hasTool("later"));
+        EXPECT_EQ(agent.tools().executeTool("later", json::object()).value("status", ""), "error");
+        EXPECT_EQ(runs, 0);
+        EXPECT_EQ(agent.tools().hasTool("echo"), !empty);
+        EXPECT_THROW(agent.setUserInputCallback([](const auto&, const auto&) { return std::nullopt; }),
+                     std::runtime_error);
+    }
+}
+
+TEST(AgentToolScope, LiteralToolNamesCannotActAsPatterns) {
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    for (const std::string name : {"*", "ech?", "[ea]*", "\\echo"}) {
+        agent.tools().registerTool(name, "Literal", [](const json&) -> json { return 1; });
+        ASSERT_TRUE(agent.tools().hasTool(name));
+        EXPECT_THROW(agent.setToolScope({"echo", name}), std::invalid_argument);
+        EXPECT_TRUE(agent.tools().isEnabled("add"));
+    }
+    agent.setToolScope({"echo"});
+    EXPECT_TRUE(agent.tools().isEnabled("echo"));
+    EXPECT_FALSE(agent.tools().isEnabled("add"));
+}
+
 TEST(AgentToolScope, AnUnknownNameIsRefusedAndNothingIsTurnedOff) {
     bench::MockLlmServer mock;
     PlainAgent agent(cfgFor(mock));
@@ -427,6 +636,7 @@ protected:
         term.type = ToolParamType::STRING;
         term.required = true;
         term.description = "What to look up.";
+        toolRegistry().registerTool("other_lookup", "A different service", [](const json&) -> json { return 0; });
         toolRegistry().registerTool("lookup", "Look a term up", [](const json&) -> json { return json{{"ok", true}}; },
                                     {term});
     }

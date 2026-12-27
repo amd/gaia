@@ -1,7 +1,7 @@
 {
   "repo_notes": [
     {
-      "content": "GAIA is AMD's open-source framework for running generative AI agents locally on AMD hardware, with NPU and GPU acceleration on Ryzen AI processors. GAIA ships one agent, the flagship GAIA agent, reached through two apps: the Agent UI (React/Electron) and the Go terminal UI (tui/). The flagship has two interchangeable harnesses: gaiapy (Python, hub/agents/gaia/python/, the default) and gaiacpp (native C++, cpp/agents/gaiacpp/). src/gaia/ holds the Python framework; src/gaia/agents/ holds only the framework (base Agent class, tool mixins, registry), not agents. Per-task capabilities are skills (hub/skills/<name>/SKILL.md), not separate agents. LLM inference runs locally via Lemonade Server; the default chat model follows the hardware (Qwen3.6-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF, Qwen3.5-4B-GGUF or Qwen3.5-2B-GGUF), with gemma4-it-e4b-FLM on the NPU. Documentation lives in docs/ as .mdx (Mintlify), published at https://amd-gaia.ai/docs. CLI entry point: src/gaia/cli.py. Development setup: uv venv && uv pip install -e '.[dev]'."
+      "content": "GAIA is AMD's open-source framework for running generative AI agents locally on AMD hardware, with NPU and GPU acceleration on Ryzen AI processors. GAIA ships one agent, the flagship GAIA agent, reached through two apps: the Agent UI (React/Electron) and the Go terminal UI (tui/). The flagship has two interchangeable harnesses: gaiacpp (native C++, cpp/agents/gaiacpp/, the default where a release builds it) and gaiapy (Python, hub/agents/gaia/python/, the full-featured alternative). src/gaia/ holds the Python framework; src/gaia/agents/ holds only the framework (base Agent class, tool mixins, registry), not agents. Per-task capabilities are skills (hub/skills/<name>/SKILL.md), not separate agents. LLM inference runs locally via Lemonade Server; the default chat model follows the hardware (Qwen3.6-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF, Qwen3.5-4B-GGUF or Qwen3.5-2B-GGUF), with gemma4-it-e4b-FLM on the NPU. Documentation lives in docs/ as .mdx (Mintlify), published at https://amd-gaia.ai/docs. CLI entry point: src/gaia/cli.py. Development setup: uv venv && uv pip install -e '.[dev]'."
     }
   ],
   "pages": [
@@ -42,7 +42,7 @@
     },
     {
       "title": "Code Index",
-      "purpose": "Semantic code search over repository files using FAISS and Lemonade embeddings: backend in src/gaia/code_index/, agent integration via CodeIndexToolsMixin (src/gaia/agents/tools/code_index_tools.py, KNOWN_TOOLS name code_index), and an MCP server started with gaia mcp code-index",
+      "purpose": "Semantic code search over repository files using exact numpy vector search and Lemonade embeddings: backend in src/gaia/code_index/, agent integration via CodeIndexToolsMixin (src/gaia/agents/tools/code_index_tools.py, KNOWN_TOOLS name code_index), and an MCP server started with gaia mcp code-index",
       "parent": "Core Capabilities"
     },
     {

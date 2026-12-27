@@ -11,6 +11,7 @@
     "internal",
     "navigation_failed",
     "no_page",
+    "no_such_run",
     "no_such_server",
     "no_such_tab",
     "not_actionable",
@@ -18,10 +19,14 @@
     "off_scope",
     "port_in_use",
     "private_tab",
+    "secret_prompt",
+    "terminal_busy",
+    "terminal_off",
     "timeout",
     "unauthorized",
     "unknown_op",
     "unsupported",
-    "user_active"
+    "user_active",
+    "window_hidden"
   ]
 }

@@ -10,8 +10,10 @@ import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import { FlagshipMissing } from '../../utils/newTask';
 import { forgetInstalledSkills } from '../../utils/installedSkills';
+import { NEW_CHAT_DRAFT_KEY, clearSavedDraft } from '../../utils/savedDraft';
+import { addMenuRow, openAddMenu, pickFromAddMenu } from '../../test/addMenu';
 import newChatCss from '../NewChat.css?raw';
-import type { ActiveModel, AgentProgram, AgentPrograms, Document, Settings, StartScreen, SystemStatus } from '../../types';
+import type { ActiveModel, AgentProgram, AgentPrograms, Document, StartScreen, SystemStatus } from '../../types';
 
 vi.mock('../../services/api');
 
@@ -26,7 +28,7 @@ const START: StartScreen = {
 beforeEach(() => {
     vi.clearAllMocks();
     useChatStore.setState({ systemStatus: null });
-    vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'ready' });
+    vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'ready' });
     vi.mocked(api.getStartScreen).mockResolvedValue(START);
     vi.mocked(api.listSkills).mockResolvedValue({ skills: [], invalid: {} });
     vi.mocked(api.listDocuments).mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
@@ -122,16 +124,26 @@ describe('NewChat and the document library', () => {
 });
 
 describe('NewChat while GAIA is starting', () => {
-    it('holds the first message instead of sending one the chat would drop', () => {
+    it('takes focus and text, and hands the first message over to wait', () => {
         useChatStore.setState({ systemStatus: { init_state: 'initializing' } as SystemStatus });
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
 
         const box = screen.getByLabelText('Message');
-        expect(box).toBeDisabled();
-        expect(box).toHaveAttribute('placeholder', 'GAIA is starting…');
+        expect(box).toBeEnabled();
+        expect(box).toHaveFocus();
+        expect(box).toHaveAttribute('placeholder', 'Type your message. It sends when GAIA is ready.');
+        fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        expect(onSend).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('hello');
+    });
+
+    it('keeps the plus menu off, with the reason', () => {
+        useChatStore.setState({ systemStatus: { init_state: 'initializing' } as SystemStatus });
+        render(<NewChat onSend={vi.fn()} />);
+        const plus = screen.getByRole('button', { name: 'Add files, a folder or a skill' });
+        expect(plus).toBeDisabled();
+        expect(plus).toHaveAttribute('title', 'GAIA is starting…');
     });
 
     it('keeps the message box open once every boot task has finished', () => {
@@ -339,7 +351,7 @@ describe('NewChat while the chat is being created (#5712)', () => {
 describe('NewChat while the first prompt is being primed', () => {
     it('shows the wait without holding the message box', async () => {
         useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-        vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 4.6 });
+        vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 4.6 });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 5.2 });
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
@@ -356,7 +368,7 @@ describe('NewChat while the first prompt is being primed', () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
             useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-            vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 2 });
+            vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 2 });
             vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'ready', elapsed_seconds: 3 });
             render(<NewChat onSend={vi.fn()} />);
 
@@ -370,17 +382,23 @@ describe('NewChat while the first prompt is being primed', () => {
 
     it('stays quiet while a warm-up is too short to mention', async () => {
         useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-        vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 0.4 });
+        vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 0.4 });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 1.2 });
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalled());
+        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
         expect(screen.queryByText(/Getting GAIA ready/)).toBeNull();
     });
 
     it('stays quiet when nothing needs priming', async () => {
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalled());
+        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
         expect(screen.queryByText(/Getting GAIA ready/)).toBeNull();
+    });
+
+    it('opening a new chat loads no model: it only watches a load already under way', async () => {
+        render(<NewChat onSend={vi.fn()} />);
+        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
+        expect(api.requestWarmUp).not.toHaveBeenCalled();
     });
 });
 
@@ -438,12 +456,11 @@ describe('NewChat empty state', () => {
         await act(async () => { finish(true); });
     });
 
-    it('shows the working folder under the message box, where its picker opens', async () => {
+    it('shows the working folder in the message box, beside the plus that adds one', async () => {
         const { container } = render(<NewChat onSend={vi.fn()} />);
         const chip = (await screen.findByText('my-project')).parentElement!;
         expect(chip).toHaveAttribute('title', expect.stringContaining('/home/u/my-project'));
-        expect(container.querySelector('.new-chat-meta')).toContainElement(chip);
-        expect(container.querySelector('.composer')).not.toContainElement(chip);
+        expect(container.querySelector('.composer-row-left')).toContainElement(chip);
     });
 
     it("names no folder when GAIA works in its own, and says what Add a folder does", async () => {
@@ -451,7 +468,7 @@ describe('NewChat empty state', () => {
             ...START, working_folder: { path: '/home/u/.gaia/documents', name: 'documents', gaia_folder: true, choosable: true },
         });
         render(<NewChat onSend={vi.fn()} />);
-        const add = await screen.findByRole('button', { name: 'Add a folder' });
+        const add = await addMenuRow('Add a folder');
         expect(add.getAttribute('title')).toMatch(/its own folder, \/home\/u\/\.gaia\/documents\. Add a folder this chat can read and write\./);
         expect(screen.queryByText('documents')).not.toBeInTheDocument();
     });
@@ -466,7 +483,7 @@ describe('NewChat empty state', () => {
         }).mockResolvedValueOnce({ current_path: '/home/u/site', parent_path: '/home/u', entries: [], quick_links: [] });
         render(<NewChat onSend={vi.fn()} />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+        await pickFromAddMenu('Add a folder');
         fireEvent.click(await screen.findByRole('button', { name: 'site' }));
         await screen.findByText('No folders inside.');
         fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
@@ -476,11 +493,12 @@ describe('NewChat empty state', () => {
         // Picking adds a folder as its own chip; the working folder stays beside it.
         expect(screen.getByText('site').parentElement).toHaveAttribute('title', 'This chat can read and write /home/u/site.');
         expect(screen.getByText('my-project')).toBeInTheDocument();
+        await openAddMenu();
         expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: "Don't give this chat site" }));
         expect(useChatStore.getState().draftFolder).toBeNull();
-        expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+        expect(await addMenuRow('Add a folder')).toBeInTheDocument();
     });
 
     describe('in the desktop app', () => {
@@ -498,7 +516,7 @@ describe('NewChat empty state', () => {
             pickFolder.mockResolvedValue('/home/u/site');
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByRole('button', { name: "Don't give this chat site" })).toBeInTheDocument();
             expect(pickFolder).toHaveBeenCalledWith('/home/u/my-project');
@@ -514,18 +532,18 @@ describe('NewChat empty state', () => {
             vi.mocked(api.checkEnvironmentFolder).mockResolvedValue({ refusal: why });
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByText(why)).toBeInTheDocument();
             expect(useChatStore.getState().draftFolder).toBeNull();
-            expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+            expect(await addMenuRow('Add a folder')).toBeInTheDocument();
         });
 
         it('takes a folder outside the home folder, as adding it does', async () => {
             pickFolder.mockResolvedValue('D:\\Projects\\site');
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             await waitFor(() => expect(useChatStore.getState().draftFolder).toBe('D:\\Projects\\site'));
             expect(api.browseFiles).not.toHaveBeenCalled();
@@ -536,7 +554,7 @@ describe('NewChat empty state', () => {
             vi.mocked(api.checkEnvironmentFolder).mockRejectedValue(new Error('Failed to fetch'));
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByText("Couldn't check that folder, so it wasn't added: Failed to fetch")).toBeInTheDocument();
             expect(useChatStore.getState().draftFolder).toBeNull();
@@ -546,7 +564,7 @@ describe('NewChat empty state', () => {
             pickFolder.mockResolvedValue(null);
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(1));
             expect(useChatStore.getState().draftFolder).toBeNull();
@@ -559,6 +577,7 @@ describe('NewChat empty state', () => {
         render(<NewChat onSend={vi.fn()} />);
 
         expect(await screen.findByText('my-project')).toBeInTheDocument();
+        await openAddMenu();
         expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
     });
 
@@ -633,7 +652,7 @@ describe('NewChat empty state', () => {
 describe('NewChat warm-up line', () => {
 
     it('names the model and device being loaded', async () => {
-        vi.mocked(api.requestWarmUp).mockResolvedValue({
+        vi.mocked(api.getWarmUp).mockResolvedValueOnce({
             state: 'warming', elapsed_seconds: 3.4, model: 'Qwen3.6-35B-A3B-GGUF', device: 'gpu',
         });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 4 });
@@ -708,7 +727,7 @@ describe('NewChat research mode', () => {
     it('sends the first message as a /research turn while Research is on', async () => {
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         expect(box).toHaveAttribute('placeholder', 'What should GAIA research?');
         fireEvent.change(box, { target: { value: 'the history of RISC-V' } });
@@ -733,7 +752,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/Docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -751,7 +770,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -771,7 +790,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockRejectedValue(new Error('GAIA is not running'));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -838,7 +857,6 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
     const programs = (gaiacpp: Partial<AgentProgram> = {}): AgentPrograms => ({
         current: 'gaiacpp',
         programs: [
-            { id: 'gaiapy', installed: true, size_bytes: null, can_download: false, unavailable_reason: null },
             { id: 'gaiacpp', installed: false, size_bytes: 4_000_000, can_download: true, unavailable_reason: null, ...gaiacpp },
         ],
         download: IDLE,
@@ -853,15 +871,15 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
     it('says in plain words that gaiacpp is not on this PC, with the detail behind Details', async () => {
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, your GAIA agent, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
         expect(screen.queryByText(/assistant didn.t start yet/)).not.toBeInTheDocument();
         expect(screen.queryByText(MISSING.agent_problem.detail)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /Details/ }));
         expect(screen.getByText(MISSING.agent_problem.detail)).toBeInTheDocument();
 
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
-        // Nothing is switched until the user picks it.
+        expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
+        // Recovery never changes the saved settings.
         expect(api.updateSettings).not.toHaveBeenCalled();
     });
 
@@ -871,7 +889,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         });
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText(/Fast and light, the agent you chose, failed its check/)).toBeInTheDocument();
+        expect(await screen.findByText(/Fast and light, your GAIA agent, failed its check/)).toBeInTheDocument();
     });
 
     it('downloads gaiacpp again, then asks for the agent again', async () => {
@@ -894,7 +912,37 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         expect(await screen.findByText("Fast and light can't be downloaded here: gaiacpp is not built for this kind of PC")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Download Fast and light/ })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
+    });
+
+    it('rechecks the agent after a manual repair, keeping the draft for the user to send', async () => {
+        vi.mocked(api.getAgentPrograms).mockResolvedValue(programs({ can_download: false, unavailable_code: 'custom_build' }));
+        const onSend = vi.fn().mockResolvedValue(undefined);
+        render(<NewChat onSend={onSend} />);
+        const retry = await screen.findByRole('button', { name: 'Try again' });
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'summarize my notes' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        vi.mocked(api.getStartScreen).mockResolvedValue(START);
+
+        fireEvent.click(retry);
+
+        await waitFor(() => expect(screen.queryByText(/isn't on this PC/)).toBeNull());
+        expect(box).toHaveValue('summarize my notes');
+        expect(onSend).not.toHaveBeenCalled();
+        expect(api.startAgentDownload).not.toHaveBeenCalled();
+        expect(api.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('can offer the download after retrying a failed release check', async () => {
+        vi.mocked(api.getAgentPrograms).mockRejectedValueOnce(new Error('offline'));
+        render(<NewChat onSend={vi.fn()} />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
+        expect(screen.queryByText(/offline/)).toBeNull();
+        expect(api.startAgentDownload).not.toHaveBeenCalled();
     });
 
     it("words a known download problem in the UI's own terms, not the server's English", async () => {
@@ -905,61 +953,8 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         }));
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText("Fast and light can't be downloaded here: this GAIA release doesn't include it. Use Full-featured, or update GAIA.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light can't be downloaded here: this GAIA release doesn't include it. Update GAIA.")).toBeInTheDocument();
         expect(screen.queryByText(/Python agent/)).not.toBeInTheDocument();
-    });
-
-    it('switches to Full-featured only when asked, then asks for the agent again', async () => {
-        vi.mocked(api.updateSettings).mockResolvedValue({ flagship_agent: 'gaiapy' } as Settings);
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-        expect(await screen.findByRole('button', { name: 'Fast and light · Beta' })).toBeInTheDocument();
-        expect(api.updateSettings).not.toHaveBeenCalled();
-        vi.mocked(api.getStartScreen).mockResolvedValue(START);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' }));
-        expect(api.updateSettings).toHaveBeenCalledTimes(1);
-        await waitFor(() => expect(screen.queryByText(/isn't on this PC/)).not.toBeInTheDocument());
-        expect(screen.queryByRole('button', { name: 'Fast and light · Beta' })).not.toBeInTheDocument();
-    });
-
-    it("keeps gaiacpp chosen, and says why, when Full-featured isn't installed either", async () => {
-        const missing = programs();
-        missing.programs[0] = { ...missing.programs[0], installed: false };
-        vi.mocked(api.getAgentPrograms).mockResolvedValue(missing);
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so Fast and light stays your agent/)).toBeInTheDocument();
-        expect(api.updateSettings).not.toHaveBeenCalled();
-        expect(screen.getByText(/isn't on this PC/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeEnabled();
-    });
-
-    it('saves nothing when it cannot check Full-featured', async () => {
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-        vi.mocked(api.getAgentPrograms).mockRejectedValue(new Error('the server is not answering'));
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        expect(await screen.findByText(/Couldn't switch to Full-featured: the server is not answering/)).toBeInTheDocument();
-        expect(api.updateSettings).not.toHaveBeenCalled();
-    });
-
-    it('says so, and stays put, when the switch is refused', async () => {
-        vi.mocked(api.updateSettings).mockRejectedValue(new Error('GAIA is answering in a chat'));
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        expect(await screen.findByText(/Couldn't switch to Full-featured: GAIA is answering in a chat/)).toBeInTheDocument();
-        expect(screen.getByText(/isn't on this PC/)).toBeInTheDocument();
     });
 
     it('keeps a message sent meanwhile in the box instead of losing it', async () => {
@@ -988,5 +983,24 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         expect(await screen.findByText(/couldn't start its agent/)).toBeInTheDocument();
         expect(box).toHaveValue('summarize my notes');
+    });
+
+    it('keeps a message whose send fails after the box was closed (#11028)', async () => {
+        vi.mocked(api.getStartScreen).mockResolvedValue(START);
+        let fail!: () => void;
+        const onSend = vi.fn(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('the model server stopped')); }));
+        const first = render(<NewChat onSend={onSend} />);
+        await screen.findByText('my-project');
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'summarize my notes' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(onSend).toHaveBeenCalled());
+        first.unmount();
+
+        await act(async () => fail());
+        render(<NewChat onSend={vi.fn()} />);
+
+        expect(screen.getByLabelText('Message')).toHaveValue('summarize my notes');
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     });
 });

@@ -47,7 +47,7 @@ def rag(tmp_path: Path) -> RAGSDK:
     A RAGSDK instance scoped to tmp_path with heavy ML deps stubbed out.
 
     The unit under test (`_extract_text_from_pdf` and the error-handling
-    branch of `index_document`) does not need sentence-transformers, faiss,
+    branch of `index_document`) does not need sentence-transformers, a vector index,
     or a live Lemonade server, so we bypass the import-time dependency
     check and skip chat/LLM initialization. We also stub the VLM client so
     the blank-PDF test doesn't spend ~4s timing out against localhost:13305.
@@ -148,9 +148,11 @@ class TestEncryptedPDF:
             rag._extract_text_from_pdf(str(pdf))
 
         msg = str(excinfo.value)
-        # Actionable remediation must be present so users know how to recover.
+        # The agent reads this: ask the user, never guess, and no decrypt recipe.
         assert "password-protected" in msg
-        assert "qpdf" in msg or "pdftk" in msg
+        assert "save an unlocked copy" in msg
+        assert "Never guess or try passwords" in msg
+        assert "qpdf" not in msg and "pdftk" not in msg
         # File name should be in the message (not just the absolute path).
         assert "secret.pdf" in msg
 

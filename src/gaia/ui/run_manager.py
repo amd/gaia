@@ -39,6 +39,9 @@ import logging
 from collections import deque
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
+from gaia.ui.run_activity import RunActivity
+
 logger = logging.getLogger(__name__)
 
 # Sentinel pushed to a subscriber queue when the run is complete so the
@@ -79,6 +82,8 @@ _MERGEABLE_TYPES = ("chunk", "thinking")
 
 # Events that set state for the whole turn, so a trim must never drop them.
 _TURN_STATE_TYPES = ("followup_unavailable",)
+# Events only a live viewer needs, so a re-attaching one never replays them.
+_LIVE_ONLY_TYPES = ("speed",)
 
 
 def _mergeable_type(event: Optional[dict]) -> Optional[str]:
@@ -128,6 +133,8 @@ class Run:
         self._last_event: Optional[dict] = None
         # ((tool, target), frame) of the draft frame a newer draft replaces.
         self._draft_at: Optional[tuple] = None
+        # The latest ``context_usage`` frame: each one is the whole meter.
+        self._context_frame: Optional[str] = None
         self._trimmed = False
         # ``_TURN_STATE_TYPES`` frames, replayed ahead of the buffer and never trimmed.
         self._turn_state: List[str] = []
@@ -139,6 +146,10 @@ class Run:
         self.task: Optional[asyncio.Task] = None
         # The turn's place on the model (``turn_queue.TurnSlot``), once in line.
         self.slot = None
+        # The steps the turn has shown (``agent_steps`` shape), kept if it is cut off.
+        self.steps: Optional[list] = None
+        # What the turn is doing right now, for the chat list.
+        self.activity = RunActivity()
 
     # ── Producer side (called from the lifecycle task) ────────────────
     def emit(self, data: str) -> None:
@@ -186,6 +197,15 @@ class Run:
         if not line.startswith("data: "):
             return True
         event = _parse(line)
+        if event is not None:
+            self.activity.observe(event)
+        if event is not None and (
+            event.get("type") in _LIVE_ONLY_TYPES
+            or event.get("phase") == COMMAND_OUTPUT_PHASE
+        ):
+            # A meter, or a command's latest lines: the next arrives within a
+            # second, and recording it would split the answer text around it.
+            return True
         if event is not None and event.get("type") == "permission_resolved":
             confirm_id = event.get("confirm_id")
             key = str(confirm_id) if confirm_id else None
@@ -222,7 +242,12 @@ class Run:
             self._last_event = event
             if self._replace_draft(event, line + "\n\n"):
                 return True
-            self._append(line + "\n\n")
+            if event is not None and event.get("type") == "context_usage":
+                self._drop_frame(self._context_frame)
+                self._context_frame = line + "\n\n"
+                self._append(self._context_frame)
+            else:
+                self._append(line + "\n\n")
         if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
             self._trim()
         return True
@@ -230,6 +255,15 @@ class Run:
     def _append(self, frame: str) -> None:
         self.buffer.append(frame)
         self._buffer_bytes += len(frame)
+
+    def _drop_frame(self, frame: Optional[str]) -> None:
+        """Remove *frame* (this very object) if the buffer still holds it."""
+        if frame is None:
+            return
+        for i in range(len(self.buffer) - 1, -1, -1):
+            if self.buffer[i] is frame:
+                self._buffer_bytes -= len(self.buffer.pop(i))
+                return
 
     def _replace_draft(self, event: Optional[dict], frame: str) -> bool:
         """Keep one frame per tool-call draft: each carries the whole text so far.

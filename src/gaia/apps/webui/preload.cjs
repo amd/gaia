@@ -15,6 +15,7 @@
  *   power:*          — Keep the PC awake while a chat turn runs (#5226)
  *   dialog:*         — The OS folder picker
  *   backend:*        — Backend restarts after a crash (services/backend-supervisor.cjs)
+ *   terminal:*       — The terminal panel's shells (services/terminal-manager.cjs)
  */
 
 const { contextBridge, ipcRenderer } = require("electron");
@@ -66,8 +67,29 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
   backend: {
     getState: () => ipcRenderer.invoke("backend:get-state"),
     restart: () => ipcRenderer.invoke("backend:restart"),
+    // Sets the damaged file keeping GAIA from starting aside: { kind, keptAt, chats, messages }.
+    repairDamaged: () => ipcRenderer.invoke("backend:repair-damaged"),
     onState: (cb) => onEvent("backend:state", cb),
   },
+});
+
+// ── Terminal panel (services/terminal-manager.cjs) ──────────────────────
+// Desktop only: the web build has no preload, so a browser tab never gets a shell.
+contextBridge.exposeInMainWorld("gaiaTerminal", {
+  /** Start a shell. Resolves { id, shellName, cwd, integrated }. */
+  open: (options) => ipcRenderer.invoke("terminal:open", options),
+  write: (id, data) => ipcRenderer.send("terminal:write", { id, data }),
+  resize: (id, cols, rows) => ipcRenderer.send("terminal:resize", { id, cols, rows }),
+  close: (id) => ipcRenderer.invoke("terminal:close", id),
+  onData: (cb) => onEvent("terminal:data", cb),
+  onExit: (cb) => onEvent("terminal:exit", cb),
+  /**
+   * Say whether GAIA may run its own commands here, and get the ones already
+   * running (after a reload): [{ id, sessionId, display, running, exitCode, stopped, screen }].
+   */
+  agentRuns: (enabled) => ipcRenderer.invoke("terminal:agent-runs", enabled),
+  /** GAIA's commands: { kind: "start"|"end"|"reveal", id, ... }. */
+  onAgent: (cb) => onEvent("terminal:agent", cb),
 });
 
 // ── Window frame ─────────────────────────────────────────────────────────
@@ -81,6 +103,8 @@ contextBridge.exposeInMainWorld("gaiaWindow", {
   titleBar: { darwin: "mac", win32: "overlay" }[process.platform] || "native",
   /** Match the native window controls to the app: { color, symbolColor } as #rrggbb. */
   setColors: (colors) => ipcRenderer.invoke("window:set-titlebar-colors", colors),
+  /** Quit GAIA, asking first when work would be lost. */
+  quit: () => ipcRenderer.invoke("app:quit"),
 });
 
 // ── Browser pane ─────────────────────────────────────────────────────────
@@ -102,6 +126,13 @@ contextBridge.exposeInMainWorld("gaiaBrowserPane", {
   history: (tabId, action) => ipcRenderer.invoke("pane:history", tabId, action),
   toggleDevTools: (tabId) => ipcRenderer.invoke("pane:toggle-devtools", tabId),
   clearBrowsingData: () => ipcRenderer.invoke("pane:clear-data"),
+  listSignedInSites: () => ipcRenderer.invoke("pane:list-signed-in-sites"),
+  signOutSite: (site) => ipcRenderer.invoke("pane:sign-out-site", site),
+  onSignedInSitesChanged: (cb) => onEvent("pane:signed-in-sites-changed", cb),
+  previewChromeLogins: (profileDir) => ipcRenderer.invoke("pane:preview-chrome-logins", profileDir),
+  importChromeLogins: (sites, profileDir, options) => ipcRenderer.invoke("pane:import-chrome-logins", sites, profileDir, options),
+  getImportStatus: () => ipcRenderer.invoke("pane:get-import-status"),
+  searchHistory: (query, limit) => ipcRenderer.invoke("pane:search-history", query, limit),
   openExternal: (tabId) => ipcRenderer.invoke("pane:open-external", tabId),
   setControl: (tabId, control) => ipcRenderer.invoke("pane:set-control", tabId, control),
   setViewport: (tabId, choice) => ipcRenderer.invoke("pane:set-viewport", tabId, choice),

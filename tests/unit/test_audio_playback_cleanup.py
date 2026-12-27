@@ -83,6 +83,78 @@ def test_stalled_device_times_out_instead_of_hanging():
         assert closed.wait(2)
 
 
+def test_interrupt_before_consumption_abandons_and_closes_the_stream():
+    tts, text_queue = _tts_and_text()
+    tts.generate_speech = MagicMock()
+    interrupt = threading.Event()
+    interrupt.set()
+    stream = MagicMock()
+    status = []
+
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        sd.OutputStream.return_value = stream
+        tts.generate_speech_streaming(
+            text_queue, status_callback=status.append, interrupt_event=interrupt
+        )
+
+    tts.generate_speech.assert_not_called()
+    stream.write.assert_not_called()
+    stream.stop.assert_called_once()
+    stream.close.assert_called_once()
+    assert status == [False]
+
+
+def test_interrupt_mid_stream_stops_synthesis_and_closes_the_stream():
+    tts = KokoroTTS.__new__(KokoroTTS)
+    tts.preprocess_text = lambda text: text
+    interrupt = threading.Event()
+    synthesized = []
+
+    def generate(text, stream_callback):
+        synthesized.append(text)
+        # Set before enqueueing, so playback deterministically sees the
+        # interrupt instead of racing to write this chunk first.
+        interrupt.set()
+        stream_callback(np.ones(24, dtype=np.float32))
+
+    tts.generate_speech = generate
+    text_queue = queue.Queue()
+    text_queue.put("Hello.")
+    text_queue.put(" More text follows.")
+    stream = MagicMock()
+    status = []
+
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        sd.OutputStream.return_value = stream
+        tts.generate_speech_streaming(
+            text_queue, status_callback=status.append, interrupt_event=interrupt
+        )
+
+    assert synthesized == ["Hello."]
+    stream.write.assert_not_called()
+    stream.stop.assert_called_once()
+    stream.close.assert_called_once()
+    assert status == [False]
+
+
+def test_speaker_open_failure_drains_the_producer_and_reports_not_speaking(capsys):
+    tts, text_queue = _tts_and_text()
+    tts.generate_speech = MagicMock()
+    status = []
+
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        sd.OutputStream.side_effect = OSError("no speaker")
+        result = tts.generate_speech_streaming(
+            text_queue, status_callback=status.append
+        )
+
+    assert result is None
+    assert text_queue.empty(), "producer stays blocked on a queue nobody reads"
+    assert status == [False]
+    assert "Speaker unavailable" in capsys.readouterr().out
+    tts.generate_speech.assert_not_called()
+
+
 @pytest.mark.parametrize("stage", ["write", "stop", "close", "synthesis"])
 def test_streaming_reports_output_and_synthesis_errors(stage):
     tts, text_queue = _tts_and_text()

@@ -163,6 +163,17 @@ def test_tilde_gaia_home_expands_to_the_user_home(launch_dir, tmp_path, monkeypa
     assert "launch" not in seen["env"]["GAIA_HOME"]
 
 
+def test_tilde_daemon_home_expands_to_the_user_home(launch_dir, tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
+    monkeypatch.setenv(client.paths.HOME_ENV_VAR, "~/dh")
+    seen = _env_seen(monkeypatch, tmp_path)
+    assert seen["env"][client.paths.HOME_ENV_VAR] == os.path.abspath(str(user / "dh"))
+    daemon_sees = _host_dir_as_daemon(monkeypatch, seen["env"], seen["cwd"])
+    assert daemon_sees == os.path.normcase(os.path.abspath(str(user / "dh")))
+
+
 def test_blank_gaia_home_is_left_alone(launch_dir, tmp_path, monkeypatch):
     """A blank GAIA_HOME means "unset" to every reader; it must not become cwd."""
     # With both unset the host dir falls back to ~/.gaia/host.

@@ -124,6 +124,10 @@ def sanitized(text: str) -> str:
 class DeltaRefused(ValueError):
     """A proposed delta was refused at write time. Never stored, never staged."""
 
+    def __init__(self, reason: str, *, cli_hint: str = ""):
+        self.reason = reason
+        super().__init__(f"{reason} {cli_hint}" if cli_hint else reason)
+
 
 @dataclass(frozen=True)
 class SkillDelta:
@@ -304,6 +308,18 @@ def resolve_skill_body(
     )
 
 
+def _payload_text(payload: Dict[str, Any], key: str) -> Optional[str]:
+    """A payload value as text, or ``None`` when it is not text.
+
+    ``put_delta`` only ever stores text, so anything else is a hand-edited row.
+    ``str()`` would turn ``null`` into the instruction "None" and print a large
+    number differently from gaiacpp; skipping the row is what gaiacpp does too,
+    and both agents must give the same skill.
+    """
+    value = payload.get(key, "")
+    return value if isinstance(value, str) else None
+
+
 def _apply_bucket(
     section: Section,
     bucket: List[SkillDelta],
@@ -362,8 +378,17 @@ def _apply_bucket(
                     "authored text kept — re-approve to apply it to the new text",
                 )
             )
+        elif (body := _payload_text(winner.payload, "body")) is None:
+            notes.append(
+                ResolutionNote(
+                    winner.id,
+                    section.slug,
+                    "malformed_payload",
+                    "the replacement is not text; skipped",
+                )
+            )
         else:
-            text = str(winner.payload.get("body", ""))
+            text = body
             notes.append(
                 ResolutionNote(winner.id, section.slug, "applied", "section replaced")
             )
@@ -373,8 +398,18 @@ def _apply_bucket(
     # own anchor, so these survive a digest change that whole-section edits do
     # not — but a miss is reported, never approximated.
     for delta in [d for d in bucket if d.kind == KIND_REPLACE_SNIPPET]:
-        old = str(delta.payload.get("old", ""))
-        new = str(delta.payload.get("new", ""))
+        old = _payload_text(delta.payload, "old")
+        new = _payload_text(delta.payload, "new")
+        if old is None or new is None:
+            notes.append(
+                ResolutionNote(
+                    delta.id,
+                    section.slug,
+                    "malformed_payload",
+                    "the replacement is not text; skipped",
+                )
+            )
+            continue
         if not old or not find_snippet_spans(text, old):
             notes.append(
                 ResolutionNote(
@@ -438,8 +473,8 @@ def validate_delta(
     if not isinstance(delta.payload, dict):
         raise DeltaRefused(
             f"delta payload is {type(delta.payload).__name__}, not an object. "
-            "Only a hand-edited or corrupted row reaches this; inspect it with "
-            "`gaia skill deltas <name> --json` and revert it."
+            "GAIA can't apply this damaged change. The original skill is unchanged.",
+            cli_hint="Inspect it with `gaia skill deltas <name> --json` and revert it.",
         )
 
     payload_size = sum(len(str(v)) for v in delta.payload.values())
@@ -514,7 +549,8 @@ def validate_delta(
             f"than the authored version, over the {MAX_OVERLAY_TOKENS}-token "
             "ceiling that keeps learning from becoming a permanent prompt tax. "
             "Retire an existing learned change, or replace a section instead of "
-            "adding to one (`gaia skill deltas <name>` lists what is stored)."
+            "adding to one.",
+            cli_hint="`gaia skill deltas <name>` lists what is stored.",
         )
 
 

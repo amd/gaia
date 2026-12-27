@@ -152,6 +152,37 @@ def test_replace_held_too_long_names_the_file(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_unlinking_a_missing_file_is_not_an_error(tmp_path):
+    from gaia.utils.file_lock import unlink_retrying
+
+    unlink_retrying(tmp_path / "never-there.json")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to delete an open file")
+def test_unlink_waits_out_a_brief_hold_by_another_program(tmp_path):
+    from gaia.utils.file_lock import unlink_retrying
+
+    target = tmp_path / "held.json"
+    target.write_text("{}", encoding="utf-8")
+    handle = open(target, "rb")  # a reader that skips the lock, as Windows sees it
+    threading.Timer(0.2, handle.close).start()
+    unlink_retrying(target)
+    assert not target.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to delete an open file")
+def test_unlink_held_too_long_names_the_file(tmp_path, monkeypatch):
+    from gaia.utils import file_lock as mod
+
+    monkeypatch.setattr(mod, "REPLACE_RETRY_SECONDS", 0.1)
+    target = tmp_path / "held.json"
+    target.write_text("{}", encoding="utf-8")
+    with open(target, "rb"):
+        with pytest.raises(PermissionError, match="another program has it open"):
+            mod.unlink_retrying(target)
+    assert target.exists()
+
+
 def test_a_holder_waiting_out_renames_never_outlasts_a_waiter():
     """A skill swap does three renames under the lock; waiters must outlast it."""
     from gaia.utils import file_lock as mod

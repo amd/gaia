@@ -21,6 +21,7 @@ from gaia.browser.errors import (
     LoginTimedOut,
     NavigationBlocked,
     NavigationFailed,
+    NavigationGuardFailed,
     SessionStoreError,
 )
 
@@ -34,5 +35,6 @@ __all__ = [
     "LoginTimedOut",
     "NavigationBlocked",
     "NavigationFailed",
+    "NavigationGuardFailed",
     "SessionStoreError",
 ]

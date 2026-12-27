@@ -48,7 +48,7 @@ def seeded(google_provider):
         provider="google",
         account_email="alice@example.com",
         refresh_token=SENTINEL,
-        scopes=["gmail.readonly"],
+        scopes=["https://www.googleapis.com/auth/gmail.readonly"],
         client_id_hash=google_provider.client_id_hash,
     )
     return google_provider

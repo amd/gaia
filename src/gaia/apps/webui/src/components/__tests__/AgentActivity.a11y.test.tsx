@@ -18,7 +18,7 @@ const steps: AgentStep[] = [
 
 it('keeps folded steps out of the tab order and the accessibility tree', () => {
     render(<AgentActivity steps={steps} isActive={false} />);
-    const summary = screen.getByRole('button', { name: /Ran command, wrote file/ });
+    const summary = screen.getByRole('button', { name: /Ran 1 command, wrote 1 file/ });
 
     expect(summary).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: /Ran command$/ })).toBeNull();
@@ -29,7 +29,7 @@ it('keeps folded steps out of the tab order and the accessibility tree', () => {
 
 it('names the icon-only copy button on command output', () => {
     render(<AgentActivity steps={steps} isActive={false} />);
-    fireEvent.click(screen.getByRole('button', { name: /Ran command, wrote file/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Ran 1 command, wrote 1 file/ }));
     fireEvent.click(screen.getByRole('button', { name: /Ran command$/ }));
 
     expect(screen.getByRole('button', { name: 'Copy command output' })).toBeInTheDocument();

@@ -17,14 +17,14 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
 
 from gaia.agents.base import history  # noqa: E402
 
 _BASE_URL = "http://127.0.0.1:8141"
-_MODEL = "Qwen3.6-35B-A3B-GGUF"
+_MODEL = "Qwen4-35B-A3B-GGUF"
 
 
 class _PromptHeavyAgent:

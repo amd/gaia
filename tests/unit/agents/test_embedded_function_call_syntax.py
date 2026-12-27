@@ -252,7 +252,7 @@ def test_claude_never_has_prose_parsed_as_a_call(agent):
     assert agent._extract_function_call_tool_syntax('remember(fact="x")') is None
 
 
-@pytest.mark.parametrize("model_id", ["Gemma-4-E4B-it-GGUF", "Qwen3.6-35B-A3B-GGUF"])
+@pytest.mark.parametrize("model_id", ["Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF"])
 def test_a_local_tool_calling_model_still_runs_a_python_style_call(agent, model_id):
     # Local tool-calling models still write remember(...) as text; it must run.
     from gaia.llm.lemonade_client import is_tool_calling_model

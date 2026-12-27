@@ -9,6 +9,7 @@ this tunnel may be stopped, by PID. Every process here is a fake.
 
 from __future__ import annotations
 
+import ntpath
 import subprocess
 
 import psutil
@@ -31,7 +32,7 @@ class _FakeNgrok:
         self._killed.append(self.pid)
 
 
-_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "4200"]
+_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "--inspect=false", "4200"]
 
 
 @pytest.fixture
@@ -64,7 +65,8 @@ async def test_never_kills_ngrok_by_name(machine):
 
     await TunnelManager(port=4200)._kill_stale_ngrok()
 
-    assert not any(argv[0] in ("taskkill", "pkill") for argv in calls), calls
+    programs = {ntpath.basename(argv[0]).lower() for argv in calls}
+    assert not programs & {"taskkill", "taskkill.exe", "pkill"}, calls
     assert 11 not in killed and 12 not in killed and 13 not in killed
 
 
@@ -92,6 +94,7 @@ def test_spawned_command_is_the_signature_the_sweep_matches():
         "http",
         "--log=stdout",
         "--log-format=logfmt",
+        "--inspect=false",
         "--domain",
         "me.ngrok.app",
         "4200",

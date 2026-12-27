@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
 // Decimal units throughout: 1 GB = 1000 MB = 10^9 bytes, the unit the backend
@@ -84,9 +86,9 @@ func driveOf(path *string) string {
 }
 
 // sameID matches model ids the way the backend does: ignoring the "user."
-// prefix and letter case.
+// prefix and letter case. Two unset ids match, so "no pick" equals "no pick".
 func sameID(a, b string) bool {
-	return strings.EqualFold(strings.TrimPrefix(a, "user."), strings.TrimPrefix(b, "user."))
+	return a == b || lemonade.SameLocalID(a, b)
 }
 
 // osName is the OS as the reserve line names it, the Agent UI's osName.

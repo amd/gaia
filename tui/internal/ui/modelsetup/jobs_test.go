@@ -644,3 +644,50 @@ func TestEveryScreenFitsWithTheNewRows(t *testing.T) {
 		}
 	}
 }
+
+// A model on a Lemonade engine GAIA hasn't tested carries the Untested backend
+// tag beside its own Untested label; a tested one doesn't.
+func TestAModelOnAnUntestedBackendIsTagged(t *testing.T) {
+	p := bigPC()
+	loom := f.Entry("Qwen3-8B-Loom", chat, 5, true, false, false, f.Bool(true), 6, 64)
+	loom.Support = f.Str(setupapi.SupportUntested)
+	loom.BackendUntested = true
+	p.Catalog = append(p.Catalog, loom)
+	h := bigHarness(t, &f.Fake{P: p, G: discreteGPU()})
+	h.focusJob(jobChat, "Qwen3-8B-Loom")
+	row := ""
+	for _, line := range strings.Split(h.screen(), "\n") {
+		if strings.Contains(line, "Qwen3-8B-Loom") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, labelUntested) || !strings.Contains(row, labelUntestedBackend) {
+		t.Fatalf("Loom row lacks Untested and Untested backend:\n%s", h.screen())
+	}
+	for _, line := range strings.Split(h.screen(), "\n") {
+		if strings.Contains(line, "gpt-oss-20b") && strings.Contains(line, labelUntestedBackend) {
+			t.Fatalf("a llama.cpp model is tagged Untested backend: %q", line)
+		}
+	}
+}
+
+// Qwen4 on Loom carries an Experimental mark in place of Verified.
+func TestAnExperimentalModelIsMarked(t *testing.T) {
+	p := bigPC()
+	loom := f.Entry("Qwen4-35B-A3B-Loom", chat, 38.2, true, false, false, f.Bool(true), 49, 96)
+	loom.Support = f.Str(setupapi.SupportVerified)
+	loom.Name = "Qwen4 Loom"
+	loom.Experimental = true
+	p.Catalog = append(p.Catalog, loom)
+	h := bigHarness(t, &f.Fake{P: p, G: discreteGPU()})
+	h.focusJob(jobChat, "Qwen4-35B-A3B-Loom")
+	row := ""
+	for _, line := range strings.Split(h.screen(), "\n") {
+		if strings.Contains(line, "Qwen4 Loom") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, labelExperimental) || strings.Contains(row, labelVerified) {
+		t.Fatalf("Loom row should read Experimental, not Verified:\n%s", h.screen())
+	}
+}

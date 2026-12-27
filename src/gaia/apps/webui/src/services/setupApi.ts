@@ -95,8 +95,10 @@ export async function getSetupStatus(): Promise<SetupRunStatus> {
 }
 
 /** The Lemonade, chat model and download setup will use. Loads nothing. */
-export async function getSetupPlan(skipChatModel?: boolean): Promise<SetupPlan> {
-    return apiFetch('GET', `/setup/plan${planQuery(skipChatModel)}`);
+export async function getSetupPlan(skipChatModel?: boolean, skipEmbeddingModel?: boolean): Promise<SetupPlan> {
+    const query = new URLSearchParams(planQuery(skipChatModel));
+    if (skipEmbeddingModel !== undefined) query.set('skip_embedding_model', String(skipEmbeddingModel));
+    return apiFetch('GET', `/setup/plan${query.size ? '?' + query : ''}`);
 }
 
 /** Pick setup's chat model before it starts; returns the new plan. A 409 `no_fit` asks to confirm. */
@@ -119,6 +121,11 @@ export async function fixSetupNpuMemlock(): Promise<SetupPlan> {
 }
 
 /** Pick the model that reads images, or null for GAIA's choice; returns the new plan. */
+/** Keep GAIA's own Lemonade's models in a folder another Lemonade filled; null: the default. */
+export async function chooseSetupModelsFolder(path: string | null, skipChatModel?: boolean): Promise<SetupPlan> {
+    return apiFetch('POST', `/setup/models-folder${planQuery(skipChatModel)}`, { path });
+}
+
 export async function chooseSetupVisionModel(modelId: string | null, skipChatModel?: boolean): Promise<SetupPlan> {
     return apiFetch('POST', `/setup/vision-model${planQuery(skipChatModel)}`, { model_id: modelId });
 }

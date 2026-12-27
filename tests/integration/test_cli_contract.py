@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from gaia.cli import build_parser
+from gaia.utils.process_tree import kill_pid_tree
 from tests.fixtures.fake_lemonade import ANSWER, FakeLemonade
 
 REPO = Path(__file__).resolve().parents[2]
@@ -54,7 +55,8 @@ EXTRA_INVOCATIONS = [
     ["download", "--list"],
     ["prompt", "Reply with one word."],
     ["llm", "Reply with one word."],
-    ["-p", "Reply with one word."],
+    # Plain `gaia -p` runs gaiacpp, which this lane doesn't build.
+    ["-p", "Reply with one word.", "--harness", "gaiapy"],
 ]
 
 #: Commands whose job is to report whether the model server is up: saying
@@ -212,22 +214,6 @@ def _env(home: Path, base_url: str) -> dict:
     return env
 
 
-def _end_tree(pid: int) -> None:
-    import psutil
-
-    try:
-        parent = psutil.Process(pid)
-        tree = [*parent.children(recursive=True), parent]
-    except psutil.NoSuchProcess:
-        return
-    for proc in tree:
-        # One that already exited must not spare the rest of the tree.
-        try:
-            proc.kill()
-        except psutil.NoSuchProcess:
-            continue
-
-
 def _run(args: list, home: Path, base_url: str) -> Run:
     home.mkdir(parents=True, exist_ok=True)
     out_path, err_path = home / "stdout.txt", home / "stderr.txt"
@@ -243,7 +229,7 @@ def _run(args: list, home: Path, base_url: str) -> Run:
         try:
             code = proc.wait(timeout=TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            _end_tree(proc.pid)
+            kill_pid_tree(proc.pid)
             proc.wait(timeout=30)
             code = None
     _stop_daemon(home)

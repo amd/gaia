@@ -100,10 +100,11 @@ def measure(
 
 def _vectors(sdk) -> Dict[tuple, List[Any]]:
     """``(path, start, end, content) -> [vector, ...]`` for every chunk in the index."""
-    import faiss
+    from gaia.code_index.sdk import INDEX_FILE
+    from gaia.utils.vector_index import FlatIndex
 
     meta = read_metadata(sdk)
-    index = faiss.read_index(str(cache_path(sdk) / "index.faiss"))
+    index = FlatIndex.load(cache_path(sdk) / INDEX_FILE)
     if index.ntotal != len(meta["chunks"]):
         raise RuntimeError(
             f"index at {cache_path(sdk)} has {index.ntotal} vectors for "

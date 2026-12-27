@@ -181,4 +181,14 @@ describe('choosing where the chat model runs', () => {
         await applyTestedBackend();
         expect(api.setModelServerBackend).not.toHaveBeenCalled();
     });
+
+    it('keeps an untested backend the user chose even if Experimental backends is turned off later', async () => {
+        vi.mocked(api.getModelServer).mockResolvedValue({ ...SERVER('rocm'), experimental_backends: true, preferred_backend_tested: false });
+        await applyTestedBackend();
+        expect(api.setModelServerBackend).not.toHaveBeenCalled();
+
+        vi.mocked(api.getModelServer).mockResolvedValue({ ...SERVER('rocm'), experimental_backends: false, preferred_backend_tested: false });
+        await applyTestedBackend();
+        expect(api.setModelServerBackend).not.toHaveBeenCalled();
+    });
 });

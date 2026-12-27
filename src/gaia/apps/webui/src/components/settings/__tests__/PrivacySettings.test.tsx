@@ -10,6 +10,7 @@ import type { Session } from '../../../types';
 
 vi.mock('../../../services/api');
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
 
 const mockedApi = vi.mocked(api);
 
@@ -60,7 +61,7 @@ describe('PrivacySettings local only', () => {
 
         await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ network_policy: 'local_ai_only' }));
         const notice = await screen.findByRole('status');
-        expect(notice).toHaveTextContent('Cloud models and GAIA web search are unavailable');
+        expect(notice).toHaveTextContent('Cloud models are unavailable');
         // Next to the switch, not at the bottom of a long pane.
         expect(screen.getByRole('region', { name: 'Local only' })).toContainElement(notice);
     });
@@ -111,7 +112,7 @@ describe('PrivacySettings local only', () => {
         expect(toggle).toBeEnabled();
         fireEvent.click(toggle);
         await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledTimes(1));
-        expect(await screen.findByRole('status')).toHaveTextContent('Cloud models and GAIA web search are unavailable');
+        expect(await screen.findByRole('status')).toHaveTextContent('Cloud models are unavailable');
     });
 
     describe('with the model server not answering', () => {
@@ -134,7 +135,7 @@ describe('PrivacySettings local only', () => {
 
             const alert = await screen.findByRole('alert');
             expect(alert).toHaveTextContent("GAIA couldn't check whether your saved model collection.router is a cloud model because the model server isn't answering");
-            expect(alert).toHaveTextContent('Settings → Agent & model');
+            expect(alert).toHaveTextContent('Settings → Models → Model provider');
             expect(alert).toHaveTextContent('keeps any cloud keys it already holds');
             expect(alert.textContent).not.toMatch(/HTTPConnectionPool|WinError|Request failed|\(/);
             expect(alert.textContent?.match(/Local only is on/g)).toHaveLength(1);
@@ -201,7 +202,7 @@ describe('PrivacySettings local only', () => {
         expect(alert).toHaveTextContent(
             'Local only is on. Your Lemonade Server at http://127.0.0.1:59999 keeps any cloud keys it already holds, '
             + "but GAIA will not send it cloud requests. GAIA couldn't check saved model choices because the model "
-            + "server isn't answering. Once it's back, review Settings → Agent & model.",
+            + "server isn't answering. Once it's back, review Settings → Models → Model provider.",
         );
         expect(alert.textContent).not.toMatch(/could not be picked|not reachable|api\/v1|Start it the way/);
         expect(screen.getByText('Technical details').closest('details')).toHaveTextContent('could not be picked');
@@ -218,7 +219,7 @@ describe('PrivacySettings local only', () => {
         fireEvent.click(await findReadySwitch());
 
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent("Local only is on. GAIA couldn't check saved model choices. Review Settings → Agent & model before continuing.");
+        expect(alert).toHaveTextContent("Local only is on. GAIA couldn't check saved model choices. Review Settings → Models → Model provider before continuing.");
         expect(alert.textContent).not.toMatch(/config\.json/);
         expect(screen.getByText('Technical details').closest('details')).toHaveTextContent("config.json: 'default_model' is not a string");
     });
@@ -330,6 +331,16 @@ describe('PrivacySettings delete all chats', () => {
         expect(mockedApi.deleteSession).toHaveBeenNthCalledWith(1, 'trip');
         expect(mockedApi.deleteSession).toHaveBeenNthCalledWith(2, 'taxes');
         expect(useChatStore.getState().sessions).toEqual([]);
+    });
+
+    it('puts focus on the deleted line where the eye already is, so the pane does not jump to its top', async () => {
+        render(<PrivacySettings />);
+        askToDelete();
+        confirmDelete();
+
+        const done = await screen.findByRole('status');
+        expect(done).toHaveTextContent('All chats deleted.');
+        expect(done).toHaveFocus();
     });
 
     it('keeps the count it asked about while the chats are being deleted', async () => {

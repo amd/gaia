@@ -80,10 +80,9 @@ func TestConfirmedModelSwitchSurvivesARespawn(t *testing.T) {
 	if !strings.Contains(crash, "exited unexpectedly") {
 		t.Fatalf("expected the crash to be reported, got %q", crash)
 	}
-	// The dead process's stderr is labelled, so its model-load lines are not
-	// read as what the restart did.
-	if !strings.Contains(crash, exitedOutputLabel+"\nLoading model: Gemma-4-E4B-it-GGUF") {
-		t.Fatalf("stderr of the exited process is not labelled: %q", crash)
+	// Its model-load lines would read as what the restart did.
+	if strings.Contains(crash, "Loading model") {
+		t.Fatalf("the exited process's log lines are in the message: %q", crash)
 	}
 	if got, _ := turn(t, c, "2+2"); got != "--json-events --model fireworks.deepseek-v4p1-flash" {
 		t.Fatalf("respawned child reverted to the launch model: %q", got)

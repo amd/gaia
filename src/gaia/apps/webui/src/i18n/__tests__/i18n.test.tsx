@@ -5,7 +5,7 @@ import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enMessages } from '../locales/en';
-import { LOCALES, getLocale, localeOptionLabel, ref, stripIsolates, translate, type MessageKey } from '../registry';
+import { LOCALES, getLocale, localeOptionLabel, ref, setVariantPrefix, stripIsolates, translate, type MessageKey } from '../registry';
 import { PALETTES } from '../../utils/palette';
 import { translator, useT } from '../useT';
 import { readLocale, useChatStore } from '../../stores/chatStore';
@@ -36,10 +36,11 @@ describe('locale registry', () => {
     it('registers each code once, with metadata Settings can list', () => {
         const codes = LOCALES.map((l) => l.meta.code);
         expect(new Set(codes).size).toBe(codes.length);
-        expect(LOCALES.map((l) => stripIsolates(localeOptionLabel(l.meta)))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil', 'Español Latino Americano']);
+        expect(LOCALES.map((l) => stripIsolates(localeOptionLabel(l.meta)))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil', 'Español Latino Americano', 'Deutsch']);
         expect(getLocale('ar').meta.dir).toBe('rtl');
         expect(getLocale('pt-BR').meta.dir).toBe('ltr');
         expect(getLocale('es-419').meta.dir).toBe('ltr');
+        expect(getLocale('de').meta.dir).toBe('ltr');
     });
 
     it('refuses an unregistered code instead of guessing', () => {
@@ -77,9 +78,17 @@ describe('translate', () => {
         expect(translator('es-419').plural('docs.count', 3)).toBe('3 documentos');
     });
 
+    it('renders German without English brackets', () => {
+        expect(translate('de', 'sidebar.newChat')).toBe('Neuer Chat');
+        expect(translate('de', 'composer.remove', { name: 'a.pdf' })).toBe('a.pdf entfernen');
+        expect(translator('de').plural('docs.count', 1)).toBe('1 Dokument');
+        expect(translator('de').plural('docs.count', 3)).toBe('3 Dokumente');
+    });
+
     it('counts zero by each language\'s own rule', () => {
         expect(translator('pt-BR').plural('docs.count', 0)).toBe('0 documento');
         expect(translator('pt-BR').plural('docs.count', 2)).toBe('2 documentos');
+        expect(translator('de').plural('docs.count', 0)).toBe('0 Dokumente');
         expect(translator('en').plural('docs.count', 0)).toBe('0 documents');
     });
 
@@ -114,6 +123,21 @@ describe('translate', () => {
         expect(t.plural('docs.count', 1)).toBe('1 document');
         expect(t.plural('docs.count', 3)).toBe('3 documents');
         expect(stripIsolates(translator('ar').plural('docs.count', 3))).toBe('المستندات: 3 (3 documents)');
+    });
+
+    describe('variant prefix', () => {
+        afterEach(() => setVariantPrefix(null));
+
+        it('swaps in the variant of a message that has one, in both languages, and leaves the rest', () => {
+            const phone = 'mobileApp.yourPc.';
+            expect(translate('en', 'resources.error')).toBe("Can't read this PC's usage. Trying again…");
+            setVariantPrefix(phone);
+            expect(translate('en', 'resources.error')).toBe("Can't read your PC's usage. Trying again…");
+            expect(stripIsolates(translate('ar', 'resources.error'))).toContain('الكمبيوتر لديك');
+            expect(translate('en', 'composer.remove', { name: 'a.txt' })).toBe(getLocale('en').messages['composer.remove'].replace('{name}', 'a.txt'));
+            setVariantPrefix(null);
+            expect(translate('en', 'resources.error')).toBe("Can't read this PC's usage. Trying again…");
+        });
     });
 });
 
@@ -150,7 +174,7 @@ describe('useT and the language setting', () => {
         try {
             languages.mockReturnValue(['ar-SA', 'en-US']);
             expect(readLocale()).toBe('ar');
-            languages.mockReturnValue(['fr-FR', 'de-DE']);
+            languages.mockReturnValue(['fr-FR', 'it-IT']);
             expect(readLocale()).toBe('en');
             // A regional tag finds its locale, and a sibling region reads as the one GAIA has.
             languages.mockReturnValue(['pt-BR']);
@@ -161,6 +185,10 @@ describe('useT and the language setting', () => {
             expect(readLocale()).toBe('es-419');
             languages.mockReturnValue(['es-MX', 'en-US']);
             expect(readLocale()).toBe('es-419');
+            languages.mockReturnValue(['de-DE']);
+            expect(readLocale()).toBe('de');
+            languages.mockReturnValue(['de-AT', 'en-US']);
+            expect(readLocale()).toBe('de');
             // A saved choice always wins over the PC's.
             localStorage.setItem('gaia-chat-locale', 'en');
             languages.mockReturnValue(['ar-SA']);
@@ -178,12 +206,12 @@ describe('useT and the language setting', () => {
     it('is a Settings > General option listing every registered locale', async () => {
         render(<GeneralSettings />);
         const select = screen.getByLabelText('Language') as HTMLSelectElement;
-        expect([...select.options].map((o) => stripIsolates(o.textContent ?? ''))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil', 'Español Latino Americano']);
+        expect([...select.options].map((o) => stripIsolates(o.textContent ?? ''))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil', 'Español Latino Americano', 'Deutsch']);
         await userEvent.selectOptions(select, 'ar');
         expect(useChatStore.getState().locale).toBe('ar');
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');
         expect(screen.getByRole('heading', { name: readsAs('عام (General)') })).toBeInTheDocument();
-        expect(screen.getByText(readsAs('رمادي دافئ (Warm gray)'))).toBeInTheDocument();
+        expect(screen.getByText(readsAs('أردوازي (Slate)'))).toBeInTheDocument();
     });
 
     it('names every palette in English exactly as the palette list does', () => {

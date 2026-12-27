@@ -131,6 +131,14 @@ _TS_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
         ),
     ),
     (
+        # Hadoop/HDFS: "081109 203518" (yyMMdd HHmmss), 20xx years only.
+        "yymmdd",
+        re.compile(
+            r"(?P<yy>\d{2})(?P<mo>[01]\d)(?P<d>[0-3]\d) (?P<h>[0-2]\d)(?P<mi>[0-5]\d)"
+            r"(?P<s>[0-6]\d)(?![\d:.])"
+        ),
+    ),
+    (
         "clf",
         re.compile(
             r"(?P<d>\d{1,2})/(?P<mon>[A-Za-z]{3})/(?P<y>\d{4}):(?P<h>\d{2}):(?P<mi>\d{2})"
@@ -265,7 +273,10 @@ def _build(m: "re.Match[str]", kind: str, year_hint: int) -> Optional[TsMatch]:
         else:
             mo = int(g["mo"])
         d = int(g["d"])
-        y = int(g["y"]) if g.get("y") else year_hint
+        if g.get("yy"):
+            y = 2000 + int(g["yy"])
+        else:
+            y = int(g["y"]) if g.get("y") else year_hint
         h = int(g["h"])
         mi = int(g["mi"])
         s = int(g["s"]) if g.get("s") else 0
@@ -445,9 +456,11 @@ _UUID_RE = re.compile(
 )
 _IP_PORT_RE = re.compile(r"(?<![\w.:])(\d{1,3}(?:\.\d{1,3}){3}:\d{1,5})(?![\w.:])")
 _IP_RE = re.compile(r"(?<![\w.:])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.:])")
-#: word + separator + id with a digit: job-17, vol_0042, req-a3f9c2d1, sess:x9k2.
+#: word + separator + id with a digit: job-17, vol_0042, req-a3f9c2d1, sess:x9k2,
+#: and HDFS's signed block id (blk_-1608999687919862906).
 _PREFIXED_ID_RE = re.compile(
-    r"(?<![\w.-])([A-Za-z]{1,16})([-_:#])([A-Za-z0-9]*\d[A-Za-z0-9]*)(?![\w-])"
+    r"(?<![\w.-])([A-Za-z]{1,16})([-_:#])((?<=blk_)-\d+|"
+    r"[A-Za-z0-9]*\d[A-Za-z0-9]*)(?![\w-])"
 )
 _HEX_ID_RE = re.compile(
     r"(?<![\w.:-])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)([0-9a-f]{8,})(?![\w.:-])"
@@ -513,7 +526,7 @@ def auto_entities(text: str, *, kv_only: bool = False) -> List[Tuple[str, str]]:
     if "-" in text or "_" in text or ":" in text or "#" in text:
         for m in _PREFIXED_ID_RE.finditer(text):
             prefix, sep, ident = m.groups()
-            add(m.group(0), f"{prefix.lower()}{sep}{_id_shape(ident)}")
+            add(m.group(0), f"{prefix.lower()}{sep}{_id_shape(ident.lstrip('-'))}")
     for m in _HEX_ID_RE.finditer(text):
         add(m.group(1), "hex")
     return found
@@ -530,7 +543,8 @@ def kind_regex(kind: str, examples: Sequence[str] = ()) -> str:
     prefix, sep, shape = kind[:-2], kind[-2], kind[-1]
     sample = next((e for e in examples if e.lower().startswith(prefix)), "")
     word = sample[: len(prefix)] if sample else prefix
-    return f"({re.escape(word)}{sep}{_SHAPE_RE[shape]})"
+    sign = "-?" if kind == "blk_N" else ""
+    return f"({re.escape(word)}{sep}{sign}{_SHAPE_RE[shape]})"
 
 
 _ID_KEY_RE = re.compile(r"^(?:" + _ENTITY_KEYS + r")$|(?:_id|Id|ID)$", re.I)
@@ -991,6 +1005,35 @@ def _parse_glog(line: str, ctx: FileContext) -> Optional[Rec]:
     return rec
 
 
+# BlueGene/L: label, epoch, date, node, local time, node, type, component, level.
+_BGL_RE = re.compile(
+    r"^\S+ (?P<epoch>\d{10}) \d{4}\.\d{2}\.\d{2} \S+ "
+    r"\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.(?P<us>\d{6}) (?P<node>\S+) \S+ "
+    r"(?P<comp>[A-Z_]+) (?P<lvl>[A-Z]+) ?(?P<msg>.*)$"
+)
+_BGL_NO_NODE = frozenset({"NULL", "UNKNOWN_LOCATION"})
+
+
+def _parse_bgl(line: str, ctx: FileContext) -> Optional[Rec]:
+    m = _BGL_RE.match(line)
+    if not m:
+        return None
+    tm = parse_timestamp(m.group("epoch"), 0, kinds=("epoch",))
+    sev = level_severity(m.group("lvl"))
+    if tm is None or sev is None:
+        return None
+    rec = Rec()
+    rec.ts = tm.epoch + int(m.group("us")) / 1e6
+    rec.has_tz, rec.offset, rec.ts_kind = tm.has_tz, tm.offset, tm.kind
+    rec.sev, rec.level = sev, m.group("lvl")
+    # The node is the host, so a burst counts how many nodes it took down.
+    if m.group("node") not in _BGL_NO_NODE:
+        rec.host = m.group("node")
+    rec.prefix = m.group("comp") + ": "
+    rec.msg = m.group("msg")
+    return rec
+
+
 def _strip_token(token: str) -> str:
     return token.strip("[]()<>{}:|,;")
 
@@ -1199,6 +1242,7 @@ PARSERS: Dict[str, Callable[[str, FileContext], Optional[Rec]]] = {
     "access": _parse_access,
     "apache_error": _parse_apache_error,
     "glog": _parse_glog,
+    "bgl": _parse_bgl,
     "syslog": _parse_syslog3164,
     "logfmt": _parse_logfmt,
     "timestamped": _parse_generic,

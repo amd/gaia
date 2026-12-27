@@ -5,6 +5,7 @@ package gaiamodel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,23 +124,21 @@ func TestALinkWithShellCharactersNeverRuns(t *testing.T) {
 	if _, err := CheckLink(context.Background(), "unsloth/x", "Q4 & calc"); err == nil {
 		t.Error("a quant with shell characters was accepted")
 	}
-	if _, err := Remove(context.Background(), "user.x & calc"); err == nil {
-		t.Error("a model id with shell characters was accepted")
-	}
 	if ran {
 		t.Error("the CLI ran for a refused argument")
 	}
 }
 
-func TestRemoveAndItsRefusal(t *testing.T) {
-	stub(t, `{"removed": "user.X-GGUF", "display_name": "X", "cleared": ["last_model"]}`, 0)
-	r, err := Remove(context.Background(), "user.X-GGUF")
-	if err != nil || r.ID != "user.X-GGUF" || r.Cleared[0] != "last_model" {
-		t.Fatalf("remove: %+v, %v", r, err)
+func TestMissingFollowsTheCLI(t *testing.T) {
+	stub(t, passed, 0)
+	if Missing() {
+		t.Error("a resolvable CLI is not missing")
 	}
-	stub(t, `{"ok": false, "error": "Gemma is not a model you added"}`, 1)
-	if _, err := Remove(context.Background(), "Gemma"); err == nil || !strings.Contains(err.Error(), "not a model you added") {
-		t.Fatalf("want the CLI's reason, got %v", err)
+	original := Binary
+	t.Cleanup(func() { Binary = original })
+	Binary = func() (string, error) { return "", errors.New("no gaia") }
+	if !Missing() {
+		t.Error("an unresolvable CLI is missing")
 	}
 }
 

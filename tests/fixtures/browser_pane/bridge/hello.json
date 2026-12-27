@@ -4,6 +4,7 @@
   "ops": [
     "hello",
     "attach",
+    "checkUrl",
     "tabs",
     "navigate",
     "evaluate",
@@ -14,6 +15,7 @@
     "viewport",
     "dialog",
     "script",
-    "devServers"
+    "devServers",
+    "terminal"
   ]
 }

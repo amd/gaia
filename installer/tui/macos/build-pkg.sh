@@ -7,7 +7,7 @@
 #   ./build-pkg.sh --version <x.y.z> --arch <arm64|x64> --payload <dir> --out <dir>
 #
 # Produces <out>/gaia-<version>-darwin-<arch>.pkg, installing gaia-cli,
-# gaia-agent and, when the payload holds it, gaiacpp to /usr/local/bin, plus
+# gaia-agent and gaiacpp to /usr/local/bin, plus
 # LICENSE.md to /usr/local/share/doc/gaia-cli.
 #
 # Signing and notarization are opt-in via the environment — see README.md.
@@ -28,7 +28,7 @@ readonly DOCS_COMPONENT_PKG="gaia-terminal-hub-docs-component.pkg"
 readonly CORE_IDENTIFIER="ai.amd.gaia.terminal-hub.core"
 readonly CORE_COMPONENT_PKG="gaia-terminal-hub-core-component.pkg"
 readonly CORE_INSTALL_LOCATION="/usr/local/lib/gaia"
-readonly MIN_OS_VERSION="11.0"
+readonly MIN_OS_VERSION="12.0"
 
 # Separate components so that /usr/local* is only ever an --install-location, never a
 # payload entry: `--ownership recommended` would stamp such an entry root:wheel,
@@ -40,11 +40,7 @@ readonly DOC_INSTALL_LOCATION="/usr/local/share/doc/gaia-cli"
 readonly LICENSE_NAME="LICENSE.md"
 # Not `readonly`: bash 3.2, which is what /bin/bash still is on macOS, rejects
 # `readonly name=(...)`.
-PAYLOAD_BINARIES=(gaia-cli gaia-agent)
-# gaiacpp, the native agent a user can switch gaia-cli to, is packaged
-# when the payload holds it: only Apple silicon has a build. tui_installers.yml
-# stages it wherever one is built, and its smoke test checks both packages.
-readonly NATIVE_AGENT="gaiacpp"
+SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)
 readonly AGENT_RECORD="gaia-agent.install.json"
 PKG_SCRIPTS=(postinstall)
 
@@ -59,7 +55,7 @@ Usage: build-pkg.sh --version <x.y.z> --arch <arm64|x64> --payload <dir> --out <
   --version         Release version, e.g. 1.4.0. Embedded in the package and filename.
   --arch            Architecture of the staged binaries: arm64 or x64.
   --payload         Directory containing the executables gaia-cli and gaia-agent, plus LICENSE.md.
-                    A gaiacpp there is packaged beside them.
+                    Include the matching gaiacpp for this architecture.
   --out             Directory to write gaia-<version>-darwin-<arch>.pkg into (created if absent).
   --allow-unsigned  Proceed without Apple credentials. Required to build an
                     unsigned package, so that shipping one is always a decision
@@ -73,35 +69,9 @@ signing and notarization environment variables.
 EOF
 }
 
-die() {
-    printf 'build-pkg.sh: %s\n' "$1" >&2
-    shift
-    for line in "$@"; do
-        printf '  %s\n' "$line" >&2
-    done
-    exit 1
-}
-
-# The record GAIA's daemon verifies gaia-agent against before starting it
-# (gaia.daemon.sidecars.fetch.installer_verified_binary). fetch_gaiapy.py and
-# gaiapy_rc_assets.py write it while staging; a payload without one is a
-# stand-in agent, and its package's daemon refuses that agent.
-check_agent_record() {
-    local record="${PAYLOAD_DIR}/${AGENT_RECORD}" want actual
-    want="$(sed -n 's/.*"sha256": *"\([0-9a-fA-F]\{64\}\)".*/\1/p' "$record" | tr 'A-F' 'a-f')"
-    [ -n "$want" ] || die "${record} names no SHA-256." \
-        "Re-stage gaia-agent with installer/tui/fetch_gaiapy.py, which writes the record."
-    if command -v sha256sum >/dev/null 2>&1; then
-        actual="$(sha256sum "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
-    else
-        actual="$(shasum -a 256 "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
-    fi
-    [ "$actual" = "$want" ] || die \
-        "${PAYLOAD_DIR}/gaia-agent does not match ${record}." \
-        "  recorded ${want}" "  actual   ${actual}" \
-        "GAIA's daemon would refuse to start it. It was changed after staging; re-stage it" \
-        "with installer/tui/fetch_gaiapy.py, which verifies it and writes the record."
-}
+# die and check_agent_record, shared with the other Unix package builder.
+# shellcheck source=installer/tui/lib.sh
+. "${SCRIPT_DIR}/../lib.sh"
 
 # ── Arguments ───────────────────────────────────────────────────────────────
 
@@ -150,21 +120,19 @@ esac
 # ── Inputs ──────────────────────────────────────────────────────────────────
 
 [ -d "$PAYLOAD_DIR" ] || die "--payload directory does not exist: ${PAYLOAD_DIR}" \
-    "Stage the inputs there first; the directory must contain gaia-cli, gaia-agent and LICENSE.md."
+    "Stage the inputs there first; the directory must contain gaia-cli, gaia-agent, gaiacpp and LICENSE.md."
 
-for binary in "${PAYLOAD_BINARIES[@]}"; do
+# Only the historical headless upgrade fixtures predate both the core and
+# gaiacpp. Rebuild their original payload without manufacturing an engine.
+if [ "$WITHOUT_CORE" -eq 1 ] && [ ! -f "${PAYLOAD_DIR}/gaiacpp" ]; then
+    SHIPPED_BINARIES=(gaia-cli gaia-agent)
+fi
+for binary in "${SHIPPED_BINARIES[@]}"; do
     [ -f "${PAYLOAD_DIR}/${binary}" ] || die \
         "payload is missing '${binary}': ${PAYLOAD_DIR}/${binary} not found." \
-        "The staging directory must contain both gaia-cli and gaia-agent (no extension)." \
+        "The staging directory must contain gaia-cli, gaia-agent and gaiacpp (no extension)." \
         "Check the build step that copies the Go binaries into ${PAYLOAD_DIR}."
 done
-
-SHIPPED_BINARIES=("${PAYLOAD_BINARIES[@]}")
-if [ -f "${PAYLOAD_DIR}/${NATIVE_AGENT}" ]; then
-    SHIPPED_BINARIES+=("$NATIVE_AGENT")
-else
-    echo "build-pkg.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
-fi
 
 if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
     check_agent_record
@@ -299,7 +267,15 @@ chmod 0644 "${DOC_ROOT}/${LICENSE_NAME}"
 # and pkgbuild silently ignores a non-executable script.
 mkdir -p "$STAGED_SCRIPTS"
 for script in "${PKG_SCRIPTS[@]}"; do
-    cp "${SCRIPTS_DIR}/${script}" "${STAGED_SCRIPTS}/${script}"
+    if [ "$script" = postinstall ] && [ "$WITHOUT_CORE" -eq 1 ]; then
+        # Only the historical rebuilds omit the core. Keep their checks and
+        # completion message in sync with the executables copied above.
+        sed "s/^BINARIES=.*/BINARIES=(${SHIPPED_BINARIES[*]})/" \
+            "${SCRIPTS_DIR}/${script}" > "${STAGED_SCRIPTS}/${script}"
+        grep -Fxq "BINARIES=(${SHIPPED_BINARIES[*]})" "${STAGED_SCRIPTS}/${script}"
+    else
+        cp "${SCRIPTS_DIR}/${script}" "${STAGED_SCRIPTS}/${script}"
+    fi
     chmod 0755 "${STAGED_SCRIPTS}/${script}"
 done
 

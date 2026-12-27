@@ -1,0 +1,70 @@
+---
+title: "v0.28.1"
+description: "Fast and light by default, an Auto permission mode, German, and an agent that checks its own claims."
+---
+
+# GAIA v0.28.1 Release Notes
+
+## Summary
+
+- New installs run the native Fast and light agent, which now creates images and reads Excel and PowerPoint files.
+- A new Auto mode asks only before risky actions.
+- The agent no longer claims a save or file it didn't make, and looks up live facts.
+- The Agent UI speaks German, opens long chats faster and lets you undo a delete.
+- 12 contributors merged 470 PRs and closed 218 issues since v0.28.0.
+
+## Breaking Changes
+
+- **`gaia -p` and `gaiacpp -p` run with full access by default** — narrow a run with `--allow-dir` or `--accept-edits`. (PR [#10854](https://github.com/amd/gaia/pull/10854))
+
+## What's New
+
+- **Fast and light is the default GAIA agent** — on Windows x64, Linux x64 and Apple-silicon macOS; a saved choice is kept. (PR [#10032](https://github.com/amd/gaia/pull/10032))
+- **Auto permission mode asks only before risky actions** (PR [#10353](https://github.com/amd/gaia/pull/10353))
+- **Keep "Always allow" for every chat** — until you remove it in Settings › Permissions. (PR [#10343](https://github.com/amd/gaia/pull/10343))
+- **The Agent UI in German** (PRs [#10356](https://github.com/amd/gaia/pull/10356), [#10360](https://github.com/amd/gaia/pull/10360))
+- **Change a chat's context size from its side panel** (PR [#10236](https://github.com/amd/gaia/pull/10236))
+- **More of Full-featured on Fast and light** — image creation, Excel and PowerPoint attachments, answers about GAIA itself, and chats that answer side by side. (PRs [#9293](https://github.com/amd/gaia/pull/9293), [#9297](https://github.com/amd/gaia/pull/9297), [#10715](https://github.com/amd/gaia/pull/10715), [#10023](https://github.com/amd/gaia/pull/10023))
+- **Long chats on Fast and light keep their early turns** — older turns are summarized, not dropped. (PRs [#10265](https://github.com/amd/gaia/pull/10265), [#10775](https://github.com/amd/gaia/pull/10775))
+- **Qwen4 on AMD's Loom runtime and on the NPU, as experimental options** — never picked by default; the NPU build needs the Experimental backends setting. Ships with Lemonade 2026.51.5. (PRs [#10831](https://github.com/amd/gaia/pull/10831), [#11020](https://github.com/amd/gaia/pull/11020), [#10877](https://github.com/amd/gaia/pull/10877), [#11034](https://github.com/amd/gaia/pull/11034), [#10331](https://github.com/amd/gaia/pull/10331))
+- **Workspace permission mode** — edits and commands inside the chat's folders run unasked, on Full-featured. (PR [#10329](https://github.com/amd/gaia/pull/10329))
+- **Paste long text as an attachment** — for pastes of 30 or more lines. (PR [#9737](https://github.com/amd/gaia/pull/9737))
+
+## Bug Fixes
+
+- **Fast and light shows what you are approving** — approval cards keep a command's folder and program, Mac cards drop the Windows-only line, failure notices stop suggesting a switch that fails the same way, and setup's download total counts only what it downloads. (PR [#10405](https://github.com/amd/gaia/pull/10405))
+- **Web search keeps working when DuckDuckGo rate-limits** — Fast and light paces searches, waits out a block instead of retrying into it, reuses recent results, and can use a Tavily, Brave or SearXNG you set up. (PRs [#10029](https://github.com/amd/gaia/pull/10029), [#10319](https://github.com/amd/gaia/pull/10319))
+- **Replies no longer show the model's reasoning** — Telegram, `gaia chat` and Talk show only the answer, and reasoning stays out of chat history. (PR [#10383](https://github.com/amd/gaia/pull/10383))
+- **The agent no longer claims work it didn't do** — a memory it didn't save, a file it didn't write or a wipe it didn't run is done for you or reported as not done. (PRs [#10648](https://github.com/amd/gaia/pull/10648), [#10914](https://github.com/amd/gaia/pull/10914), [#10985](https://github.com/amd/gaia/pull/10985), [#11082](https://github.com/amd/gaia/pull/11082))
+- **Weather, news and prices are looked up** — instead of answered from the model's memory; when search fails, the reply says so. (PR [#10638](https://github.com/amd/gaia/pull/10638))
+- **A message sent right after Stop is answered** — and in the Terminal UI, Stop no longer breaks `/model` until the next message. (PRs [#10794](https://github.com/amd/gaia/pull/10794), [#11054](https://github.com/amd/gaia/pull/11054))
+- **A message survives a model server restart or a failed load** — it no longer fails with HTTP 401, and an unsent first message goes back into the message box. (PRs [#11042](https://github.com/amd/gaia/pull/11042), [#11038](https://github.com/amd/gaia/pull/11038))
+- **Long chats open about 3.5 times faster**, and typing no longer restyles the whole transcript. (PR [#10177](https://github.com/amd/gaia/pull/10177))
+- **GAIA uses less memory** — attached documents take a third of the memory on Fast and light, the chat model loads when first used instead of at launch, and voice and image models are released after use. (PRs [#10875](https://github.com/amd/gaia/pull/10875), [#10626](https://github.com/amd/gaia/pull/10626), [#10867](https://github.com/amd/gaia/pull/10867))
+- **Undo instead of a confirm dialog** — deleting a chat, an automation in Settings or a scheduled task can be undone for a few seconds. (PRs [#10524](https://github.com/amd/gaia/pull/10524), [#10722](https://github.com/amd/gaia/pull/10722), [#10418](https://github.com/amd/gaia/pull/10418))
+- **The AMD LLM Gateway connects on a PC with its own Lemonade Server** — it is now its own run mode beside Local and Cloud, and connecting asks before changing your server and can be cancelled instead of hanging. (PR [#10821](https://github.com/amd/gaia/pull/10821))
+- **Gateway models keep working after GAIA's model server idles** — cloud keys are restored when it starts again. (PR [#10352](https://github.com/amd/gaia/pull/10352))
+- **Skills work fully on Fast and light** — a loaded skill reads its own files without asking, and Claude plugin skills and `/skill` commands work. (PRs [#10320](https://github.com/amd/gaia/pull/10320), [#10286](https://github.com/amd/gaia/pull/10286))
+- **Fewer needless prompts on Fast and light** — a declined call no longer blocks unrelated commands, read-only `grep`, `sort` and `sed` run unasked, and new files in an always-allowed folder don't ask again. (PRs [#10339](https://github.com/amd/gaia/pull/10339), [#10766](https://github.com/amd/gaia/pull/10766), [#10796](https://github.com/amd/gaia/pull/10796))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@bniladridas](https://github.com/bniladridas) — Undo for chat, automation and scheduled-task deletes, translated error messages, memory fixes, and `Retry-After` in gaiacpp. (PRs [#10524](https://github.com/amd/gaia/pull/10524), [#10722](https://github.com/amd/gaia/pull/10722), [#10418](https://github.com/amd/gaia/pull/10418), [#10153](https://github.com/amd/gaia/pull/10153))
+- [@tylerbea](https://github.com/tylerbea) — image creation, Excel and PowerPoint reading and side-by-side chats on Fast and light, web search past rate limits, and the Experimental backends switch. (PRs [#9293](https://github.com/amd/gaia/pull/9293), [#9297](https://github.com/amd/gaia/pull/9297), [#10023](https://github.com/amd/gaia/pull/10023), [#10029](https://github.com/amd/gaia/pull/10029), [#10331](https://github.com/amd/gaia/pull/10331))
+- [@fl0rianr](https://github.com/fl0rianr) — the German interface, the Workspace permission mode, and Lemonade's measured load in the context panel. (PRs [#10356](https://github.com/amd/gaia/pull/10356), [#10329](https://github.com/amd/gaia/pull/10329), [#10403](https://github.com/amd/gaia/pull/10403))
+- [@rapuckett](https://github.com/rapuckett) — phone pairing on the PC and the in-development iPhone and Android app. (PRs [#8336](https://github.com/amd/gaia/pull/8336), [#8387](https://github.com/amd/gaia/pull/8387), [#8469](https://github.com/amd/gaia/pull/8469))
+- [@joshuaraja1](https://github.com/joshuaraja1) — long pastes as attachments, and CPU and accelerator names in system info. (PRs [#9737](https://github.com/amd/gaia/pull/9737), [#9760](https://github.com/amd/gaia/pull/9760))
+- [@theonlychant](https://github.com/theonlychant) — repair of malformed tool-call arguments on the NPU. (PR [#10858](https://github.com/amd/gaia/pull/10858))
+- [@inaki321](https://github.com/inaki321) — Cloudish as an opt-in connector, with its key kept in the OS keyring. (PR [#10095](https://github.com/amd/gaia/pull/10095))
+- [@eshitakundu](https://github.com/eshitakundu) — gaiacpp reads only GAIA's own keyring entries for MCP servers. (PR [#10862](https://github.com/amd/gaia/pull/10862))
+- [@lumpenop](https://github.com/lumpenop) — reminder and memory turns skip the headless coding check. (PR [#10996](https://github.com/amd/gaia/pull/10996))
+- [@KrBeTect2025](https://github.com/KrBeTect2025) — `lint.py --files` and JSON findings. (PR [#10314](https://github.com/amd/gaia/pull/10314))
+- [@akshat-lakhera](https://github.com/akshat-lakhera) — generated images saved to the path you ask for. (PR [#10027](https://github.com/amd/gaia/pull/10027))
+
+## Full Changelog
+
+**470 commits** since v0.28.0. The PR links above are the changelog.
+
+Full Changelog: [v0.28.0...v0.28.1](https://github.com/amd/gaia/compare/v0.28.0...v0.28.1)

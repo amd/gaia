@@ -815,11 +815,82 @@ def test_side_request_reaches_lemonade_with_thinking_off(monkeypatch, stream):
                 "reasoning_effort": None,
             },
         ),
+        # So does HY4 Flash, by its short or its listed id.
+        (
+            "fireworks.hy4-flash",
+            {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": None,
+            },
+        ),
+        (
+            "fireworks.accounts/fireworks/models/hy4-flash",
+            {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": None,
+            },
+        ),
+        # HY4 on the AMD gateway is untried: an unknown field could be a 400.
+        ("amd.HY4-Flash", {"reasoning_effort": None}),
+        # The AMD gateway's DeepSeek is the default cheap model: keep it off too.
+        (
+            "amd.DeepSeek-V4.1-Flash",
+            {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": None,
+            },
+        ),
         (None, {}),
     ],
 )
 def test_no_thinking_kwargs(model_id, expected):
     assert no_thinking_kwargs(model_id) == expected
+
+
+_VENICE_DEEPSEEK = "venice.e2ee-deepseek-v4-1-flash-1017-abliterated"
+
+
+def _venice_added(monkeypatch):
+    monkeypatch.setattr(
+        "gaia.llm.cloud_providers.is_added", lambda provider: provider == "venice"
+    )
+
+
+def test_an_added_providers_deepseek_gets_no_thinking_switch(monkeypatch):
+    """Venice rejects the unknown chat_template_kwargs field with HTTP 400."""
+    _venice_added(monkeypatch)
+    assert no_thinking_kwargs(_VENICE_DEEPSEEK) == {"reasoning_effort": None}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_side_request_to_an_added_provider_carries_no_template_kwargs(
+    monkeypatch, stream
+):
+    _venice_added(monkeypatch)
+    body = _sent_body(
+        monkeypatch, _VENICE_DEEPSEEK, stream, **no_thinking_kwargs(_VENICE_DEEPSEEK)
+    )
+    assert "chat_template_kwargs" not in body
+    assert "reasoning_effort" not in body
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "fireworks.deepseek-v4p1-flash",
+        "amd.DeepSeek-V4.1-Flash",
+        "fireworks.hy4-flash",
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_side_request_to_a_model_with_the_switch_turns_thinking_off(
+    monkeypatch, stream, model
+):
+    """Left on, a chat title can spend its whole budget thinking and come back
+    empty, which Lemonade answers with HTTP 500."""
+    body = _sent_body(monkeypatch, model, stream, **no_thinking_kwargs(model))
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "reasoning_effort" not in body
 
 
 def test_single_mode_model_ignores_the_thinking_switch():

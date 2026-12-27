@@ -4,7 +4,7 @@
 /** Every chat reaches the sidebar, not just the first page (#5254). */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listSessions, SESSION_PAGE_SIZE } from '../api';
+import { deleteSession, listSessions, SESSION_PAGE_SIZE } from '../api';
 
 function jsonResponse(body: unknown): Response {
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -32,6 +32,16 @@ describe('listSessions', () => {
         expect(String(fetchMock.mock.calls[2][0])).toContain(`limit=${SESSION_PAGE_SIZE}&offset=${SESSION_PAGE_SIZE * 2}`);
     });
 
+    it('passes cancellation through every page of a long read', async () => {
+        const controller = new AbortController();
+        const fetchMock = fetch as ReturnType<typeof vi.fn>;
+        fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: chats(0, SESSION_PAGE_SIZE), total: SESSION_PAGE_SIZE + 1 }))
+            .mockResolvedValueOnce(jsonResponse({ sessions: chats(SESSION_PAGE_SIZE, 1), total: SESSION_PAGE_SIZE + 1 }));
+        await listSessions(controller.signal);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        for (const [, init] of fetchMock.mock.calls) expect(init.signal).toBe(controller.signal);
+    });
+
     it('keeps one copy of a chat that moved between two pages', async () => {
         const fetchMock = fetch as ReturnType<typeof vi.fn>;
         const first = chats(0, SESSION_PAGE_SIZE);
@@ -40,6 +50,19 @@ describe('listSessions', () => {
             .mockResolvedValueOnce(jsonResponse({ sessions: [first[SESSION_PAGE_SIZE - 1]], total: SESSION_PAGE_SIZE + 1 }));
         const { sessions } = await listSessions();
         expect(sessions).toHaveLength(SESSION_PAGE_SIZE);
+    });
+
+    it('sends a delete flushed on unload with fetch keepalive, and a plain delete without it', async () => {
+        const fetchMock = fetch as ReturnType<typeof vi.fn>;
+        fetchMock.mockImplementation(async () => jsonResponse({}));
+
+        await deleteSession('s1', { keepalive: true });
+        expect(String(fetchMock.mock.calls[0][0])).toContain('/sessions/s1');
+        expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'DELETE', keepalive: true });
+
+        await deleteSession('s2');
+        expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'DELETE' });
+        expect((fetchMock.mock.calls[1][1] as RequestInit).keepalive).toBeUndefined();
     });
 
     it('makes one request when everything fits a page', async () => {

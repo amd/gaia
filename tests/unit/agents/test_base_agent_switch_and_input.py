@@ -9,6 +9,7 @@ window. No Lemonade or LLM: the chat client and the model list are stubs.
 """
 
 import dataclasses
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -52,14 +53,6 @@ class _AskingAgent(Agent, UserInputToolsMixin):
                 text: The note.
             """
             return {"status": "success"}
-
-
-@pytest.fixture(autouse=True)
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
 
 
 def _agent(cls=_PlainAgent, replies=()):
@@ -255,6 +248,20 @@ def test_the_users_answer_comes_back_to_the_model():
     asked = agent.console.request_user_input_blocking.call_args.kwargs
     assert asked["message"] == "Which one?"
     assert asked["choices"] == ["blue", "red"]
+
+
+def test_time_spent_answering_a_question_is_waiting_time_not_tool_time():
+    agent = _asking_agent("the blue one")
+    agent._confirmation_wait_s = 0.0
+
+    def slow_answer(**_kwargs):
+        time.sleep(0.05)
+        return "the blue one"
+
+    agent.console.request_user_input_blocking.side_effect = slow_answer
+
+    assert _ask(message="Which one?") == "the blue one"
+    assert agent._confirmation_wait_s >= 0.05
 
 
 def test_silence_is_never_returned_as_the_default_answer():

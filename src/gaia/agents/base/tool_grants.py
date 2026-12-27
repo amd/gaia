@@ -61,6 +61,7 @@ from gaia.agents.base.write_safety import (
     has_hidden_part,
     is_too_broad_folder,
     lands_where_code_runs,
+    lists_mcp_servers,
 )
 from gaia.canonical_path import canonical_path
 from gaia.utils.paths import UnsafePathSegment, safe_path_segment
@@ -241,6 +242,14 @@ _RENAME_PROGRAMS = (
 )
 #: Of those, cmd.exe's, whose new name is a bare name in the source's own folder.
 _RENAME_IN_PLACE = frozenset({"ren", "rename"})
+#: Programs that put a file at a path the command names.
+_COPY_OR_MOVE = frozenset(
+    {"mv", "cp", "ln", "move", "copy", "ren", "rename", "xcopy", "robocopy"}
+    | {"move-item", "copy-item", "rename-item"}
+)
+#: Of those, the ones that take whole folders.
+_COPIES_FOLDERS = frozenset({"xcopy", "robocopy"})
+_CHANGES_FOLDER = _TRANSPARENT | {"chdir"}
 #: Characters a shell acts on. cmd.exe does so inside single quotes too, where
 #: this module reads them as part of a name, so a line holding one is never plain.
 _RENAME_SHELL_CHARS = frozenset("'`^&|<>;,=()!%$~{}*?[]")
@@ -324,6 +333,12 @@ _FAMILY_TOOLS = {
     "run_python": "Python snippets",
     "execute_python_file": "running Python files",
     "notify_desktop": "desktop notifications",
+    "take_screenshot": "screenshots",
+    "read_clipboard": "reading your clipboard",
+    "write_clipboard": "replacing your clipboard",
+    "list_windows": "listing your open windows",
+    "open_url": "opening pages in your browser",
+    "search_documentation": "documentation searches",
 }
 
 
@@ -647,6 +662,8 @@ def _shell_scope(tool_name: str, args: Dict[str, Any]) -> Optional[GrantScope]:
     # A delete is never a standing grant: each one is answered on its own.
     if shell_command_risk(command) == DESTRUCTIVE:
         return None
+    if _copy_needs_asking(command, args.get("working_directory")):
+        return None
 
     # Each automation or watch runs unattended from then on; "always" for the
     # family would approve every later one, whatever it checks or says.
@@ -670,6 +687,41 @@ def _shell_scope(tool_name: str, args: Dict[str, Any]) -> Optional[GrantScope]:
             labels.append(label)
     keys = tuple(f"{tool_name}:{family}" for family in families)
     return GrantScope(keys=keys, label=", ".join(labels))
+
+
+def _copy_needs_asking(command: str, cwd: Any) -> bool:
+    """True when *command* copies, moves or links anything but plain files.
+
+    Asked every time: after a ``cd``, a folder, a wildcard, ``~`` or variable in
+    an operand, a target named by an option, and an MCP server list.
+    """
+    base = cwd if isinstance(cwd, str) else ""
+    changed_folder = False
+    for words in line_words(command) or ():
+        programs = {binary_name(word.lstrip("(")) for word in words}
+        if not programs & _COPY_OR_MOVE:
+            changed_folder = changed_folder or bool(programs & _CHANGES_FOLDER)
+            continue
+        if changed_folder or programs & _COPIES_FOLDERS:
+            return True
+        for word in words:
+            if word.startswith(("--r", "--a", "--t")):
+                return True
+            # -r, -R, -a and -t, alone or joined to other short options.
+            if re.match(r"-[A-Za-z]*[rRat]", word):
+                return True
+            if any(ch in word for ch in "$%{~\0") or glob.has_magic(word):
+                return True
+            # A subshell's bracket is read as part of the word.
+            if word.startswith("(") or word.endswith(")"):
+                return True
+            path = os.path.join(base, word)
+            # A network path is never looked up: asking is enough.
+            if _is_network_path(path):
+                return True
+            if os.path.isdir(path) or lists_mcp_servers(path):
+                return True
+    return False
 
 
 def _family(argv: Tuple[str, ...]) -> Optional[Tuple[str, str]]:

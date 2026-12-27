@@ -16,10 +16,13 @@ from gaia.llm.lemonade_embedded import EmbeddedLemonade
 PID = 48213
 PORT = 60293
 WARNING = "exited without GAIA stopping it"
+#: What the clock reads for a whole test, so an uptime never gains a second.
+NOW = 1_800_000_000.0
 
 
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
+    monkeypatch.setattr(lemonade_embedded.time, "time", lambda: NOW)
     monkeypatch.setattr(lemonade_embedded, "_SPAWNED", {})
     monkeypatch.setattr(EmbeddedLemonade, "_health", lambda *a, **k: None)
     monkeypatch.setattr(EmbeddedLemonade, "_identify", lambda *a: "other")
@@ -39,7 +42,7 @@ def _record(manager, **extra):
             "port": PORT,
             "api_key": "k",
             "version": manager.version,
-            "started_at": time.time() - 23,
+            "started_at": NOW - 23,
             **extra,
         }
     )
@@ -91,7 +94,7 @@ def test_an_exit_on_its_own_names_pid_port_uptime_code_and_log_tail(
 def test_a_windows_exit_reports_when_it_exited_and_its_ntstatus_in_hex(
     manager, caplog_warnings, monkeypatch
 ):
-    started = time.time() - 40
+    started = NOW - 40
     monkeypatch.setattr(
         lemonade_embedded,
         "_windows_exit_info",
@@ -132,10 +135,11 @@ def test_a_signal_kill_is_named_as_one(manager, caplog_warnings, monkeypatch):
 
 
 def test_a_deliberate_stop_never_warns(manager, caplog_warnings, monkeypatch):
-    lemonade_embedded._SPAWNED[PID] = SimpleNamespace(
-        pid=PID, poll=lambda: None, returncode=None
-    )
     killed = []
+    # Running until stop kills it, as a real child is.
+    lemonade_embedded._SPAWNED[PID] = SimpleNamespace(
+        pid=PID, poll=lambda: 0 if killed else None, returncode=None
+    )
     identities = iter(["own", "other"])
     monkeypatch.setattr(EmbeddedLemonade, "_identify", lambda *a: next(identities))
     monkeypatch.setattr(EmbeddedLemonade, "status", _unresponsive)
@@ -198,10 +202,9 @@ def test_start_records_its_start_time_and_keeps_the_handle(manager, monkeypatch)
         "gaia.llm.lemonade_embedded.subprocess.Popen", lambda *a, **k: process
     )
 
-    before = time.time()
     manager.start(port=65530)
 
-    assert manager._read_state()["started_at"] >= before
+    assert manager._read_state()["started_at"] == NOW
     assert lemonade_embedded._SPAWNED[PID] is process
 
 

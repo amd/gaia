@@ -21,11 +21,11 @@ from __future__ import annotations
 import importlib.util
 import os
 import queue
+import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.browser.errors import (
-    BrowserError,
     BrowserLaunchFailed,
     BrowserNotInstalled,
     BrowserNotStarted,
@@ -34,6 +34,10 @@ from gaia.browser.errors import (
     LoginTimedOut,
     NavigationBlocked,
     NavigationFailed,
+    NavigationGuardFailed,
+    StepDone,
+    StepOutcome,
+    StepUnanswered,
 )
 from gaia.browser.snapshot import (
     _FIND_JS,
@@ -54,6 +58,9 @@ DEFAULT_OP_TIMEOUT_S = 45.0
 #: Navigation budget. Distinct from the op timeout: a page load legitimately
 #: takes longer than a click.
 DEFAULT_NAV_TIMEOUT_MS = 30_000
+
+#: How long a check that the browser is still open may take.
+LIVENESS_TIMEOUT_S = 5.0
 
 #: How long to let an action-triggered navigation commit before snapshotting.
 #: Short: it is paid in full by every action that navigates nowhere, and the
@@ -77,7 +84,40 @@ MIN_DWELL_S = 3.0
 #: an email-first page still on step one).
 NO_PASSWORD_DWELL_S = 10.0
 
+#: Feature switches that stop Chromium loading pages ahead of a click: no
+#: prefetch may run, and a prerender may not fall back to one. Playwright
+#: already turns prerendering itself off.
+NO_SPECULATIVE_LOADS = {
+    "--enable-features": (
+        "PrefetchMultipleActiveSetSizeLimitForBase:"
+        "prefetch_multiple_active_set_size_limit_for_base_value/0"
+    ),
+    "--disable-features": "Prerender2FallbackPrefetchSpecRules",
+}
+
+#: In Playwright's error for a click once the mouse press was on its way to the page.
+CLICK_SENT = "performing click action"
+#: Playwright's actionability checks, before dispatch. "waiting for" alone
+#: also covers waiting for navigation after a click.
+CLICK_WAITING = (
+    "waiting for locator(",
+    "waiting for element to be visible",
+    "intercepts pointer events",
+)
+#: In Playwright's log for a field it waited on and never edited.
+EDIT_WAITING = (
+    "element is not enabled",
+    "element is not editable",
+    "element is not visible",
+)
+
+_CHOSEN_JS = "el => el.selectedOptions[0]?.label"
+_TYPED_JS = "el => el.value ?? el.innerText"
+
 _SHUTDOWN = object()
+
+# Playwright's own launch switches: they only change with its version, so read them once.
+_playwright_switches: Optional[List[str]] = None
 
 
 def _headless_default() -> bool:
@@ -91,6 +131,38 @@ def _headless_default() -> bool:
     if raw is None:
         return True
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _first_line(e: BaseException) -> str:
+    return str(e).split("\n", maxsplit=1)[0]
+
+
+class _Step:
+    """What one step has sent to the page so far."""
+
+    def __init__(self) -> None:
+        #: What was done, "" while the page got nothing.
+        self.did = ""
+        #: False while part of the step is still missing.
+        self.whole = False
+        self._abandoned = False
+        self._lock = threading.Lock()
+
+    def sending(self, did: str, *, whole: bool = True) -> None:
+        """Call right before input that changes the page."""
+        with self._lock:
+            if self._abandoned:
+                raise InteractionFailed("page", "act on", "GAIA stopped waiting")
+            self.did, self.whole = did, whole
+
+    def not_sent(self) -> None:
+        self.did, self.whole = "", False
+
+    def abandon(self) -> bool:
+        """Send nothing more; True when the page already got something."""
+        with self._lock:
+            self._abandoned = True
+            return bool(self.did)
 
 
 class PlaywrightDriver:
@@ -120,8 +192,16 @@ class PlaywrightDriver:
         #: URL the guard most recently refused. Read when a navigation fails so
         #: the caller is told it was blocked, not that the site was slow.
         self._last_blocked: Optional[str] = None
+        #: Why the guard itself failed on the last navigation; it then aborts.
+        self._guard_failure: Optional[str] = None
+        #: Why the guard gave up on the last navigation's redirects.
+        self._fetch_failure: Optional[str] = None
+        #: Paused request id -> redirects that led to it.
+        self._redirects: Dict[str, int] = {}
         #: Bumped per snapshot so refs from an older page cannot resolve.
         self._generation = 0
+        #: Snapshots older than this one read a page that has since closed.
+        self._oldest_generation = 0
         #: ref -> frame that issued it, for refs inside an iframe.
         self._frames_by_ref: Dict[str, Any] = {}
         #: Last native dialog seen, surfaced once in the next snapshot.
@@ -147,12 +227,43 @@ class PlaywrightDriver:
 
     @property
     def started(self) -> bool:
+        """Whether the browser can still be used, not only its worker thread.
+
+        Asks the browser: the user may have closed the window, and Playwright
+        learns of that only while it is being used.
+        """
+        if not self._running:
+            return False
+        try:
+            return self._submit(self._usable, timeout=LIVENESS_TIMEOUT_S)
+        except InteractionFailed:
+            return True  # busy, not gone; the next call reports it if it is stuck
+
+    @property
+    def _running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def _usable(self) -> bool:
+        """Whether a page is open, moving to one still open if the current one closed."""
+        try:
+            self._context.cookies()  # a round trip, which delivers any close events
+            if self._page.is_closed():
+                pages = self._open_pages()
+                if not pages:
+                    return False
+                self._page = pages[-1]
+                # Refs read before the switch must fail: the approval check would
+                # still judge them by the page that closed.
+                self._oldest_generation = self._generation + 1
+        except Exception as e:  # noqa: BLE001 — the browser is gone
+            logger.debug("Browser no longer answers: %s", e)
+            return False
+        return True
 
     def start(self) -> None:
         """Launch the browser. Idempotent; blocks until it is usable."""
         with self._lock:
-            if self.started:
+            if self._running:
                 return
             self._ready.clear()
             self._start_error = None
@@ -196,7 +307,7 @@ class PlaywrightDriver:
             pw = sync_playwright().start()
             self._pw = pw
             try:
-                self._browser = pw.chromium.launch(headless=self._headless)
+                self._browser = self._launch(pw)
             except Exception as e:  # noqa: BLE001 — re-raised as an actionable error
                 msg = str(e)
                 if "Executable doesn't exist" in msg or "playwright install" in msg:
@@ -245,6 +356,36 @@ class PlaywrightDriver:
             self._pw = self._browser = self._context = self._page = None
             logger.info("Browser stopped")
 
+    def _launch(self, pw):
+        """Launch Chromium, with speculative loading off when navigation is screened.
+
+        Chromium does not pause a speculative load for the guard, so the guard
+        cannot screen one.
+        """
+        if self._allow_navigation is None:
+            return pw.chromium.launch(headless=self._headless)
+        global _playwright_switches
+        if _playwright_switches is None:
+            # Chromium reports its command line only under --enable-automation.
+            # Always headless, so no second window shows; the lists are the same.
+            probe = pw.chromium.launch(headless=True, args=["--enable-automation"])
+            try:
+                _playwright_switches = probe.new_browser_cdp_session().send(
+                    "Browser.getBrowserCommandLine"
+                )["arguments"]
+            finally:
+                probe.close()
+        # Only the last list of each switch counts, so extend Playwright's.
+        args = []
+        for switch, features in NO_SPECULATIVE_LOADS.items():
+            defaults = [
+                arg.partition("=")[2]
+                for arg in _playwright_switches
+                if arg.startswith(f"{switch}=")
+            ]
+            args.append(f"{switch}={','.join(defaults[-1:] + [features])}")
+        return pw.chromium.launch(headless=self._headless, args=args)
+
     def _pump(self) -> None:
         """Run submitted jobs until shutdown."""
         while True:
@@ -257,23 +398,49 @@ class PlaywrightDriver:
             except BaseException as e:  # noqa: BLE001 — re-raised in the caller
                 result_q.put(("err", e))
 
-    def _submit(self, fn: Callable[[], Any], *, timeout: Optional[float] = None) -> Any:
-        """Run ``fn`` on the worker thread and return its value."""
-        if not self.started:
+    def _submit(
+        self,
+        fn: Callable[[], Any],
+        *,
+        timeout: Optional[float] = None,
+        waiting: Optional["_Step"] = None,
+    ) -> Any:
+        """Run ``fn`` on the worker thread and return its value.
+
+        When the wait runs out, ``waiting`` sends nothing more to the page.
+        """
+        if not self._running:
             raise BrowserNotStarted()
         result_q: "queue.Queue[Any]" = queue.Queue(maxsize=1)
         self._jobs.put((fn, result_q))
         try:
             kind, payload = result_q.get(timeout=timeout or self._op_timeout_s)
         except queue.Empty:
-            raise InteractionFailed(
-                "page",
-                "complete the operation",
-                f"the browser did not respond within {timeout or self._op_timeout_s:g}s",
-            ) from None
+            late = (
+                f"the browser did not respond within {timeout or self._op_timeout_s:g}s"
+            )
+            if waiting is not None and waiting.abandon():
+                raise StepUnanswered(f"In detail: {late}.") from None
+            raise InteractionFailed("page", "complete the operation", late) from None
         if kind == "err":
             raise payload
         return payload
+
+    def _submit_step(self, fn: Callable[["_Step"], Dict[str, Any]]) -> Dict[str, Any]:
+        """Run one step that changes the page: once the page got it, no failure is a plain one."""
+        step = _Step()
+        try:
+            return self._submit(lambda: fn(step), waiting=step)
+        except StepOutcome:
+            raise
+        except Exception as e:  # noqa: BLE001 — re-raised, or named in the result
+            if not step.did:
+                raise
+            raise StepDone(
+                f"Then something went wrong: {_first_line(e)}",
+                did=step.did,
+                missing=not step.whole,
+            ) from e
 
     # ------------------------------------------------------------------- actions
 
@@ -282,13 +449,20 @@ class PlaywrightDriver:
 
         def _go() -> Dict[str, Any]:
             self._last_blocked = None
+            self._guard_failure = None
+            self._fetch_failure = None
+            self._redirects.clear()
             try:
                 self._page.goto(url, wait_until="domcontentloaded")
             except Exception as e:  # noqa: BLE001 — re-raised with the URL
                 # A blocked hop surfaces as an abort or a timeout, neither of
                 # which says why. Report the refusal instead of the symptom.
+                if self._guard_failure:
+                    raise NavigationGuardFailed(url, self._guard_failure) from e
                 if self._last_blocked:
                     raise NavigationBlocked(url, self._last_blocked) from e
+                if self._fetch_failure:
+                    raise NavigationFailed(url, self._fetch_failure) from e
                 raise NavigationFailed(url, str(e).split("\n")[0]) from e
             self._await_script_redirect()
             self._assert_landed_somewhere_allowed(url)
@@ -303,7 +477,7 @@ class PlaywrightDriver:
     def click(self, ref: str) -> Dict[str, Any]:
         ref_selector(ref)  # validate before touching the page
 
-        def _click() -> Dict[str, Any]:
+        def _click(step: _Step) -> Dict[str, Any]:
             loc = self._locator_for(ref)
             if loc.count() == 0:
                 raise ElementNotFound(ref)
@@ -318,11 +492,20 @@ class PlaywrightDriver:
                     raise InteractionFailed(ref, "click", "the element is disabled")
                 # Playwright auto-waits for actionability and scrolls into view,
                 # which is most of what makes a hand-rolled driver flaky.
+                step.sending(f"Clicked {ref}.")
                 loc.first.click(timeout=self._nav_timeout_ms)
             except InteractionFailed:
                 raise
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
-                detail = str(e).split("\n")[0]
+                detail = _first_line(e)
+                log = str(e)
+                # A lost connection may have no action log. A dialog covering
+                # the button now could itself have been caused by the click.
+                if step.did and (
+                    CLICK_SENT in log or not any(msg in log for msg in CLICK_WAITING)
+                ):
+                    raise StepUnanswered(detail) from e
+                step.not_sent()
                 blocker = self._covering_element(ref)
                 if blocker:
                     detail = (
@@ -334,7 +517,7 @@ class PlaywrightDriver:
             self._assert_landed_somewhere_allowed(self._page.url)
             return self._snapshot()
 
-        return self._submit(_click)
+        return self._submit_step(_click)
 
     def type_text(
         self, ref: str, text: str, *, press_enter: bool = False
@@ -342,20 +525,49 @@ class PlaywrightDriver:
         """Fill a text field, or pick an option when the target is a ``<select>``."""
         ref_selector(ref)  # validate before touching the page
 
-        def _type() -> Dict[str, Any]:
+        def _type(step: _Step) -> Dict[str, Any]:
             loc = self._locator_for(ref)
             if loc.count() == 0:
                 raise ElementNotFound(ref)
             target = loc.first
             prev_url = self._page.url
             pages_before = self._open_pages()
-            tag = (target.evaluate("(el) => el.tagName.toLowerCase()") or "").strip()
+            tag = target.evaluate(r"""el => {
+                  const hints = (el.autocomplete || '').toLowerCase().split(/\s+/);
+                  if (el.type === 'password' || hints.some(h =>
+                      ['one-time-code', 'current-password', 'new-password'].includes(h))) return 'secret';
+                  return el.tagName.toLowerCase();
+                }""")
+            if tag == "secret":
+                raise InteractionFailed(
+                    ref, "type into", "Use browser_login to sign in by hand."
+                )
+            # Ask before marking the edit as sent. A failed check here cannot
+            # have changed the field, even if the page has since gone away.
+            try:
+                if not target.is_enabled(timeout=2_000):
+                    raise InteractionFailed(ref, "edit", "the field is disabled")
+                if tag != "select" and not target.is_editable(timeout=2_000):
+                    raise InteractionFailed(ref, "edit", "the field is read-only")
+            except InteractionFailed:
+                raise
+            except Exception as e:  # a non-field can reject is_editable itself
+                raise InteractionFailed(ref, "edit", _first_line(e)) from e
+
+            typed = False
+            before = target.evaluate(_CHOSEN_JS if tag == "select" else _TYPED_JS)
             try:
                 if tag == "select":
+                    step.sending(f"Chose the option in {ref}.")
                     target.select_option(label=text)
                 else:
+                    step.sending(f"Typed into {ref}.", whole=not press_enter)
                     target.fill(text, timeout=self._nav_timeout_ms)
+                    typed = True
                     if press_enter:
+                        step.sending(
+                            f"Typed into {ref}, but Enter was not pressed.", whole=False
+                        )
                         # focus() + keyboard, rather than locator.press():
                         # press re-runs the full actionability check, which a
                         # live TUI run stalled on for its whole 30s budget on a
@@ -369,15 +581,64 @@ class PlaywrightDriver:
                         # nothing on Wikipedia, because the autocomplete
                         # re-renders the widget between the two calls.
                         target.focus(timeout=self._nav_timeout_ms)
+                        step.sending(f"Typed into {ref} and pressed Enter.")
                         self._page.keyboard.press("Enter")
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
-                action = "select an option in" if tag == "select" else "type into"
-                raise InteractionFailed(ref, action, str(e).split("\n")[0]) from e
+                if not step.did or (typed and not step.whole):
+                    raise
+                # Playwright checks the target and the available options before
+                # dispatch. A missing option can appear only in its call log.
+                detail = _first_line(e)
+                refused = ""
+                if not typed:
+                    if tag == "select" and "did not find some options" in str(e):
+                        refused = "Playwright did not find some options."
+                    elif tag != "select" and any(
+                        reason in detail
+                        for reason in (
+                            "Element is not an <input>",
+                            "cannot be filled",
+                            "Malformed value",
+                            "Cannot type text into input[type=number]",
+                        )
+                    ):
+                        refused = detail
+                    else:
+                        try:
+                            now = target.evaluate(
+                                _CHOSEN_JS if tag == "select" else _TYPED_JS,
+                                timeout=self._nav_timeout_ms,
+                            )
+                        except Exception as lost:  # noqa: BLE001 — named in the result
+                            detail = f"{detail} {_first_line(lost)}"
+                        else:
+                            if now != before:
+                                if press_enter and tag != "select":
+                                    step.sending(
+                                        f"Typed into {ref}, but Enter was not pressed.",
+                                        whole=False,
+                                    )
+                                raise
+                            # The field is as it was and the page still answers, so
+                            # anything but a timeout is Playwright's own refusal.
+                            if type(e).__name__ != "TimeoutError" or any(
+                                msg in str(e) for msg in EDIT_WAITING
+                            ):
+                                refused = detail
+                if refused:
+                    step.not_sent()
+                    action = "select an option in" if tag == "select" else "type into"
+                    raise InteractionFailed(ref, action, refused) from e
+                # Without a definite refusal, a change handler might have run
+                # before the page stopped responding.
+                if not typed and tag != "select" and press_enter:
+                    detail = f"Enter was not pressed. {detail}"
+                raise StepUnanswered(detail) from e
             self._settle_after_action(prev_url, pages_before)
             self._assert_landed_somewhere_allowed(self._page.url)
             return self._snapshot()
 
-        return self._submit(_type)
+        return self._submit_step(_type)
 
     def back(self) -> Dict[str, Any]:
         """Go back: history for a normal page, close-and-return for a popup.
@@ -388,8 +649,10 @@ class PlaywrightDriver:
         it came from.
         """
 
-        def _back() -> Dict[str, Any]:
+        def _back(step: _Step) -> Dict[str, Any]:
             pages = self._open_pages()
+            # Check for an expired queue entry before closing or navigating.
+            step.sending("Went back.")
             if len(pages) > 1 and self._page is pages[-1]:
                 closing = self._page
                 self._page = pages[-2]
@@ -398,11 +661,14 @@ class PlaywrightDriver:
                 except Exception as e:  # noqa: BLE001 — already gone
                     logger.debug("Closing popup: %s", e)
             else:
-                self._page.go_back(wait_until="domcontentloaded")
+                try:
+                    self._page.go_back(wait_until="domcontentloaded")
+                except Exception as e:  # the URL can change before the load times out
+                    raise StepUnanswered(_first_line(e)) from e
             self._settle()
             return self._snapshot()
 
-        return self._submit(_back)
+        return self._submit_step(_back)
 
     def find(self, query: str, context: int = 160) -> Dict[str, Any]:
         """Locate ``query`` in the page and return its surroundings.
@@ -560,78 +826,74 @@ class PlaywrightDriver:
         the model clicks, a redirect the server sends, and a script-driven
         navigation all reach the network without passing that check — so a page
         could walk the browser to a private address and hand its body back as
-        page text. Routing at the context level screens all of them once,
-        instead of bolting a check onto each entry point and missing the next.
+        page text. Screening in the browser covers all of them once, instead of
+        bolting a check onto each entry point and missing the next.
 
-        Only top-level document requests are screened: subresources inherit the
+        Uses the DevTools ``Fetch`` domain because it pauses at each redirect
+        hop before the request is sent; Playwright's ``route`` only sees the
+        first. Chromium follows the redirect itself, so method, body, cookies
+        and the page's final address are the browser's own. The session is
+        browser-wide, which covers popups and iframes from their first request.
+
+        Only document requests are screened: subresources inherit the
         document's origin, and validating every image would put a DNS lookup in
         front of every asset on the page.
         """
         if self._allow_navigation is None:
             return
+        cdp = self._browser.new_browser_cdp_session()
+        cdp.on("Fetch.requestPaused", lambda event: self._screen_hop(cdp, event))
+        cdp.send(
+            "Fetch.enable",
+            {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]},
+        )
 
-        def _guard(route, request):
-            try:
-                is_nav = (
-                    request.resource_type == "document"
-                    and request.is_navigation_request()
+    def _screen_hop(self, cdp, event: Dict[str, Any]) -> None:
+        """Let one paused document request go out, or refuse it."""
+        request_id = event["requestId"]
+        refusal = self._hop_refusal(event)
+        try:
+            if refusal is None:
+                cdp.send("Fetch.continueRequest", {"requestId": request_id})
+            else:
+                cdp.send(
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": refusal},
                 )
-                if not is_nav:
-                    route.continue_()
-                    return
+        except Exception as e:  # noqa: BLE001 — an unanswered request is never sent
+            logger.debug("Paused request %s went away: %s", request_id, e)
 
-                if not self._allow_navigation(request.url):
-                    logger.warning("Blocked navigation to %s", request.url)
-                    self._last_blocked = request.url
-                    route.abort("blockedbyclient")
-                    return
-
-                # Follow the redirect chain by hand, screening every hop. Left
-                # to the network stack, the guard never sees the destination —
-                # a public URL could 302 to a private one and the request would
-                # already be made before anything could object.
-                self._fetch_screened(route, request)
-                return
-            except Exception as e:  # noqa: BLE001 — never wedge the page on a guard bug
-                logger.error("Navigation guard error for %s: %s", request.url, e)
-            route.continue_()
-
-        self._context.route("**/*", _guard)
-
-    def _fetch_screened(self, route, request) -> None:
-        """Resolve a navigation one hop at a time, screening every Location."""
-        from urllib.parse import urljoin
-
-        url = request.url
-        for _ in range(MAX_REDIRECT_HOPS):
-            response = route.fetch(url=url, max_redirects=0)
-            if response.status not in (301, 302, 303, 307, 308):
-                route.fulfill(response=response)
-                return
-            location = (response.headers or {}).get("location")
-            if not location:
-                route.fulfill(response=response)
-                return
-            url = urljoin(url, location)
-            if not self._allow_navigation(url):
-                logger.warning("Blocked redirect to %s", url)
-                self._last_blocked = url
-                route.abort("blockedbyclient")
-                return
-        raise BrowserError(f"Too many redirects from {request.url}")
+    def _hop_refusal(self, event: Dict[str, Any]) -> Optional[str]:
+        """The DevTools error reason this request must fail with, or None to allow it."""
+        url = event["request"]["url"]
+        previous = event.get("redirectedRequestId")
+        hops = self._redirects.pop(previous, 0) + 1 if previous else 0
+        if hops:
+            self._redirects[event["requestId"]] = hops
+        if hops > MAX_REDIRECT_HOPS:
+            self._fetch_failure = f"more than {MAX_REDIRECT_HOPS} redirects"
+            return "Failed"
+        try:
+            allowed = self._allow_navigation(url)
+        except Exception as e:  # noqa: BLE001 — a check that fails refuses
+            logger.error(
+                "Navigation guard failed for %s (%s); refusing the request.", url, e
+            )
+            self._guard_failure = f"{type(e).__name__}: {e}"
+            return "BlockedByClient"
+        if allowed:
+            return None
+        logger.warning("Blocked navigation to %s", url)
+        self._last_blocked = url
+        return "BlockedByClient"
 
     def _assert_landed_somewhere_allowed(self, requested: str) -> None:
         """Refuse to hand back a page that ended up off the public internet.
 
-        The route guard sees the request the browser makes, but a server-side
-        302 is followed inside the network stack without re-entering the
-        handler — so a public URL can still land on a private one. This checks
-        where the page actually ended up and blanks it rather than snapshotting
-        it, so the body never reaches the model.
-
-        It cannot un-send the request: for a redirect chain the private address
-        was already contacted. What it prevents is the response becoming
-        context, which is the part an attacker is after.
+        The navigation guard screens each request before it is sent; this is
+        the second check. It looks at where the page actually ended up and
+        blanks it rather than snapshotting it, so the body never reaches the
+        model.
         """
         if self._allow_navigation is None:
             return
@@ -839,6 +1101,9 @@ class PlaywrightDriver:
         it has to come back off before the selector is built.
         """
         ref_selector(ref)  # validate the caller-supplied form
+        issued = re.match(r"g(\d+)", ref)
+        if issued and int(issued[1]) < self._oldest_generation:
+            raise ElementNotFound(ref)
         frame = (getattr(self, "_frames_by_ref", None) or {}).get(ref)
         return (frame or self._page).locator(ref_selector(in_frame_ref(ref)))
 

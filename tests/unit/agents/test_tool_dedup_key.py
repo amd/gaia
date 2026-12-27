@@ -236,14 +236,6 @@ def _mcp_tool(name: str, meta: dict) -> MCPTool:
     )
 
 
-@pytest.fixture
-def restore_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 def _fake_client(name: str, *tools: MCPTool) -> SimpleNamespace:
     return SimpleNamespace(
         name=name,
@@ -259,7 +251,7 @@ def _register(*tools: MCPTool) -> None:
     MCPClientMixin._register_mcp_tools(object.__new__(MCPClientMixin), client)
 
 
-def test_mcp_tool_declares_its_key_through_meta(restore_registry):
+def test_mcp_tool_declares_its_key_through_meta():
     _register(
         _mcp_tool("read", {MCP_DEDUP_KEY_META: ["path"]}),
         _mcp_tool("write", {}),
@@ -268,7 +260,7 @@ def test_mcp_tool_declares_its_key_through_meta(restore_registry):
     assert "dedup_key" not in _TOOL_REGISTRY["mcp_catalyst_write"]
 
 
-def test_mcp_bad_key_registers_none_of_the_servers_tools(restore_registry):
+def test_mcp_bad_key_registers_none_of_the_servers_tools():
     with pytest.raises(
         MCPToolDeclarationError, match=r"'catalyst'.*\['pth'\].*'read'.*'pth'"
     ):
@@ -291,7 +283,7 @@ def _host_with(*clients: SimpleNamespace) -> MCPClientMixin:
     return host
 
 
-def test_a_bad_server_is_refused_and_the_others_still_load(restore_registry):
+def test_a_bad_server_is_refused_and_the_others_still_load():
     good = _fake_client("good", _mcp_tool("read", {MCP_DEDUP_KEY_META: ["path"]}))
     bad = _fake_client("bad", _mcp_tool("read", {MCP_DEDUP_KEY_META: ["pth"]}))
     host = _host_with(good, bad)
@@ -309,7 +301,7 @@ def test_a_bad_server_is_refused_and_the_others_still_load(restore_registry):
     assert "✗ bad (MCP server 'bad' declares a bad" in summary
 
 
-def test_connecting_a_bad_server_is_refused_loudly(restore_registry):
+def test_connecting_a_bad_server_is_refused_loudly():
     bad = _fake_client("bad", _mcp_tool("read", {MCP_DEDUP_KEY_META: []}))
     host = _host_with()
     host._mcp_manager.add_server = Mock(

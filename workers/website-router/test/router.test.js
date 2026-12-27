@@ -190,3 +190,142 @@ describe("unchanged paths", () => {
     assert.equal(calls.length, 0);
   });
 });
+
+describe("Markdown for agents that ask for it", () => {
+  const CLAUDE_CODE = "text/markdown, text/html, */*";
+  const BROWSER =
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,*/*;q=0.8";
+  const md = (accept, path = "/", init = {}) =>
+    get(path, { ...init, headers: { accept, ...(init.headers || {}) } });
+
+  beforeEach(() => {
+    reply = (request) =>
+      new URL(request.url).pathname.endsWith(".md")
+        ? new Response("# GAIA", {
+            status: 200,
+            headers: { "content-type": "text/markdown; charset=utf-8" },
+          })
+        : new Response("<html>ok</html>", { status: 200 });
+  });
+
+  it("serves /index.md to Claude Code's Accept header", async () => {
+    const res = await md(CLAUDE_CODE);
+    assert.equal(calls[0].url, `https://${ORIGIN}/index.md`);
+    assert.equal(await res.text(), "# GAIA");
+    assert.equal(res.headers.get("content-type"), "text/markdown; charset=utf-8");
+    assert.equal(res.headers.get("content-location"), "/index.md");
+    assert.equal(res.headers.get("vary"), "Accept");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+    assert.deepEqual(cache.puts, ["https://amd-gaia.ai/index.md"]);
+  });
+
+  for (const path of ["/hub", "/hub/"]) {
+    it(`serves /hub.md for ${path}`, async () => {
+      const res = await md(CLAUDE_CODE, path);
+      assert.equal(calls[0].url, `https://${ORIGIN}/hub.md`);
+      assert.equal(res.headers.get("content-location"), "/hub.md");
+    });
+  }
+
+  const HTML_CASES = {
+    "a browser": BROWSER,
+    "a wildcard": "*/*",
+    "text/*": "text/*",
+    "Markdown ranked below HTML": "text/html;q=1, text/markdown;q=0.5",
+    "Markdown refused with q=0": "text/markdown;q=0, text/html",
+    "a malformed q": "text/markdown;q=abc",
+    "Markdown ranked below a wildcard": "text/markdown;q=0.1, */*",
+  };
+  for (const [who, accept] of Object.entries(HTML_CASES)) {
+    it(`serves HTML to ${who}`, async () => {
+      const res = await md(accept);
+      assert.equal(calls[0].url, `https://${ORIGIN}/`);
+      assert.equal(await res.text(), "<html>ok</html>");
+      assert.equal(res.headers.get("content-location"), null);
+      assert.equal(res.headers.get("vary"), "Accept");
+    });
+  }
+
+  it("serves HTML when there is no Accept header", async () => {
+    const res = await get("/");
+    assert.equal(await res.text(), "<html>ok</html>");
+    assert.equal(res.headers.get("vary"), "Accept");
+  });
+
+  it("serves Markdown when it is ranked equal to or above HTML", async () => {
+    assert.equal(await (await md("text/html;q=0.8, text/markdown;q=0.8")).text(), "# GAIA");
+    assert.equal(await (await md("TEXT/Markdown ; Q=0.4")).text(), "# GAIA");
+    assert.equal(await (await md("text/markdown, */*;q=0.8")).text(), "# GAIA");
+  });
+
+  for (const first of ["agent", "browser"]) {
+    it(`keeps the two forms apart in the cache (${first} first)`, async () => {
+      const order = first === "agent" ? [CLAUDE_CODE, BROWSER] : [BROWSER, CLAUDE_CODE];
+      for (const accept of [...order, ...order]) {
+        const res = await md(accept);
+        const want = accept === CLAUDE_CODE ? "# GAIA" : "<html>ok</html>";
+        assert.equal(await res.text(), want);
+        assert.equal(res.headers.get("vary"), "Accept");
+        assert.equal(
+          res.headers.get("content-location"),
+          accept === CLAUDE_CODE ? "/index.md" : null
+        );
+      }
+      assert.equal(calls.length, 2);
+    });
+  }
+
+  it("drops the query string from the Markdown fetch and cache key", async () => {
+    await md(CLAUDE_CODE, "/?utm_source=x&a=<b>");
+    await md(CLAUDE_CODE, "/?other=1");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, `https://${ORIGIN}/index.md`);
+    assert.deepEqual(cache.puts, ["https://amd-gaia.ai/index.md"]);
+  });
+
+  it("shares the cache entry with a direct request for the .md file", async () => {
+    await get("/index.md");
+    const res = await md(CLAUDE_CODE);
+    assert.equal(calls.length, 1);
+    assert.equal(res.headers.get("content-location"), "/index.md");
+  });
+
+  it("answers HEAD with the Markdown headers and never touches the cache", async () => {
+    cache.match = () => assert.fail("HEAD must not read the cache");
+    const res = await md(CLAUDE_CODE, "/", { method: "HEAD" });
+    assert.equal(calls[0].method, "HEAD");
+    assert.equal(calls[0].url, `https://${ORIGIN}/index.md`);
+    assert.equal(res.headers.get("content-location"), "/index.md");
+    assert.equal(res.headers.get("vary"), "Accept");
+    assert.deepEqual(cache.puts, []);
+  });
+
+  it("does not store or relabel a missing Markdown copy", async () => {
+    reply = () => new Response("nope", { status: 404 });
+    const res = await md(CLAUDE_CODE);
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("content-location"), null);
+    assert.deepEqual(cache.puts, []);
+  });
+
+  it("leaves every other path alone whatever the Accept header says", async () => {
+    for (const path of ["/hub/email", "/_astro/x.css", "/llms.txt"]) {
+      const res = await md(CLAUDE_CODE, path);
+      assert.equal(new URL(calls.at(-1).url).pathname, path);
+      assert.equal(res.headers.get("vary"), null);
+      assert.equal(res.headers.get("content-location"), null);
+    }
+  });
+
+  it("does not negotiate a POST", async () => {
+    const res = await md(CLAUDE_CODE, "/", { method: "POST", body: "x" });
+    assert.equal(calls[0].url, `https://${ORIGIN}/`);
+    assert.equal(res.headers.get("vary"), null);
+  });
+
+  it("leaves /docs to Mintlify", async () => {
+    await md(CLAUDE_CODE, "/docs");
+    assert.equal(calls[0].url, "https://amd-gaia.ai/docs");
+  });
+});

@@ -199,15 +199,23 @@ def test_eu2_closing_the_last_app_frees_model_memory(fresh_install):
 def test_eu2_idle_timeout_stops_the_server(fresh_install):
     s = fresh_install
     _section("EU-2: the server stops once no client is left for the idle timeout")
-    pid, port, _ = s.server()
+    # A daemon that served an app exits 30 s after the last one closes (#9863),
+    # taking the server with it, so the idle timeout is a started daemon's.
     _save_idle_timeout(s, 1)
+    s.gaia("daemon", "stop", timeout=120, check=False)
+    wait_until(lambda: not s.daemon_pid(), 30, "the app's daemon to exit")
+    s.gaia("daemon", "start", timeout=120)
+    (pid, port), _ = wait_until(
+        s.server_running, 120, "the started daemon to start GAIA's server"
+    )
     set_at = time.monotonic()
     wait_until(
         lambda: not psutil.pid_exists(pid), 150, "the idle timeout to stop lemond"
     )
     took = time.monotonic() - set_at
     evidence(
-        f"- idle timeout set to 1 minute; lemond pid {pid} exited {took:.0f}s later"
+        f"- idle timeout set to 1 minute; lemond pid {pid} exited {took:.0f}s "
+        "after `gaia daemon start`"
     )
     assert not port_listening(port), f"port {port} still listening"
     assert s.daemon_pid(), "the idle stop took the daemon down with it"
@@ -274,10 +282,37 @@ print("started", state.started, state.base_url)
 
 def test_starting_a_stopped_server_returns_gaias_own(fresh_install):
     s = fresh_install
+    _section("A stopped server comes back as GAIA's own")
     own_port = s.last_port()
+    assert own_port, "no last_port.json was recorded"
+    # A readiness check only attaches to a daemon, never starts one, and the
+    # relaunched app's daemon exits 30 s after it closed: start one of our own.
+    _save_idle_timeout(s, 1)
+    s.gaia("daemon", "stop", timeout=120, check=False)
+    wait_until(lambda: not s.daemon_pid(), 30, "the app's daemon to exit")
+    s.gaia("daemon", "start", timeout=120)
+    (pid, _), _ = wait_until(
+        s.server_running, 120, "the started daemon to start GAIA's server"
+    )
+
+    # A running daemon owns its server, so the CLI must refuse to stop it.
     stop = s.gaia("lemonade", "embedded", "stop", timeout=120, check=False)
-    if stop.returncode != 0 or s.server_running() or not own_port:
-        raise RuntimeError(f"could not stop GAIA's server first: {stop.output}")
+    evidence(
+        f"- `gaia lemonade embedded stop` under daemon pid {s.daemon_pid()}: "
+        f"exit {stop.returncode}"
+    )
+    assert stop.returncode != 0, f"stopped the daemon's server: {stop.output}"
+    assert "belongs to GAIA daemon" in stop.output, stop.output
+    assert s.server_running(), "the refused stop still took the server down"
+
+    # The idle timeout is how a server stops while its daemon keeps running.
+    wait_until(
+        lambda: not psutil.pid_exists(pid), 180, "the idle timeout to stop lemond"
+    )
+    _save_idle_timeout(s, 15)
+    assert s.daemon_pid(), "the idle stop took the daemon down with it"
+    assert not s.server_running(), "GAIA's server is still running"
+
     result = s.run([sys.executable, "-c", _ENSURE_RUNNING], check=False, timeout=300)
     last = (result.output.strip().splitlines() or ["(no output)"])[-1]
     evidence(

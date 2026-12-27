@@ -16,7 +16,7 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Web research via Tavily (search|extract|usage), with caching and a credit budget",
     )
     knowledge_subparsers = knowledge_parser.add_subparsers(
-        dest="knowledge_action", help="knowledge action to perform"
+        dest="knowledge_action", required=True, help="knowledge action to perform"
     )
 
     k_search = knowledge_subparsers.add_parser("search", help="Run a web search")
@@ -83,21 +83,7 @@ def handle(args):
     Args:
         args: Parsed command-line arguments
     """
-    action = getattr(args, "knowledge_action", None)
-    if action is None:
-        print("❌ Error: No knowledge action specified")
-        print("Available actions: search, extract, usage")
-        print("Run 'gaia knowledge --help' for more information")
-        return
-
-    from gaia.llm.local_only import CloudDisabledError, assert_web_permitted
-
-    try:
-        if action in {"search", "extract"}:
-            assert_web_permitted("Web research")
-    except CloudDisabledError as e:
-        print(f"❌ {e}")
-        sys.exit(1)
+    action = args.knowledge_action
 
     import requests
 
@@ -134,9 +120,6 @@ def handle(args):
             _print_usage(client)
         elif action == "usage":
             _print_usage(client, show_session=False)
-    except CloudDisabledError as e:
-        print(f"❌ {e}")
-        sys.exit(1)
     except TavilyBudgetExceeded as e:
         print(f"🛑 {e}")
         sys.exit(1)

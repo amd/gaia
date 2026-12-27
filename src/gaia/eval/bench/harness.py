@@ -35,7 +35,7 @@ from gaia.eval.bench import sandbox, transcripts
 from gaia.eval.bench.leaks import agent_env
 from gaia.llm.local_only import assert_provider_permitted
 from gaia.logger import get_logger
-from gaia.utils.process_tree import launch
+from gaia.utils.process_tree import CLOSE_STDIN, launch
 
 log = get_logger(__name__)
 
@@ -43,7 +43,7 @@ GAIA = "gaia"
 CLAUDE_CODE = "claude-code"
 #: The native C++ agent, run through the event stream the terminal UI reads.
 GAIACPP = "gaiacpp"
-#: Names a gaiacpp binary other than the one on PATH, e.g. a fresh build.
+#: Names a gaiacpp build to use instead of the verified app binary.
 GAIACPP_ENV = "GAIA_BENCH_GAIACPP"
 
 #: What Claude Code sends as its key to the gateway, which drops it. Not a secret.
@@ -69,6 +69,8 @@ class Conditions:
     tool_python: Optional[Path] = None
     #: ``PYTHONPATH`` for the agent's own commands, so ``import gaia`` is the task's.
     tool_pythonpath: Tuple[str, ...] = ()
+    #: Native clients also use the API path to identify Lemonade.
+    openai_prefix: str = "/api/v1"
 
 
 @dataclass
@@ -123,7 +125,7 @@ def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str
     """The agent's environment. Both harnesses build it here, and only here."""
     extra = dict(conditions.extra_env)
     if harness in (GAIA, GAIACPP):
-        extra["LEMONADE_BASE_URL"] = f"{conditions.gateway_url}/api/v1"
+        extra["LEMONADE_BASE_URL"] = conditions.gateway_url + conditions.openai_prefix
     elif not is_anthropic_model(model):
         extra.update(
             {
@@ -138,6 +140,11 @@ def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str
             }
         )
     env = agent_env(path_prefix=conditions.path_prefix, extra=extra)
+    if harness in (GAIA, GAIACPP):
+        # The parent can be running embedded Lemonade. Its state file,
+        # credentials and any direct server override belong to the gateway.
+        env.pop("GAIA_LEMONADE_EMBEDDED", None)
+        env["GAIA_BASE_URL"] = env["LEMONADE_BASE_URL"]
     if conditions.tool_python is not None:
         isolate_python(env, conditions.tool_python)
     if conditions.tool_pythonpath:
@@ -301,22 +308,24 @@ def _progress_steps(path: Path) -> int:
 
 
 def gaiacpp_binary() -> str:
-    """The gaiacpp to test: ``GAIA_BENCH_GAIACPP`` when set, else the one on PATH."""
+    """The gaiacpp to test: ``GAIA_BENCH_GAIACPP`` when set, else the verified app binary."""
     named = os.environ.get(GAIACPP_ENV, "").strip()
     if named:
         if not Path(named).is_file():
             raise FileNotFoundError(
                 f"{GAIACPP_ENV} names {named}, which is not a file. Point it at a "
-                "gaiacpp binary, or unset it to use the one on PATH."
+                "gaiacpp binary, or unset it to use the verified app binary."
             )
         return named
-    found = shutil.which("gaiacpp")
-    if not found:
+    from gaia.daemon.sidecars.fetch import verified_native_flagship
+
+    found = verified_native_flagship()
+    if found is None:
         raise FileNotFoundError(
-            "The gaiacpp harness needs the gaiacpp binary. Build it from cpp/ "
-            f"and set {GAIACPP_ENV} to it, or put an installed one on PATH."
+            "Install gaiacpp with gaia agent-program download or set "
+            f"{GAIACPP_ENV} to a local build."
         )
-    return found
+    return str(found)
 
 
 def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
@@ -324,7 +333,8 @@ def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
 
     ``--full-access`` there turns approval prompts off and nothing else: the
     file tools stay inside the working directory, whatever the run's own
-    full-access setting.
+    full-access setting. A shell command it can't check still asks, and
+    :func:`answer_gaiacpp` is who answers.
     """
     return [
         gaiacpp_binary(),
@@ -338,6 +348,72 @@ def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
         str(max_steps),
         "--no-memory",
     ]
+
+
+#: The card gaiacpp shows before a tool leaves the working directory.
+GAIACPP_PATH_PROMPT = "allow_path_access"
+
+
+def _leaves_folder(card: Mapping[str, Any]) -> bool:
+    """Whether a card asks to reach outside the working directory.
+
+    A file write there is asked about once, place and content on one card.
+    """
+    return card.get("action") == GAIACPP_PATH_PROMPT or (
+        card.get("action") in ("file_write", "write_files")
+        and "outside this chat's folders" in str(card.get("summary") or "")
+    )
+
+
+def answer_gaiacpp(line: str) -> Any:
+    """The host's side of a ``gaiacpp --stdio`` run: approve its shell cards, then hang up.
+
+    gaiacpp asks before a command it can't check (``python -m pytest``, ``gh``),
+    full access or not. The other harnesses run those unasked, so with nobody
+    answering it alone could not run a project's tests. A request to leave the
+    working directory is left unanswered, as it was.
+    """
+    if not line.lstrip().startswith("{"):
+        return None
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return None  # not an event; the stream is parsed again once the run ends
+    if not isinstance(event, dict):
+        return None
+    if event.get("type") in ("final", "error"):
+        return CLOSE_STDIN
+    if event.get("type") != "needs_confirmation":
+        return None
+    leaves = _leaves_folder(event)
+    return json.dumps(
+        {
+            "gaia_control": "tool_decision",
+            "decision": "timeout" if leaves else "allow",
+            "confirm_id": event.get("confirm_id"),
+        }
+    )
+
+
+#: gaiacpp's tool result for a call that needed approval and got no answer.
+GAIACPP_UNATTENDED = "it needs approval and nobody could give it"
+
+
+def unanswered_approvals(events: Sequence[Mapping[str, Any]]) -> int:
+    """How many of gaiacpp's calls were refused because the benchmark did not answer.
+
+    Leaving the working directory is refused on purpose, one call per card, so
+    those are not counted. Anything above that is the benchmark's fault: the
+    other harnesses run the same commands unasked.
+    """
+    refused = left_folder = 0
+    for event in events:
+        if event.get("type") == "needs_confirmation":
+            left_folder += _leaves_folder(event)
+        elif event.get("type") == "tool_result":
+            said = json.dumps(event.get("data") or event.get("preview") or "")
+            refused += GAIACPP_UNATTENDED in said
+    return max(0, refused - left_folder)
 
 
 def gaiacpp_conversation(events: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -391,6 +467,7 @@ def run_gaiacpp(
         stdout_path=stdout_path,
         stderr_path=harness_dir / "gaiacpp-stderr.log",
         stdin_path=stdin_path,
+        respond=answer_gaiacpp,
     )
     run = AgentRun(wall_seconds=round(time.time() - started, 1), timed_out=timed_out)
     events = parse_stream(stdout_path.read_text(encoding="utf-8", errors="replace"))
@@ -422,12 +499,34 @@ def run_gaiacpp(
         run.error = f"timed out after {conditions.time_limit_s}s"
         run.error_kind = "failed"
     elif not final:
-        said = str((failed or {}).get("message") or "")[:300]
+        said = str((failed or {}).get("detail") or (failed or {}).get("message") or "")[
+            :300
+        ]
         run.error = (
             f"gaiacpp exited {code} without an answer: "
             f"{said or _tail(harness_dir / 'gaiacpp-stderr.log')}"
         )
         run.error_kind = "failed"
+    elif final.get("status", "success") != "success":
+        reason = final.get("stop_reason") or run.answer
+        run.error = f"gaiacpp ended with status {final['status']}"
+        if reason:
+            run.error += f": {str(reason)[:300]}"
+        run.error_kind = "failed"
+    elif code:
+        run.error = f"gaiacpp exited {code} after its final answer"
+        run.error_kind = "failed"
+    else:
+        unanswered = unanswered_approvals(events)
+        if unanswered:
+            run.error = (
+                f"gaiacpp asked to run {unanswered} command(s) and the benchmark "
+                "never answered, so they were refused. The other harnesses run "
+                "the same commands unasked, so this run measures the benchmark, "
+                "not the agent, and is not scored. See answer_gaiacpp in "
+                "src/gaia/eval/bench/harness.py."
+            )
+            run.error_kind = "unavailable"
     return run
 
 

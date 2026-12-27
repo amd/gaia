@@ -21,16 +21,38 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <gaia/agent.h>
 #include <gaia/hosted_models.h>
+#include <gaia/secure_random.h>
 #include <gaia/session.h>
 
 namespace {
 
 int failures = 0;
+
+struct DemoDirectory {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / ("gaia_base_agent_demo_" + gaia::secureRandomHex(24));
+
+    DemoDirectory() {
+        if (!std::filesystem::create_directory(path)) throw std::runtime_error("Demo folder already exists");
+    }
+
+    DemoDirectory(const DemoDirectory&) = delete;
+    DemoDirectory& operator=(const DemoDirectory&) = delete;
+    ~DemoDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+        if (error) {
+            std::cerr << "Could not remove demo folder " << path << ": " << error.message() << std::endl;
+            ++failures;
+        }
+    }
+};
 
 void check(const std::string& label, bool ok, const std::string& detail = "") {
     std::cout << (ok ? "[PASS] " : "[FAIL] ") << label;
@@ -98,11 +120,9 @@ int main(int argc, char** argv) {
     cfg.maxSteps = 8;
     if (!gaia::cloudProviderOf(model).empty()) cfg.contextSize = gaia::kHostedContextSize;
 
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gaia_base_agent_demo";
-    std::filesystem::remove_all(dir);
-    auto store = std::make_shared<gaia::SessionStore>(dir.string());
-
     try {
+        DemoDirectory dir;
+        auto store = std::make_shared<gaia::SessionStore>(dir.path.u8string());
         {
             DemoAgent agent(cfg);
             std::cout << "Served by: " << agent.modelServiceLabel() << std::endl;
@@ -158,7 +178,6 @@ int main(int argc, char** argv) {
         check("the demo ran without an exception", false, e.what());
     }
 
-    std::filesystem::remove_all(dir);
     std::cout << "FAILURES: " << failures << std::endl;
     return failures == 0 ? 0 : 1;
 }

@@ -56,7 +56,7 @@ describe('MobileAccessModal privacy', () => {
     it('names ngrok as a third party and says who can use the link', async () => {
         render(<MobileAccessModal isOpen onClose={vi.fn()} />);
         expect(await screen.findByText(
-            'Your phone reaches this PC through ngrok, a third-party service. Anyone with this link can use GAIA until you turn this off.',
+            'Your phone reaches this PC through ngrok, a third-party service that can see your chats as they pass through. Anyone with this link can use GAIA until you turn this off.',
         )).toBeInTheDocument();
         expect(screen.queryByText(/stays secure/)).toBeNull();
     });

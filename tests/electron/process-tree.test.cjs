@@ -21,6 +21,8 @@ const {
   isSharedServer,
   parsePosixTable,
   parseWindowsTable,
+  taskkillExe,
+  pidAlive: sharedPidAlive,
 } = require("../../src/gaia/apps/webui/services/process-tree.cjs");
 const { killBackend } = require("../../src/gaia/apps/webui/services/port-manager.cjs");
 
@@ -390,5 +392,54 @@ describe("listProcesses on a loaded PC", () => {
     // slow PowerShell start on a busy machine, not just an idle one.
     expect(listTimeoutMs("win32")).toBeGreaterThanOrEqual(15000);
     expect(seen.timeout).toBe(listTimeoutMs("win32"));
+  });
+
+  test("a restart can wait longer for the table than a quit", async () => {
+    const { child } = await startTree([], 1);
+    const seen = [];
+    const listProcesses = async (opts) => {
+      seen.push(opts.tableTimeoutMs);
+      return [{ pid: child.pid, ppid: process.pid, command: "root", started: null }];
+    };
+    await killProcessTree(child, { ...quiet, listProcesses, tableTimeoutMs: 60000 });
+    expect(seen[0]).toBe(60000);
+
+    let timeout;
+    const execFile = (_cmd, _args, options, cb) => {
+      timeout = options.timeout;
+      cb(null, "");
+    };
+    await require("../../src/gaia/apps/webui/services/process-tree.cjs").listProcesses({ platform: "win32", execFile, tableTimeoutMs: 60000 });
+    expect(timeout).toBe(60000);
+  });
+});
+
+describe("pidAlive", () => {
+  test("is true for a running process and false once it has exited", async () => {
+    expect(sharedPidAlive(process.pid)).toBe(true);
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    spawned.push(child);
+    expect(sharedPidAlive(child.pid)).toBe(true);
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
+    expect(await waitFor(() => !sharedPidAlive(child.pid))).toBe(true);
+  });
+});
+
+describe("taskkillExe", () => {
+  const exists = () => true;
+
+  test("resolves under SystemRoot, never by bare name", () => {
+    expect(taskkillExe({ SystemRoot: "C:\\Windows" }, exists)).toBe("C:\\Windows\\System32\\taskkill.exe");
+    expect(taskkillExe({ SYSTEMROOT: "D:\\WINNT" }, exists)).toBe("D:\\WINNT\\System32\\taskkill.exe");
+  });
+
+  test.each([[{}], [{ SystemRoot: "" }]])("a missing SystemRoot fails loudly (%j)", (env) => {
+    expect(() => taskkillExe(env, exists)).toThrow("SystemRoot is not set");
+  });
+
+  test("a SystemRoot without taskkill.exe fails loudly", () => {
+    expect(() => taskkillExe({ SystemRoot: "C:\\Windows" }, () => false)).toThrow("taskkill.exe not found");
   });
 });

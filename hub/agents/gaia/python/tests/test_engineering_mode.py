@@ -7,15 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy.engineering_tools import (
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.engineering_tools import (
     ENGINEERING_SKILL,
     ENGINEERING_TOOL_NAMES,
     EngineeringToolsMixin,
 )
-from gaiapy.stdio import build_parser
+from gaia_reference.stdio import build_parser
 
-from gaia import developer_mode
 from gaia.agents.base.console import OutputHandler
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.config import GaiaConfig
@@ -46,7 +45,7 @@ def registered():
         _TOOL_REGISTRY.update(saved)
 
 
-DEVELOPER_MODEL = "fireworks.deepseek-v4p1-flash"
+DEVELOPER_MODEL = "fireworks.deepseek-v4p1-flash-1214"
 
 
 def call(name, **kwargs):
@@ -65,7 +64,9 @@ def test_environment_and_stdio_are_explicit_opt_in(monkeypatch):
     assert not GaiaAgentConfig(developer_mode=False).developer_mode
 
 
-def test_normal_mode_cannot_discover_or_load_with_custom_manager():
+def test_normal_mode_cannot_discover_or_load_with_custom_manager(monkeypatch, tmp_path):
+    # Not this repo's root: its .claude/skills would ask a console-less agent about trust.
+    monkeypatch.chdir(tmp_path)
     agent = object.__new__(GaiaAgent)
     agent.config = GaiaAgentConfig(developer_mode=False)
     assert ENGINEERING_SKILL not in agent.skill_manager.discover()
@@ -211,7 +212,9 @@ def test_setup_failure_is_visible_without_breaking_daily_host(registered, monkey
         def start(self):
             self.target()
 
-    monkeypatch.setattr("gaiapy.engineering_tools.threading.Thread", InlineThread)
+    monkeypatch.setattr(
+        "gaia_reference.engineering_tools.threading.Thread", InlineThread
+    )
     host._start_engineering_setup()
     assert finished.is_set()
     assert call("engineering_status")["error"] == "cache is not writable"
@@ -231,7 +234,7 @@ def test_code_scope_approval_binds_the_displayed_revision(registered):
 
 
 def test_overlapping_chat_construction_never_sees_developer_tools(monkeypatch):
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
     monkeypatch.setattr(GaiaAgent, "_start_engineering_setup", lambda self: None)

@@ -45,30 +45,70 @@ def checkout_dir(work_root: Path, repo: str) -> Path:
 
 def select_queries(
     suite: Suite, work_root: Path, progress: Progress
-) -> tuple[List[instances.Query], List[Dict[str, Any]]]:
-    """The suite's queries, and the sampled ones left out (with why)."""
+) -> tuple[List[instances.Query], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Queries, exclusions, and repository-size checks for sampled pools."""
     chosen: List[instances.Query] = []
     excluded: List[Dict[str, Any]] = []
     if suite.verified_ids:
         chosen += instances.verified(suite.verified_ids, work_root)
-    sizes: Dict[str, int] = {}
+    verified_order: List[str] = []
+    verified_pool: Dict[str, instances.Query] = {}
+    if suite.verified_sample:
+        verified_order = instances.seeded_order(
+            instances.swebench.all_instance_ids(), suite.seed
+        )
+        # One dataset read for the whole split, not one per candidate.
+        verified_pool = {q.id: q for q in instances.verified(verified_order, work_root)}
+    rebench_order: List[str] = []
+    rebench_pool: Dict[str, instances.Query] = {}
+    if suite.rebench_sample:
+        rebench_pool = instances.rebench_pool(suite.rebench_splits, work_root)
+        rebench_order = instances.seeded_order(list(rebench_pool), suite.seed)
+
+    # The cap is repository-level, not a per-issue guarantee. Pick its base
+    # from the complete candidate pool, independently of seeded draw order.
+    candidates = list(verified_pool.values()) + list(rebench_pool.values())
+    representatives: Dict[str, instances.Query] = {}
+    for candidate in sorted(candidates, key=lambda query: (query.repo, query.id)):
+        representatives.setdefault(candidate.repo, candidate)
+
+    size_checks: Dict[str, Dict[str, Any]] = {}
 
     def fits(q: instances.Query) -> bool:
         if suite.max_repo_chunks is None:
             return True
-        if q.repo not in sizes:
+        if q.repo not in size_checks:
+            representative = representatives[q.repo]
             wd = checkout_dir(work_root, q.repo)
-            checkout_at(RepoPin(slug(q.repo), q.url, q.base_commit), wd, work_root)
-            sizes[q.repo] = parse_only_chunks(wd)
-            progress(
-                f"  sized {q.repo} at {q.base_commit[:10]}: {sizes[q.repo]} chunks"
+            checkout_at(
+                RepoPin(slug(q.repo), representative.url, representative.base_commit),
+                wd,
+                work_root,
             )
-        if sizes[q.repo] > suite.max_repo_chunks:
+            chunks, sizing_seconds = timed(parse_only_chunks, wd)
+            size_checks[q.repo] = {
+                "repo": q.repo,
+                "representative_id": representative.id,
+                "base_commit": representative.base_commit,
+                "chunks": chunks,
+                "seconds": round(sizing_seconds, 2),
+                "limit": suite.max_repo_chunks,
+                "selection_rule": "lexicographically smallest candidate issue ID",
+            }
+            progress(
+                f"  sized {q.repo} at representative {representative.id} "
+                f"({representative.base_commit[:10]}): {chunks} chunks "
+                f"in {sizing_seconds:.1f}s"
+            )
+        check = size_checks[q.repo]
+        if check["chunks"] > suite.max_repo_chunks:
             excluded.append(
                 {
                     "id": q.id,
                     "repo": q.repo,
-                    "chunks": sizes[q.repo],
+                    "chunks": check["chunks"],
+                    "size_representative_id": check["representative_id"],
+                    "size_base_commit": check["base_commit"],
                     "why": f"repository over {suite.max_repo_chunks} chunks",
                 }
             )
@@ -93,20 +133,14 @@ def select_queries(
         return sorted(picked, key=lambda q: q.id)
 
     if suite.verified_sample:
-        order = instances.seeded_order(
-            instances.swebench.all_instance_ids(), suite.seed
-        )
-        # One dataset read for the whole split, not one per candidate.
-        pool_v = {q.id: q for q in instances.verified(order, work_root)}
-        chosen += draw(order, suite.verified_sample, pool_v.__getitem__)
+        chosen += draw(verified_order, suite.verified_sample, verified_pool.__getitem__)
     if suite.rebench_sample:
-        pool = instances.rebench_pool(suite.rebench_splits, work_root)
         chosen += draw(
-            instances.seeded_order(list(pool), suite.seed),
+            rebench_order,
             suite.rebench_sample,
-            pool.__getitem__,
+            rebench_pool.__getitem__,
         )
-    return chosen, excluded
+    return chosen, excluded, [size_checks[repo] for repo in sorted(size_checks)]
 
 
 def _semantic(sdk, text: str, lex: LexicalSearch):
@@ -227,7 +261,7 @@ def summarize(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 def run(
     suite: Suite, work_root: Path, index_root: Path, progress: Progress
 ) -> Optional[Dict[str, Any]]:
-    queries, excluded = select_queries(suite, work_root, progress)
+    queries, excluded, size_checks = select_queries(suite, work_root, progress)
     if not queries:
         return None
     progress(
@@ -246,6 +280,7 @@ def run(
     return {
         "queries": records,
         "excluded": excluded,
+        "size_checks": size_checks,
         "summary": {
             "all": summarize(records),
             **{s: summarize([r for r in records if r["source"] == s]) for s in sources},

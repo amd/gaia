@@ -1,0 +1,13 @@
+# Tools the release and publish jobs install. Compile with:
+#   python util/freeze_lock.py
+# Install with:
+#   python -m pip install --require-hashes -r util/requirements-release-tools.txt
+black
+boto3
+build
+isort
+pyyaml
+requests
+# The backend `python -m build --no-isolation` builds the core wheel with.
+setuptools>=70.0
+twine

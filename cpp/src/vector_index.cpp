@@ -254,6 +254,17 @@ void VectorIndex::clear() {
 
 std::vector<std::pair<VectorIndex::Id, float>> VectorIndex::search(const std::vector<float>& query,
                                                                    size_t k) const {
+    return searchFiltered(query, k, {});
+}
+
+std::vector<std::pair<VectorIndex::Id, float>> VectorIndex::searchFiltered(
+    const std::vector<float>& query, size_t k, const std::function<bool(const Id&)>& include) const {
+    return searchFiltered(query, k, include, {});
+}
+
+std::vector<std::pair<VectorIndex::Id, float>> VectorIndex::searchFiltered(
+    const std::vector<float>& query, size_t k, const std::function<bool(const Id&)>& include,
+    const std::function<void(const Id&, float)>& visit) const {
     // Validate before the empty-index shortcut: a wrong-sized query is a caller
     // bug either way, and returning [] would hide it until the index fills up.
     const std::vector<float> q = prepareQuery(query);
@@ -263,8 +274,9 @@ std::vector<std::pair<VectorIndex::Id, float>> VectorIndex::search(const std::ve
     }
 
     std::vector<std::pair<float, size_t>> scored;
-    scored.reserve(ids_.size());
+    if (!include) scored.reserve(ids_.size());
     for (size_t row = 0; row < ids_.size(); ++row) {
+        if (include && !include(ids_[row])) continue;
         const float* vec = data_.data() + row * dimension_;
         float score = 0.0f;
         if (metric_ == Metric::L2) {
@@ -283,6 +295,7 @@ std::vector<std::pair<VectorIndex::Id, float>> VectorIndex::search(const std::ve
             }
             score = static_cast<float>(dot);
         }
+        if (visit) visit(ids_[row], score);
         scored.emplace_back(score, row);
     }
 
@@ -410,7 +423,7 @@ void VectorIndex::load(const std::string& path) {
     if (std::memcmp(buf.data(), kMagic, 7) != 0 || buf[7] != '\0') {
         throw std::runtime_error("VectorIndex::load: '" + path +
                                  "' is not a GAIA .vec file (bad magic bytes). Note that C++ "
-                                 "cannot read Python's FAISS index.faiss files.");
+                                 "cannot read Python's index.npy files.");
     }
 
     const uint32_t version = getU32(buf, 8);

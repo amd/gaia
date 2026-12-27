@@ -113,6 +113,10 @@ class TestCatalogSmoke:
 class TestGrantsSmoke:
     def test_grant_and_list(self):
         """Grant a scope then verify it appears in the list."""
+        _seed_google_connection(
+            "smoke@example.com",
+            scopes=("https://www.googleapis.com/auth/gmail.readonly",),
+        )
         rc, _, _ = _run(
             "connectors",
             "grants",
@@ -226,6 +230,10 @@ class TestRouterSyncSmoke:
         """Grants written by CLI are visible through the router grants endpoint."""
         from gaia.connectors.grants import grant_agent
 
+        _seed_google_connection(
+            "router@example.com",
+            scopes=("https://www.googleapis.com/auth/gmail.readonly",),
+        )
         grant_agent(
             "google",
             "builtin:chat",

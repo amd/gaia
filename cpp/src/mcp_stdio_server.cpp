@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_stdio_server.h"
+#include "gaia/json_utils.h"
 
 #include "gaia/agent.h"
 #include "gaia/tool_registry.h"
+#include "masked_or_withheld.h"
 
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -35,7 +38,7 @@ void McpStdioServer::run() {
         json response;
         json message;
         try {
-            message = json::parse(line);
+            message = parseBoundedJson(line);
         } catch (const json::parse_error& e) {
             response = rpcError(nullptr, -32700, std::string("Parse error: ") + e.what());
         }
@@ -79,7 +82,8 @@ json McpStdioServer::handleMessage(const json& message) {
         }
         return json{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}};
     } catch (const std::exception& e) {
-        return rpcError(id, -32603, std::string("Internal error: ") + e.what());
+        const auto why = detail::maskedToolError(e.what());
+        return rpcError(id, -32603, why ? "Internal error: " + *why : std::string(detail::kToolErrorWithheld));
     }
 }
 
@@ -101,7 +105,18 @@ json McpStdioServer::handleToolsCall(const json& params) {
                                                                                           : json::object();
     std::cerr << "[" << name_ << "] tools/call: " << name << std::endl;
 
-    const json result = agent_.toolRegistry().executeTool(name, arguments);
+    // Masked as on every other way out of the agent: the calling program's model reads this.
+    const std::string resolved = agent_.tools().hasTool(name) ? name : agent_.tools().resolveName(name);
+    const std::string tool = resolved.empty() ? name : resolved;
+    const auto started = std::chrono::steady_clock::now();
+    const auto masked = detail::maskedToolResult(tool, agent_.toolRegistry().executeTool(name, arguments));
+    agent_.logHostToolCall(tool, arguments, masked ? *masked : json{{"error", detail::kToolOutputWithheld}},
+                           std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    if (!masked) {
+        return json{{"content", json::array({json{{"type", "text"}, {"text", detail::kToolOutputWithheld}}})},
+                    {"isError", true}};
+    }
+    const json& result = *masked;
 
     // Two error shapes: {"status":"error"} or {"error":"..."} without "success".
     const bool isError = result.is_object() && ((result.contains("status") && result["status"] == "error") ||

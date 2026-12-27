@@ -10,7 +10,8 @@ import { useChatStore } from '../../stores/chatStore';
 import * as messageQueue from '../../utils/messageQueue';
 import type { Session, StreamEvent } from '../../types';
 import * as api from '../../services/api';
-import { resetQueueDispatch, startQueueDispatcher } from '../../services/queueDispatch';
+import { QUEUE_BUSY_WAIT_MS, resetQueueDispatch, startQueueDispatcher } from '../../services/queueDispatch';
+import { chatDraftKey, readSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -89,6 +90,7 @@ beforeEach(() => {
         systemStatus: null,
         messageQueues: {},
         queueHolds: {},
+        queuesReturningToDraft: [],
         runningSessionIds: [],
         queuedSessionIds: [],
         activeRunsAt: 0,
@@ -130,6 +132,170 @@ async function switchAway(view: ReturnType<typeof render>) {
 }
 
 describe('leaving a chat while it answers', () => {
+    it('returns its queue to the composer after Stop even if the chat is left before cancellation', async () => {
+        const view = await answerWithQueue('keep this as a draft', 'and this');
+        stopDispatcher = startQueueDispatcher();
+        await poll([A]);
+        await act(async () => {
+            fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Already typed' } });
+            fireEvent.click(screen.getByLabelText('Stop'));
+        });
+        expect(localStorage.getItem('gaia-chat-queues-returning-to-draft')).toBe(JSON.stringify([A]));
+        expect(mockedApi.cancelStream).toHaveBeenCalledWith(A);
+        await switchAway(view);
+        await poll([A]);
+        expect(sends()).toEqual(['first question']);
+
+        // No view receives the cancelled turn's final event. Only the idle poll arrives.
+        await poll([]);
+        expect(sends()).toEqual(['first question']);
+
+        await act(async () => { useChatStore.setState({ currentSessionId: A }); });
+        render(<ChatView sessionId={A} />);
+        await act(async () => {});
+        const draft = 'Already typed\n\nkeep this as a draft\n\nand this';
+        expect(screen.getByLabelText('Message')).toHaveValue(draft);
+        expect(readSavedDraft(chatDraftKey(A))).toBe(draft);
+        expect(localStorage.getItem('gaia-chat-queues-returning-to-draft')).toBe('[]');
+        expect(queueOf(A)).toEqual([]);
+        expect(sends()).toEqual(['first question']);
+    });
+
+    it('waits for chat metadata before restoring a private draft', async () => {
+        const view = await answerWithQueue('private draft');
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        await switchAway(view);
+        await poll([]);
+        await act(async () => { useChatStore.setState({ currentSessionId: A, sessions: [session(B)] }); });
+        render(<ChatView sessionId={A} />);
+        await act(async () => {});
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        expect(queueOf(A)).toEqual([['private draft', 'queued']]);
+        expect(readSavedDraft(chatDraftKey(A))).toBe('');
+
+        await act(async () => { useChatStore.setState({ sessions: [{ ...session(A), private: true }, session(B)] }); });
+        expect(screen.getByLabelText('Message')).toHaveValue('private draft');
+        expect(readSavedDraft(chatDraftKey(A))).toBe('');
+        expect(queueOf(A)).toEqual([]);
+    });
+
+    it('looks up offered messages after Stop before restoring the unsent queue', async () => {
+        const view = await answerWithQueue('already read', 'still queued');
+        stopDispatcher = startQueueDispatcher();
+        mockedApi.sendFollowUp.mockResolvedValue({ delivered: true });
+        mockedApi.getFollowUpOutcome.mockResolvedValue({ taken: ['already read'], returned: [] });
+        await act(async () => { fireEvent.click(screen.getAllByText('Add to this reply')[0]); });
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        await switchAway(view);
+
+        // The client missed the followup_taken event while switching away.
+        await poll([]);
+        expect(mockedApi.getFollowUpOutcome).toHaveBeenCalledWith(A);
+        expect(sends()).toEqual(['first question']);
+
+        await act(async () => { useChatStore.setState({ currentSessionId: A }); });
+        render(<ChatView sessionId={A} />);
+        await act(async () => {});
+        expect(screen.getByLabelText('Message')).toHaveValue('still queued');
+        expect(queueOf(A)).toEqual([]);
+    });
+
+    it('does not leave an auto-sendable queue on disk if the Stop marker cannot be saved', async () => {
+        await answerWithQueue('keep this as a draft');
+        const key = 'gaia-chat-message-queues';
+        expect(JSON.parse(localStorage.getItem(key)!)[A]).toHaveLength(1);
+        const setItem = Storage.prototype.setItem;
+        const blocked = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, value) {
+            if (k === 'gaia-chat-queues-returning-to-draft') throw new Error('Storage quota reached');
+            return setItem.call(this, k, value);
+        });
+        try {
+            await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+            expect(screen.getByText(/Could not save that you stopped the queue/)).toBeVisible();
+            expect(queueOf(A)).toEqual([['keep this as a draft', 'queued']]);
+            expect(messageQueue.restore(JSON.parse(localStorage.getItem(key)!))[A]).toBeUndefined();
+            await act(async () => {
+                last().cbs.onDone({ type: 'done', content: 'partial', message_id: 7, cancelled: true } as StreamEvent);
+            });
+            expect(screen.getByLabelText('Message')).toHaveValue('keep this as a draft');
+            expect(sends()).toEqual(['first question']);
+        } finally {
+            blocked.mockRestore();
+        }
+    });
+
+    it('keeps the stopped queue if the composer draft cannot be saved', async () => {
+        const view = await answerWithQueue('keep this as a draft');
+        stopDispatcher = startQueueDispatcher();
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        await switchAway(view);
+        await poll([]);
+        const setItem = Storage.prototype.setItem;
+        const blocked = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+            if (key === `gaia:draft:${chatDraftKey(A)}` && value) throw new Error('Storage blocked');
+            return setItem.call(this, key, value);
+        });
+        try {
+            await act(async () => { useChatStore.setState({ currentSessionId: A }); });
+            render(<ChatView sessionId={A} />);
+            await act(async () => {});
+            expect(screen.getByText(/Could not save the draft/)).toBeVisible();
+            expect(queueOf(A)).toEqual([['keep this as a draft', 'queued']]);
+            expect(readSavedDraft(chatDraftKey(A))).toBe('');
+            expect(sends()).toEqual(['first question']);
+        } finally {
+            blocked.mockRestore();
+        }
+    });
+
+    it('does not silently restore a follow-up that GAIA might already have read', async () => {
+        const view = await answerWithQueue('possibly read', 'still queued');
+        stopDispatcher = startQueueDispatcher();
+        mockedApi.sendFollowUp.mockResolvedValue({ delivered: true });
+        mockedApi.getFollowUpOutcome.mockRejectedValue(new Error('Lookup failed'));
+        await act(async () => { fireEvent.click(screen.getAllByText('Add to this reply')[0]); });
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        await switchAway(view);
+        await poll([]);
+        await act(async () => { useChatStore.setState({ currentSessionId: A }); });
+        render(<ChatView sessionId={A} />);
+        await act(async () => {});
+        expect(screen.getByLabelText('Message')).toHaveValue('still queued');
+        expect(screen.getByText(/GAIA could not say whether it read this message/)).toBeVisible();
+        expect(queueOf(A)).toEqual([['possibly read', 'failed']]);
+        expect(sends()).toEqual(['first question']);
+    });
+
+    it('retries a busy follow-up lookup while the stopped chat stays open', async () => {
+        vi.useFakeTimers();
+        await answerWithQueue('still queued');
+        mockedApi.sendFollowUp.mockResolvedValue({ delivered: true });
+        mockedApi.getFollowUpOutcome.mockRejectedValueOnce(Object.assign(new Error('Busy'), { httpStatus: 409 }))
+            .mockResolvedValueOnce({ taken: [], returned: ['still queued'] });
+        await act(async () => { fireEvent.click(screen.getByText('Add to this reply')); });
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        await act(async () => {
+            last().cbs.onDone({ type: 'done', content: 'partial', message_id: 7, cancelled: true } as StreamEvent);
+        });
+        expect(mockedApi.getFollowUpOutcome).toHaveBeenCalledTimes(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(QUEUE_BUSY_WAIT_MS); });
+        expect(screen.getByLabelText('Message')).toHaveValue('still queued');
+        expect(sends()).toEqual(['first question']);
+    });
+
+    it('clears the stopped queue when the chat is deleted', async () => {
+        const view = await answerWithQueue('keep this as a draft');
+        stopDispatcher = startQueueDispatcher();
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        await switchAway(view);
+        useChatStore.getState().removeSession(A);
+        await poll([]);
+        expect(queueOf(A)).toEqual([]);
+        expect(useChatStore.getState().queuesReturningToDraft).not.toContain(A);
+        expect(localStorage.getItem('gaia-chat-queues-returning-to-draft')).toBe('[]');
+        expect(sends()).toEqual(['first question']);
+    });
+
     it('sends its queued messages, in order, when its turn ends while another chat is open', async () => {
         const view = await answerWithQueue('q1', 'q2');
         await switchAway(view);

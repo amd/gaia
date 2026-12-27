@@ -83,7 +83,7 @@ def test_a_model_merely_named_after_claude_is_not_hosted_claude(model):
         "amd.DeepSeek-V4.1-Flash",
         "fireworks.deepseek-v4p1-flash",
         "Gemma-4-E4B-it-GGUF",
-        "Qwen3.6-35B-A3B-GGUF",
+        "Qwen4-35B-A3B-GGUF",
         "some-unknown-model",
         # Names that merely contain "claude" are not the family.
         "notclaude-7B-GGUF",

@@ -20,14 +20,6 @@ from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.security import PathValidator
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _Prompt:
     """Host access prompt that counts every path it is asked about."""
 

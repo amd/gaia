@@ -270,7 +270,7 @@ func stripANSIChat(s string) string {
 func TestLongStatusLineWrapsInsteadOfLosingItsTail(t *testing.T) {
 	notice := "the installed 'notes' agent speaks contract 2.5, so it cannot ask " +
 		"questions mid-task — that needs 2.6 or newer. " +
-		"Update it with `gaia hub uninstall notes` then `gaia hub install notes`."
+		"Update it with `gaia init`."
 
 	for _, cols := range []int{80, 100, 120} {
 		t.Run(fmt.Sprintf("%dcols", cols), func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestLongStatusLineWrapsInsteadOfLosingItsTail(t *testing.T) {
 
 			view := stripANSIChat(m.View())
 			// The remedy — the actionable half — has to be on screen somewhere.
-			for _, want := range []string{"2.6 or newer", "gaia hub install notes"} {
+			for _, want := range []string{"2.6 or newer", "gaia init"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("the notice lost %q at %d cols:\n%s", want, cols, view)
 				}
@@ -311,5 +311,13 @@ func TestLongUserLineWraps(t *testing.T) {
 		if w := len([]rune(line)); w > 80 {
 			t.Errorf("line is %d cols wide (max 80): %q", w, line)
 		}
+	}
+}
+
+func TestQuestionTimeoutClosesPickerBeforeNextTool(t *testing.T) {
+	m := feed(t, modelWith(t, &respondingClient{}), needsInput())
+	m = feed(t, m, event.CanonicalToolResultEvent{Type: "tool_result", Tool: "request_user_input"})
+	if !m.streaming || m.question != nil {
+		t.Fatal("the question expired but the turn should still be running")
 	}
 }

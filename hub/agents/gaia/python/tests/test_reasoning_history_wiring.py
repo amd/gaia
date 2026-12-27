@@ -5,8 +5,8 @@
 # pylint: disable=protected-access
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.base import model_switch  # noqa: E402
 
@@ -48,6 +48,78 @@ def test_flagship_resends_earlier_reasoning_by_default(env):
     assert agent._history_for_request() == PRIOR_TURN
 
 
+def test_history_repair_normalizes_bad_tool_arguments_without_changing_results(env):
+    agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+    history = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_bad",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": '{"path":'},
+                },
+                {
+                    "id": "call_empty",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": ""},
+                },
+                {
+                    "id": "call_array",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "[]"},
+                },
+                {
+                    "id": "call_valid",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": '{ "path": "x" }'},
+                },
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_bad",
+            "name": "read_file",
+            "content": 'Invalid arguments: {"path":',
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_empty",
+            "name": "read_file",
+            "content": "Arguments were empty.",
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_array",
+            "name": "read_file",
+            "content": "Arguments were not an object.",
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_valid",
+            "name": "read_file",
+            "content": "x",
+        },
+    ]
+    agent.conversation_history = history
+
+    request_history = agent._history_for_request()
+    calls = request_history[0]["tool_calls"]
+
+    assert calls[0]["function"]["arguments"] == "{}"
+    assert calls[1]["function"]["arguments"] == "{}"
+    assert calls[2]["function"]["arguments"] == "{}"
+    assert calls[3]["function"]["arguments"] == '{ "path": "x" }'
+    assert [message["content"] for message in request_history[1:]] == [
+        'Invalid arguments: {"path":',
+        "Arguments were empty.",
+        "Arguments were not an object.",
+        "x",
+    ]
+    assert history[0]["tool_calls"][0]["function"]["arguments"] == '{"path":'
+
+
 def test_chat_agent_keeps_its_default_and_the_flagship_can_opt_out(env):
     assert (
         ChatAgent(
@@ -70,7 +142,7 @@ class _ReasonerClient:
 
 
 def _switch_to_cloud_reasoner(monkeypatch, agent, target):
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     monkeypatch.setattr(model_switch, "_lemonade_url", lambda agent: "http://x/api/v1")
     monkeypatch.setattr(

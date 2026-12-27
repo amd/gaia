@@ -92,7 +92,9 @@ describe('ChatView session panel: this answer', () => {
             callbacks!.onDone({ type: 'done', content: 'answer', message_id: 7, turn_summary: SUMMARY } as StreamEvent);
         });
         expect(screen.getByRole('button', { name: 'This answer' })).toHaveAttribute('aria-expanded', 'true');
-        expect(panel()).toHaveTextContent('AMD LLM Gateway (cloud)');
+        // The gateway is its own place, never labelled cloud.
+        expect(panel()).toHaveTextContent('AMD LLM Gateway');
+        expect(panel()).not.toHaveTextContent('(cloud)');
         expect(screen.getByRole('link', { name: /AMD/ })).toHaveAttribute('href', 'https://www.amd.com/en');
     });
 
@@ -108,15 +110,14 @@ describe('ChatView session panel: this answer', () => {
         render(<ChatView sessionId={SESSION.id} />);
         await waitFor(() => expect(
             panel(),
-        ).toHaveTextContent('AMD LLM Gateway (cloud)'));
+        ).toHaveTextContent('AMD LLM Gateway'));
         await act(async () => {
             fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'second' } });
             fireEvent.click(screen.getByLabelText('Send'));
         });
         await waitFor(() => expect(
             panel(),
-        ).not.toHaveTextContent('AMD LLM Gateway (cloud)'));
-        expect(panel()).not.toHaveTextContent('AMD LLM Gateway');
+        ).not.toHaveTextContent('AMD LLM Gateway'));
     });
 
     it('rebuilds the section from a reloaded message', async () => {

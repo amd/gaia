@@ -26,34 +26,11 @@ import ast
 import re
 from pathlib import Path
 
+from tests.unit.packaging_helpers import SETUP_PY, parse_extra
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SETUP_PY = REPO_ROOT / "setup.py"
 CLI_PY = REPO_ROOT / "src" / "gaia" / "cli.py"
 DAEMON_CLIENT_PY = REPO_ROOT / "src" / "gaia" / "daemon" / "client.py"
-
-
-def _parse_extra(name: str) -> list[str]:
-    """Extract the requirement strings from a named extras_require block.
-
-    Walks the file line by line so brackets that appear inside ``# comments``
-    don't confuse a naive non-greedy regex match.
-    """
-    lines = SETUP_PY.read_text(encoding="utf-8").splitlines()
-    in_block = False
-    body: list[str] = []
-    for raw in lines:
-        stripped = raw.strip()
-        if not in_block:
-            if re.match(rf'"{re.escape(name)}"\s*:\s*\[', stripped):
-                in_block = True
-            continue
-        if stripped.startswith("]"):
-            break
-        if stripped.startswith("#"):
-            continue
-        body.append(raw)
-    assert in_block, f'Could not find "{name}" extra in setup.py extras_require'
-    return re.findall(r'"([^"]+)"', "\n".join(body))
 
 
 def _parse_install_requires() -> list[str]:
@@ -105,7 +82,7 @@ def test_keyring_guaranteed_for_api_installs_via_core() -> None:
         r.lower().startswith("keyring") for r in core
     ), f"core install_requires must declare keyring (#1621); got {core}"
 
-    api_reqs = _parse_extra("api")
+    api_reqs = parse_extra("api")
     assert not any(r.lower().startswith("keyring") for r in api_reqs), (
         "setup.py[api] should not re-declare keyring — it is a core "
         "install_requires dep (#1621) and the in-process email mount that "
@@ -121,7 +98,7 @@ def test_api_extra_covers_every_daemon_dep() -> None:
     pulls it), so a resolver change could have re-broken the bug this guards.
     """
     api_reqs = [
-        r.split(">")[0].split("=")[0].split("<")[0].lower() for r in _parse_extra("api")
+        r.split(">")[0].split("=")[0].split("<")[0].lower() for r in parse_extra("api")
     ]
     missing = [
         pkg for pkg in _daemon_required_packages() if pkg.lower() not in api_reqs
@@ -148,7 +125,7 @@ def test_daemon_deps_error_names_an_extra_that_satisfies_it() -> None:
     for extra in named:
         declared = {
             r.split(">")[0].split("=")[0].split("<")[0].lower()
-            for r in _parse_extra(extra)
+            for r in parse_extra(extra)
         }
         assert required <= declared, (
             f"cli.py::_check_daemon_deps tells the user to install [{extra}], "

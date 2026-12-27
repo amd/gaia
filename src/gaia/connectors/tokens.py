@@ -91,7 +91,7 @@ _EXPIRY_BUFFER_SECONDS = 60
 # holding the connection lock always finishes inside its 15 s wait.
 _TOKEN_POST_DEADLINE_SECONDS = 10.0
 
-# How long get_or_refresh_sync waits for a whole refresh.
+# How long a sync caller (``_loop.run_sync``) waits for a whole refresh.
 _REFRESH_BUDGET_SECONDS = _loop._DEFAULT_TIMEOUT
 # Kept back from the budget for saving the refreshed token.
 _SAVE_RESERVE_SECONDS = 3.0
@@ -270,7 +270,7 @@ async def get_or_refresh(provider_id: str, *, slot: str = DEFAULT_ACCOUNT) -> st
         await _refresh_lock.run_to_completion(recover_interrupted_forward, provider_id)
 
     # One wait budget for the slot lock and the file lock together, so the
-    # wait plus the token POST stays inside get_or_refresh_sync's 30 s.
+    # wait plus the token POST stays inside run_sync's 30 s.
     deadline = time.monotonic() + _refresh_lock.LOCK_TIMEOUT_SECONDS
     try:
         await asyncio.wait_for(entry.lock.acquire(), _refresh_lock.LOCK_TIMEOUT_SECONDS)
@@ -732,40 +732,3 @@ def _replaced_error(provider_id: str) -> ConnectorsError:
         "or refreshed by another GAIA process) while this refresh was in "
         "flight; the stored connection was left as is. Retry the request."
     )
-
-
-def get_or_refresh_sync(provider_id: str, *, slot: str = DEFAULT_ACCOUNT) -> str:
-    """
-    Synchronous wrapper around ``get_or_refresh`` for sync agent contexts.
-
-    Must NOT be called from a thread that already has a running asyncio
-    event loop. Use ``await get_or_refresh(...)`` directly from async code
-    instead. This guard makes the failure surface as an actionable error
-    rather than a confusing crash deep inside the runtime.
-
-    Submits the coroutine to the persistent connector event loop (see
-    ``_loop.py``) and blocks with a bounded wait. The persistent loop avoids
-    two bugs that ``asyncio.run`` caused (#1579): the cross-loop Lock error
-    (Python ≤ 3.11) and the Windows ProactorEventLoop teardown hang on
-    repeated create/destroy cycles.
-
-    Contextvar propagation: the persistent-loop bridge captures
-    ``copy_context()`` at submit time, so the agent-id contextvar set by
-    the agent runtime is visible inside the async refresh code — the same
-    guarantee the previous ``asyncio.run`` path provided. See
-    ``tests/unit/connectors/test_agent_bridge.py``.
-    """
-    try:
-        running = asyncio.get_running_loop()
-    except RuntimeError:
-        running = None
-    if running is not None:
-        raise RuntimeError(
-            "get_or_refresh_sync was called from a thread with a running "
-            "asyncio event loop. Call `await get_or_refresh(...)` directly "
-            "from async code instead, or schedule this call on a worker "
-            "thread without a running loop."
-        )
-    from gaia.connectors._loop import run_sync
-
-    return run_sync(get_or_refresh(provider_id, slot=slot))

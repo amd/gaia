@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui"
@@ -18,6 +19,12 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/update"
 )
+
+// launchTime is process start, stamped by Execute as its first act and
+// handed to the launch paths for the first chat's ready-time clock. Zero on
+// a path that drives rootCmd directly (tests): the ready line then falls
+// back to the restore turn, as before.
+var launchTime time.Time
 
 // dev is developer mode: the loopback control API is on (auto-assigned port
 // unless --control-port picks one), diagnostics go to the session log, and an
@@ -101,7 +108,7 @@ var mockAgent string
 var agentProgram string
 
 // agentChoice is the agent program asked for: the flag, else GAIA_TUI_AGENT,
-// else the saved flagship_agent, else none, which leaves it to the catalog.
+// else the saved flagship_agent, else the default (catalog.DefaultFlagshipChoice).
 // A saved value GAIA does not know is an error, never read as no choice.
 func agentChoice() (ui.AgentChoice, error) {
 	if strings.TrimSpace(agentProgram) != "" {
@@ -121,9 +128,7 @@ func agentChoice() (ui.AgentChoice, error) {
 	}
 	// Never run another program in place of one this build can't start.
 	if why := preflight.FlagshipAgentUnavailable(saved.Choice); why != "" {
-		return ui.AgentChoice{}, fmt.Errorf("%s: %s: %s. Pass --agent-program %s or %s for this launch, "+
-			"or choose another agent program in the Agent UI's Settings", saved.Path, preflight.FlagshipAgentKey,
-			why, preflight.FlagshipAgentPython, preflight.FlagshipAgentNative)
+		return ui.AgentChoice{}, fmt.Errorf("%s: %s: %s. Pass --agent-program %s for this launch or remove the saved key", saved.Path, preflight.FlagshipAgentKey, why, preflight.FlagshipAgentNative)
 	}
 	return ui.AgentChoice{Program: saved.Program()}, nil
 }
@@ -255,6 +260,11 @@ var rootCmd = &cobra.Command{
 		if trace != nil {
 			shown.TracePath = trace.Path()
 		}
+		if dev {
+			if shown.LogPath, err = control.LogPath(); err != nil {
+				return err
+			}
+		}
 		developer.SetLaunch(shown)
 		defer closeTrace(trace)
 		// The saved preference is the default; an explicit --full-access
@@ -280,7 +290,7 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := ui.RunFlagship(dev, mockAgent, choice, ctrl, fullAccess, fromSaved, useClaude, claudeModelArg(), trace, resume); err != nil {
+		if err := ui.RunFlagship(dev, mockAgent, choice, ctrl, fullAccess, fromSaved, useClaude, claudeModelArg(), trace, resume, launchTime); err != nil {
 			return err
 		}
 		// An install the user asked for in /update runs now, after the TUI
@@ -317,7 +327,7 @@ func init() {
 
 	daemon.SavedFlagshipHarness = func() (string, error) {
 		saved, err := preflight.ReadFlagshipAgent()
-		return saved.Choice, err
+		return saved.Effective(), err
 	}
 
 	rootCmd.Flags().StringVar(&resumeArg, "resume", "",
@@ -329,7 +339,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&dev, "dev", false,
 		"developer mode: turn on the loopback control API (same as --control) so a "+
 			"script or assistant can drive this session, with diagnostics in "+
-			"~/.gaia/logs/. The screen does not change; for debug detail use --trace, "+
+			"~/.gaia/logs/ (under GAIA_HOME when it is set). The screen does not change; for debug detail use --trace, "+
 			"the logs, or Ctrl+O")
 	// Same variable as --dev, hidden: the previous name for this mode. Kept so
 	// existing scripts and docs do not break, out of --help so the two spellings
@@ -392,17 +402,12 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&mockAgent, "mock", "",
 		"path to a stand-in agent binary, for tests (overrides the agent being launched)")
 	rootCmd.PersistentFlags().StringVar(&agentProgram, "agent-program", "",
-		"which agent program GAIA runs on: "+catalog.NativeAgentBinary+" ("+
-			catalog.HarnessLabel(catalog.NativeAgentBinary)+", the native agent), "+
-			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" ("+
-			catalog.HarnessLabel(catalog.PythonAgentChoice)+", the Python agent), or a path to either. Unset runs "+
-			"the one saved with /agent ("+preflight.FlagshipAgentKey+" in config.json), else "+
-			catalog.PythonAgentBinary+" ("+catalog.HarnessLabel(catalog.PythonAgentChoice)+"); "+
-			"a named one that is missing is an error. Overrides "+catalog.AgentEnv)
+		"gaiacpp or a path to a gaiacpp build. Overrides "+catalog.AgentEnv+" and "+preflight.FlagshipAgentKey+" in config.json")
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+
 			"and timings — to a JSONL file, one event per line, for later inspection. "+
-			"Bare --trace writes ~/.gaia/traces/<timestamp>-<agent>.jsonl; --trace=<path> "+
+			"Bare --trace writes ~/.gaia/traces/<timestamp>-<agent>.jsonl (under GAIA_HOME "+
+			"when it is set); --trace=<path> "+
 			"picks the file (the path must be attached with =, not spaced). Agents the "+
 			"TUI spawns itself also log at DEBUG to ~/.gaia/logs/. The file holds "+
 			"whatever the agent read — file contents, shell output, email — so review "+
@@ -450,6 +455,7 @@ func init() {
 // "unknown command". Both spellings work; only the first argument is
 // considered, so an agent named "tui" is unaffected.
 func Execute() error {
+	launchTime = time.Now()
 	rootCmd.Use = binaryName(os.Args[0])
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "tui" {

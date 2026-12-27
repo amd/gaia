@@ -55,7 +55,7 @@ def app_with_scheduler():
 def client(app_with_scheduler):
     """FastAPI test client."""
     app, _, _ = app_with_scheduler
-    return TestClient(app)
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 # ── POST /api/schedules tests ────────────────────────────────────────────────
@@ -304,7 +304,7 @@ class TestRunScheduleNow:
 
     def test_run_now_while_running_is_409(self, app_with_scheduler):
         _, scheduler, _ = app_with_scheduler
-        client = TestClient(app_with_scheduler[0])
+        client = TestClient(app_with_scheduler[0], client=("127.0.0.1", 50000))
         client.post(
             "/api/schedules",
             json={"name": "busy", "interval": "every 1h", "prompt": "B"},
@@ -363,7 +363,7 @@ def legacy_client():
     app = FastAPI(lifespan=lifespan)
     app.include_router(router)
     app.dependency_overrides[get_scheduler] = lambda: scheduler
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         yield client, scheduler
     db.close()
 
@@ -405,3 +405,79 @@ class TestSlashInName:
         assert resp.status_code == 400
         assert "/" in resp.json()["detail"]
         assert client.get("/api/schedules").json()["total"] == 0
+
+
+class TestOnlyThisPcStartsSchedules:
+    """A schedule runs unattended, so only the PC running GAIA may start one."""
+
+    FORWARDED = [
+        {"X-Forwarded-For": "203.0.113.7"},
+        {"X-Forwarded-Host": "abc.ngrok-free.app"},
+        {"X-Forwarded-Proto": "https"},
+        {"X-Forwarded-For": "127.0.0.1"},
+    ]
+
+    @staticmethod
+    def _remote(app_with_scheduler, forwarded):
+        app, _, _ = app_with_scheduler
+        return TestClient(app, client=("127.0.0.1", 50000), headers=forwarded)
+
+    @pytest.mark.parametrize("forwarded", FORWARDED)
+    def test_create_over_mobile_access_is_refused(
+        self, client, app_with_scheduler, forwarded
+    ):
+        remote = self._remote(app_with_scheduler, forwarded)
+        resp = remote.post(
+            "/api/schedules",
+            json={"name": "planted", "interval": "every 1h", "prompt": "P"},
+        )
+        assert resp.status_code == 403
+        assert client.get("/api/schedules").json()["total"] == 0
+
+    def test_create_from_another_computer_is_refused(self, app_with_scheduler):
+        app, _, _ = app_with_scheduler
+        resp = TestClient(app, client=("192.168.1.20", 50000)).post(
+            "/api/schedules",
+            json={"name": "planted", "interval": "every 1h", "prompt": "P"},
+        )
+        assert resp.status_code == 403
+
+    @pytest.mark.parametrize("forwarded", FORWARDED)
+    def test_edit_resume_and_run_over_mobile_access_are_refused(
+        self, client, app_with_scheduler, forwarded
+    ):
+        client.post(
+            "/api/schedules",
+            json={"name": "mine", "interval": "every 1h", "prompt": "Original"},
+        )
+        client.put("/api/schedules/mine", json={"status": "paused"})
+        remote = self._remote(app_with_scheduler, forwarded)
+
+        edit = remote.patch(
+            "/api/schedules/mine", json={"interval": "every 1h", "prompt": "Planted"}
+        )
+        assert edit.status_code == 403
+        assert (
+            remote.put("/api/schedules/mine", json={"status": "active"}).status_code
+            == 403
+        )
+        assert remote.post("/api/schedules/mine/run").status_code == 403
+
+        task = client.get("/api/schedules/mine").json()
+        assert task["prompt"] == "Original"
+        assert task["status"] == "paused"
+
+    @pytest.mark.parametrize("forwarded", FORWARDED)
+    def test_pause_cancel_and_delete_over_mobile_access_still_work(
+        self, client, app_with_scheduler, forwarded
+    ):
+        client.post(
+            "/api/schedules",
+            json={"name": "stoppable", "interval": "every 1h", "prompt": "P"},
+        )
+        remote = self._remote(app_with_scheduler, forwarded)
+        paused = remote.put("/api/schedules/stoppable", json={"status": "paused"})
+        assert paused.status_code == 200
+        cancelled = remote.put("/api/schedules/stoppable", json={"status": "cancelled"})
+        assert cancelled.status_code == 200
+        assert remote.delete("/api/schedules/stoppable").status_code == 200

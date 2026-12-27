@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -38,7 +39,7 @@ def store(tmp_path):
 
 
 def test_a_filterless_recall_says_what_it_held_back(store):
-    _Host(store, [])
+    host = _Host(store, [])
     store.store(category="fact", content="User's name is Jordan")
     store.store(category="fact", content="User's bank PIN is 4821", sensitive=True)
 
@@ -46,7 +47,11 @@ def test_a_filterless_recall_says_what_it_held_back(store):
 
     assert out["count"] == 1
     assert out["sensitive_withheld"] == 1
-    assert "category" in out["note"]
+    assert "sensitive or private" in out["note"]
+    assert _tool("recall")(category="fact")["count"] == 1
+    assert _tool("recall")(time_from="2000-01-01")["count"] == 1
+
+    host._memory_turn_query = "forget my bank PIN"
     assert _tool("recall")(category="fact")["count"] == 2
     assert _tool("recall")(time_from="2000-01-01")["count"] == 2
 
@@ -63,6 +68,16 @@ def test_forget_everything_takes_sensitive_rows_and_past_conversations(store):
     assert store._conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0] == 0
     assert store._conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
     assert _tool("search_past_conversations")(query="Lisbon")["count"] == 0
+
+
+@pytest.mark.parametrize("surface", ["agent_ui", "tui"])
+def test_forget_everything_explains_what_remains_in_apps(store, surface):
+    host = _Host(store, [])
+    host.config = SimpleNamespace(surface=surface)
+    message = _tool("forget_everything")()["message"]
+    assert "Lessons learned for skills are kept" in message
+    assert "Chats in the sidebar" in message
+    assert "gaia skill" not in message and "terminal" not in message
 
 
 def test_forget_everything_reply_names_only_the_lesson_reset_command(store):
@@ -282,7 +297,9 @@ def test_a_blocked_scrub_still_drops_the_erased_facts_from_the_agent(
     monkeypatch.setattr(
         host, "_refresh_stable_memory_prompt", lambda: refreshed.append("prompt")
     )
-    monkeypatch.setattr(host, "_rebuild_faiss_index", lambda: refreshed.append("index"))
+    monkeypatch.setattr(
+        host, "_rebuild_vector_index", lambda: refreshed.append("index")
+    )
     store.store(category="fact", content="User's bank PIN is 4821", sensitive=True)
     reader = MemoryStore(db_path=tmp_path / "memory.db")
     reader._conn.execute("PRAGMA busy_timeout=0")

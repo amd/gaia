@@ -4,6 +4,7 @@
 package root
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,6 +75,15 @@ func (m *FlagshipModel) sessionLaunch(agent catalog.Agent) (sessionPlan, error) 
 	}
 	id := m.resumeID
 	m.resumeID = ""
+	if id != "" && agent.Native {
+		keeps, err := client.GaiacppKeepsSessions(agent)
+		if err != nil {
+			return sessionPlan{}, err
+		}
+		if !keeps {
+			return sessionPlan{}, errors.New("cannot reopen this session: " + client.NativeSessionsUnavailable)
+		}
+	}
 	if id == "" {
 		if pinned := os.Getenv(client.HistoryFileEnv); pinned != "" {
 			return pinnedPlan(dir, pinned), nil
@@ -327,4 +337,27 @@ func resumedTranscript(s sessionstore.Session, turns []sessionstore.Turn) []chat
 		note = fmt.Sprintf("Reopened %q — its last turn stopped before it finished; ask again to retry it.", title(s))
 	}
 	return append(msgs, chat.Message{Role: chat.RoleStatus, Content: note})
+}
+
+// pruneOldChats deletes, once per run, the transcripts /retention no longer
+// keeps. The session this launch opens is spared even before its agent locks it.
+func (m *FlagshipModel) pruneOldChats(c chat.ChatModel, launching string) chat.ChatModel {
+	if m.chatsPruned {
+		return c
+	}
+	m.chatsPruned = true
+	dir, err := m.storeDir()
+	if err != nil {
+		return c.WithNotice(fmt.Sprintf("GAIA couldn't find your chat history, so no old chats were deleted: %v", err))
+	}
+	held := func(lock string) (bool, error) {
+		if launching != "" && filepath.Base(lock) == launching+".lock" {
+			return true, nil
+		}
+		return filelock.Held(lock)
+	}
+	if notice := chat.PruneOldChats(dir, held); notice != "" {
+		return c.WithNotice(notice)
+	}
+	return c
 }

@@ -29,6 +29,9 @@ const os = require("os");
 // ── Counter helpers ───────────────────────────────────────────────────────────
 // ~/.gaia/electron-startup-failures.json counts crashes since the last time a
 // window was focused. At SAFE_MODE_THRESHOLD the next launch enters safe mode.
+// The count carries the app version that wrote it: a count from another
+// version, or from one too old to record it, is that version's crash loop,
+// not this one's, so it reads as 0.
 
 /** Crashes in a row, with no focused window between them, that make the next launch start in safe mode. */
 const SAFE_MODE_THRESHOLD = 3;
@@ -41,7 +44,7 @@ function counterPath(homedir) {
   return path.join(homedir(), ".gaia", "electron-startup-failures.json");
 }
 
-function readCount(homedir) {
+function readCount(homedir, version) {
   const p = counterPath(homedir);
   let raw;
   try {
@@ -52,13 +55,15 @@ function readCount(homedir) {
     return 0;
   }
   let count;
+  let written;
   try {
-    count = JSON.parse(raw).count;
+    ({ count, version: written } = JSON.parse(raw));
   } catch (err) {
     warn(`${p} is not valid JSON, treating the crash count as 0: ${err.message}`);
     return 0;
   }
   if (count === undefined) return 0;
+  if (version && written !== version) return 0;
   if (!Number.isInteger(count) || count < 0) {
     warn(`${p} has an invalid count ${JSON.stringify(count)}, treating it as 0`);
     return 0;
@@ -66,11 +71,12 @@ function readCount(homedir) {
   return count;
 }
 
-function writeCount(n, homedir) {
+function writeCount(n, homedir, version) {
   const p = counterPath(homedir);
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify({ count: n }), { encoding: "utf8" });
+    const record = version ? { count: n, version } : { count: n };
+    fs.writeFileSync(p, JSON.stringify(record), { encoding: "utf8" });
   } catch (err) {
     try { process.stderr.write(`[safety-net] writeCount failed: ${err.message}\n`); } catch { }
   }
@@ -126,6 +132,7 @@ function installSafetyNet({
   isPanePage,
 }) {
   const homedir = homedirFn || (() => os.homedir());
+  const version = typeof appModule.getVersion === "function" ? appModule.getVersion() : undefined;
 
   // Per-handler re-entry guard (closure-scoped — each installSafetyNet
   // call gets its own, intentionally; see test_main_error_handling.js).
@@ -175,7 +182,7 @@ function installSafetyNet({
     appendLog(logPath, `[${ts}] FATAL ${stack}`);
 
     // Increment crash-loop counter.
-    writeCount(readCount(homedir) + 1, homedir);
+    writeCount(readCount(homedir, version) + 1, homedir, version);
 
     // Pre-app.ready on Windows, showMessageBoxSync silently no-ops;
     // showErrorBox is the only dialog that works in that window.
@@ -208,7 +215,7 @@ function installSafetyNet({
   // Reset counter on the first successful user interaction. Resetting at
   // loadApp() is too early — the user may crash before their first focus.
   appModule.on("browser-window-focus", () => {
-    if (!holdCrashCount()) writeCount(0, homedir);
+    if (!holdCrashCount()) writeCount(0, homedir, version);
   });
 
   // Renderer and GPU-process crashes don't fire uncaughtException — route
@@ -245,7 +252,7 @@ function installSafetyNet({
       );
       try {
         onRendererGone(webContents, details);
-        writeCount(readCount(homedir) + 1, homedir);
+        writeCount(readCount(homedir, version) + 1, homedir, version);
         return;
       } catch (err) {
         appendLog(logPath, `[${new Date().toISOString()}] RENDER_PROCESS_GONE handler failed: ${err.stack || err}`);
@@ -343,6 +350,121 @@ async function runSafeModePrompt({ count, dialogModule, appModule, shellModule, 
   }
 }
 
+// ── Writable ~/.gaia ──────────────────────────────────────────────────────────
+
+/**
+ * Why ~/.gaia can't be written, or null when it can. Writes a real file:
+ * on Windows fs.accessSync ignores ACL denies.
+ *
+ * @param {Function} [homedirFn] - Override for os.homedir (tests).
+ * @returns {Error|null}
+ */
+function gaiaDirWriteError(homedirFn) {
+  const homedir = homedirFn || (() => os.homedir());
+  const gaiaDir = path.join(homedir(), ".gaia");
+  const probe = path.join(gaiaDir, `.write-test-${process.pid}`);
+  try {
+    fs.mkdirSync(gaiaDir, { recursive: true });
+    fs.writeFileSync(probe, "");
+    fs.unlinkSync(probe);
+    return null;
+  } catch (err) {
+    return err;
+  }
+}
+
+// U+2068/U+2069 keep a path or OS error left-to-right inside Arabic text.
+const isolate = (text) => `⁨${text}⁩`;
+
+const GAIA_DIR_TEXT = {
+  en: {
+    title: "GAIA can't start",
+    message: (dir) => `GAIA can't write to its folder ${dir}.`,
+    detail: (reason) =>
+      "GAIA keeps its settings, logs and engine there. Give your account permission " +
+      "to change that folder and what is in it, then start GAIA again.\n\n" +
+      `Error: ${reason}`,
+    quit: "Quit",
+  },
+  de: {
+    title: "GAIA kann nicht starten",
+    message: (dir) => `GAIA kann nicht in seinen Ordner ${dir} schreiben.`,
+    detail: (reason) =>
+      "Dort speichert GAIA seine Einstellungen, Protokolle und die Engine. Gib deinem " +
+      "Konto die Berechtigung, diesen Ordner und seinen Inhalt zu ändern, und starte " +
+      "GAIA dann erneut.\n\n" +
+      `Fehler: ${reason}`,
+    quit: "Beenden",
+  },
+  es: {
+    title: "GAIA no puede iniciarse",
+    message: (dir) => `GAIA no puede escribir en su carpeta ${dir}.`,
+    detail: (reason) =>
+      "Ahí GAIA guarda su configuración, sus registros y su motor. Dale a tu cuenta " +
+      "permiso para modificar esa carpeta y su contenido, y luego vuelve a iniciar GAIA.\n\n" +
+      `Error: ${reason}`,
+    quit: "Salir",
+  },
+  pt: {
+    title: "O GAIA não pode iniciar",
+    message: (dir) => `O GAIA não consegue gravar na pasta ${dir}.`,
+    detail: (reason) =>
+      "É lá que o GAIA guarda as configurações, os logs e o mecanismo. Dê à sua conta " +
+      "permissão para alterar essa pasta e o que há nela e inicie o GAIA de novo.\n\n" +
+      `Erro: ${reason}`,
+    quit: "Sair",
+  },
+  ar: {
+    title: "تعذّر تشغيل GAIA",
+    message: (dir) => `لا يستطيع GAIA الكتابة في مجلده ${isolate(dir)}.`,
+    detail: (reason) =>
+      "يحفظ GAIA في هذا المجلد إعداداته وسجلاته ومحرّكه. امنح حسابك صلاحية تعديل " +
+      "هذا المجلد وما فيه، ثم شغّل GAIA مرة أخرى.\n\n" +
+      `الخطأ: ${isolate(reason)}`,
+    quit: "إنهاء",
+  },
+};
+
+/** The folder-dialog strings for an OS locale such as "de-DE"; English for any language without them. */
+function gaiaDirNoticeText(locale) {
+  const lang = String(locale || "").toLowerCase().split(/[-_]/)[0];
+  return GAIA_DIR_TEXT[lang] || GAIA_DIR_TEXT.en;
+}
+
+/**
+ * Tell the user GAIA can't write to ~/.gaia and quit. Must be called after
+ * app ready, like runSafeModePrompt.
+ *
+ * @param {object} opts
+ * @param {Error}    opts.error         - What gaiaDirWriteError returned.
+ * @param {object}   opts.dialogModule  - Electron dialog (injected for tests).
+ * @param {object}   opts.appModule     - Electron app (injected for tests).
+ * @param {string}   [opts.locale]      - The OS locale, as `app.getLocale()` gives it.
+ * @param {Function} [opts.homedirFn]   - Override for os.homedir (tests).
+ */
+function showGaiaDirNotWritable({ error, dialogModule, appModule, locale, homedirFn }) {
+  const homedir = homedirFn || (() => os.homedir());
+  const gaiaDir = path.join(homedir(), ".gaia");
+  const reason = (error && error.message) || String(error);
+  warn(`cannot write to ${gaiaDir}: ${reason}`);
+  const text = gaiaDirNoticeText(locale);
+  try {
+    dialogModule.showMessageBoxSync({
+      type: "error",
+      title: text.title,
+      message: text.message(gaiaDir),
+      detail: text.detail(reason),
+      buttons: [text.quit],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+  } catch (err) {
+    warn(`could not show the folder dialog: ${(err && err.stack) || err}`);
+  }
+  appModule.exit(1);
+}
+
 // ── Log-tee helper ────────────────────────────────────────────────────────────
 
 /**
@@ -372,7 +494,10 @@ module.exports = {
   installLogTee,
   FATAL_EXIT_GRACE_MS,
   FATAL_MESSAGE,
+  gaiaDirNoticeText,
+  gaiaDirWriteError,
   readCount,
+  showGaiaDirNotWritable,
   runSafeModePrompt,
   SAFE_MODE_THRESHOLD,
 };

@@ -65,7 +65,7 @@ afterEach(() => {
 describe('Scheduled tasks in Arabic', () => {
     it('translates the empty dialog, punctuation kept at the end', () => {
         const { container } = render(<ScheduleManager />);
-        expect(screen.getByRole('dialog', { name: readsAs('المهام المجدولة (Scheduled tasks)') })).toBeInTheDocument();
+        expect(screen.getByRole('dialog', { name: readsAs('المجدولة (Scheduled)') })).toBeInTheDocument();
         expect(screen.getByText(readsAs('لا توجد مهام مجدولة بعد. أنشئ مهمة للبدء. (No scheduled tasks yet. Create one to get started.)'))).toBeInTheDocument();
         expect(leftoverEnglish(container)).toEqual([]);
         for (const a of attrs(container)) expect(a, a).toMatch(/[؀-ۿ]/);

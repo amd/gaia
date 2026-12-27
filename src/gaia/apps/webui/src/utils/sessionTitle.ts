@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { markStrayDirection } from '../components/CalendarApproval';
-import { tEn, type Translate } from '../i18n/useT';
+import { markStrayDirection } from './calendarApproval.core';
+import { tEn, type Translate } from '../i18n/translator';
 import type { Session } from '../types';
 
 // Mirrors PLACEHOLDER_TITLES in src/gaia/ui/database.py: titles the server
@@ -20,7 +20,10 @@ export function isPlaceholderTitle(title: string | null | undefined): boolean {
  */
 export function shownTitle(t: Translate, session: Pick<Session, 'title' | 'kind'> | null | undefined): string {
     const title = markStrayDirection(session?.title ?? '');
-    if (session?.kind !== 'scheduled') return title;
+    if (session?.kind !== 'scheduled') {
+        // The server stores its own placeholder ("New Chat"); show ours, in the chosen language.
+        return title && isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : title;
+    }
     if (title === tEn('chat.title.goals')) return t('chat.title.goals');
     const schedule = tEn('chat.title.schedule', { name: '' });
     if (title.startsWith(schedule) && title.length > schedule.length) {
