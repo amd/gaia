@@ -461,8 +461,11 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
     return msg + deliveryNote(item, paired, app);
 }
 
-void requireRepeat(const std::string& field, bool repeats) {
-    if (!repeats) {
+// Check before approval and again when writing, since the target can change.
+void checkReminderOptions(const std::string& quiet, bool editsDays = false) {
+    const bool setsQuiet = !gaia::detail::trim(quiet).empty();
+    if (setsQuiet || editsDays) {
+        const std::string field = setsQuiet ? "quiet" : "days";
         throw std::invalid_argument("Leave out '" + field + "' for a one-time reminder, or create a repeating "
                                     "automation with 'every' and 'prompt'.");
     }
@@ -1502,8 +1505,11 @@ std::vector<Automation> AutomationStore::list() const {
     return loadUnlocked(target);
 }
 
-Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) const {
-    const double now = nowEpoch > 0.0 ? nowEpoch : nowSeconds();
+namespace {
+
+// A preview may validate the proposed schedule, but only the approved call
+// can run a trigger check or write a reminder. Recompute relative times then.
+Automation proposedAutomation(const AutomationStore::CreateRequest& req, double now) {
     const std::string name = gaia::detail::trim(req.name);
     const std::string prompt = gaia::detail::trim(req.prompt);
     const std::string say = gaia::detail::trim(req.say);
@@ -1521,10 +1527,8 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             "Say when: pass 'at' for once (10m, 17:30, 5pm, tomorrow 9am), 'every' to repeat, "
             "or both for a repeat that starts at a set time (every='1d', at='8am').");
     }
-    if (!quiet.empty()) {
-        requireRepeat("quiet", !every.empty());
-        parseQuiet(quiet);
-    }
+    if (every.empty()) checkReminderOptions(quiet);
+    if (!quiet.empty()) AutomationStore::parseQuiet(quiet);
 
     Automation item;
     item.name = name;
@@ -1545,9 +1549,9 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
         item.prompt = prompt;
         item.say = say;
         item.everySeconds = 0;
-        item.nextAt = parseWhen(at, now);
+        item.nextAt = AutomationStore::parseWhen(at, now);
     } else {
-        const std::int64_t seconds = parseInterval(every);
+        const std::int64_t seconds = AutomationStore::parseInterval(every);
         if (!say.empty()) {
             throw std::invalid_argument("'say' is for a one-time reminder (pass 'at' without 'every').");
         }
@@ -1558,7 +1562,7 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             throw std::invalid_argument("Use 'check' or 'alert', not both.");
         }
         if (!check.empty()) {
-            validateCheckCommand(check);
+            AutomationStore::validateCheckCommand(check);
             item.kind = kKindTrigger;
         } else {
             item.kind = req.alert ? kKindAlert : kKindSummary;
@@ -1567,14 +1571,22 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
         item.everySeconds = seconds;
         item.check = check;
         item.quiet = quiet;
-        if (!days.empty()) item.days = parseDays(days);
+        if (!days.empty()) item.days = AutomationStore::parseDays(days);
         if (!at.empty()) {
-            item.nextAt = parseWhen(at, now);
+            item.nextAt = AutomationStore::parseWhen(at, now);
         } else {
             item.nextAt = now + static_cast<double>(item.kind == kKindAlert ? 60 : seconds);
         }
-        item.nextAt = onAllowedDay(item.nextAt, seconds, item.days);
+        item.nextAt = AutomationStore::onAllowedDay(item.nextAt, seconds, item.days);
     }
+    return item;
+}
+
+}  // namespace
+
+Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) const {
+    const double now = nowEpoch > 0.0 ? nowEpoch : nowSeconds();
+    Automation item = proposedAutomation(req, now);
 
     // Try the trigger check outside the file lock so broken checks fail on the spot and record a baseline.
     if (!item.check.empty()) {
@@ -1690,17 +1702,14 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         updated.failures = 0;
         changed = true;
     }
+    if (!updated.repeats()) checkReminderOptions(req.quiet.value_or(""), req.days.has_value());
     if (req.quiet.has_value()) {
         const std::string q = gaia::detail::trim(*req.quiet);
-        if (!q.empty()) {
-            requireRepeat("quiet", updated.repeats());
-            parseQuiet(q);
-        }
+        if (!q.empty()) parseQuiet(q);
         updated.quiet = q;
         changed = true;
     }
     if (req.days.has_value()) {
-        requireRepeat("days", updated.repeats());
         const std::string d = gaia::detail::trim(*req.days);
         updated.days = d.empty() ? "" : parseDays(d);
         changed = true;
@@ -1791,6 +1800,20 @@ json AutomationStore::describe(const Automation& item) {
 
 namespace {
 
+AutomationStore::CreateRequest createRequestFromArgs(const json& a) {
+    AutomationStore::CreateRequest req;
+    req.name = a.value("name", std::string());
+    req.at = a.value("at", std::string());
+    req.every = a.value("every", std::string());
+    req.say = a.value("say", std::string());
+    req.prompt = a.value("prompt", std::string());
+    req.alert = a.value("alert", false);
+    req.check = a.value("check", std::string());
+    req.quiet = a.value("quiet", std::string());
+    req.days = a.value("days", std::string());
+    return req;
+}
+
 // Reject unknown fields before approval. An edit must not apply only the parts we recognize.
 json checkedAutomationArgs(const std::vector<ToolParameter>& params, const json& args) {
     const auto declares = [&params](const std::string& key) {
@@ -1826,7 +1849,11 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             } catch (const std::exception& e) {
                 throw std::invalid_argument(std::string("The automations could not be read: ") + e.what());
             }
-            if (findIndex(items, ref) < 0) throw missingError(ref, items);
+            const int idx = findIndex(items, ref);
+            if (idx < 0) throw missingError(ref, items);
+            if (!items[static_cast<size_t>(idx)].repeats()) {
+                checkReminderOptions(checked.value("quiet", std::string()), checked.contains("days"));
+            }
             return checked;
         };
     };
@@ -1868,22 +1895,15 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
         {"days", ToolParamType::STRING, false, "Days a repeat runs, e.g. 'mon-fri' or 'mon,wed'."},
     };
     createTool.validateArgs = [params = createTool.parameters](const std::string&, const json& args) -> json {
-        return checkedAutomationArgs(params, args);
+        json checked = checkedAutomationArgs(params, args);
+        (void)proposedAutomation(createRequestFromArgs(checked), nowSeconds());
+        return checked;
     };
     createTool.policy = ToolPolicy::CONFIRM;
     createTool.allowAlways = false;
     createTool.callback = [this](const json& a) -> json {
         try {
-            CreateRequest req;
-            req.name = a.value("name", std::string());
-            req.at = a.value("at", std::string());
-            req.every = a.value("every", std::string());
-            req.say = a.value("say", std::string());
-            req.prompt = a.value("prompt", std::string());
-            req.alert = a.value("alert", false);
-            req.check = a.value("check", std::string());
-            req.quiet = a.value("quiet", std::string());
-            req.days = a.value("days", std::string());
+            CreateRequest req = createRequestFromArgs(a);
             req.sessionId = this->chatSession_;
             const double now = nowSeconds();
             const Automation created = this->create(req, now);
