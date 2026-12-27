@@ -504,7 +504,8 @@ export interface BridgeOps {
   /**
    * The page's box. get reads it for the site gate; answer is refused with
    * off_scope when accepting a non-alert box on a site not in allowedOrigins;
-   * release ends the turn: it dismisses the boxes this chat's agent opened and left, and forgets what it pressed.
+   * release clears this turn's presses, even for a chat no longer shown.
+   * Only the shown chat can dismiss boxes its agent opened and left.
    */
   dialog: {
     req:

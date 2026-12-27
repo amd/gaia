@@ -713,6 +713,7 @@ class PaneHost {
    */
   forgetChat(sessionId) {
     this.gone.add(sessionId);
+    this.presses.endTurn(sessionId);
     for (const tab of this.chatTabs(sessionId)) this.dropTab(tab);
     this.activeByChat.delete(sessionId);
     this.recency = this.recency.filter((c) => c !== sessionId);
@@ -1957,9 +1958,19 @@ class PaneHost {
         const pressIn = frame || wc.focusedFrame || wc.mainFrame;
         // The step itself refuses a key in an unapproved frame, so nothing there is read.
         const readable = pressIn === wc.mainFrame || !isUnapprovedFrame(pressIn, allowedOrigins);
-        const looked = readable ? await this.raceDialog(tab, this.presses.check(sessionId, pressIn, target && target.selector, action)) : null;
-        if (looked && looked.dialog) throw this.dialogError(looked.dialog, allowedOrigins);
-        const press = looked && looked.value;
+        let press = null;
+        if (readable) {
+          const looking = this.presses.check(sessionId, pressIn, target && target.selector, action);
+          const looked = await this.raceDialog(tab, looking);
+          // The user can switch chats or take the tab back while the page answers.
+          this.requireSession(sessionId);
+          if (this.agentTab(sessionId, id) !== tab || this.requirePage(tab, allowedOrigins) !== wc) {
+            throw new BridgeError("not_actionable", "Nothing was pressed: the browser tab changed while reading the page.");
+          }
+          this.requireAgentInput(tab);
+          if (looked.dialog) throw this.dialogError(looked.dialog, allowedOrigins);
+          press = looked.value;
+        }
         const stop = { reason: null };
         const baseCtx = input.context(tab.cdp, stop);
         const { sent } = baseCtx;
@@ -2296,6 +2307,7 @@ class PaneHost {
   /** The chat's agent finished its turn: what it pressed no longer stops a press the user asks for next. */
   endTurn(sessionId) {
     this.presses.endTurn(sessionId);
+    if (sessionId !== this.shown || this.gone.has(sessionId)) return { dismissed: 0 };
     return this.releaseDialogs(sessionId);
   }
 

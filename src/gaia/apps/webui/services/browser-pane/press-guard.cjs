@@ -66,8 +66,8 @@ const siteOf = (url) => (/^[\d.]+$|:/.test(hostOf(url)) ? hostOf(url) : hostOf(u
 class PressGuard {
   constructor() {
     this.salt = crypto.randomBytes(16);
-    /** @type {Map<string, any[]>} Each chat's presses that sent something this turn. */
-    this.sent = new Map();
+    /** @type {Map<string, { sent: Set<any>, tabs: Set<any> }>} Each turn owns its own records, even if a previous turn is still settling. */
+    this.turns = new Map();
     /** @type {WeakMap<object, { press: any, open: Map<string, any>, unasked: Map<string, number> }>} */
     this.tabs = new WeakMap();
   }
@@ -103,29 +103,33 @@ class PressGuard {
       }
       if (tab.unasked.size > 200) tab.unasked.clear();
       tab.unasked.set(key, unasked + 1);
-      return page || unasked === 0 ? undefined : this.drop(key);
+      return page || unasked === 0 ? undefined : this.drop(tab, key);
     });
     cdp.onPageEvent("Network.responseReceived", ({ requestId, response }) => answered(requestId, response.status));
     cdp.onPageEvent("Network.loadingFailed", ({ requestId, errorText }) => answer(requestId, NEVER_SENT.test(errorText) ? "failed" : "unclear"));
   }
 
   keep(press) {
-    const list = this.sent.get(press.chat) || [];
-    if (!list.includes(press)) this.sent.set(press.chat, [...list, press]);
+    if (this.turns.get(press.chat) === press.turn) press.turn.sent.add(press);
   }
 
-  /** The page sends this by itself again and again, so no press sent it. */
-  drop(key) {
-    for (const [chat, list] of this.sent) {
-      for (const p of list) p.requests = p.requests.filter((r) => r.key !== key);
-      this.sent.set(chat, list.filter((p) => p.requests.length || p.opened.length));
+  /** A page's background requests say nothing about a press in another tab. */
+  drop(tab, key) {
+    if (!tab.press) return;
+    const { sent } = tab.press.turn;
+    for (const p of sent) {
+      if (p.tab !== tab) continue;
+      p.requests = p.requests.filter((r) => r.key !== key);
+      if (!p.requests.length && !p.opened.length) sent.delete(p);
     }
   }
 
   async look(frame, selector, action) {
     const args = [selector, action.kind !== "click", action.kind === "fill" ? action.text : null].map((a) => JSON.stringify(a)).join(",");
     const reading = frame.executeJavaScript(`(${LOOK_JS})(${args})`, false).catch(() => null);
-    const seen = await Promise.race([reading, new Promise((done) => setTimeout(done, LOOK_TIMEOUT_MS, "slow"))]);
+    let timer;
+    const timeout = new Promise((done) => { timer = setTimeout(done, LOOK_TIMEOUT_MS, "slow"); });
+    const seen = await Promise.race([reading, timeout]).finally(() => clearTimeout(timer));
     if (seen === "slow") throw new BridgeError("timeout", "Nothing was pressed: the page took too long to answer. Read the page, then try again.");
     return seen && typeof seen === "object" && seen.id ? { ...seen, shown: this.hash(seen.shown) } : null;
   }
@@ -133,11 +137,14 @@ class PressGuard {
   /** What `action` would press, or null if it presses nothing. Throws when that would send the same thing again. */
   async check(chat, frame, selector, action) {
     if (!(action.kind === "click" || (action.kind === "fill" && action.pressEnter) || ["Enter", "Space"].includes(action.key))) return null;
+    const turn = this.turns.get(chat) || { sent: new Set(), tabs: new Set() };
+    this.turns.set(chat, turn);
     const seen = await this.look(frame, selector, action);
+    if (this.turns.get(chat) !== turn) throw new BridgeError("not_actionable", "Nothing was pressed: this turn ended while reading the page.");
     if (!seen) return null;
-    const press = { ...seen, chat, frame, selector, action, at: Date.now(), requests: [], opened: [], unchanged: false };
+    const press = { ...seen, chat, turn, frame, selector, action, at: Date.now(), requests: [], opened: [], unchanged: false };
     press.label = seen.label.replace(/[^\p{L}\p{N}\p{P} +]|["[\]]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40);
-    const earlier = this.sent.get(chat) || [];
+    const earlier = [...turn.sent];
     // A banner above the button moves it, so while an answer is due its name will do.
     const before = earlier.filter((p) => p.id === press.id || (this.waiting(p) && p.label && p.label === press.label && p.site === press.site)).pop();
     if (before && !this.failed(before) && (this.waiting(before) || before.shown === press.shown)) {
@@ -146,31 +153,31 @@ class PressGuard {
     return press;
   }
 
-  /** What tells whether a press worked: its requests to its own site, or if it made none, to others. */
-  telling(press) {
-    const near = press.requests.filter((r) => r.near);
-    return near.length ? near : press.requests;
-  }
-
-  /** A clear no from the site: trying again can't do it twice. */
+  /** A submit can write to both the shop and its payment service. Only clear failures from all of them allow a retry. */
   failed(press) {
-    return press.requests.length > 0 && this.telling(press).every((r) => r.state === "failed");
+    return press.requests.length > 0 && press.requests.every((r) => r.state === "failed");
   }
 
   waiting(press) {
-    return this.telling(press).some((r) => r.state === "waiting");
+    return press.requests.some((r) => r.state === "waiting");
   }
 
   start(cdp, press) {
     const tab = this.tabs.get(cdp);
-    if (tab) tab.press = press;
+    if (!tab) return;
+    tab.press = press;
+    press.tab = tab;
+    press.turn.tabs.add(tab);
   }
 
   /** Wait for the answer to what the press sent, and for the page to show it. */
   async settled(press) {
     const until = press.at + ANSWER_TIMEOUT_MS;
-    while (press.requests.some((r) => r.near && r.state === "waiting") && Date.now() < until) await new Promise((done) => setTimeout(done, 50));
-    if (!(this.sent.get(press.chat) || []).includes(press)) return;
+    // Remote writes guard against repeats without making the user wait on third-party traffic.
+    while (press.turn.sent.has(press) && press.requests.some((r) => r.near && r.state === "waiting") && Date.now() < until) {
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    if (!press.turn.sent.has(press)) return;
     const shows = Date.now() + (this.waiting(press) ? 0 : SHOWS_WITHIN_MS);
     do {
       const now = await this.look(press.frame, press.selector, press.action).catch(() => null);
@@ -187,7 +194,7 @@ class PressGuard {
   line(presses) {
     const p = presses[presses.length - 1];
     const what = p.label ? `"${p.label}"` : "a form or field";
-    const answer = p.opened.length ? "it opened a new tab" : this.failed(p) ? "it failed" : this.telling(p).some((r) => r.state === "ok") && !this.waiting(p) ? "the site answered" : "the site hasn't answered yet";
+    const answer = p.opened.length ? "it opened a new tab" : this.failed(p) ? "it failed" : p.requests.some((r) => r.state === "ok") && !this.waiting(p) ? "the site answered" : "the site hasn't answered yet";
     const times = presses.length === 1 ? "once" : `${presses.length} times`;
     return `GAIA pressed ${what} on ${p.site} ${times} this turn, last ${Math.round((Date.now() - p.at) / 1000)} s ago; ${answer}.`;
   }
@@ -195,7 +202,7 @@ class PressGuard {
   /** What was sent this turn from, or to a tab opened on, the site of `url`. */
   lines(chat, url) {
     const byControl = new Map();
-    for (const p of this.sent.get(chat) || []) {
+    for (const p of this.turns.get(chat)?.sent || []) {
       if (![p.site, ...p.opened].includes(hostOf(url))) continue;
       byControl.set(p.id, [...(byControl.get(p.id) || []), p]);
     }
@@ -203,7 +210,15 @@ class PressGuard {
   }
 
   endTurn(chat) {
-    this.sent.delete(chat);
+    const turn = this.turns.get(chat);
+    if (!turn) return;
+    this.turns.delete(chat);
+    turn.sent.clear();
+    for (const tab of turn.tabs) {
+      if (tab.press?.turn !== turn) continue;
+      tab.press = null;
+      tab.open.clear();
+    }
   }
 }
 

@@ -388,10 +388,14 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
   const liveOrigins = (sessionId) =>
     devServers.list(sessionId).filter((s) => LIVE_SERVER.has(s.status)).flatMap((s) => devServerOrigins(s.port));
   const scope = (req) => [...req.allowedOrigins, ...liveOrigins(req.sessionId)];
-  // Every op after attach is checked again: the user may have switched chats since.
-  const host = (sessionId) => {
+  const desktop = () => {
     const h = getHost();
     if (!h) throw new BridgeError("no_page", "GAIA desktop's window is closed, so its browser pane is too. Ask the user to reopen it.");
+    return h;
+  };
+  // Every page operation rechecks the shown chat, even after attach.
+  const host = (sessionId) => {
+    const h = desktop();
     h.requireSession(sessionId);
     return h;
   };
@@ -428,8 +432,9 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
       ),
     act: async (req) => host(req.sessionId).agentAct(req.sessionId, req.tabId, req.action, req.target, scope(req)),
     dialog: async (req) => {
+      // A hidden chat may finish its turn, but cannot read or answer a box.
+      if (req.op === "release") return desktop().endTurn(req.sessionId);
       const h = host(req.sessionId);
-      if (req.op === "release") return h.endTurn(req.sessionId);
       if (req.op === "get") return h.agentDialog(req.sessionId, req.tabId);
       return h.agentAnswerDialog(req.sessionId, req.tabId, req.accept, req.text, scope(req));
     },
