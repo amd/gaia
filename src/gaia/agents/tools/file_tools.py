@@ -13,6 +13,7 @@ import csv
 import fnmatch
 import heapq
 import itertools
+import json
 import math
 import mimetypes
 import os
@@ -2634,6 +2635,61 @@ def _parse_numeric(val) -> float:
     return _read_number(val) or 0.0
 
 
+# UTF-8 bytes. gaiacpp clips a longer result, which would cut into the rows.
+_MAX_ROWS_BYTES = 6_000
+_MAX_RESULT_BYTES = 15_000
+
+
+def _json_bytes(value: Any) -> int:
+    """How much of the model's window *value* takes once it is sent."""
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    return len(text.encode("utf-8", "replace"))
+
+
+def _rows_fit(rows: List[Dict[str, Any]], budget: int) -> bool:
+    for row in rows:
+        budget -= _json_bytes(row) + len(", ")
+        if budget < 0:
+            return False
+    return True
+
+
+def _rows_for_model(
+    rows: List[Dict[str, Any]],
+    all_columns: List[str],
+    focus_columns: List[str],
+    budget: int,
+    scope: str = "",
+) -> tuple[List[Dict[str, Any]], str]:
+    """Every row when they fit *budget*, else the first five; and a note saying which."""
+    total = f"{_count(len(rows), 'row')}{scope}"
+    if _rows_fit(rows, budget):
+        return rows, f"sample_rows is complete: all {total}."
+    if len(focus_columns) < len(all_columns):
+        focused = [{c: row.get(c) for c in focus_columns} for row in rows]
+        if _rows_fit(focused, budget):
+            return focused, (
+                f"sample_rows is complete for the requested columns: all {total}."
+            )
+    shown = rows[:5]
+    if len(all_columns) > 20:
+        shown = [
+            {
+                **{k: row[k] for k in list(row)[:20]},
+                "_note": f"Showing 20 of {len(all_columns)} columns",
+            }
+            for row in shown
+        ]
+    held = f"the first {len(shown)} of" if len(shown) < len(rows) else "all"
+    if len(all_columns) > 20:
+        held = f"20 of {len(all_columns)} columns for {held}"
+    return shown, (
+        f"The table is too long to show whole: sample_rows has {held} {total}. "
+        "Totals and counts cover every row. Pass columns or date_range to narrow "
+        "it: once it is small enough, every row is returned."
+    )
+
+
 def analyze_tabular_file(
     fp: Path,
     analysis_type: str = "summary",
@@ -2885,8 +2941,8 @@ def analyze_tabular_file(
                 "every numeric column per value."
             )
 
-        # Sample rows (first 5)
-        result["sample_rows"] = rows[:5]
+        # Chosen last, once the size of everything else is known.
+        result["rows_shown"] = result["sample_rows"] = None
 
     # --- Spending analysis ---
     if analysis_type in ("spending", "full"):
@@ -3315,12 +3371,14 @@ def analyze_tabular_file(
             if group_by_result:
                 result["top_1"] = group_by_result[0]
 
-    # Limit output size for LLM context
-    # Truncate sample_rows if too many columns
-    if "sample_rows" in result and len(all_columns) > 20:
-        for i, row in enumerate(result["sample_rows"]):
-            truncated_row = {k: row[k] for k in list(row.keys())[:20]}
-            truncated_row["_note"] = f"Showing 20 of {len(all_columns)} columns"
-            result["sample_rows"][i] = truncated_row
+    if "sample_rows" in result:
+        budget = min(_MAX_ROWS_BYTES, _MAX_RESULT_BYTES - _json_bytes(result))
+        result["sample_rows"], result["rows_shown"] = _rows_for_model(
+            rows,
+            all_columns,
+            focus_columns,
+            budget,
+            f" in {date_range}" if date_range else "",
+        )
 
     return result

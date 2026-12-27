@@ -873,8 +873,10 @@ GAIA reports which sheet it read and lists the others. It uses saved cell
 values and does not recalculate formulas.
 
 The native agent checks the working folder and passes a snapshot to a local
-Python service. Results can include sample rows and reach the selected chat
-model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
+Python service. A small table comes back whole. A larger one comes back as its
+first five rows with totals that cover every row, and the result says which it
+is. Name fewer columns or a shorter date range to see all of the rows left.
+Results reach the selected chat model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
 uncompressed workbook limit. Split tables over 100,000 rows or 1,000,000
 cells. Convert legacy XLS to XLSX first. The Python launcher supplies the
 interpreter and the desktop core supplies its bundled service. For a direct launch, set `GAIA_DATA_PYTHON` to an

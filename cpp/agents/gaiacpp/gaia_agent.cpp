@@ -1009,8 +1009,13 @@ void GaiaAgent::registerTools() {
             }
         };
     }
+    const ToolInfo read = FileIOTools::fileRead([this](const std::string& ext) -> std::string {
+        if (ext == ".xlsx" && featureAvailable("analyze_data_file"))
+            return "Use analyze_data_file: it returns a small table's rows, and totals for a large one.";
+        return "";
+    });
     if (options_.fullAccess) {
-        toolRegistry().registerTool(FileIOTools::fileRead());
+        toolRegistry().registerTool(read);
         toolRegistry().registerTool(std::move(write));
         toolRegistry().registerTool(FileIOTools::fileEdit());
         toolRegistry().registerTool(FileIOTools::fileSearch());
@@ -1066,8 +1071,7 @@ void GaiaAgent::registerTools() {
             return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
         });
         auto& reg = toolRegistry();
-        reg.registerTool(withFileAnswers(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}),
-                                         FileIOTools::fileRead().callback));
+        reg.registerTool(withFileAnswers(Workspace::confineRead(read, ws, {"path"}), read.callback));
         reg.registerTool(withFileAnswers(Workspace::confine(write, ws, {"path"}),
                                          write.callback));
         reg.registerTool(withFileAnswers(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}),

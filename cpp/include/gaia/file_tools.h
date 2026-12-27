@@ -228,6 +228,9 @@ public:
     /// The returned content_hash anchors later edits; see FileStateTracker.
     /// On error: {"error": string}
     static ToolInfo fileRead();
+    /// `otherReader` says how the host reads a binary file with this lower-case extension
+    /// (".xlsx"); empty when it has no tool for it.
+    static ToolInfo fileRead(std::function<std::string(const std::string& ext)> otherReader);
 
     /// file_write: Write content to a file (creates parent dirs).
     /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
@@ -314,7 +317,7 @@ public:
 
 private:
     // Implementation callbacks
-    static json doFileRead(const json& args);
+    static json doFileRead(const json& args, const std::function<std::string(const std::string&)>& otherReader);
     static json doFileWrite(const json& args, bool createOnly);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
