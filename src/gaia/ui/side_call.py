@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import nullcontext
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 log = logging.getLogger(__name__)
 
@@ -31,20 +31,29 @@ def _template_has_switch(model_id: str, loaded_entry: Dict[str, Any]) -> bool:
     return recipe in _THINKING_SWITCH_RECIPES or model_id.upper().endswith("GGUF")
 
 
-def _loaded_entry(client: Any, model_id: str) -> Optional[Dict[str, Any]]:
-    """*model_id*'s entry in Lemonade's ``/health``, or None when it isn't loaded."""
+def _entry(loaded: List[Dict[str, Any]], model_id: str) -> Optional[Dict[str, Any]]:
     from gaia.llm.lemonade_client import _model_ids_match
 
-    loaded = client.health_check().get("all_models_loaded", [])
     return next(
         (m for m in loaded if _model_ids_match(m.get("model_name"), model_id)), None
     )
 
 
-def _server_restarted(client: Any, model_id: str, before: Dict[str, Any]) -> bool:
-    """Whether the engine process that had the request is gone."""
-    now = _loaded_entry(client, model_id)
-    return now is None or now.get("pid") != before.get("pid")
+def _engine_crashed(
+    client: Any, model_id: str, before: List[Dict[str, Any]], failed: Exception
+) -> bool:
+    """Whether *model_id*'s engine died under the request, and nobody replaced it.
+
+    *before* is ``/health``'s list of loaded models as the request went out. A
+    model the person unloaded or switched away from is left alone: not every app
+    that can do so takes GAIA's model lease.
+    """
+    now = client.health_check().get("all_models_loaded", [])
+    entry = _entry(now, model_id)
+    if entry is not None:
+        return entry.get("pid") != (_entry(before, model_id) or {}).get("pid")
+    added = {m.get("model_name") for m in now} - {m.get("model_name") for m in before}
+    return "backend_watchdog_reset" in str(failed) and not added
 
 
 def ask_resident_model(
@@ -66,7 +75,8 @@ def ask_resident_model(
     is *max_tokens* plus its reasoning headroom; a cloud model's is
     *cloud_max_tokens*. *timeout* bounds both the wait for the model slot and
     the request; *priority* is the lease priority. A local request that fails
-    because its engine died and was restarted is sent once more, slightly longer.
+    because its engine crashed is sent once more, slightly longer, with the model
+    loaded the way a chat loads it.
 
     Returns None when local *model_id* isn't loaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
@@ -94,7 +104,8 @@ def ask_resident_model(
     lease = model_lease(model_id, priority=priority) if local else nullcontext()
     with lease_wait_limit(timeout), lease:
         if local:
-            entry = _loaded_entry(client, model_id)
+            loaded = client.health_check().get("all_models_loaded", [])
+            entry = _entry(loaded, model_id)
             if entry is None:
                 return None
             if not kwargs and _template_has_switch(model_id, entry):
@@ -118,8 +129,10 @@ def ask_resident_model(
         try:
             return send(prompt)
         except (LemonadeClientError, OSError) as failed:
-            # A reload can outlast *timeout*; Lemonade holds this one until it ends.
-            if not local or not _server_restarted(client, model_id, entry):
+            if not local or not _engine_crashed(client, model_id, loaded, failed):
                 raise
-            log.warning("The model server restarted under a side request: %s", failed)
+            log.warning("The model server crashed under a side request: %s", failed)
+            # Sent to a model that isn't loaded, Lemonade would load it its own way:
+            # one slot, and the model's full window.
+            client._ensure_model_loaded(model_id)  # pylint: disable=protected-access
             return send(prompt + _LONGER)
