@@ -361,6 +361,38 @@ class TestDocxRichContent:
         assert text.count("TEXTBOX_CONTENT") == 1
         assert "Body before." in text
 
+    def test_text_box_is_apart_from_the_text_around_it(self, rag, tmp_path):
+        """The paragraphs and tables of a text box were joined to each other and
+        to the paragraph that holds the box: ``policy30 days``."""
+
+        def p(text):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        doc = Document()
+        para = doc.add_paragraph("Orders ship ")
+        para._p.append(
+            parse_xml(
+                f"<w:r {nsdecls('w')}><w:drawing><w:txbxContent>"
+                f"{p('Refund policy')}{p('30 days')}"
+                f"<w:tbl><w:tr><w:tc>{p('Fee')}</w:tc><w:tc>{p('5%')}</w:tc></w:tr></w:tbl>"
+                "</w:txbxContent></w:drawing></w:r>"
+            )
+        )
+        para.add_run("on Monday.")
+        doc.add_paragraph("Next paragraph.")
+        docx_path = tmp_path / "text-box.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text.splitlines() == [
+            "Orders ship on Monday.",
+            "Refund policy",
+            "30 days",
+            "Fee | 5%",
+            "Next paragraph.",
+        ]
+
     @pytest.mark.parametrize(
         "element, expected",
         [("noBreakHyphen", "2019-2021"), ("ptab", "2019\t2021")],
