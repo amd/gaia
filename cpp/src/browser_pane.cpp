@@ -875,7 +875,8 @@ void BrowserPaneSession::checkInternetPolicy(const std::string& url) const {
     }
 }
 
-json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec) const {
+json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec,
+                                    bool cancellable) const {
     const auto disc = discoverBrowserPane();
     if (!disc) {
         throw std::runtime_error(
@@ -885,7 +886,7 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(disc->port);
     cfg.timeoutSec = timeoutSec;
     cfg.connectTimeoutSec = connectTimeoutSec;
-    cfg.cancelCheck = cancelCheck_;
+    if (cancellable) cfg.cancelCheck = cancelCheck_;
 
     HttpClient client(cfg);
     HttpHeaders headers = {
@@ -1224,7 +1225,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
         }
         pageIsNew_ = pagesSeen_.insert(std::hash<std::string>{}(shows)).second;
-        if (pageIsNew_) sameSlotClickStreak_ = std::min(sameSlotClickStreak_, 1);
+        if (pageIsNew_ && !lastClickDestructive_) sameSlotClickStreak_ = std::min(sameSlotClickStreak_, 1);
         pressed_ = res.value("pressed", json::array());
     }
     const bool userInteracted =
@@ -1395,6 +1396,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
 
     auto commitClickStreak = [&]() {
         std::lock_guard<std::mutex> lock(mu_);
+        lastClickDestructive_ = wasDestructive;
         if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
             ++sameSlotClickStreak_;
         } else {
@@ -2303,7 +2305,8 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
     }
     if (!wasTouched || sessionId_.empty()) return;
     try {
-        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}});
+        // A stopped turn ends too, or the user's next message couldn't press again.
+        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}}, 5, 2, /*cancellable=*/false);
     } catch (...) {
         // Best-effort cleanup at turn end; bridge may already be closed.
     }

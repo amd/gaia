@@ -12348,7 +12348,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 consecutiveScrollsOnPage = 0;
                 lastScrollUrl.clear();
             }
-            if (lastUrl != clickCountUrl || browserPane_->pageIsNew()) {
+            if (lastUrl != clickCountUrl || (browserPane_->pageIsNew() && !isDestructiveBrowserLabel(actionLabel))) {
                 clickCountUrl = lastUrl;
                 sameUrlSlotClicks.clear();
                 sameUrlLabelClicks.clear();

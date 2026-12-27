@@ -21,7 +21,7 @@ const LOOK_TIMEOUT_MS = 5000;
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** Errors that leave open whether the site acted on it. */
 const UNCLEAR_STATUS = new Set([408, 502, 504]);
-const NEVER_SENT = /ERR_(CONNECTION_REFUSED|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|BLOCKED_BY)/;
+const NEVER_SENT = /ERR_(CONNECTION_REFUSED|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|BLOCKED_BY_(?!RESPONSE|ORB))/;
 
 /** The control a press works, whether it submits a form, and what the page shows. `text` stands in for a field about to be filled. */
 const LOOK_JS = `(sel, key, text) => {
@@ -90,12 +90,13 @@ class PressGuard {
       if (redirectResponse) return answered(requestId, redirectResponse.status);
       const press = tab.press && Date.now() < tab.press.at + STARTS_WITHIN_MS ? tab.press : null;
       const page = type === "Document";
-      const own = page ? WRITES.has(request.method) || (press && press.submits) : WRITES.has(request.method) && type !== "Ping" && siteOf(request.url) === siteOf(documentURL);
-      if (!own) return undefined;
+      const near = page || siteOf(request.url) === siteOf(documentURL);
+      const counts = page ? WRITES.has(request.method) || (press && press.submits) : WRITES.has(request.method) && type !== "Ping" && (near || (press && press.submits));
+      if (!counts) return undefined;
       const key = this.hash(`${request.method} ${request.url} ${request.postData || ""}`);
       const unasked = tab.unasked.get(key) || 0;
       if (press && (page || !unasked || (unasked < 2 && !press.requests.some((r) => r.key === key)))) {
-        const sent = { key, state: "waiting" };
+        const sent = { key, near, state: "waiting" };
         tab.open.set(requestId, sent);
         press.requests.push(sent);
         return this.keep(press);
@@ -136,20 +137,28 @@ class PressGuard {
     if (!seen) return null;
     const press = { ...seen, chat, frame, selector, action, at: Date.now(), requests: [], opened: [], unchanged: false };
     press.label = seen.label.replace(/[^\p{L}\p{N}\p{P} +]|["[\]]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40);
-    const before = (this.sent.get(chat) || []).filter((p) => p.id === press.id).pop();
+    const earlier = this.sent.get(chat) || [];
+    // A banner above the button moves it, so while an answer is due its name will do.
+    const before = earlier.filter((p) => p.id === press.id || (this.waiting(p) && p.label && p.label === press.label && p.site === press.site)).pop();
     if (before && !this.failed(before) && (this.waiting(before) || before.shown === press.shown)) {
       throw new BridgeError("already_sent", `Not pressed again. ${this.line([before])} Pressing again could do it twice. Read the page or its new tab. If you can't tell whether it worked, say so and ask the user; only their next message allows another press.`);
     }
     return press;
   }
 
+  /** What tells whether a press worked: its requests to its own site, or if it made none, to others. */
+  telling(press) {
+    const near = press.requests.filter((r) => r.near);
+    return near.length ? near : press.requests;
+  }
+
   /** A clear no from the site: trying again can't do it twice. */
   failed(press) {
-    return press.requests.length > 0 && press.requests.every((r) => r.state === "failed");
+    return press.requests.length > 0 && this.telling(press).every((r) => r.state === "failed");
   }
 
   waiting(press) {
-    return press.requests.some((r) => r.state === "waiting");
+    return this.telling(press).some((r) => r.state === "waiting");
   }
 
   start(cdp, press) {
@@ -160,7 +169,7 @@ class PressGuard {
   /** Wait for the answer to what the press sent, and for the page to show it. */
   async settled(press) {
     const until = press.at + ANSWER_TIMEOUT_MS;
-    while (this.waiting(press) && Date.now() < until) await new Promise((done) => setTimeout(done, 50));
+    while (press.requests.some((r) => r.near && r.state === "waiting") && Date.now() < until) await new Promise((done) => setTimeout(done, 50));
     if (!(this.sent.get(press.chat) || []).includes(press)) return;
     const shows = Date.now() + (this.waiting(press) ? 0 : SHOWS_WITHIN_MS);
     do {
@@ -178,7 +187,7 @@ class PressGuard {
   line(presses) {
     const p = presses[presses.length - 1];
     const what = p.label ? `"${p.label}"` : "a form or field";
-    const answer = p.opened.length ? "it opened a new tab" : this.failed(p) ? "it failed" : p.requests.some((r) => r.state === "ok") && !this.waiting(p) ? "the site answered" : "the site hasn't answered yet";
+    const answer = p.opened.length ? "it opened a new tab" : this.failed(p) ? "it failed" : this.telling(p).some((r) => r.state === "ok") && !this.waiting(p) ? "the site answered" : "the site hasn't answered yet";
     const times = presses.length === 1 ? "once" : `${presses.length} times`;
     return `GAIA pressed ${what} on ${p.site} ${times} this turn, last ${Math.round((Date.now() - p.at) / 1000)} s ago; ${answer}.`;
   }

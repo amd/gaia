@@ -18,6 +18,8 @@ const SCRIPTS = {
   slow: BY_SCRIPT,
   never: BY_SCRIPT,
   placing: `f.onsubmit = (e) => { e.preventDefault(); m.textContent = 'Placing your order'; ${SEND}; };`,
+  banner: `f.onsubmit = (e) => { e.preventDefault(); document.body.prepend(Object.assign(document.createElement('form'), { textContent: 'Placing your order' })); ${SEND}; };`,
+  elsewhere: `f.onsubmit = (e) => { e.preventDefault(); fetch('http://localhost:' + location.port + '/order?how=silent', { method: 'POST', mode: 'no-cors', body: 'one coffee' }); };`,
   silent: `f.onsubmit = (e) => { e.preventDefault(); ${SEND}; };`,
   error: BY_SCRIPT,
   replace: "",
@@ -46,7 +48,7 @@ app.whenReady().then(async () => {
     if (url.pathname === "/thanks") return res.end("<title>Thanks</title>Thank you");
     if (url.pathname !== "/order") return res.end(page(how));
     orders += 1;
-    if (how === "never" || how === "placing") return undefined;
+    if (["never", "placing", "banner"].includes(how)) return undefined;
     if (how === "slow") await wait(3000);
     if (how === "error" && orders === 1) return res.writeHead(500).end("Try again");
     if (how === "replace") return res.writeHead(303, { Location: "/thanks" }).end();
@@ -105,6 +107,8 @@ app.whenReady().then(async () => {
   await shop("slow", "slow", [press, press]);
   await shop("never", "never", [press, press, read]);
   await shop("placing", "placing", [press, press]);
+  await shop("banner", "banner", [press, press]);
+  await shop("elsewhere", "elsewhere", [press, press]);
   await shop("silent", "silent", [press, press]);
   await shop("newtab", "newtab", [press, async () => host.agentSelect("chat", host.chatTabs("chat").at(-2).state.id), press]);
   await shop("stranger", "stranger", [press]);

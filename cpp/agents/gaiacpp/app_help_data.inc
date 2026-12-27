@@ -3430,6 +3430,10 @@ constexpr SectionEntry kSections[] = {
          "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
          "  own name for the button, so check the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
+         "- **GAIA doesn't send the same thing twice.** After a press that sent\n"
+         "  something, such as an order, it won't press the same button again while the\n"
+         "  site hasn't answered or the page looks the same. If it can't tell whether the\n"
+         "  order went through, it asks you. Your next message lets it press again.\n"
          "- **The GAIA window has to be open for clicks.** It can sit behind your other\n"
          "  windows while GAIA works. If it is minimized or in the tray, a page may not\n"
          "  get GAIA's clicks or typing; GAIA then stops after the first one and asks you\n"
@@ -3438,16 +3442,16 @@ constexpr SectionEntry kSections[] = {
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
-         "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
-         "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
-         "  programs on this PC listen on `localhost` too, so a local page is not\n"
-         "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
-         "  page moves to another site while GAIA is reading it,",
+         "- **Any other site asks first, `localhost` included,** with **Allow once**,",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  the move is stopped, and if it moves on its own later, you still see it but\n"
+     "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
+         "  programs on this PC listen on `localhost` too, so a local page is not\n"
+         "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
+         "  page moves to another site while GAIA is reading it,\n"
+         "  the move is stopped, and if it moves on its own later, you still see it but\n"
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"

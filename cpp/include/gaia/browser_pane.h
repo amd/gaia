@@ -185,7 +185,8 @@ private:
 
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
                       int pollIntervalMs, std::string& lastUrl);
-    json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
+    json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5,
+                    bool cancellable = true) const;
     /// Send one step to the page. Throws only when the page was sent nothing.
     json postStep(const std::string& op, const json& body) const;
     json postAct(const json& action, const json& target, const std::vector<std::string>& origins) const;
@@ -215,6 +216,7 @@ private:
     int sameSlotClickStreak_ = 0;
     std::set<size_t> pagesSeen_;  // what lastSnapshotUrl_ has shown, so "+" isn't taken for a toggle
     bool pageIsNew_ = false;
+    bool lastClickDestructive_ = false;
     json pressed_ = json::array();
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;

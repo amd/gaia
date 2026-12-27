@@ -3637,6 +3637,7 @@ struct RefusalRig {
     std::string tabUrl = "https://example.com/";
     std::string pageText = "x";
     bool blankPage = false;
+    std::string button;                               // also on the page, as g1e4
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
@@ -3702,6 +3703,7 @@ struct RefusalRig {
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
+            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
             if (blankPage) value["elements"] = gaia::json::array();
             gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
                                {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
@@ -3922,6 +3924,47 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     rig.run("browser_click", {{"ref", "g1e3"}});
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
+    RefusalRig rig;
+    rig.button = "Place order";
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    std::string last;
+    for (int i = 1; i <= 3; ++i) {
+        rig.pageText = "12:00:0" + std::to_string(i);
+        last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
+    }
+    EXPECT_EQ(last, "error");
+    EXPECT_EQ(rig.acts, 2);
+}
+
+TEST(BrowserPaneActOnceTest, AStoppedTurnStillEndsInThePane) {
+    httplib::Server bridge;
+    std::string op;
+    bridge.Post("/v1/tabs", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"tabId":"t","url":"https://example.com/","title":""})", "application/json");
+    });
+    bridge.Post("/v1/dialog", [&op](const httplib::Request& req, httplib::Response& res) {
+        op = gaia::json::parse(req.body).value("op", "");
+        res.set_content(R"({"dismissed":0})", "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    std::thread server([&] { bridge.listen_after_bind(); });
+    const fs::path disc = fs::temp_directory_path() / ("gaia-bp-stop-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(disc) << gaia::json({{"port", port}, {"token", "t"}, {"pid", static_cast<int64_t>(gaia_getpid())},
+                                       {"protocol", 1}}).dump();
+    EnvGuard discovery("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
+    bool stopped = false;
+    gaia::BrowserPaneSession session("chat-stop", nullptr, [&stopped] { return stopped; });
+    session.showPane();
+    stopped = true;
+    session.releaseDialogsIfTouched();
+    bridge.stop();
+    server.join();
+    std::error_code ec;
+    fs::remove(disc, ec);
+    EXPECT_EQ(op, "release");
 }
 
 TEST(BrowserPaneActOnceTest, WhatWasPressedLeadsEveryLaterResultOfTheTurn) {

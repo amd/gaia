@@ -1957,7 +1957,9 @@ class PaneHost {
         const pressIn = frame || wc.focusedFrame || wc.mainFrame;
         // The step itself refuses a key in an unapproved frame, so nothing there is read.
         const readable = pressIn === wc.mainFrame || !isUnapprovedFrame(pressIn, allowedOrigins);
-        const press = readable ? await this.presses.check(sessionId, pressIn, target && target.selector, action) : null;
+        const looked = readable ? await this.raceDialog(tab, this.presses.check(sessionId, pressIn, target && target.selector, action)) : null;
+        if (looked && looked.dialog) throw this.dialogError(looked.dialog, allowedOrigins);
+        const press = looked && looked.value;
         const stop = { reason: null };
         const baseCtx = input.context(tab.cdp, stop);
         const { sent } = baseCtx;

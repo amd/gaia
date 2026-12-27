@@ -57,12 +57,15 @@ test("a slow shop's answer is on the page before the agent hears back", () => {
 test("a shop that never answers is not asked twice, whatever its page says meanwhile", () => {
   orderedOnce("never", /hasn't answered yet/);
   orderedOnce("placing", /hasn't answered yet/);
+  orderedOnce("banner", /hasn't answered yet/);
   assert.ok(shops.never.got[0].ms < 13_000, `${shops.never.got[0].ms} ms`);
   assert.match(shops.never.got[0].after, /hasn't answered yet.*don't press it again/);
   assert.match(shops.never.got[2][0], /"Place order" on 127\.0\.0\.1 once this turn/);
 });
 
 test("an answer the page never shows is not taken for a failed press", () => orderedOnce("silent", /the site answered/));
+
+test("an order sent to another site, such as a payment service, counts too", () => orderedOnce("elsewhere", /the site/));
 
 test("an order that opened a new tab is not sent again from the old one", () => orderedOnce("newtab", /opened a new tab/));
 
