@@ -447,7 +447,12 @@ def _vision_record(extracted: Dict[str, Any]) -> Dict[str, Any]:
     """What the cache keeps about reading images, so a later load can redo them."""
     return {
         key: extracted[key]
-        for key in ("vlm_checked", "vlm_available", "unread_image_pages")
+        for key in (
+            "vlm_checked",
+            "vlm_available",
+            "unread_image_pages",
+            "failed_image_pages",
+        )
         if key in extracted
     }
 
@@ -1271,13 +1276,36 @@ class RAGSDK:
         if metadata.get("reader_version") == _READER_VERSIONS.get(file_type):
             return False
         if metadata.get("vlm_pages") and not self._vision_model_answers():
-            self.log.warning(
-                "Keeping text an older reader extracted: reading the file again "
-                "without the vision model would lose the text in its images. "
-                "Index it again once the vision model is available"
-            )
+            self._warn_older_text_kept("the vision model is not available")
             return False
         return True
+
+    def _warn_older_text_kept(self, reason: str) -> None:
+        self.log.warning(
+            "Keeping text an older reader extracted: reading the file again "
+            "without the vision model would lose the text in its images. "
+            f"Index it again once the vision model is available ({reason})"
+        )
+
+    def _read_images_again(self, file_path: str, file_type: str) -> Optional[tuple]:
+        """:meth:`_extract_and_chunk`, or None when text in an image would be lost."""
+        try:
+            read = self._extract_and_chunk(file_path, file_type)
+        except Exception as e:  # pylint: disable=broad-except
+            stop = _stop_behind(e)
+            if stop is not None:
+                raise stop from e
+            # An image-only deck with no image read has no text, which raises too.
+            self._warn_older_text_kept(str(e))
+            return None
+        metadata = read[1]
+        unread = metadata.get("failed_image_pages") or metadata.get(
+            "unread_image_pages"
+        )
+        if unread:
+            self._warn_older_text_kept(f"images on {unread} slide(s) were not read")
+            return None
+        return read
 
     def _left_images_unread(self, file_path: str) -> bool:
         """Whether *file_path*'s indexed text skipped images the vision model should read.
@@ -2142,6 +2170,7 @@ class RAGSDK:
             image_pages_skipped = 0
             # Pages whose images the vision model would have read, had it been up.
             unread_image_pages = 0
+            failed_image_pages = 0
             unavailable = self._vision_unavailable(vlm_available)
             degraded_pages = []
             page_warnings = {}
@@ -2214,6 +2243,7 @@ class RAGSDK:
                             f"image extraction failed on page {i}: {img_error}"
                         )
                         self.log.warning(page_warning)
+                        failed_image_pages += 1
                         attempts.record_failure(img_error)
 
                 # Step 4: Merge
@@ -2322,6 +2352,8 @@ class RAGSDK:
                 "vlm_available": vlm_available,  # Whether VLM was actually available
                 "pdf_status": "degraded" if degraded_pages else "readable",
             }
+            if failed_image_pages:
+                metadata["failed_image_pages"] = failed_image_pages
             if degraded_pages:
                 metadata["degraded_pages"] = degraded_pages
                 metadata["page_warnings"] = page_warnings
@@ -2484,6 +2516,7 @@ class RAGSDK:
                         "vlm_checked": pdf_metadata.get("vlm_checked", False),
                         "vlm_available": pdf_metadata.get("vlm_available", False),
                         "unread_image_pages": pdf_metadata.get("unread_image_pages", 0),
+                        "failed_image_pages": pdf_metadata.get("failed_image_pages", 0),
                         "pptx_status": "readable",
                         "conversion": "powerpoint_com",
                     }
@@ -2571,6 +2604,7 @@ class RAGSDK:
             vlm_slides_count = 0
             # Slides whose images the vision model would have read, had it been up.
             unread_image_pages = 0
+            failed_image_pages = 0
             unavailable = self._vision_unavailable(vlm_available)
             total_images_processed = 0
             attempts = _VisionAttempts(
@@ -2632,11 +2666,13 @@ class RAGSDK:
                         self.log.warning(
                             f"Image extraction failed on slide {i}: {img_error}"
                         )
+                        failed_image_pages += 1
                         attempts.record_failure(img_error)
                     except Exception as img_error:
                         self.log.warning(
                             f"Image extraction failed on slide {i}: {img_error}"
                         )
+                        failed_image_pages += 1
 
                 # Step 5: Merge native text + VLM image texts
                 merged_text = self._merge_page_texts(
@@ -2724,6 +2760,7 @@ class RAGSDK:
                 "vlm_slides": vlm_slides_count,
                 "total_images": total_images_processed,
                 "unread_image_pages": unread_image_pages,
+                "failed_image_pages": failed_image_pages,
                 "vlm_checked": True,
                 "vlm_available": vlm_available,
                 "pptx_status": "readable",
@@ -4783,6 +4820,7 @@ These positions indicate where to split the text."""
         )
         md_cache_path = self._extracted_markdown_path(content_key)
 
+        reread = None
         if os.path.exists(cache_path):
             if self.config.show_stats:
                 print(f"💾 Loading from cache: {Path(file_path).name}")
@@ -4805,7 +4843,13 @@ These positions indicate where to split the text."""
                 ):
                     raise ValueError("cached settings file may hold secret values")
                 if self._read_by_older_reader(file_type, cached_metadata):
-                    raise ValueError(f"cached {file_type} text is from an older reader")
+                    has_image_text = bool(cached_metadata.get("vlm_pages"))
+                    if has_image_text:
+                        reread = self._read_images_again(file_path, file_type)
+                    if reread is not None or not has_image_text:
+                        raise ValueError(
+                            f"cached {file_type} text is from an older reader"
+                        )
 
                 # Check if cache might be missing VLM content
                 # If metadata doesn't have VLM info, it's an old cache
@@ -4986,7 +5030,7 @@ These positions indicate where to split the text."""
         try:
             # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata, new_chunks = self._extract_and_chunk(
+                text, file_metadata, new_chunks = reread or self._extract_and_chunk(
                     file_path, file_type
                 )
             except Exception as e:

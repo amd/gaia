@@ -222,7 +222,7 @@ path: searches keep answering from the old version while the new one embeds.
 After an update that changes how Word or PowerPoint files are read, the next
 `index_document()` in a new session reads an unchanged file again instead of
 loading its cached text. A PowerPoint whose images were read keeps its cached
-text until the vision model is available to read them again.
+text until the vision model has read all of them again.
 
 Embedding dominates indexing time, so a thousand-page PDF on a CPU embedder
 takes minutes. Pass `progress_callback=lambda done, total: ...` to
