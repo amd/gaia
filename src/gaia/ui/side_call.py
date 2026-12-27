@@ -17,16 +17,18 @@ from concurrent.futures import Future, wait
 from contextlib import nullcontext
 from contextvars import copy_context
 from time import monotonic
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 #: Added to a resend, as ``lengthened()`` in ``cpp/src/agent.cpp`` does: a graphics
 #: driver can crash the server on a prompt of one exact length.
 _LONGER = "\n\u200b"
 
-#: How often a request that won't be resent looks whether its engine still runs.
-_ENGINE_CHECK_SECONDS = 0.5
+#: How often a caller waiting for an answer looks whether to give up.
+_WAIT_CHECK_SECONDS = 0.5
 
 #: Engines whose chat templates take ``enable_thinking``, read off the loaded
 #: model, so a model GAIA doesn't know by name (a Loom build) still gets it.
@@ -70,6 +72,29 @@ def _watchdog_reset(failed: Exception) -> bool:
         return False
 
 
+def give_up_when(work: Callable[[], T], check: Callable[[], None]) -> T:
+    """``work()`` on its own thread, given up as soon as *check* raises.
+
+    *check* also runs once the answer is in, so a Stop that arrives with it wins.
+    Abandoned work ends on its own and its answer is discarded.
+    """
+    reply: "Future[T]" = Future()
+    context = copy_context()  # the request folds into this thread's model lease
+
+    def run() -> None:
+        try:
+            reply.set_result(context.run(work))
+        except BaseException as e:  # pylint: disable=broad-except
+            reply.set_exception(e)  # re-raised on the caller's thread below
+
+    threading.Thread(target=run, name="gaia-side-call", daemon=True).start()
+    answered = False
+    while not answered:
+        answered = bool(wait([reply], timeout=_WAIT_CHECK_SECONDS).done)
+        check()
+    return reply.result()
+
+
 def _while_engine_runs(
     send: Callable[[], Dict[str, Any]],
     pid: Any,
@@ -78,29 +103,21 @@ def _while_engine_runs(
     """``send()``, given up once engine process *pid* ends or the turn is stopped.
 
     Lemonade holds a request while it restarts a crashed engine, which can take
-    a minute. The abandoned request ends on its own and its reply is discarded.
+    a minute.
     """
     from gaia.daemon.instance import pid_alive
     from gaia.llm.lemonade_client import LemonadeClientError
 
     # An engine in a container or on another PC has a PID that means nothing here.
     watched = _valid_pid(pid) and pid_alive(pid)
-    reply: "Future[Dict[str, Any]]" = Future()
-    context = copy_context()  # the request folds into this thread's model lease
 
-    def run() -> None:
-        try:
-            reply.set_result(context.run(send))
-        except BaseException as e:  # pylint: disable=broad-except
-            reply.set_exception(e)  # re-raised on the caller's thread below
-
-    threading.Thread(target=run, name="gaia-side-call", daemon=True).start()
-    while not wait([reply], timeout=_ENGINE_CHECK_SECONDS).done:
+    def check() -> None:
         if stopped and stopped():
             raise InterruptedError("The turn was stopped.")
         if watched and not pid_alive(pid):
             raise LemonadeClientError("The model server stopped")
-    return reply.result()
+
+    return give_up_when(send, check)
 
 
 def ask_resident_model(
@@ -125,8 +142,8 @@ def ask_resident_model(
     the lease or restoring the model reduces the time left to send. The
     loader has its own timeout. *priority* is the lease priority. Only an
     explicit watchdog reset can restore a missing model. With *resend* False a
-    local request fails as soon as its engine stops, for a caller with someone
-    waiting on the answer.
+    local request fails as soon as its engine stops, and no request is sent
+    again after a reconnect, for a caller with someone waiting on the answer.
 
     Returns None when local *model_id* isn't loaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
@@ -213,6 +230,7 @@ def ask_resident_model(
                 temperature=temperature,
                 timeout=left,
                 auto_download=False,
+                reconnect_on_failure=resend,
                 **kwargs,
             )
 
