@@ -10213,11 +10213,12 @@ TEST(GaiaAgentTest, AnActualOverflowAfterSavingKeepsTheOutcomeInTheNextTurn) {
         const auto result = agent.processQuery("Read orders.csv and save totals.md.");
         EXPECT_EQ(readText("totals.md"), "One order.");
         EXPECT_EQ(result["status"], "error");
+        EXPECT_TRUE(result.value("context_full", false)) << result.dump();
         EXPECT_NE(result["result"].get<std::string>().find("totals.md"), std::string::npos);
         const auto history = agent.history();
         ASSERT_FALSE(history.empty());
         EXPECT_EQ(history.back().role, MessageRole::ASSISTANT);
-        EXPECT_NE(history.back().content.find("totals.md"), std::string::npos);
+        EXPECT_NE(history.back().content.find("totals.md"), std::string::npos) << history.back().content;
         EXPECT_EQ(history.back().content.find("nothing was done"), std::string::npos);
         mock.clearQueue();
         mock.pushResponse(answer("The report was saved."));

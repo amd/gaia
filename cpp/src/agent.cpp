@@ -7244,8 +7244,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     if (cut) {
                         cutReply(e);
                     } else if (dynamic_cast<const ContextWindowFull*>(&e)) {
-                        // Drop oversized history even if the overflow happened during the closing answer.
+                        // A closing request can also fill the window. Use the same
+                        // classification so a failed resize still keeps the history.
                         llmError = e.what();
+                        classifyLlmFailure(e);
                     } else if (answerBeforeCheck.empty() && dynamic_cast<const StreamedProviderRefusal*>(&e)) {
                         // No answer to keep: the provider refused the closing request itself.
                         llmError = e.what();
