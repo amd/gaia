@@ -283,6 +283,11 @@ const audit = async (page: Page): Promise<string[]> => {
             const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
             return (hi + 0.05) / (lo + 0.05);
         };
+        for (const step of document.querySelectorAll('.setup-rail-step[aria-current="step"] .setup-rail-label')) {
+            if (!shown(step)) continue;
+            const ratio = contrast(rgb(getComputedStyle(step).color), backdrop(step));
+            if (ratio < 4.5) problems.push(`current setup step reads at ${ratio.toFixed(2)}:1: ${label(step)}`);
+        }
         for (const gloss of document.querySelectorAll('.i18n-gloss')) {
             if (!shown(gloss)) continue;
             const style = getComputedStyle(gloss);
