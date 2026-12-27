@@ -960,7 +960,7 @@ void GaiaAgent::registerTools() {
             if (param.name == "content") param.required = false;
         }
         write.parameters.push_back({"from_document", ToolParamType::STRING, false,
-            "Instead of content, export all extracted text from an exact list_indexed_documents path to .txt or .md."});
+            "Instead of content: the path of an indexed document, to save all its text as .txt or .md."});
         const auto checkExport = [this](const json& args) {
             const auto* read = toolRegistry().findTool("query_documents");
             if (!read || !read->enabled || read->policy != ToolPolicy::ALLOW ||
@@ -2759,7 +2759,7 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 ? std::string(
                       "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, use ") +
                       toolToUse("generate_image") + ". Omit output_path unless the user named a specific file path so the "
-                      "image previews inline. Never use generate_image for slides, decks, presentations, documents "
+                      "image previews inline. Never make one for slides, decks, presentations, documents "
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
                       "without pretending an image was created."
                 : std::string()) +
@@ -4434,7 +4434,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     search.description =
         "Find code that matches a description or identifiers (e.g. 'where are retries "
         "configured'). Returns file paths and snippets. A trusted repository can start indexing on the first "
-        "search. If indexing is in progress use file_search or check get_index_status.";
+        "search. If indexing is in progress use file_search.";
     search.parameters = {{"query", ToolParamType::STRING, true, "What to find."},
                          {"top_k", ToolParamType::INTEGER, false, "Snippets (default 8, max 25)."},
                          {"file", ToolParamType::STRING, false, "Only files whose path contains this."}};
