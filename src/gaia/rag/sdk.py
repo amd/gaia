@@ -38,6 +38,7 @@ except ImportError:
 
 from gaia import config as gaia_config
 from gaia.chat.sdk import AgentConfig, AgentSDK
+from gaia.credential_shapes import redact_config_secrets
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
@@ -74,6 +75,7 @@ from gaia.security import PathValidator
 from gaia.utils.document_formats import (
     CODE_EXTENSIONS,
     FOLDER_INDEX_EXTENSIONS,
+    SETTINGS_EXTENSIONS,
     TEXT_DOCUMENT_EXTENSIONS,
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
@@ -92,6 +94,9 @@ from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
+
+#: Raise when settings files hide more: indexes built with less are rebuilt.
+_SETTINGS_MASK = 2
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -3571,6 +3576,11 @@ These positions indicate where to split the text."""
             metadata["html_text"] = True
             return self._extract_text_from_html(file_path), metadata
 
+        elif file_type in SETTINGS_EXTENSIONS:
+            metadata["secrets_masked"] = _SETTINGS_MASK
+            text = self._extract_text_from_text_file(file_path)
+            return redact_config_secrets(text), metadata
+
         # Code files (treat as text for Q&A purposes)
         elif file_type in CODE_EXTENSIONS:
             self.log.info(f"Indexing code/web file: {file_type}")
@@ -4758,6 +4768,11 @@ These positions indicate where to split the text."""
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
+                if (
+                    file_type in SETTINGS_EXTENSIONS
+                    and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
+                ):
+                    raise ValueError("cached settings file may hold secret values")
 
                 # Check if cache might be missing VLM content
                 # If metadata doesn't have VLM info, it's an old cache

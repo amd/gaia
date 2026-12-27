@@ -127,42 +127,6 @@ class TestFileIOTools:
         _assert_no_literal_tilde_dir()
 
 
-@pytest.fixture
-def file_search(home):
-    FileSearchToolsMixin().register_file_search_tools()
-
-
-class TestFileSearchTools:
-    """``FileSearchToolsMixin`` has its own read_file / write_file / edit_file."""
-
-    def test_read_file(self, home, file_search):
-        (home / "notes.txt").write_text("hello", encoding="utf-8")
-
-        result = _tool("read_file")(file_path="~/notes.txt")
-
-        assert result["status"] == "success"
-        assert "hello" in result["content"]
-
-    def test_write_file(self, home, file_search):
-        result = _tool("write_file")(file_path="~/out.txt", content="x")
-
-        assert result["status"] == "success"
-        assert (home / "out.txt").read_text(encoding="utf-8") == "x"
-        _assert_no_literal_tilde_dir()
-
-    def test_edit_file(self, home, file_search):
-        (home / "doc.txt").write_text("one two", encoding="utf-8")
-        _tool("read_file")(file_path="~/doc.txt")
-
-        result = _tool("edit_file")(
-            file_path="~/doc.txt", old_content="two", new_content="2"
-        )
-
-        assert result["status"] == "success"
-        assert (home / "doc.txt").read_text(encoding="utf-8") == "one 2"
-        _assert_no_literal_tilde_dir()
-
-
 class _SandboxedSearchHost(FileSearchToolsMixin):
     """Scoped to the fake home, the way a session that was granted it is."""
 
@@ -173,6 +137,37 @@ class _SandboxedSearchHost(FileSearchToolsMixin):
 @pytest.fixture
 def sandboxed_search(home):
     _SandboxedSearchHost(home).register_file_search_tools()
+
+
+class TestFileSearchTools:
+    """Check the same paths when only File Search registers the file tools."""
+
+    def test_read_file(self, home, sandboxed_search):
+        (home / "notes.txt").write_text("hello", encoding="utf-8")
+
+        result = _tool("read_file")(file_path="~/notes.txt")
+
+        assert result["status"] == "success"
+        assert "hello" in result["content"]
+
+    def test_write_file(self, home, sandboxed_search):
+        result = _tool("write_file")(file_path="~/out.txt", content="x")
+
+        assert result["status"] == "success"
+        assert (home / "out.txt").read_text(encoding="utf-8") == "x"
+        _assert_no_literal_tilde_dir()
+
+    def test_edit_file(self, home, sandboxed_search):
+        (home / "doc.txt").write_text("one two", encoding="utf-8")
+        _tool("read_file")(file_path="~/doc.txt")
+
+        result = _tool("edit_file")(
+            file_path="~/doc.txt", old_content="two", new_content="2"
+        )
+
+        assert result["status"] == "success"
+        assert (home / "doc.txt").read_text(encoding="utf-8") == "one 2"
+        _assert_no_literal_tilde_dir()
 
 
 class TestFileSearchReadTools:
